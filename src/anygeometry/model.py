@@ -8692,8 +8692,9 @@ class GeometryModel:
         """Whether local coordinates lie in the outer trim and outside holes."""
 
         face = self._require_face(face_id)
-        from .nurbs_curve_faces import curve_trimmed_face_contains, is_curve_trimmed_face
+        from .nurbs_intersection_faces import is_curve_trimmed_face
         if is_curve_trimmed_face(self, face):
+            from .nurbs_curve_faces import curve_trimmed_face_contains
             return curve_trimmed_face_contains(self, face.id, uv)       # the exact numbers of the caller
         candidate = np.asarray(uv, dtype=float)
         if candidate.shape != (2,):
@@ -9341,7 +9342,7 @@ class GeometryModel:
         """Refuse what is not available yet for a face trimmed by surface intersection curves."""
         if face.surface is None or type(face.surface) in (Plane, Cylinder, Cone):
             return
-        from .nurbs_curve_faces import require_not_curve_trimmed
+        from .nurbs_intersection_faces import require_not_curve_trimmed
         require_not_curve_trimmed(self, face, what)
 
     def entity_ref(self, kind: str, entity_id: int) -> EntityRef:

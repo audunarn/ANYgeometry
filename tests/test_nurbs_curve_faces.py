@@ -18,7 +18,7 @@ from anygeometry.entities import OrientedEdge
 from anygeometry.intersection_chart import IntersectionChartContactUndecided
 from anygeometry.nurbs import CurveOnSurface, NurbsCurve, NurbsSurface
 from anygeometry.nurbs_intersection_curve import intersection_curve_operation
-from anygeometry.nurbs_intersection_faces import validate_intersection_face
+from anygeometry.nurbs_intersection_faces import is_curve_trimmed_face, validate_intersection_face
 from anygeometry.serialization import _checksum
 from anygeometry.support_curves import PlaneNurbsCurve
 from test_nurbs_pair_publication import bow_bulkhead, bow_full_deck, bow_half_deck, dome, knots, ruled
@@ -30,7 +30,7 @@ ROUTES = {'general': (SHEET, parabola), 'scalar': (SHEET2, scalar_parabola)}
 def check(model):
     """The messages of the check, as the model asks for them."""
     face = model.faces[1]
-    assert faces.is_curve_trimmed_face(model, face)
+    assert is_curve_trimmed_face(model, face)
     return validate_intersection_face(model, 1)
 
 
@@ -557,7 +557,7 @@ def test_which_faces_the_new_check_takes():
 
     def new(*loops, surface=SHEET2):
         model = Trims(surface, *loops)
-        return faces.is_curve_trimmed_face(model, model.faces[1])
+        return is_curve_trimmed_face(model, model.faces[1])
     # the two forms with their own check, also with split sides and in either direction
     for outer in (square, split, split[::-1], split[2:]+split[:2]):
         assert not new(polygon(SHEET2, *outer), hole)
@@ -875,7 +875,7 @@ def test_a_damaged_owner_is_refused():
             segments = whole.owner.segments[:k]+(wrong,)+whole.owner.segments[k+1:]
             wrong_curve = replace(whole, owner=replace(whole.owner, segments=segments))
             model = Trims(SHEET2, [(wrong_curve, *use[1:]) for use in circle_loop()])
-            assert faces.is_curve_trimmed_face(model, model.faces[1]) == (wrong != ('scalar',))
+            assert is_curve_trimmed_face(model, model.faces[1]) == (wrong != ('scalar',))
             if wrong != ('scalar',):                            # else it is an old form, with the old check
                 problems = validate_intersection_face(model, 1)
                 assert len(problems) == 1 and problems[0].startswith('face 1: ')

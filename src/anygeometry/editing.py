@@ -15,7 +15,6 @@ from .exact_curves import EXACT_CURVES
 from .entities import EntityRef, OrientedEdge
 from .errors import GeometryError
 from .face_measures import face_area_centroid
-from .nurbs_curve_faces import require_not_curve_trimmed
 from .identity import EntityHandle, EntityKey, validate_local_id
 from .model import GeometryModel
 from .operations import transform
@@ -1226,6 +1225,7 @@ def measure(
     for reference in refs:
         geometry.entity_ref(reference.kind, reference.id)
         if reference.kind == "face":
+            from .nurbs_intersection_faces import require_not_curve_trimmed
             require_not_curve_trimmed(geometry, geometry.faces[reference.id], "a measurement")
     if len(refs) == 1:
         reference = refs[0]

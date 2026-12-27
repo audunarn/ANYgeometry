@@ -1990,7 +1990,7 @@ def edge_clear_of_face(geometry: GeometryModel, edge_id: int, face_id: int) -> b
     """
     from .line_ranges import LineRange
     from .nurbs import NurbsSurface
-    from .nurbs_curve_faces import is_curve_trimmed_face
+    from .nurbs_intersection_faces import is_curve_trimmed_face
 
     face = geometry.faces[face_id]
     if is_curve_trimmed_face(geometry, face):

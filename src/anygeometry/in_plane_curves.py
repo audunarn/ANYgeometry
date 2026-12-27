@@ -339,7 +339,7 @@ def _distance2(a, b):
 
 def certified_boundary(model, face) -> Boundary:
     """The face's closed boundary, certified (module text); refuses with a ``GeometryError``."""
-    from .nurbs_curve_faces import require_not_curve_trimmed
+    from .nurbs_intersection_faces import require_not_curve_trimmed
     require_not_curve_trimmed(model, face, 'the boundary of a plane face')
     try:
         return _certified_boundary(model, face)
@@ -865,7 +865,7 @@ def chart_box(model, face, plane):
 
 def validate_in_plane_face(model, face_id: int) -> list[str]:
     """Validation messages of a plane face trimmed by lines and in-plane curves of NURBS surfaces (empty: valid)."""
-    from .nurbs_curve_faces import require_not_curve_trimmed
+    from .nurbs_intersection_faces import require_not_curve_trimmed
     require_not_curve_trimmed(model, model.faces[face_id], 'the boundary of a plane face')
     mark = denial_mark()
     try:
@@ -916,7 +916,7 @@ def _cached_boundary(model, face) -> Boundary:
 
 def moment_boundary(model, face) -> Boundary:
     """The boundary ``face_moments`` integrates: exactly in the plane and closed to rounding level."""
-    from .nurbs_curve_faces import require_not_curve_trimmed
+    from .nurbs_intersection_faces import require_not_curve_trimmed
     require_not_curve_trimmed(model, face, 'the boundary of a plane face')
     try:
         boundary = _cached_boundary(model, face)
@@ -933,7 +933,7 @@ def moment_boundary(model, face) -> Boundary:
 
 def loops_with_outer(model, face) -> tuple:
     """Per hole: whether it is stored in the same direction as the outer loop (``face_moments.winding_with_outer``)."""
-    from .nurbs_curve_faces import require_not_curve_trimmed
+    from .nurbs_intersection_faces import require_not_curve_trimmed
     require_not_curve_trimmed(model, face, 'the boundary of a plane face')
     try:
         signs = _cached_boundary(model, face).signs
@@ -974,7 +974,7 @@ def _length(vector) -> float:
 def local_plane(model, face):
     """The face's plane with orthonormal vectors about a vertex, the first along the longest chord of an edge: from the exact
     plane, so that a distorted or far stored frame does no harm."""
-    from .nurbs_curve_faces import require_not_curve_trimmed
+    from .nurbs_intersection_faces import require_not_curve_trimmed
     require_not_curve_trimmed(model, face, 'the boundary of a plane face')
     from .surfaces import Plane
     origin, chord, across = _local_axes(model, face)

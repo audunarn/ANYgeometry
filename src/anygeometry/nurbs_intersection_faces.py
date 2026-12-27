@@ -7,14 +7,35 @@ curves and straight chart edges are checked in ``nurbs_curve_faces``.
 from fractions import Fraction as Q
 
 from .errors import GeometryError
-from .nurbs import CurveOnSurface, _IDENTITY
+from .nurbs import CurveOnSurface, NurbsSurface, _IDENTITY
 from .nurbs_intersection_curve import NurbsSurfaceIntersectionCurve,intersection_curve_operation
 from .nurbs_surface_intersection._intervals import Interval
+
+
+class CurveTrimmedFaceUnavailable(GeometryError):
+    """The question is not available yet for a face trimmed by surface intersection curves."""
 
 
 def has_intersection_edges(model,face):
     return any(isinstance(model.edges[e.edge].curve,NurbsSurfaceIntersectionCurve)
                for loop in (face.loop,*face.holes) for e in loop)
+
+
+# Every route asks these two, also where no such face exists. So they are here, in a module that planning loads anyway, and
+# ``nurbs_curve_faces`` with all it needs is loaded for a face with intersection curves only.
+def is_curve_trimmed_face(model, face) -> bool:
+    """Whether ``face`` is a NURBS face with surface intersection curves that ``nurbs_curve_faces`` checks."""
+    if not isinstance(face.surface, NurbsSurface) or not has_intersection_edges(model, face):
+        return False
+    from .nurbs_curve_faces import _is_checked_form
+    return _is_checked_form(model, face)
+
+
+def require_not_curve_trimmed(model, face, what: str) -> None:
+    """The one refusal of everything that is not known to read the trims of such a face correctly."""
+    if is_curve_trimmed_face(model, face):
+        raise CurveTrimmedFaceUnavailable(
+            f'face {face.id}: {what} is not available yet for a face trimmed by surface intersection curves')
 
 
 def rectangle_loop(model,loop,surface):
@@ -122,8 +143,8 @@ loop_area = operation_cached(_loop_area_key)(_uncached_loop_area)
 
 def validate_intersection_face(model,face_id):
     face = model.faces[face_id]
-    from .nurbs_curve_faces import is_curve_trimmed_face,validate_curve_trimmed_face
     if is_curve_trimmed_face(model,face):
+        from .nurbs_curve_faces import validate_curve_trimmed_face
         return validate_curve_trimmed_face(model,face_id)
     try:
         with intersection_curve_operation():

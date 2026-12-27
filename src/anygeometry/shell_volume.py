@@ -38,7 +38,7 @@ def closed_shell(model, faces) -> list[str]:
     stored, so a hole stored in the outer loop's direction is read reversed (``_holes_with_outer``);
     ``GeometryError`` when a hole's direction cannot be certified."""
     faces = list(faces)
-    from .nurbs_curve_faces import require_not_curve_trimmed
+    from .nurbs_intersection_faces import require_not_curve_trimmed
     for face_id in faces:
         require_not_curve_trimmed(model, model.faces[face_id], "a closed shell")
     with_outer = _holes_with_outer(model, faces)

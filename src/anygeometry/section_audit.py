@@ -31,10 +31,13 @@ import math
 
 import numpy as np
 
-from .branch_predicates import JOINT_BALL
 from .curves import Straight
 from .plane_nurbs import CURRENT_WORK, PlaneNurbsNotCertified, plane_nurbs_section
 from .support_curves import PlaneNurbsCurve
+
+# Radius of a certified joint's departure stretch, in tolerances (see ``branch_predicates._prefix_within``). It is kept here
+# because every planning process loads this module, and ``branch_predicates`` only when a section curve needs it.
+JOINT_BALL = 8
 
 
 class Work:
@@ -487,7 +490,7 @@ def _joint_plane(curve, piece, vertex, n, d, norm_n, tol, angular, work) -> bool
 
 def _undecided(model, *faces) -> bool:
     """Whether a face is trimmed by surface intersection curves: its pairs are not decided here yet."""
-    from .nurbs_curve_faces import is_curve_trimmed_face
+    from .nurbs_intersection_faces import is_curve_trimmed_face
     return any(is_curve_trimmed_face(model, face) for face in faces)
 
 

@@ -52,7 +52,7 @@ def _curve_box(model, edge, frame, lo=0., hi=1.):
 
 
 def plate_loops(model, face):
-    from .nurbs_curve_faces import require_not_curve_trimmed
+    from .nurbs_intersection_faces import require_not_curve_trimmed
     require_not_curve_trimmed(model, face, 'an intersection')
     frame = ExactPlane.from_plane(face.surface)
     loops = []
@@ -542,7 +542,7 @@ def _witness_inside(model, loop, witness, frame, check):
 
 def fragment_plate(model, parent, traces, frame, check):
     face = model.faces[parent]
-    from .nurbs_curve_faces import require_not_curve_trimmed
+    from .nurbs_intersection_faces import require_not_curve_trimmed
     require_not_curve_trimmed(model, face, 'an intersection')
     source_loops = (face.loop, *face.holes)
     source_area = [_polygon_area(model, loop, frame)[0] for loop in source_loops]

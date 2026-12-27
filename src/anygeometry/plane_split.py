@@ -164,7 +164,7 @@ def _plan_plane_split(model, face_ids, plane, *, qualification):
     parents = tuple(dict.fromkeys(validate_local_id(i, name='face ID') for i in face_ids))
     if not parents:
         raise GeometryError('plane split requires selected faces')
-    from .nurbs_curve_faces import require_not_curve_trimmed
+    from .nurbs_intersection_faces import require_not_curve_trimmed
     for parent in parents:
         if parent in model.faces:
             require_not_curve_trimmed(model, model.faces[parent], 'a plane split')

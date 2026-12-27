@@ -4737,7 +4737,7 @@ def query_intersection(
 
 def _undecided_operands(geometry, first, second) -> IntersectionResult | None:
     """The answer when an operand is, or has, a face trimmed by surface intersection curves; else ``None``."""
-    from .nurbs_curve_faces import CurveTrimmedFaceUnavailable
+    from .nurbs_intersection_faces import CurveTrimmedFaceUnavailable
     try:
         _require_ordinary_operands(geometry, (first, second))
     except CurveTrimmedFaceUnavailable as unavailable:
@@ -4747,7 +4747,7 @@ def _undecided_operands(geometry, first, second) -> IntersectionResult | None:
 
 def _require_ordinary_operands(geometry, handles) -> None:
     """Refuse before any route starts when an operand is, or has, a face trimmed by surface intersection curves."""
-    from .nurbs_curve_faces import require_not_curve_trimmed
+    from .nurbs_intersection_faces import require_not_curve_trimmed
     for handle in handles:
         for face_id in ((handle.id,) if handle.kind == "face"
                         else _sheet_face_ids(geometry, handle.id) if handle.kind == "sheet" else ()):

@@ -921,7 +921,7 @@ def face_moments(model, face_id: int, frame: Frame, fields=volume_fields, order:
     """``int phi (n . N) dA`` over the face (``clip``: its part with ``zeta < 0``), ``phi = fields``."""
     face = model.faces[face_id]
     from .curves import has_certified_boundary
-    from .nurbs_curve_faces import require_not_curve_trimmed
+    from .nurbs_intersection_faces import require_not_curve_trimmed
     require_not_curve_trimmed(model, face, "a moment")
     in_plane = has_certified_boundary(model, face)
     if in_plane:
