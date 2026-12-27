@@ -164,11 +164,12 @@ class NarrowedStations:
         return Interval(l+region[axis][0]*(r-l),l+region[axis][1]*(r-l))
 
 
-def _contracted(pair,knots,free,phi,region,anchor,tick,steps=16,enough=None,rounded=False):
+def _contracted(pair,knots,free,phi,region,anchor,tick,steps=16,enough=None,rounded=False,settled=False):
     """The box of the root over ``phi``, contracted to a fixed point or for ``steps``, and the pair that did it.
 
     A box no wider than ``enough`` is not contracted further. ``rounded`` does with outward rounded float64 bounds
     where they give a box: that box holds the root too, but it does not shrink below some rounding errors.
+    ``settled`` stops after a step that left every side at least three quarters as long.
     """
     from ._certificate import certify_prepared
     from ._evaluate import _snap
@@ -192,7 +193,10 @@ def _contracted(pair,knots,free,phi,region,anchor,tick,steps=16,enough=None,roun
         contracted = tuple(contracted)
         if contracted == region:
             break
+        done = settled and all(4*(hi-lo) >= 3*(r-l) for (lo,hi),(l,r) in zip(contracted,region))
         region = contracted
+        if done:
+            break
         if enough is not None and all(hi-lo <= enough for lo,hi in region):
             break
     return region,pair
@@ -205,6 +209,16 @@ def prepare_bound_evaluator(result,component_index,stations=None):
         return _bound_segment(result,component_index,arc_index,parameter_range,local_range,tick,stations.prepared,
                               world_only,chart_only,stations if rates_only else None)
     return evaluate
+
+
+def bound_part(result,component_index,arc_index,local_range,tick,stations):
+    """Both charts over a part of one segment, and their first derivatives there, from the narrowed end roots.
+
+    The stored end roots are too wide for this: with them the box of a point inside a segment of the general route
+    can be a hundredth of a chart, and halving a part stops helping.
+    """
+    return _bound_segment(result,component_index,arc_index,None,local_range,tick,stations.prepared,
+                          chart_only=True,stations=stations)
 
 
 def _world_first(value,d,velocity):
@@ -263,8 +277,10 @@ def _bound_segment(result, component_index, arc_index, parameter_range, local_ra
 
     With ``stations`` (and ``prepared``) the narrowed end roots are used and only the first derivatives are
     returned: of the first chart, the second chart and the world curve. Whoever publishes one asks if it is ``known``.
+    With ``chart_only`` as well the two charts and their first derivatives are returned.
     """
-    positions_only = world_only or chart_only
+    positions_only = world_only or chart_only and stations is None
+    part = chart_only and stations is not None
     from ._topology import chart_box
     from ._atlas import _Surface
     from ._source import WorkCounters
@@ -325,6 +341,9 @@ def _bound_segment(result, component_index, arc_index, parameter_range, local_ra
         full_native = (box.u_range,box.v_range)
         local = ((sigma.lo,sigma.hi),(dependent.lo,dependent.hi)) if axis == 0 else ((dependent.lo,dependent.hi),(sigma.lo,sigma.hi))
         native_a = native_b = tuple((l+x*(r-l),l+y*(r-l)) for (l,r),(x,y) in zip(full_native,local))
+        if part:
+            return ((chart_box(native_a,a.u_range,a.v_range),chart_box(native_b,b.u_range,b.v_range)),
+                    _rates(tuple(v.scale(r[1]-r[0]) for v,r in zip(velocity,full_native))*2,(),a,b)[:2])
         if not positions_only:
             if prepared is None:
                 grids = tuple(bezier_piece(s,s.exact_net(),box.u_range,box.v_range) for s in (a,b))
@@ -369,12 +388,20 @@ def _bound_segment(result, component_index, arc_index, parameter_range, local_ra
         l,r = knots[free]
         phi = Interval(max(region[free][0],(min(start.lo,end.lo)-l)/(r-l)),
                        min(region[free][1],(max(start.hi,end.hi)-l)/(r-l)))
-        region,pair = _contracted(pair,knots,free,phi,region,w.region,tick,*(() if stations is None else (64,_ENOUGH)))
+        region,pair = _contracted(pair,knots,free,phi,region,w.region,tick,*(() if stations is None else (64,_ENOUGH)),
+                                  settled=part)
+        # A proof box may pass the edges, the curve does not.
+        native = tuple((max(l+x*(r-l),low),min(l+y*(r-l),high)) for (x,y),(l,r),(low,high) in
+                       zip(region,knots,supports[0].ranges+supports[1].ranges))
+        native_a,native_b = native[:2],native[2:]
         if not positions_only:
             _,jac = pair.value_and_jacobian(pair.enclose(region))
             minor = [[row[k] for k in columns] for row in jac]
             dependent = solve(minor,[-row[free]*speed for row in jac])
             velocity = tuple(speed if k == free else dependent[columns.index(k)] for k in range(4))
+            if part:
+                return ((chart_box(native_a,a.u_range,a.v_range),chart_box(native_b,b.u_range,b.v_range)),
+                        _rates(tuple(v.scale(r-l) for v,(l,r) in zip(velocity,knots)),(),a,b)[:2])
             if stations is not None:
                 return _rates(tuple(v.scale(r-l) for v,(l,r) in zip(velocity,knots)),
                               _world_first(*prepared.first(supports[0].piece(*w.spans[0])[0],region[:2]),velocity[:2])[1],a,b)
@@ -396,10 +423,6 @@ def _bound_segment(result, component_index, arc_index, parameter_range, local_ra
             rhs = [-sum((hessian[i][j][k]*velocity[i]*velocity[j] for i in range(4) for j in range(4)),Interval(0)) for k in range(3)]
             dependent_acceleration = solve(minor,rhs)
             acceleration = tuple(Interval(0) if k == free else dependent_acceleration[columns.index(k)] for k in range(4))
-        # A proof box may pass the edges, the curve does not.
-        native = tuple((max(l+x*(r-l),low),min(l+y*(r-l),high)) for (x,y),(l,r),(low,high) in
-                       zip(region,knots,supports[0].ranges+supports[1].ranges))
-        native_a,native_b = native[:2],native[2:]
         if not positions_only:
             world_velocity,world_acceleration = world_jet(supports[0].piece(*w.spans[0])[0],region[:2],velocity[:2],acceleration[:2],local_jet)
             native_velocity = tuple(v.scale(r-l) for v,(l,r) in zip(velocity,knots))

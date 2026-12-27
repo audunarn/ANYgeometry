@@ -35,6 +35,19 @@ All notable user-visible changes to ANYgeometry are documented here.
   ruled surface some 8000 km out (area wrong by 5e-8 of its value, centroid by up to about 1e-6 m), and a peak of a few
   nanometres inside a flat face without four corners (centroid off by 2e-9 m). A curved part of a stored ruled or Coons
   surface, such as a half left by splitting a twisted one, has no route yet.
+- **Changed result:** one plate against one NURBS shell (`plan_intersections`, `apply_intersections`) is no longer refused
+  because of the size of the model. Where the cut starts or ends at a plate edge, or where one of its pieces ends at an
+  edge or knot line of the shell, the point was located to a fixed share of the length of the cut or of the patch, and
+  its joint has the fixed size of the length tolerance: from a cut of about 1 to 6 m on (a 12 x 6 m shell) the plan was
+  refused ("the intended joint is not inside a strictly interior component of its neighbourhood", "a contact with the
+  joint neighbourhood is tangent, ambiguous or on an edge", "edges ... not certified disjoint", "not certified simple")
+  or used up its box budget. Such a point is now located more closely, only where a check would otherwise refuse and
+  inside the same limits; an extra attempt that fails, and the refined validation of plane faces, are not counted, up to
+  one more budget. No default, tolerance or check changed; a model that was applied gets the same result for at most
+  the same work. Long thin plane faces with such edges can now be validated as well. `query_intersection` and
+  `plan_imprint` follow: such a pair is `CROSS` where it was `UNCLASSIFIED`. Where the crossing runs through the start
+  of a closed section curve the query raises "wrapped or noncontiguous native query component needs a composite curve
+  definition", as it already did for small models.
 - **Added:** `share_intersection_steps(model, operands, policy=..., reuse=store, stage=..., share=...)` lets several
   processes calculate the steps of one intersection plan, with `IntersectionReuse.take_new()` and `merge(data)` to
   exchange them. The plan and every refusal are those of one process that plans with the same steps in its store. See

@@ -816,26 +816,39 @@ def _winding_with_outer(model, face) -> tuple:
     areas = [_straight_area(model, face, loop) for loop in loops]
     if None not in areas:
         return tuple(area * areas[0] > 0 for area in areas[1:])
-    signs = []
     if isinstance(face.surface, Plane):
-        from .section_faces import _sections_simple
         boxes = [np.array([model.vertices[model.oriented_start_vertex(item)].position for loop in loops
                            for item in loop], dtype=float)]
         boxes += [np.asarray(model.edges[item.edge].curve.bounds()) for loop in loops for item in loop
                   if isinstance(model.edges[item.edge].curve, PlaneNurbsCurve)]
         tolerance = model.tolerance.effective_length(float(np.linalg.norm(np.ptp(np.vstack(boxes), axis=0))))
-        loose, certified = _sections_simple(model, loops, tolerance)
-    for index, (loop, exact) in enumerate(zip(loops, areas)):
-        if exact is not None:
-            signs.append((exact > 0) - (exact < 0))
-            continue
-        enclosures = (_chart_enclosures(model, face, loop) if not isinstance(face.surface, Plane) else
-                      _plane_enclosures(model, face, loop, None if loose else certified))
-        sign = next((1 if low > 0 else -1 for low, high in enclosures if low > 0 or high < 0), None)
-        if sign is None:
-            raise GeometryError(f"face {face.id}: the direction of loop {index} is not certified")
-        signs.append(sign)
-    return tuple(sign * signs[0] > 0 for sign in signs[1:])
+
+    from .branch_predicates import second_try
+    from .section_faces import decide_with_pieces
+
+    def directions(loose, area_pieces, final):
+        signs = []
+        for index, (loop, exact) in enumerate(zip(loops, areas)):
+            if exact is not None:
+                signs.append((exact > 0) - (exact < 0))
+                continue
+            enclosures = (_chart_enclosures(model, face, loop) if not isinstance(face.surface, Plane) else
+                          _plane_enclosures(model, face, loop, None if loose else area_pieces, final))
+            try:
+                sign = next((1 if low > 0 else -1 for low, high in enclosures if low > 0 or high < 0), None)
+            except GeometryError as error:
+                if final or not second_try(error):
+                    raise
+                sign = None
+            if sign is None:
+                if not final:
+                    return False, None
+                raise GeometryError(f"face {face.id}: the direction of loop {index} is not certified")
+            signs.append(sign)
+        return True, tuple(sign * signs[0] > 0 for sign in signs[1:])
+    if isinstance(face.surface, Plane):
+        return decide_with_pieces(model, loops, tolerance, directions)
+    return directions(None, None, True)[1]
 
 
 def _closing_area(ends) -> tuple:
@@ -863,9 +876,10 @@ def _chart_enclosures(model, face, loop):
         yield Fraction(value) - Fraction(bound) + low, Fraction(value) + Fraction(bound) + high
 
 
-def _plane_enclosures(model, face, loop, certified):
+def _plane_enclosures(model, face, loop, area_pieces, final=True):
     """The same for a plane face, by the two certificates of validation: ``section_faces.loop_area`` on the monotone pieces
-    (``certified``, None where it has none) and that of complete section loops. A valid face has one of them."""
+    (``area_pieces``, None where it has none) and that of complete section loops (``final`` only). A valid face has one of
+    them."""
     from .planar_exact import ExactPlane
     from .plane_section_plate import _project_interval, loop_area as enclosed_area
     from .section_faces import _Frame, loop_area
@@ -879,7 +893,7 @@ def _plane_enclosures(model, face, loop, certified):
             ends, error = np.array([model.vertices[v].position for v in (edge.start, edge.end)]), 0.
         world.append((ends if item.forward else ends[::-1], error))
     about = model.vertices[model.oriented_start_vertex(loop[0])].position
-    if certified is not None:
+    if area_pieces is not None:
         frame = _Frame(face.surface, about)
         ends = []
         for points, error in world:
@@ -887,11 +901,11 @@ def _plane_enclosures(model, face, loop, certified):
             error = 2 * error + 16 * np.finfo(float).eps * float(np.max(np.abs(points)))
             ends.append([tuple((float(x) - error, float(x) + error) for x in point) for point in points])
         low, high = _closing_area(ends)
-        for split in (1, 4, 16, 64):
-            pieces = {edge: [(a + (b - a) * k / split, a + (b - a) * (k + 1) / split) for a, b in spans for k in range(split)]
-                      for edge, spans in certified.items()}
+        for pieces in area_pieces():
             value, bound = loop_area(model, loop, face.surface, pieces)
             yield Fraction(value) - Fraction(bound) + low, Fraction(value) + Fraction(bound) + high
+    if not final:
+        return
     exact = ExactPlane.from_plane(Plane(about, face.surface.u_vector, face.surface.v_vector))
     low, high = _closing_area([[_project_interval(exact, tuple((Fraction(float(x)) - Fraction(error), Fraction(float(x)) + Fraction(error))
                                                                for x in point)) for point in points] for points, error in world])
