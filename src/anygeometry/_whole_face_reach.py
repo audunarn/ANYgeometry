@@ -3,7 +3,7 @@
 On a plane, a cylinder, a ruled or an extruded surface every point of a trimmed face lies on a straight line inside
 the face between two points of its boundary, so a box or hull of the edges holds the face. That is not so for a NURBS
 surface, which can bulge past its edges, nor for a cone face with the apex inside its trim. This module knows those
-two (:func:`body_of` returns ``None`` for every other face) and proves, with a fixed work limit, that such a face keeps
+two (:func:`bulging_body` returns ``None`` for every other face) and proves, with a fixed work limit, that such a face keeps
 a distance from something else.
 
 A face is held by convex cells: a NURBS face by the control nets of its Bezier pieces over the chart box of its trim
