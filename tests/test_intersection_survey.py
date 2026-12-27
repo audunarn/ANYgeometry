@@ -2540,3 +2540,98 @@ def test_a_point_that_is_nearer_to_another_side_of_a_slender_ellipse_can_still_b
     from anygeometry.survey_crossings import _Arc, _Outline
     side = (0, np.array([1., 0.]), np.array([0., .0005]), _Arc.of(np.zeros(2), np.diag([1., .0005]), 1., 0., np.pi / 2))
     assert _Outline._near_arc(np.array([[.99999, -1e-7]]), side, 3e-6)[1].all()
+
+
+def off_a_flat_plate(points, height, outside):
+    """How far places are from a level plate: up, and beside it as ``outside`` tells."""
+    return float(np.max(np.hypot(points[:, 2] - height, outside(points))))
+
+
+def test_a_line_goes_on_where_an_edge_curves_away_by_less_than_can_be_seen():
+    """The rule for lines is their distance from both parts. An edge that rises 0.3 micrometres above the plate leaves 7 mm without
+    a contact; the line goes on there, that close to both, and the pair is named (from a review)."""
+    from anygeometry.nurbs import NurbsCurve, NurbsSurface
+    model, knots = GeometryModel(), (0., 0., 1., 1.)
+    surface = NurbsSurface(1, 1, (0., 0., .8, 1., 1.), knots, tuple(tuple((u, 0., v * (.02 if u < 1 else 1.)) for v in (0., 1.))
+                                                                    for u in (0., .8, 1.)))
+    edge = NurbsCurve(2, (0., 0., 0., 1., 1., 1.), ((.095, .01), (.1, .01006), (.105, .01)))
+    first = patch_face(model, surface, ((0., 0.), (.08, 0.), (.095, .01), (.105, .01), (.12, 0.), (1., 0.), (1., .9), (0., .9)), {2: edge})
+    height = .0002003
+    other = four_points(model, [(x, y, height) for x, y in ((.035, -.1), (.165, -.1), (.165, .1), (.035, .1))])
+    assert model.validate_topology() == ()
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert (("face", first), ("face", other)) in [item.operands for item in survey.undecided]
+    side = surface.evaluate_many(np.array(edge.evaluate(np.linspace(0, 1, 2001)))[:, :2])
+    for curve in loose_curves(survey, first, other):
+        points = np.array(curve.evaluate(np.linspace(0, 1, 401)))
+        assert off_a_flat_plate(points, height, lambda p: np.maximum(np.maximum(.035 - p[:, 0], p[:, 0] - .165), 0)) < 1e-9
+        # the patch stands on y = 0; over its curved edge the nearest place of it is on that edge
+        above = np.array([np.min(np.linalg.norm(side - p, axis=1)) for p in points if .095 < p[0] < .105])
+        assert np.max(np.abs(points[:, 1])) < 1e-9 and np.max(above) < 1e-6
+
+
+@pytest.mark.parametrize("offset", [0., 6e-11, -6e-11])
+def test_a_stated_plane_beside_its_outline_moves_a_line_only_where_both_plates_are(offset):
+    """The two plates are within 0.1 micrometres of each other everywhere: 6e-11 of height move their crossing by 0.6 mm."""
+    from anygeometry.nurbs import NurbsSurface
+    model, knots, slope = GeometryModel(), (0., 0., 1., 1.), 1e-7
+    first = patch_face(model, NurbsSurface(1, 1, knots, knots, tuple(tuple((5000. + x, y, slope * (y - .5)) for y in (0., 1.)) for x in (0., 1.))))
+    vertices = model.add_points([(5000. + x, y, 0.) for x, y in ((.1, .1), (.9, .1), (.9, .9), (.1, .9))])
+    other = model.add_face([model.add_line(vertices[i], vertices[(i + 1) % 4]) for i in range(4)],
+                           surface=ag.Plane((5000., 0., offset), (1., 0., 0.), (0., 1., 0.)))
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert (("face", first), ("face", other)) in [item.operands for item in survey.undecided]
+    for curve in loose_curves(survey, first, other):
+        points = np.array(curve.evaluate(np.linspace(0, 1, 401)))
+        assert np.all((points[:, 0] >= 5000.1 - 1e-9) & (points[:, 0] <= 5000.9 + 1e-9) & (points[:, 1] >= .1) & (points[:, 1] <= .9))
+        assert np.max(np.abs(points[:, 2])) < 1e-9 and np.max(np.abs(points[:, 2] - slope * (points[:, 1] - .5))) < 1e-9
+
+
+@pytest.mark.parametrize("low, high", [(6e-6, 17e-6), (6e-6, 90e-6), (-.03, .03), (-.03, 2e-3)])
+def test_a_line_crosses_only_a_slot_that_is_too_narrow_to_be_seen(low, high):
+    """A slot of 11 or 84 micrometres in a plate of 0.8 m may be crossed, one of centimetres never."""
+    model = GeometryModel()
+    ring = np.array([(5000. + x, y, (y - .5) * (3.2e-6 + 1e-7 * x)) for x, y in ((0., 0.), (1., 0.), (1., 1.), (0., 1.))])
+    stated = ring.copy()
+    stated[[1, 2], 2] -= 6e-11
+    first = coons_plate(model, ring, stated)
+    vertices = model.add_points([(5000. + x, y, 0.) for x, y in ((.1, .1), (.9, .1), (.9, .5 + low), (.4, .5 + low), (.4, .5 + high),
+                                                                 (.9, .5 + high), (.9, .9), (.1, .9))])
+    other = model.add_face([model.add_line(vertices[i], vertices[(i + 1) % 8]) for i in range(8)])
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert (("face", first), ("face", other)) in [item.operands for item in survey.undecided]
+
+    def in_the_slot(points):
+        x, y = points[:, 0] - 5000.4, points[:, 1] - .5
+        return np.maximum(np.minimum(np.minimum(y - low, high - y), x), 0)
+    found = loose_curves(survey, first, other)
+    for curve in found:
+        points = np.array(curve.evaluate(np.linspace(0, 1, 401)))
+        assert off_a_flat_plate(points, 0., in_the_slot) < 1e-4
+        assert np.max(np.abs(points[:, 2] - (points[:, 1] - .5) * (3.2e-6 + 1e-7 * (points[:, 0] - 5000.)))) < 1e-9
+    if high - low > 1e-3:
+        assert found and max(curve.evaluate(t)[0] for curve in found for t in (0., 1.)) <= 5000.4 + 1e-4
+
+
+@pytest.mark.parametrize("part", [1e-1, 1e-2, 5e-4])
+def test_a_small_face_of_a_large_patch_is_drawn_as_exactly_as_a_large_one(part):
+    """The distance that a line may be off is a part of the size of the face, not of the patch it is cut out of."""
+    from anygeometry.nurbs import NurbsCurve, NurbsSurface
+    model, knots = GeometryModel(), (0., 0., 1., 1.)
+    patch = NurbsSurface(1, 1, knots, knots, tuple(tuple((x, y, .5 * (x - .43)) for y in (0., 1.)) for x in (0., 1.)))
+    low, high = (.43 - .37 * part, .5 - part / 2), (.43 + .63 * part, .5 + part / 2)
+    sides = {0: NurbsCurve(2, (0., 0., 0., 1., 1., 1.), (low, (.43, low[1] - .4 * part), (high[0], low[1]))),
+             2: NurbsCurve(2, (0., 0., 0., 1., 1., 1.), (high, (.43 + .1 * part, high[1] + .7 * part), (low[0], high[1])))}
+    first = patch_face(model, patch, (low, (high[0], low[1]), high, (low[0], high[1])), sides)
+    other = four_points(model, [(x, y, 0.) for x, y in ((-1., -1.), (2., -1.), (2., 2.), (-1., 2.))])
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert survey.refused == () and named(survey) == [(("face", first), ("face", other))]
+    (curve,) = loose_curves(survey, first, other)
+    found, ends = sorted(np.array(curve.evaluate(np.array((0., 1.))))[:, 1]), []
+    for side in sides.values():                  # where the side is at x = .43, by halving
+        start, end = (0., 1.) if side.evaluate(0.)[0] < .43 else (1., 0.)
+        for _ in range(60):
+            middle = (start + end) / 2
+            start, end = (middle, end) if side.evaluate(middle)[0] < .43 else (start, middle)
+        ends.append(side.evaluate(start)[1])
+    assert found == pytest.approx(sorted(ends), abs=2e-6 * part + 2e-9)

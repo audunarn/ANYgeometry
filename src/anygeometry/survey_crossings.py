@@ -9,7 +9,8 @@ the survey names the others without a calculation.
 
 They are approximate: calculated in floating point, for display, without a proof that nothing is missing. The survey names
 every such pair in ``approximate``. Only :func:`certainly_apart` and :func:`only_joined` leave a pair unnamed, by the signs
-of a few distances with a generous margin. What is found is checked at some points: a line that is not on both surfaces and
+of a few distances with a generous margin. The rule for what is shown: every place is within ``CERTAIN`` of the size of the
+warped or NURBS face of both parts, not more. What is found is checked at some points: a line that is not on both surfaces and
 inside both outlines there is dropped, and the pair is refused. An overflow, a division by zero or a NaN is a refusal as well.
 ``poll`` ends a calculation by an error of its own.
 """
@@ -38,7 +39,8 @@ _PIECES = 4096
 ROUNDING = 2. ** -50
 #: A curved side of a NURBS face is certainly this close to the chords that stand for it, as a part of the size of the face: no eye sees
 #: that. Samples between its knots make it ``MARGIN``.
-#: No line is drawn either if the rounding of coordinates could move it farther.
+#: It is also the rule for what is shown: this close to both parts. As a precaution, a line that moves farther when the plates are moved
+#: by the rounding of their coordinates is refused; that does not find every such line.
 CERTAIN = 1e-4
 
 
@@ -960,15 +962,28 @@ def _at_zero(surface):
     return replace(surface, **changes) if changes else surface
 
 
+def _sides(domain):
+    """The sides of a NURBS face with the numbers of their loops, or a refusal."""
+    from .nurbs import CurveOnSurface
+    sides = [(loop, path.curve) for loop, paths in enumerate(domain.boundaries) for path in paths]
+    if not all(isinstance(curve, CurveOnSurface) and curve.support == domain.support for _, curve in sides):
+        raise GeometryError("a side of the NURBS face is no curve in its parameters")
+    return sides
+
+
 class _Lengths:
     """The parameters of a NURBS surface as lengths. Each interval between two knots is stretched by a bound of the speed of the
-    surface there, so two places are not farther apart in space than here, however uneven the knots are."""
+    surface there, so two places are not farther apart in space than here, however uneven the knots are. ``size`` is that of the face:
+    of places on its outline, which can be a small part of the patch."""
 
-    def __init__(self, surface):
-        points = np.array(surface.controls)
+    def __init__(self, domain):
+        surface = domain.support
+        points, outline = np.array(surface.controls), [curve.chart(np.linspace(0., 1., 9)) for loop, curve in _sides(domain) if not loop]
         weights = np.ones(points.shape[:2]) if surface.weights is None else np.array(surface.weights)
         weights = weights / np.max(weights)
-        self.surface, self.size, self.scales = _at_zero(surface), float(np.linalg.norm(np.ptp(points, axis=(0, 1)))), []
+        self.surface, self.scales = _at_zero(surface), []
+        self.size = float(min(np.linalg.norm(np.ptp(points, axis=(0, 1))),
+                              np.linalg.norm(np.ptp(self.surface.evaluate_many(np.clip(np.concatenate(outline), 0., 1.)), axis=0))))
         for axis, (degree, knots, (first, last)) in enumerate((
                 (surface.degree_u, surface.knots_u, surface.u_range), (surface.degree_v, surface.knots_v, surface.v_range))):
             net, weight, knots, places = np.moveaxis(points, axis, 0), np.moveaxis(weights, axis, 0), np.array(knots), [0.]
@@ -1110,16 +1125,12 @@ def _chords(curve, lengths):
 
 def _trim(domain, lengths, tolerance, poll):
     """The outline of a NURBS face in the ``lengths`` of its parameters, and how far its curved sides are from it there."""
-    from .nurbs import CurveOnSurface
     sides, away = [], 0.
-    for loop, paths in enumerate(domain.boundaries):
-        for curve in (path.curve for path in paths):
-            poll()
-            if not isinstance(curve, CurveOnSurface) or curve.support != domain.support:
-                raise GeometryError("a side of the NURBS face is no curve in its parameters")
-            points, off = _chords(curve, lengths)
-            away = max(away, off)
-            sides += [(loop, start, end, None) for start, end in zip(points, points[1:])]
+    for loop, curve in _sides(domain):
+        poll()
+        points, off = _chords(curve, lengths)
+        away = max(away, off)
+        sides += [(loop, start, end, None) for start, end in zip(points, points[1:])]
     return _Outline(sides, tolerance), away
 
 
@@ -1208,7 +1219,7 @@ def nurbs_face_lines(domains, plane, margin, tolerance, poll, unsure=0., known=l
     ``unsure`` is how far the plate can be from ``plane``, with the rounding of the coordinates. Curves that are ``known`` are left out."""
     from .support_curves import PlaneNurbsCurve
     patch, plate = domains
-    surface, lengths, (outline, local) = patch.support, _Lengths(patch.support), _flat_outline(plate, plane, tolerance)
+    surface, lengths, (outline, local) = patch.support, _Lengths(patch), _flat_outline(plate, plane, tolerance)
     trim, away = _trim(patch, lengths, tolerance, poll)
     limit, near, counts, charts, still = shown_within(margin, tolerance), CERTAIN * lengths.size, {}, {}, np.zeros(2)
 

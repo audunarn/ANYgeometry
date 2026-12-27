@@ -127,7 +127,19 @@ has no line. The pair is in
 
 These lines and contacts are **approximate**: calculated in floating point, for display, with no claim that they are complete.
 Every pair that was calculated is in `approximate`, also when nothing was found. A viewer should mark such
-lines. Before a line in `loose` is shown it is checked at nine points: they are on both surfaces and inside both outlines, within
+lines. What is shown is judged by its distance alone: **every place of a line, and every contact, is within 1e-4 of the size of the
+warped or NURBS face (the diagonal of the box around its outline) of both parts**, plus two length tolerances. A part is its material: a hole or a notch is
+outside it. Three things follow, and none of them is an error:
+
+- A line can go straight on across a slot or a notch that is narrower than about 2e-4 of the size.
+- It can go on where two parts pass each other closer than that without a contact. If they are almost parallel there, or a side of one
+  curves away slowly, such a stretch can be long: one face with an edge that rises 0.3 micrometres above a plate has a line across a gap of 7 mm.
+- Where two parts are almost parallel, a tiny change of height moves their crossing far. The line is in one of the places where they
+  are that close, not always where the surfaces as stated in the model cross.
+
+Nothing that calculates may rely on such a line, nor on there being none; no plan reads them.
+
+Before a line in `loose` is shown it is checked at nine points: they are on both surfaces and inside both outlines, within
 1e-6 of the size of the pair (the sum of the diagonals of the two boxes) plus two tolerances (and 1e-14 of the largest
 coordinate, for its rounding, which only counts far from the origin). A line that fails is dropped,
 and the pair is in `refused` with what is left. Distances from the trim of a NURBS face are bounded in space, not measured in its
@@ -135,13 +147,15 @@ parameters, so uneven knots do not matter. A curved side of that trim is replace
 them within 1e-4 of the size of the face for certain, and samples, or the bound itself where it reaches a knot of the surface, within
 1e-6. A side that needs more than 4096 chords for that, with very uneven weights and knots, makes the pair refused, and so does one
 at knots so close together that the rounding of a parameter could move it by more than 1e-6 of the size. The same goes for a
-calculation that fails: two that lie almost in one plane, two that are so nearly parallel where they cross that the rounding of
-coordinates (or a stated surface that is beside the outline by as little) could move the line, one of its ends or the contact by more than 1e-4 of the size (the end moves far
-where the line meets a side at a small angle, and in the middle of a line a notch can do the same; the distance of a curved side of a
-NURBS face from its chords counts here too, so a flat plate that only just reaches such a side is refused), a
+calculation that fails: two that lie almost in one plane, a
 beam along a line of the plate, a section that touches an edge of the patch, a plate with a stated surface that
 is not the one of its outline, or an overflow. A place within the length tolerance of a side of one of the two plates is on that side, as in
 the plan: a line that runs along a side at up to about that distance can be drawn whole, or up to where it leaves the side.
+
+Most lines and contacts that depend on rounding are refused too. The calculation is repeated with one part moved by the rounding of the
+coordinates (or by a stated surface that is beside the outline by as little), and with the curved sides of a NURBS face moved by
+their distance from the chords; if a line, one of its ends or a contact moves by more than 1e-4 of the size, or is gone, the pair is refused. This
+is a precaution, not a promise: it does not find every such line, and those that it lets through still obey the rule above.
 
 A model can state a surface for a plate (a `Plane`, or a `CoonsSurface` with sides of its own) that differs from its outline within
 the tolerance of the model. If the two differ by more than the rounding of the coordinates (1e-12 of the largest, 1.4e-14 for sides of
@@ -154,7 +168,7 @@ is warped, is named in `refused` with it. A warped plate with uneven points on a
 Flat plates and beams among themselves are as in the plan. Whether a plate is flat or warped is decided as in the plan too: one that
 is warped by less than the tolerance for a flat plate counts as flat in both, and a contact at a height within that is not named.
 
-The check does not cover what is between the nine points, such as a notch in an outline that the calculation overlooked, or a
+The check does not look between the nine points: there the rule rests on the cuts at the outlines. It says nothing of a
 line that was not found at all. It is not made for contacts of beams, which are compared with the plate where they are found, nor
 for the side of a warped plate that is in an arrangement.
 
