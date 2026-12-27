@@ -469,15 +469,18 @@ def test_a_contact_that_the_model_already_holds_is_still_a_doubt():
     assert plan.existing_cap_edges and not plan.interior_contacts
 
 
-@pytest.mark.parametrize("radius", [.995, .9995])
-def test_a_contact_between_a_round_side_and_its_polyline_is_not_lost(radius):
+@pytest.mark.parametrize("radius, holds", [(.995, True), (.9995, True), (1 - 1e-6, True), (1., False), (1 + 1e-6, False), (1.0005, False),
+                                           (1.02, False)])
+@pytest.mark.parametrize("ahead", [True, False])
+def test_a_round_side_decides_about_a_contact_and_not_its_polyline(radius, holds, ahead):
     model = GeometryModel(); edges = ring(model, 1., 0.)
-    disk = model.add_face_from_loop([ag.OrientedEdge(edge, True) for edge in edges], surface=ag.Plane((0, 0, 0), (1, 0, 0), (0, 1, 0)))
+    disk = model.add_face_from_loop([ag.OrientedEdge(edge, ahead) for edge in edges[::1 if ahead else -1]],
+                                    surface=ag.Plane((0, 0, 0), (1, 0, 0), (0, 1, 0)))
     at = (radius * math.cos(math.pi / 64), radius * math.sin(math.pi / 64), 0.)
     corner = model.add_points([at, (2, 0, 1), (2, 1, 2), (.5, 1, 1.25)])
     warped = model.add_face([model.add_line(corner[index - 1], corner[index]) for index in range(4)])
     field, = of(fields(model), disk)
-    assert [(contact.position, contact.plates) for contact in field.contacts] == [(pytest.approx(at), (warped,))]
+    assert [(contact.position, contact.plates) for contact in field.contacts] == [(pytest.approx(at), (warped,))] * holds
 
 
 def test_a_corner_names_only_the_plates_that_touch_there():
@@ -495,3 +498,37 @@ def test_places_do_not_depend_on_the_order_of_the_points():
         numbers = dict(zip(order, same_places([chain[index] for index in order], 1.)))
         splits.add(frozenset(frozenset(index for index in numbers if numbers[index] == number) for number in numbers.values()))
     assert splits == {frozenset({frozenset({0, 1}), frozenset({2, 3})})}
+
+
+def tip(model, at):
+    """A warped plate that stands on the point ``at``."""
+    x, y, z = at; corner = model.add_points([at, (x + 1, y + .5, z + 1), (x + 1, y + 1.5, z + 2), (x - 1, y + 1.5, z + 1.5)])
+    return model.add_face([model.add_line(corner[index - 1], corner[index]) for index in range(4)])
+
+
+@pytest.mark.parametrize("at, there", [((2, 0, 0), False), ((1, 0, 0), False), ((2, 1e-6, 0), True), ((2, .3, 0), True)])
+def test_a_contact_on_a_line_of_the_plate_is_no_point_inside_a_field(at, there):
+    model = GeometryModel(); deck = outline(model, DECK); walls(model); warped = tip(model, at)
+    assert [contact.plates for field in of(fields(model), deck) for contact in field.contacts] == [(warped,)] * there
+
+
+@pytest.mark.parametrize("off", [0., 1.1e-8, 1.35e-8])
+def test_a_member_that_ends_as_good_as_in_a_corner_leaves_the_outline_closed(off):
+    model = GeometryModel(); deck = outline(model, DECK); walls(model); each = off / 2 ** .5
+    beam(model, (each, each, 0), (each, each, 1))
+    field, = of(fields(model), deck)
+    assert (field.shape, len(field.loops), len(field.sides), codes(field), field.contacts, field.proven) == ("rectangle", 1, 4, [], (), True)
+    assert (field.length, field.width) == pytest.approx((4., 2.), abs=2e-8)
+
+
+def test_a_stored_contact_that_divides_its_plates_is_no_doubt():
+    from anygeometry import apply_intersections
+    from anygeometry.r4_angular_patch import experimental_angular_patch
+    from anygeometry.r4_trim_membership import experimental_trim_membership
+    from test_r4_generated_event import model_pair
+    model, flat, side = model_pair(height=1.)
+    with experimental_angular_patch(), experimental_trim_membership():
+        apply_intersections(model, plan_intersections(model, (flat, side), policy="connect"), policy="connect")
+        plan = plan_intersections(model, tuple(model.faces), policy="connect"); found = plate_fields(model, plan)
+    assert plan.existing_cap_edges and len(found.fields) == 3 and not any(map(codes, found.fields))
+    assert all({item.face for line in (*field.inside, *field.loops[0]) for item in line.plates} for field in found.fields)
