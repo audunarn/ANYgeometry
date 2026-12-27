@@ -57,15 +57,22 @@ store.report                             # steps reused and calculated, or why t
 ```
 
 The store remembers four steps by their complete input: two faces, a beam axis and a face, two beam axes, and the
-arrangement of one face. The plan is the plan of a call without the store (the same `encode_intersection_plan` bytes),
-or the same refusal. There are two differences: a cancellation callback is asked less often (once for a reused step), and
-in a rare case with hundreds of plates almost parallel to a pipe the bytes can show other shared objects, with the same
-values. Candidate search, synchronisation, checks and checksums always run. The promise holds for a process that has
-only calculated with the usual processor settings (rounding to nearest, denormal numbers kept). Plates and cylinder patches are
-covered, also patches that are cut or have holes. Steps on a pipe that is one closed face, on cones, NURBS and extruded
-faces, beams on a spline, and pairs of coplanar plates or of neighbouring patches of one cylinder are calculated on every
-call. A policy with a budget, topology-certified planning, the thread and process routes, planning in an epoch and the
-experimental R3/R4 contexts do not use the store; `store.report.declined` gives the reason.
+arrangement of one face. The plan is the plan of a call without the store, or the same refusal: the same values, the
+same `content_checksum`, and the same `encode_intersection_plan` bytes where a plan can be encoded (one with cuts of
+cones, splines or oblique extrusions cannot). Candidate search, synchronisation, checks and checksums always run. The
+promise holds for a process that has only calculated with the usual processor settings (rounding to nearest, denormal
+numbers kept). There are three differences, none of them in a value:
+
+- A cancellation callback is asked less often (once for a reused step).
+- With hundreds of plates almost parallel to a pipe or cone the plan can share other objects, with the same values.
+- With a NumPy error set to "raise" (`np.seterr`), a table that is built when first needed can raise in one call and not
+  in another, depending on what was calculated or reused before.
+
+Plates, patches of cylinders and cones, and faces extruded from a line, an arc or a spline (also equal-arc lofts) are
+covered, also when they are cut or have holes, and so are beams on lines, arcs and splines. Steps on a pipe that is one
+closed face and on NURBS faces, and pairs of coplanar plates or of patches of one cylinder or cone are calculated on
+every call. A policy with a budget, topology-certified planning, the thread and process routes, planning in an epoch and
+the experimental R3/R4 contexts do not use the store; `store.report.declined` gives the reason.
 
 The identifiers of plates and of their edges and beams are part of most inputs, so an edit that renumbers them gives
 a nearly full calculation once. `max_bytes` (default 128 MiB) bounds the store; the results used longest ago go first. `store.to_bytes()` and
@@ -183,7 +190,8 @@ is in an arrangement.
 
 A pair of these kinds is in neither list only when it is certainly apart: the boxes of the two do not meet, or all corners
 (control points of a NURBS face) are on one side of the flat plate. The margin is 1e-6 of the size of the pair plus the
-tolerance, so a small gap is named. Plates that have one corner or one side in common in the model are not named when all other
+tolerance, so a small gap is named. (It is compared in floating point: a gap that is narrower than the margin by a few millionths of it
+can go unnamed. The two are apart then all the same.) Plates that have one corner or one side in common in the model are not named when all other
 corners or control points of the warped or NURBS face are on one side of the flat plate by that margin, and so far that nothing
 beyond the plate is more than a tenth of the tolerance from the common corner or side. For a NURBS face that corner must be a
 corner of its net of control points, and the side a whole side of it, exactly by their parameters; places that are only
