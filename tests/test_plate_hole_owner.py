@@ -626,6 +626,26 @@ def test_a_line_just_below_the_tip_of_a_crease_does_not_meet_it():
         assert sorted(root.plate_edge for root in roots.rows if root.on_segment) == [3, 3]
 
 
+def test_a_split_whose_plane_meets_a_trim_s_plane_at_a_knot_beyond_the_trim_works():
+    """The left side runs on the section z = 0.7 + 2 y from y = -0.219 to -0.102. The cut z = 0.7 crosses that section
+    at the knot y = 0, beyond the side; it enters and leaves the face through the other sides."""
+    from anygeometry import MutationPolicy
+    from anygeometry.nurbs_section_faces import _Chart, _center
+    from anygeometry.plane_split import apply_plane_split, plan_plane_split
+    support = NurbsSurface(2, 1, (0.,)*3 + (1.,)*3, (0., 0., .5, 1., 1.), tuple(tuple(
+        (u-.8366600265340756, v-.5, square+abs(v-.5)) for v in (0., .5, 1.)) for u, square in ((0., 0.), (.5, 0.), (1., 1.))))
+    trim = PlaneNurbsCurve.from_plane(Plane((0., 0., TIP), (1., 0., 0.), (0., 1., 2.)), support).subcurve(.125, .375)
+    low, high = (tuple(map(float, _center(_Chart(support).rect(*trim.chart_enclosure(t))))) for t in (0., 1.))
+    corners = high, (.96, high[1]), (.96, low[1]), low
+    model = GeometryModel()
+    face = closed_face(model, support, [(trim, trim.evaluate(0.)), *(
+        (CurveOnSurface(support, NurbsCurve(1, (0., 0., 1., 1.), pair)), support.evaluate(*pair[0]))
+        for pair in zip(corners, corners[1:]))])
+    plan = plan_plane_split(model, [face], Plane((0., 0., TIP), (1., 0., 0.), (0., 1., 0.)))
+    applied = apply_plane_split(model, plan, policy=MutationPolicy.IMPRINT)
+    assert (len(model.faces), len(applied.trace_edges), model.validate_topology()) == (2, 1, ())
+
+
 def test_a_line_that_touches_a_joint_of_a_crease_is_refused():
     """The tip of the crease is a joint of two edges now; the same touch by a straight side."""
     with pytest.raises(GeometryError, match='clear of the joint'):
