@@ -492,8 +492,6 @@ def _contains(model, loop, point, frame, check):
                     low, high = context.g2_range()
                     if low > 0 or high < 0:
                         return 'done'
-                    if context.sides and context.sides[0] == context.sides[1]:
-                        return 'done'                           # the ray only touches the curve there
                     if not context.sides and 0 in (context.sign_from, context.sign_to):
                         raise _UndecidedRay()
                     if context.sides or context.view.monotone(context.s_range, context.x_range):

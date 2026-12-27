@@ -61,8 +61,7 @@ class SectionRoot:
     doubles overlap another reported interval are merged and not isolated: outward rounding can
     put two exact isolating intervals into one double interval, review B1-P4a round 3).
     ``exact``: the exact parameter interval(s) behind it (Fractions).
-    ``passes``: how often the curve goes from one side of h = 0 to the other there, ``None`` when undecided; 0 where
-    it only touches at a root two arcs share.
+    ``passes``: how often the curve goes from one side of h = 0 to the other there, ``None`` when undecided.
     """
     t_lo: float
     t_hi: float
@@ -698,9 +697,11 @@ def _engine(curve, n, d, classify, max_depth, patches=None):
         walks = [(s_a, s_b, start_.sign, end_.sign, ())]
         if start_.at * start_.sign < 0:
             walks.insert(0, (start_.out, s_a, start_.at, start_.sign, ()))
-        # a root that two arcs share on G2 = 0, neither limit there: the curve meets it, coming from and going to
-        # ``sides`` (at the curve's own ends that is the joint's matter)
-        if first is not None and last.sign and start_.sign and not (last.at and start_.at):
+        # a root that two arcs share on G2 = 0, neither limit there: the curve crosses it, coming from and going to
+        # ``sides`` (at the curve's own ends that is the joint's matter). Known limit: a curve that only touches there,
+        # or stays on one side as far as can be decided, is not reported
+        if first is not None and last.sign and start_.sign and last.side * start_.side < 0 \
+                and not (last.at and start_.at):
             walks.insert(0, (start_.out, s_a, 0, start_.sign, (last.side, start_.side)))
         if end_.at * end_.sign < 0:
             walks.append((s_b, end_.out, end_.sign, end_.at, ()))
@@ -760,7 +761,7 @@ class _Context:
     sign_from: int
     sign_to: int
     depth: int
-    sides: tuple = ()                   # at a root on G2 = 0 that two arcs share: the sides the curve comes from, goes to
+    sides: tuple = ()                   # at a root on G2 = 0 that two arcs share: the sides the curve crosses from, to
 
     def solid(self) -> bool:
         """Positive width in both directions (a degenerate rectangle is a point or an edge line where
@@ -920,7 +921,7 @@ def section_roots(curve: PlaneNurbsCurve, n, d, *, max_depth: int = MAX_DEPTH,
         if 0 in signs and context.depth >= max_depth - 1:
             t_lo, t_hi = context.t_interval()
             lower, upper = context.world()
-            passes = int(context.sides[0] != context.sides[1]) if context.sides else None
+            passes = 1 if context.sides else None
             found.append(SectionRoot(t_lo, t_hi, lower, upper, False, (context.t_exact(),), passes))
             return "done"
         # Preserve every completed interval proof and every reduced depth gate.

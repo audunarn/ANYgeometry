@@ -589,14 +589,41 @@ def tip(corners, holes=(), parts=1, basis=1.):
 BELOW = (.55, -.1), (-.55, -.1)
 
 
-def test_a_line_that_touches_the_tip_of_a_crease_is_refused():
-    """The side from (0.05, 0) to (-0.05, 0) touches the section y = abs(x)/4 at its tip, the root two arcs share."""
-    with pytest.raises(GeometryError, match='not certified disjoint'):
-        tip([(.55, -.1), (.05, 0.), (-.05, 0.), (-.55, -.1)])
+def test_a_line_that_touches_the_tip_of_a_crease_is_accepted_as_on_main():
+    """Known limit: the side from (0.05, 0) to (-0.05, 0) touches the section y = abs(x)/4 at its tip, a contact that
+    should be refused. It is accepted, as on main, because an exact touch at a root two arcs share cannot be told from
+    a line that passes just beside it, and refusing both refused valid plates (the two tests below)."""
+    assert boxes(tip([(.55, -.1), (.05, 0.), (-.05, 0.), (-.55, -.1)])[0].validate_topology) == ((), 340)
     assert tip([(.55, -.1), (.05, -.01), (-.05, -.01), (-.55, -.1)])[0].validate_topology() == ()
     # a line that passes between the root and the arcs' limits, but not on the segment: as many boxes as main
     beside = tip(BELOW, [[(.1, 2.**-70), (.2, 2.**-70), (.15, -.02)]])[0]
     assert boxes(beside.validate_topology) == ((), 376)
+
+
+def test_a_hole_side_that_would_touch_the_tip_beyond_its_end_is_valid():
+    """The hole's side y = 0 ends 1e-9 m (and 3e-25) before the tip; only its extension touches the tip."""
+    from anygeometry.serialization import from_dict, to_dict
+    model = tip(BELOW, [[(.1, 0.), (-.1, -.01), (1.0000000000000003e-9, 0.)]])[0]
+    assert boxes(model.validate_topology) == ((), 370)
+    assert boxes(from_dict(to_dict(model)).validate_topology) == ((), 370)
+
+
+def test_a_line_just_below_the_tip_of_a_crease_does_not_meet_it():
+    """The section is y = abs(x); the plane y = -2**-400 does not meet it, also as the side of a plate."""
+    from anygeometry.branch_predicates import section_roots
+    from anygeometry.bounded_cut_graph import plate_roots
+    support = NurbsSurface(2, 1, (0.,)*3 + (1.,)*3, (0., 0., .5, 1., 1.), tuple(tuple(
+        (v-.5, square-TIP+2*abs(v-.5), square+abs(v-.5)) for v in (0., .5, 1.)) for square in (0., 0., 1.)))
+    plane = Plane((0., 0., TIP), (1., 0., 0.), (0., 1., 0.))
+    whole = PlaneNurbsCurve.from_plane(plane, support)
+    model = GeometryModel()
+    plate = closed_face(model, plane, [(None, (x, y, TIP)) for x, y in (
+        (-.25, -2.**-400), (.25, -2.**-400), (.25, .2), (-.25, .2))])
+    for curve in (whole, whole.subcurve(1., 0.)):
+        assert section_roots(curve, (Q(0), Q(1), Q(0)), -Q(1, 2**400)) == ()
+        assert len(section_roots(curve, (Q(0), Q(1), Q(0)), Q(1, 100))) == 2
+        roots = plate_roots(model, plate, plane, ExactPlane.from_plane(plane), curve, 0, lambda: None, issue_ledger=True)
+        assert sorted(root.plate_edge for root in roots.rows if root.on_segment) == [3, 3]
 
 
 def test_a_line_that_touches_a_joint_of_a_crease_is_refused():
