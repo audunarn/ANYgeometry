@@ -10,6 +10,7 @@ import pytest
 import anygeometry as ag
 from anygeometry import GeometryError, GeometryModel, from_dict, plan_intersections, survey_intersections, to_dict
 from anygeometry.batch_intersections import _InteriorContactPlan
+from anygeometry.nurbs import NurbsCurve
 from anygeometry.plate_fields import CURVE_POINTS, FieldDoubt, LinePlate, _Surface, plate_fields, same_places
 from test_intersection_survey import POLICY, beam, operands, plate, ring, sagging
 
@@ -532,3 +533,44 @@ def test_a_stored_contact_that_divides_its_plates_is_no_doubt():
         plan = plan_intersections(model, tuple(model.faces), policy="connect"); found = plate_fields(model, plan)
     assert plan.existing_cap_edges and len(found.fields) == 3 and not any(map(codes, found.fields))
     assert all({item.face for line in (*field.inside, *field.loops[0]) for item in line.plates} for field in found.fields)
+
+
+def drawn(model, controls, knots, rest):
+    """Edges: one curve of degree 1, and straight lines through ``rest`` back to its start."""
+    ends = [model.add_point(*controls[0]), model.add_point(*controls[-1])]
+    corner = [ends[1], *(model.add_point(*place) for place in rest), ends[0]]
+    curve = NurbsCurve(1, (knots[0], *knots, knots[-1]), controls)
+    return [model.add_curve(*ends, curve), *(model.add_line(*pair) for pair in zip(corner, corner[1:]))]
+
+
+@pytest.mark.parametrize("peak, at, there", [(.01, .005, True), (.01, .011, False), (.01, .01, False), (-.01, -.01, False), (-.01, -.005, False),
+                                             (-.01, -.011, True)])
+def test_a_short_bend_of_a_side_between_its_points_counts(peak, at, there):
+    model = GeometryModel()
+    edges = drawn(model, ((0, 0, 0), (.501, 0, 0), (.5015, peak, 0), (.502, 0, 0), (1, 0, 0)), (0, .501, .5015, .502, 1), ((1, -1, 0), (0, -1, 0)))
+    face = model.add_face_from_loop([ag.OrientedEdge(edge, True) for edge in edges], surface=ag.Plane((0, 0, 0), (1, 0, 0), (0, 1, 0)))
+    warped = tip(model, (.5015, at, 0)); field, = of(fields(model), face)
+    assert [contact.plates for contact in field.contacts] == [(warped,)] * there
+
+
+def test_an_opening_whose_ends_and_middle_are_one_place_is_not_left_out():
+    model = GeometryModel(); corner = model.add_points([(-2, 0, 0), (0, 0, 0), (2, 0, 0), (2, 3, 0), (-2, 3, 0)])
+    face = model.add_face_from_loop([ag.OrientedEdge(model.add_line(corner[index], corner[(index + 1) % 5]), True) for index in range(5)],
+                                    surface=ag.Plane((0, 0, 0), (1, 0, 0), (0, 1, 0)))
+    opened(model, face, drawn(model, ((0, 4e-9, 0), (1, .3, 0), (1, .7, 0), (0, 8e-9, 0), (-1, .7, 0), (-1, .3, 0), (-4e-9, 4e-9, 0)),
+                              (0, .16, .33, .5, .67, .84, 1), ((-2e-9, 1.1e-9, 0),)))
+    field, = of(fields(model), face)
+    assert not field.proven and "open_outline" in codes(field) and not field.loops
+
+
+@pytest.mark.parametrize("off, there", [(8e-9, False), (1.2e-8, True)])
+def test_a_contact_is_on_a_slanted_side_when_each_coordinate_agrees(off, there):
+    model = GeometryModel(); deck = outline(model, ((0, 0, 0), (4, -4, 0), (8, 0, 0), (4, 4, 0)))
+    warped = tip(model, (2 + off, -2 + off, 0)); field, = of(fields(model), deck)
+    assert [contact.plates for contact in field.contacts] == [(warped,)] * there
+
+
+def test_a_contact_on_the_seam_of_two_plates_is_inside_their_field():
+    model = GeometryModel(); first, second = outline(model, DECK), outline(model, ((4, 0, 0), (7, 0, 0), (7, 2, 0), (4, 2, 0)))
+    warped = tip(model, (4, 1, 0)); field, = of(fields(model), first)
+    assert field.length == 7. and [(contact.face, contact.plates) for contact in field.contacts] == [(first, (warped,)), (second, (warped,))]

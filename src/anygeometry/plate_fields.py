@@ -19,12 +19,13 @@ What the fields mean, for strength or for a mesh, is for the caller to say. Cont
   directions of a side, and all plates of a flat field, agree two by two, so that small angles cannot add up.
 * **Places.** Points on one plate are one place when each coordinate agrees within ``PLACE_FACTOR`` (10) times the length
   tolerance that the planner used for that plate (:attr:`PlateDivision.tolerance`); of plates in one surface the largest counts.
-  So a contact this close to a line of its plate is on that line, and is not listed: contacts are points away from all lines. A
-  line between two points of one place is no line of a field.
+  So a contact this close to a line of a field is on that line, and is not listed: contacts are points away from these lines. One
+  on a seam within a field is listed for each of the two plates. A straight line within one place is no line of a field.
 * **Plates at a line** are those that the planner names there. Of plates that continue each other along it, that can be one only.
 * **Curves.** A line that the planner has as straight has two points, any other ``CURVE_POINTS`` at equal steps of its parameter.
   Lengths and the order of loops by size are those of the polyline. The relation of two plates along a line is judged at its middle.
-  On which side of a curved line a contact lies is judged with the curve itself.
+  On which side of a curved line a contact lies is judged with the bounds of the curve itself; if they do not decide it, the
+  contact is listed.
 * **Rectangles.** Length and width are those of the first two sides; the opposite ones agree with them within the tolerances above.
 * **What is not known** is said, never guessed: ``undecided`` of a field, ``unknown`` as a relation, ``unexplained`` as the kind
   of a line. A field of a survey is never ``proven``, also when nothing speaks against it.
@@ -441,34 +442,43 @@ def _touched(model, source, plates, surfaces, joined, curves):
                 reached[face] = np.array([line.points[end] for line in plates[face].lines if line.kind != "helper"
                                           and (face, line.number) not in joined for end in (0, -1)], dtype=float).reshape(-1, 3)
             if not np.any(np.all(np.abs(reached[face] - np.asarray(position, dtype=float)) <= plates[face].tolerance, axis=1)) and not any(
-                    _distance(_near(line, curves, position, plates[face].tolerance), position) <= plates[face].tolerance
+                    _passes(line, curves, position, plates[face].tolerance)[0]
                     for line in plates[face].lines if line.kind != "helper" and (face, line.number) not in joined):
                 touched[face].append(FieldContact(face, position, members, tuple(other for other in faces if other != face)))
     return touched
 
 
-def _near(line, curves, point, tolerance):
-    """The points of a line, those of a curved one closer together near ``point``: until it lies on one side of them for certain."""
-    curve, stations = curves[line.face][line.number], _STATIONS
-    points = _points(curve)                         # along the curve; in a loop the line may run the other way
-    while len(points) > 2:
-        ends = np.array(points)                     # an arc of up to 180 degrees lies in the ball on its chord
-        steps = np.linalg.norm(np.diff(ends, axis=0), axis=1)
-        close = np.flatnonzero((np.linalg.norm((ends[1:] + ends[:-1]) / 2 - point, axis=1) <= steps / 2 + tolerance) & (steps > tolerance)
-                               & (np.diff(stations) > 1e-14))
-        if not len(close):
-            break
-        stations = np.unique(np.concatenate([stations, *(np.linspace(stations[at], stations[at + 1], CURVE_POINTS) for at in close)]))
-        points = tuple(map(tuple, np.asarray(curve.evaluate(stations), dtype=float).tolist()))
-    return points
+def _passes(line, curves, point, tolerance):
+    """``(whether a line passes through the place of a point, its points)``.
 
-
-def _distance(points, point):
-    """From a point to a polyline."""
-    a, b = np.array(points[:-1]), np.array(points[1:])
-    step, to = b - a, np.asarray(point, dtype=float) - a
-    at = np.clip(np.einsum("ij,ij->i", to, step) / np.maximum(np.einsum("ij,ij->i", step, step), 1e-300), 0., 1.)
-    return float(np.linalg.norm(to - at[:, None] * step, axis=1).min())
+    The points lie so close together that the polyline passes the point on the same side as the line: each part of the curve is
+    in a box that does not hold the point, and so is the chord of that part. None when that could not be reached.
+    """
+    if len(line.points) == 2:
+        low, high = 0., 1.
+        for a, b, at in zip(*line.points, point):
+            if a == b:
+                low = low if abs(at - a) <= tolerance else 2.
+            else:
+                one, two = sorted(((at - tolerance - a) / (b - a), (at + tolerance - a) / (b - a)))
+                low, high = max(low, one), min(high, two)
+        return low <= high, line.points
+    curve, left, stations = curves[line.face][line.number], [(0., 1.)], [0., 1.]
+    while left:
+        lower, upper = left.pop()
+        low, high = curve.bounds(lower, upper)
+        if np.any(point < low - tolerance) or np.any(point > high + tolerance):
+            continue
+        if np.all(high - low <= tolerance / 16):
+            return True, ()
+        middle = (lower + upper) / 2
+        if len(stations) > 2000 or not lower < middle < upper:
+            return None, ()
+        stations.append(middle)
+        left += [(lower, middle), (middle, upper)]
+    points = np.asarray(curve.evaluate(np.array(sorted(stations))), dtype=float).tolist()
+    ahead = math.dist(points[0], line.points[0]) <= math.dist(points[-1], line.points[0])       # in a loop it may run the other way
+    return False, tuple(map(tuple, points if ahead else points[::-1]))
 
 
 def _corners(model, plates, surfaces):
@@ -569,7 +579,7 @@ def _field(cells, plates, middles, joined, unmatched, surfaces, touched, doubts,
     for lines in cells.values():
         for face, index in lines:
             line = plates[face].lines[index]
-            if (face, index) not in joined and (line.ends[0] != line.ends[1] or middles[face][index] not in (None, line.ends[0])):
+            if (face, index) not in joined and (line.ends[0] != line.ends[1] or len(line.points) > 2):
                 # Each of two plates in one surface has its own copy of a line on their seam.
                 shared = any(item.relation == "continues" for item in line.plates)
                 sides_of[(frozenset(line.ends), middles[face][index]) if shared else (face, index)].append(line)
@@ -669,14 +679,18 @@ def _shape(sides):
 
 
 def _holds(loops, point, normal, curves, tolerance):
-    """Whether a flat outline with openings holds a point that lies on none of its lines."""
+    """Whether a flat outline with openings holds a point that lies on none of its lines; True when that cannot be decided."""
     drop = max(range(3), key=lambda axis: abs(normal[axis]))
     x, y = (axis for axis in range(3) if axis != drop)
     inside = False
     for loop in loops:
+        points = []
         for line in loop:
-            points = _near(line, curves, point, tolerance)
-            for a, b in zip(points, points[1:]):
-                if (a[y] > point[y]) != (b[y] > point[y]) and point[x] < a[x] + (point[y] - a[y]) * (b[x] - a[x]) / (b[y] - a[y]):
-                    inside = not inside
+            on, there = _passes(line, curves, point, tolerance)
+            if on is None:
+                return True
+            points += there or line.points
+        for a, b in zip(points, points[1:] + points[:1]):       # closed, also where two lines meet with a little gap
+            if (a[y] > point[y]) != (b[y] > point[y]) and point[x] < a[x] + (point[y] - a[y]) * (b[x] - a[x]) / (b[y] - a[y]):
+                inside = not inside
     return inside
