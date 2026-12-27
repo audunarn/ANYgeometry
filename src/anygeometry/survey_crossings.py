@@ -9,7 +9,7 @@ the survey names the others without a calculation.
 
 They are approximate: calculated in floating point, for display, without a proof that nothing is missing. The survey names
 every such pair in ``approximate``. Only :func:`certainly_apart` and :func:`only_joined` leave a pair unnamed, by the signs
-of a few distances with a generous margin, and a beam that is an edge of a warped plate in the model is not named (:func:`leaves_its_side`). The rule for what
+of a few distances with a generous margin, and :func:`leaves_its_side` a beam that is an edge of a warped plate in the model. The rule for what
 is shown: every place is within ``CERTAIN`` of the size of the warped or NURBS face of both parts, plus two length tolerances and the rounding of
 the coordinates. What is found is checked at some points, and proved between them (:func:`_stays`): a line that is not on both surfaces and
 inside both outlines is dropped, and the pair is refused. An overflow, a division by zero or a NaN is a refusal as well.
