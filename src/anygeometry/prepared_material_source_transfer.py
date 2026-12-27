@@ -418,7 +418,8 @@ def _labels(model):
     """The tags and groups of each entity. A seam tag decides which faces are one material region.
 
     A stored reference can name an entity that is gone; its label then belongs to what replaced it.
-    Each label says whether it is stored on the entity itself: a stored one must not be replaced by an inherited one."""
+    Each label says whether it is stored on the entity itself: a stored one must not be replaced by an inherited one.
+    Limit: an inherited label does not say which retired reference gave it, so a second one with the same label is not seen."""
     labels = {}
     def add(reference, kind, values):
         for holder in {reference, *model.resolve_ref(reference)}:
