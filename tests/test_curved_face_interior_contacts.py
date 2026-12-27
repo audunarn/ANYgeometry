@@ -379,12 +379,12 @@ def test_a_shell_at_the_apex_of_a_leaning_cone_is_refused():
 
 
 def rational_ring(model, part=False):
-    """The unit circle as four rational quarters; ``part``: each is the first half of the controls of a half circle."""
+    """The unit circle as four rational quarters; ``part``: each is the first half of a curve that goes there and back."""
     points, w = [(1., 0., 0.), (0., 1., 0.), (-1., 0., 0.), (0., -1., 0.)], .5 ** .5
     corner, edges = model.add_points(points), []
     for i in range(4):
         a, b = np.array(points[i]), np.array(points[(i + 1) % 4])
-        controls, weights = [tuple(p) for p in (a, a + b, b, b - a, -a)], (1., w, 1., w, 1.)
+        controls, weights = [tuple(p) for p in (a, a + b, b, a + b, a)], (1., w, 1., w, 1.)
         edges.append(model.add_curve(corner[i], corner[(i + 1) % 4], NurbsCurve(
             2, (0., 0., 0., .5, .5, 1., 1., 1.), tuple(controls), weights, (0., .5)) if part else NurbsCurve(
             2, (0., 0., 0., 1., 1., 1.), tuple(controls[:3]), weights[:3])))
