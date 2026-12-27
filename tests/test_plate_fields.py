@@ -653,3 +653,25 @@ def test_a_small_warped_plate_does_not_touch_because_a_large_one_does():
         ring_ = [tip_, *rest]; return model.add_face([model.add_line(one, two) for one, two in zip(ring_, ring_[1:] + ring_[:1])])
     warped(.5); large = warped(300.); field, = of(fields(model, survey_intersections), deck)
     assert [contact.plates for contact in field.contacts] == [(large,)]
+
+
+@pytest.mark.parametrize("far", [0., 8e6])
+@pytest.mark.parametrize("gap, joined", [(0., True), (2e-8, False)])
+def test_a_gap_between_two_planes_counts_the_same_far_away(far, gap, joined):
+    model = GeometryModel(); at = lambda ring, z: tuple((far + x, y, z) for x, y, _z in ring)
+    small = outline(model, at(UNIT, 0.)); outline(model, at(((1, 0, 0), (100001, 0, 0), (100001, 1, 0), (1, 1, 0)), gap))
+    assert len(of(fields(model), small)[0].cells) == 1 + joined
+
+
+def test_a_seam_in_parts_is_judged_part_by_part():
+    flat, tilted = ag.Plane((0, 0, 0), (1, 0, 0), (0, 1, 0)), ag.Plane((0, 0, 0), (1, 0, 0), (0, 1, 3e-8))
+    one, two = _Surface(flat), _Surface(tilted)
+    assert one.at(7, two, (0., .1, 0.), 1e-8).relation == "continues" and one.at(7, two, (0., .9, 0.), 1e-8).relation == "tangent"
+    model = GeometryModel(tolerance=ag.TolerancePolicy(surface_residual=1e-7))
+    corner = model.add_points([(0, 0, 0), (1, 0, 0), (1, .5, 0), (1, 1, 0), (0, 1, 0), (2, 1, 3e-8), (2, 0, 0)])
+    line = lambda *ends: model.add_line(*(corner[index] for index in ends)); parts = line(1, 2), line(2, 3)
+    left = model.add_face([line(0, 1), *parts, line(3, 4), line(4, 0)], surface=flat)
+    right = model.add_face([parts[1], parts[0], line(1, 6), line(6, 5), line(5, 3)], surface=tilted)
+    found = fields(model, survey_intersections)      # a plan refuses outlines this far from their planes
+    seen = [{line.edge: item.relation for line in plate.lines for item in line.plates} for plate in found.plates]
+    assert seen[0] == seen[1] and not any("seam_mismatch" in codes(field) for field in found.fields) and left and right

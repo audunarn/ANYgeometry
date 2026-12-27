@@ -201,6 +201,9 @@ def _one_direction(directions):
                for index in range(len(different) - 1))
 
 
+_ROUNDING = 8 * float(np.finfo(float).eps)
+
+
 class _Surface:
     """Type, size and normal of a surface; the normal of a kind that is not listed here is unknown."""
 
@@ -230,17 +233,19 @@ class _Surface:
         return None if radial is None else _unit(tuple(a - self.slope * b for a, b in zip(radial, self.axis)))
 
     def _away(self, point):
-        """Distance of a point from the surface; from a cone square to its axis."""
-        offset = _step(self.origin, point)
-        if self.flat:
-            return abs(_dot(offset, self._normal))
-        return abs(math.hypot(*self._radial(point)) - self.start - self.slope * _dot(offset, self.axis))
+        """Distance of a point from the surface, less what the rounding of coordinates of this size can make of it; from a cone
+        square to its axis."""
+        offset, size = _step(self.origin, point), [max(abs(a), abs(b)) for a, b in zip(self.origin, point)]
+        if self.flat:                               # a coordinate along the plane does not count, however large
+            return abs(_dot(offset, self._normal)) - _ROUNDING * sum(abs(a) * b for a, b in zip(self._normal, size))
+        across = [math.sqrt(max(0., 1. - a * a)) + abs(self.slope * a) for a in self.axis]
+        return (abs(math.hypot(*self._radial(point)) - self.start - self.slope * _dot(offset, self.axis))
+                - _ROUNDING * (self.start + sum(a * b for a, b in zip(across, size))))
 
     def continues(self, other, point, near):
         """Whether two surfaces with one normal at a common point are the same."""
         if self.kind is not other.kind or self.kind is None:
             return False
-        near += 16 * np.finfo(float).eps * max(map(abs, point))
         if max(self._away(point), other._away(point)) > near:
             return False
         if self.flat:
@@ -342,7 +347,7 @@ def _divisions(model, divided, surfaces):
                 item = flat.get((face, other))
                 if item is None:
                     item = surface.at(other, surfaces.get(other), middle, min(wide[face], wide.get(other, wide[face])))
-                    if surface.flat and other in surfaces and surfaces[other].flat:
+                    if item.relation == "angle" and surface.flat and surfaces[other].flat:
                         flat[face, other] = item    # the same along every line
                 met.append(item)
             kind = ("joint" if members or any(item.relation != "continues" for item in met) else "seam" if met else
