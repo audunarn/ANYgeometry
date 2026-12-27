@@ -570,63 +570,70 @@ def test_a_cut_through_two_joints_is_refused_not_left_out(level, pieces):
             fragment_nurbs_plane(model, face, plane, section)
 
 
-def test_a_line_that_touches_the_tip_of_a_crease_is_refused():
-    """The side from (0.05, 0) to (-0.05, 0) touches the section y = abs(x)/4 at its tip, the root two arcs share."""
-    z = .7
+TIP = .7                                                     # height of the plane that cuts the crease y = abs(x)/4
+
+
+def tip(corners, holes=(), parts=1, basis=1.):
+    """The face over the crease y = abs(x)/4, x from left to right, closed below through ``corners``."""
     support = NurbsSurface(2, 1, (0.,)*3 + (1.,)*3, (0., 0., .5, 1., 1.), tuple(tuple(
         (v-.5, abs(v-.5)/4, square+abs(v-.5)) for v in (0., .5, 1.)) for square in (0., 0., 1.)))
-    plane = Plane((0., 0., z), (1., 0., 0.), (0., 1., 0.))
+    plane = Plane((0., 0., TIP), (1., 0., 0.), (0., basis, 0.))
+    whole = PlaneNurbsCurve.from_plane(plane, support)
+    left, right = sorted((tuple(whole.evaluate(t)) for t in (0., 1.)), key=lambda p: p[0])
+    whole, model = oriented(whole, left), GeometryModel()
+    pieces = [(whole, left)] if parts == 1 else [(whole.subcurve(0., .5), left), (whole.subcurve(.5, 1.), (0., 0., TIP))]
+    line = lambda points: [(None, (x, y, TIP)) for x, y in points]
+    return model, closed_face(model, plane, [*pieces, (None, right), *line(corners)], [line(hole) for hole in holes]), plane
 
-    def build(corners, holes=()):
-        whole = PlaneNurbsCurve.from_plane(plane, support)
-        left, right = sorted((tuple(whole.evaluate(t)) for t in (0., 1.)), key=lambda p: p[0])
-        model = GeometryModel()
-        rows = [(oriented(whole, left), left), (None, right), *((None, (x, y, z)) for x, y in corners)]
-        closed_face(model, plane, rows, [[(None, (x, y, z)) for x, y in hole] for hole in holes])
-        return model
+
+BELOW = (.55, -.1), (-.55, -.1)
+
+
+def test_a_line_that_touches_the_tip_of_a_crease_is_refused():
+    """The side from (0.05, 0) to (-0.05, 0) touches the section y = abs(x)/4 at its tip, the root two arcs share."""
     with pytest.raises(GeometryError, match='not certified disjoint'):
-        build([(.55, -.1), (.05, 0.), (-.05, 0.), (-.55, -.1)])
-    assert build([(.55, -.1), (.05, -.01), (-.05, -.01), (-.55, -.1)]).validate_topology() == ()
+        tip([(.55, -.1), (.05, 0.), (-.05, 0.), (-.55, -.1)])
+    assert tip([(.55, -.1), (.05, -.01), (-.05, -.01), (-.55, -.1)])[0].validate_topology() == ()
     # a line that passes between the root and the arcs' limits, but not on the segment: as many boxes as main
-    beside = build([(.55, -.1), (-.55, -.1)], [[(.1, 2.**-70), (.2, 2.**-70), (.15, -.02)]])
+    beside = tip(BELOW, [[(.1, 2.**-70), (.2, 2.**-70), (.15, -.02)]])[0]
     assert boxes(beside.validate_topology) == ((), 376)
 
 
-@pytest.mark.parametrize('height,valid', ((0., False), (-1e-6, True)))
-def test_a_line_that_touches_a_joint_of_a_crease_is_refused(height, valid):
+def test_a_line_that_touches_a_joint_of_a_crease_is_refused():
     """The tip of the crease is a joint of two edges now; the same touch by a straight side."""
-    z = .7
-    support = NurbsSurface(2, 1, (0.,)*3 + (1.,)*3, (0., 0., .5, 1., 1.), tuple(tuple(
-        (v-.5, abs(v-.5)/4, square+abs(v-.5)) for v in (0., .5, 1.)) for square in (0., 0., 1.)))
-    plane = Plane((0., 0., z), (1., 0., 0.), (0., 1., 0.))
-    whole = PlaneNurbsCurve.from_plane(plane, support)
-    left, right = sorted((tuple(whole.evaluate(t)) for t in (0., 1.)), key=lambda p: p[0])
-    whole, model = oriented(whole, left), GeometryModel()
-    rows = [(whole.subcurve(0., .5), left), (whole.subcurve(.5, 1.), (0., 0., z)), (None, right),
-            *((None, (x, y, z)) for x, y in ((.55, -.1), (.05, height), (-.05, height), (-.55, -.1)))]
-    if valid:
-        closed_face(model, plane, rows)
-        assert model.validate_topology() == ()
-    else:
-        with pytest.raises(GeometryError, match='clear of the joint'):
-            closed_face(model, plane, rows)
+    with pytest.raises(GeometryError, match='clear of the joint'):
+        tip([(.55, -.1), (.05, 0.), (-.05, 0.), (-.55, -.1)], parts=2)
+    assert tip([(.55, -.1), (.05, -1e-6), (-.05, -1e-6), (-.55, -.1)], parts=2)[0].validate_topology() == ()
 
 
 def test_a_hole_with_a_corner_at_a_joint_is_refused():
-    z = .7
-    support = NurbsSurface(2, 1, (0.,)*3 + (1.,)*3, (0., 0., .5, 1., 1.), tuple(tuple(
-        (v-.5, abs(v-.5)/4, square+abs(v-.5)) for v in (0., .5, 1.)) for square in (0., 0., 1.)))
-    plane = Plane((0., 0., z), (1., 0., 0.), (0., 1., 0.))
-    whole = PlaneNurbsCurve.from_plane(plane, support)
-    left, right = sorted((tuple(whole.evaluate(t)) for t in (0., 1.)), key=lambda p: p[0])
-    whole, model = oriented(whole, left), GeometryModel()
-    rows = [(whole.subcurve(0., .5), left), (whole.subcurve(.5, 1.), (0., 0., z)), (None, right),
-            (None, (.55, -.1, z)), (None, (-.55, -.1, z))]
     with pytest.raises(GeometryError, match='clear of the joint|not strictly inside'):
-        closed_face(model, plane, rows, [[(None, (x, y, z)) for x, y in ((0., 0.), (.05, -.05), (-.05, -.05))]])
-        problems = model.validate_topology()
+        problems = tip(BELOW, [[(0., 0.), (.05, -.05), (-.05, -.05)]], parts=2)[0].validate_topology()
         if problems:
             raise GeometryError('; '.join(problems))
+
+
+@pytest.mark.parametrize('height', (0., 2.**-70, -2.**-70))
+def test_a_ray_that_only_touches_the_tip_of_a_crease_is_not_lost(height):
+    """From (-1/4, height) to the right: past the tip, which is no crossing or two, and out; as many boxes as main."""
+    model, face, plane = tip(BELOW)
+    loop, point = model.faces[face].loop, (-.25, height, TIP)
+    exact = ExactPlane.from_plane(plane)
+    assert boxes(lambda: plane_section_plate._contains(model, loop, exact.uv(point), exact, lambda: None)) == (True, 102)
+    frame = section_faces._Frame(plane, np.array([0., 0., TIP]))
+    count, cost = boxes(lambda: section_faces._crossings(
+        model, loop, np.array(point), np.array([1., 0., 0.]), frame, 1e-9))
+    assert (count % 2, cost) == (1, 102)
+
+
+def test_a_hole_level_with_the_tip_of_a_crease_is_valid():
+    """The first ray from the hole's corner touches the tip, the other three meet corners of the right side."""
+    x = 133/256
+    model, face, plane = tip([*((x, y) for y in (1/8, 105/2048, 55/2048, -66/2048, -.1)), (-.55, -.1)],
+                             [[(-1/8, 0.), (-7/64, -1/32), (-9/64, -1/32)]], basis=.125)
+    assert model.validate_topology() == ()
+    exact = ExactPlane.from_plane(plane)
+    assert plane_section_plate._contains(model, model.faces[face].loop, exact.uv((-1/8, 0., TIP)), exact, lambda: None)
 
 
 def test_a_crossing_beside_an_arc_join_keeps_an_exact_interval():

@@ -61,6 +61,8 @@ class SectionRoot:
     doubles overlap another reported interval are merged and not isolated: outward rounding can
     put two exact isolating intervals into one double interval, review B1-P4a round 3).
     ``exact``: the exact parameter interval(s) behind it (Fractions).
+    ``passes``: how often the curve goes from one side of h = 0 to the other there, ``None`` when undecided; 0 where
+    it only touches at a root two arcs share.
     """
     t_lo: float
     t_hi: float
@@ -68,6 +70,7 @@ class SectionRoot:
     upper: tuple
     isolated: bool
     exact: tuple = ()
+    passes: int | None = None
 
 
 # ------------------------------------------------------------------ exact Bernstein pieces
@@ -351,7 +354,7 @@ class _Arc:
         low, high = max(x_range[0], x0 + shift[0]), min(x_range[1], x1 + shift[1])
         return (low, high) if low <= high else x_range
 
-    def beside_limit(self, k, count, a, b, s_from, s_to, sign_from, sign_to, depth):
+    def beside_limit(self, k, count, a, b, s_from, s_to, sign_from, sign_to, depth, sides):
         """The ``_Context`` of a bit between an arc's limit and its root, in a box of the bit's own size."""
         token = CURRENT_WORK.set(None)                          # not charged: see ``_uncharged_done``
         try:
@@ -359,7 +362,7 @@ class _Arc:
             x_range = self.mean_value_x(s_range, self.x_box)
         finally:
             CURRENT_WORK.reset(token)
-        return _Context(self, k, count, a, b, s_from, s_to, s_range, x_range, sign_from, sign_to, depth)
+        return _Context(self, k, count, a, b, s_from, s_to, s_range, x_range, sign_from, sign_to, depth, sides)
 
     def column(self, coefficients, s):
         """Coefficients along x of ``coefficients`` on the line s = const (exact)."""
@@ -691,24 +694,27 @@ def _engine(curve, n, d, classify, max_depth, patches=None):
         # signs of h at the piece ends on C* itself (the zero at s, or the end root outside the gap):
         # the true root is not C*(s0) when s0 lies inside the gap (review B1-P4a round 2)
         start_, end_ = _limit(view, s_a, tau0, False), _limit(view, s_b, tau1, True)
-        # the bit between the root and the arc's limit, where the two are not on one side: the curve passes there, or
-        # it meets G2 = 0 at a root shared with the next arc (at the curve's own ends that is the joint's matter)
-        walks = [(s_a, s_b, start_.sign, end_.sign)]
-        if start_.at != start_.sign and (start_.at or first is not None):
-            walks.insert(0, (start_.out, s_a, start_.at, start_.sign))
-        if end_.at != end_.sign and (end_.at or k != pieces[-1][0]):
-            walks.append((s_b, end_.out, end_.sign, end_.at))
+        # the curve passes between the root and the arc's limit where these lie on different sides
+        walks = [(s_a, s_b, start_.sign, end_.sign, ())]
+        if start_.at * start_.sign < 0:
+            walks.insert(0, (start_.out, s_a, start_.at, start_.sign, ()))
+        # a root that two arcs share on G2 = 0, neither limit there: the curve meets it, coming from and going to
+        # ``sides`` (at the curve's own ends that is the joint's matter)
+        if first is not None and last.sign and start_.sign and not (last.at and start_.at):
+            walks.insert(0, (start_.out, s_a, 0, start_.sign, (last.side, start_.side)))
+        if end_.at * end_.sign < 0:
+            walks.append((s_b, end_.out, end_.sign, end_.at, ()))
         first, last = first or start_, end_
         # depth is measured against the arc: a piece of a short sub-curve starts deep (an undecided
         # tiny piece is then reported or refused at once instead of being split as a full tree)
         stack = []
-        for s_from, s_to, sign_from, sign_to in reversed(walks):
+        for s_from, s_to, sign_from, sign_to, sides in reversed(walks):
             span, width = abs(arc.s1 - arc.s0), abs(s_to - s_from)
             start = 0
             while start < max_depth - 1 and width * 2 ** (start + 1) <= span:
                 start += 1
             if s_from != s_a or s_to != s_b:
-                context = view.beside_limit(k, count, a, b, s_from, s_to, sign_from, sign_to, start)
+                context = view.beside_limit(k, count, a, b, s_from, s_to, sign_from, sign_to, start, sides)
                 if _uncharged_done(classify, context):
                     continue
             stack.append((s_from, s_to, sign_from, sign_to, start, None))
@@ -754,6 +760,7 @@ class _Context:
     sign_from: int
     sign_to: int
     depth: int
+    sides: tuple = ()                   # at a root on G2 = 0 that two arcs share: the sides the curve comes from, goes to
 
     def solid(self) -> bool:
         """Positive width in both directions (a degenerate rectangle is a point or an edge line where
@@ -908,12 +915,13 @@ def section_roots(curve: PlaneNurbsCurve, n, d, *, max_depth: int = MAX_DEPTH,
                     return "split"                              # refine the isolated root
                 t_lo, t_hi = context.t_interval()
                 lower, upper = context.world()
-                found.append(SectionRoot(t_lo, t_hi, lower, upper, not context.beyond_limit(), (context.t_exact(),)))
+                found.append(SectionRoot(t_lo, t_hi, lower, upper, not context.beyond_limit(), (context.t_exact(),), 1))
             return "done"
         if 0 in signs and context.depth >= max_depth - 1:
             t_lo, t_hi = context.t_interval()
             lower, upper = context.world()
-            found.append(SectionRoot(t_lo, t_hi, lower, upper, False, (context.t_exact(),)))
+            passes = int(context.sides[0] != context.sides[1]) if context.sides else None
+            found.append(SectionRoot(t_lo, t_hi, lower, upper, False, (context.t_exact(),), passes))
             return "done"
         # Preserve every completed interval proof and every reduced depth gate.
         # This exact algebra is attempted only where the original default-depth
@@ -1098,9 +1106,11 @@ def _merged(items) -> tuple[SectionRoot, ...]:
     for item in items:
         if result and item.t_lo <= result[-1].t_hi:
             last = result.pop()
+            # only crossings beside an arc's limit add up; other neighbours stay undecided
+            known = not last.isolated and not item.isolated and None not in (last.passes, item.passes)
             item = SectionRoot(last.t_lo, max(last.t_hi, item.t_hi),
                                tuple(map(min, last.lower, item.lower)), tuple(map(max, last.upper, item.upper)),
-                               False, last.exact + item.exact)
+                               False, last.exact + item.exact, last.passes + item.passes if known else None)
         result.append(item)
     return tuple(result)
 

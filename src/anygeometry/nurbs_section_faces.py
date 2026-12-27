@@ -221,8 +221,8 @@ def _ray_passage(curve, origin, direction, tolerance):
         along = [(x - origin[0]) * direction[0] + (y - origin[1]) * direction[1] for x, y in _corners(rect)]
         if max(along) < 0 and _rect_point_gap2(rect, origin) > tol2:
             return "done"
-        signs = (context.sign_from, context.sign_to)
-        if 0 not in signs and context.view.monotone(context.s_range, context.x_range):
+        signs = context.sides or (context.sign_from, context.sign_to)
+        if 0 not in signs and (context.sides or context.view.monotone(context.s_range, context.x_range)):
             if signs[0] == signs[1]:
                 return "done"
             if min(along) > 0 and _rect_point_gap2(rect, origin) > tol2:

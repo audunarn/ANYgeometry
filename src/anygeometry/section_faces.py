@@ -470,12 +470,14 @@ def _crossings(model, loop, point, direction, frame, tolerance):
             except PlaneNurbsNotCertified:
                 return None
             for root in roots:
+                if root.passes is not None and root.passes % 2 == 0:
+                    continue                                    # back on the same side: no crossing
                 corners = np.array([[root.lower[k] if (index >> k) & 1 == 0 else root.upper[k] for k in range(3)]
                                     for index in range(8)])
                 along = (corners - point) @ direction
                 if np.all(along < -tolerance):
                     continue
-                if not (np.all(along > tolerance) and root.isolated):
+                if not (np.all(along > tolerance) and root.passes):
                     return None
                 count += 1
             ends.append(tuple(passed if item.forward else passed[::-1]))
