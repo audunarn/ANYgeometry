@@ -3594,7 +3594,7 @@ def _prepare_intersections(model, operands, *, policy, route,
             model.tolerance, faces=policy.face_connections, count=account_skipped, near=check_pair,
             poll=check_cancellation):
         raise GeometryError("intersection batch " + "/".join(f"{kind}:{item}" for kind, item in unproved)
-                            + ": " + refusal(*unproved, len(handles) > 2))
+                            + ": " + refusal(*unproved, len(faces) + len(members) > 2))
     paired_endpoint_roots = []
     axes, contacts = plan_member_arrangements(model, members, domains, traces, points, check,
         include_axis_axis=policy.member_connections, include_axis_face=policy.member_face_connections,

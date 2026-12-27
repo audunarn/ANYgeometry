@@ -10,7 +10,7 @@ All notable user-visible changes to ANYgeometry are documented here.
   the plan was made and applied, nothing was cut. Such a plan is now refused and the error names both faces. Neighbours
   that only come near are still planned, when they are proved apart: a flat plate down to 0.001 mm, two shells beside
   each other down to about 3 mm (4 m shells) or 10 mm (12 m). A shell that reaches through an opening of a plate is
-  refused. `survey_intersections` lists the same pairs, and no longer lists neighbours that are proved apart. Models
+  refused. `survey_intersections` listed the pairs of NURBS faces already and now lists those of cones too. Models
   of planes, cylinders, cones without their apex, ruled and extruded surfaces are planned exactly as before. See
   [General intersection contract](docs/general_intersections.md).
 - **Changed result, was silently wrong:** `plan_volume_cut` left a curved face out of a submodel when only its interior

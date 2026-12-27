@@ -121,7 +121,6 @@ def test_a_near_neighbour_of_a_shell_is_still_planned(other, gap):
     plan = plan_intersections(model, operands(model), policy=POLICY)
     apply_intersections(model, plan, policy=POLICY)
     assert len(model.faces) == 2
-    assert not survey_intersections(model, operands(model), policy=POLICY).refused
 
 
 def test_a_plate_that_touches_the_top_is_refused():
@@ -290,6 +289,22 @@ def test_a_box_around_the_apex_of_a_cone_is_refused():
     plate(model, (-.5, -.5, 1.9), (.5, -.5, 1.9), (.5, .5, 1.9), (-.5, .5, 1.9))
     with pytest.raises(VolumeCutError, match=f"interior of face {cone}, a Cone"):
         plan_volume_cut(model, BoxVolume((-.1, -.1, 1.8), (.1, .1, 2.1)))
+
+
+def test_a_leaning_cone_is_seen_in_the_frame_of_the_box():
+    """Its rim leans, so that the world box of the rim holds the apex; the box of the submodel stands along the axis."""
+    c = s = .5 ** .5
+    model = GeometryModel()
+    turn = np.array(((c, 0, s), (0, 1, 0), (-s, 0, c)))                                  # its third column: the axis
+    corner = model.add_points([tuple(map(float, turn @ p)) for p in ((1, 0, 0), (0, 1, 0), (-1, 0, 0), (0, -1, 0))])
+    cone = model.add_face([model.add_curve(corner[i], corner[(i + 1) % 4], EllipticArc(
+        (0, 0, 0), tuple(turn[:, 0]), tuple(turn[:, 1]), i * math.pi / 2, math.pi / 2)) for i in range(4)],
+        surface=Cone((0, 0, 0), turn[:, 2], turn[:, 0], 1., 0., .5))
+    matrix = tuple((*map(float, row), 0.) for row in turn) + ((0., 0., 0., 1.),)
+    ends = [tuple(map(float, turn @ p)) for p in ((-.1, -.1, .45), (.1, -.1, .45), (.1, .1, .45), (-.1, .1, .45))]
+    plate(model, *ends)
+    with pytest.raises(VolumeCutError, match=f"interior of face {cone}, a Cone"):
+        plan_volume_cut(model, BoxVolume((-.05, -.05, .4), (.05, .05, .6), matrix))
 
 
 # ---------------------------------------------------------------------- the proof itself

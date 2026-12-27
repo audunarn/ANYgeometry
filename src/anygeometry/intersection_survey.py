@@ -113,8 +113,19 @@ def _apart(first, second, tolerance):
     return bool(np.any(first[1] < second[0] - tolerance) or np.any(second[1] < first[0] - tolerance))
 
 
+def _reach(domain, box):
+    """A box around the whole face. Its outline gives that, except on a NURBS surface, which can bulge past it; that
+    one lies in the hull of its control points (the weights are positive). A cone can end at its apex."""
+    from ._whole_face_reach import cone_apex_inside
+    from .nurbs import NurbsSurface
+    if not isinstance(domain.support, NurbsSurface):
+        apex = cone_apex_inside(domain.support, [[(path.curve, True) for path in loop] for loop in domain.boundaries], 0.)
+        return box if apex is None else (np.minimum(box[0], apex), np.maximum(box[1], apex))
+    controls = np.array(domain.support.controls, dtype=float).reshape(-1, 3)
+    return np.minimum(box[0], controls.min(axis=0)), np.maximum(box[1], controls.max(axis=0))
+
+
 def _survey(model, faces, members, policy, seam_policy, session):
-    from ._whole_face_reach import refusal, unproved_contacts
     from .batch_intersections import (
         FacePointContact, _domain_bounds, _normalise_cells, _pair_paths, _synchronize_boundary_events)
     from .boundary_contacts import bilinear_boundary, plane_boundary_contacts
@@ -154,6 +165,7 @@ def _survey(model, faces, members, policy, seam_policy, session):
                 corners[face] = points
                 boxes[face] = np.min(points, axis=0), np.max(points, axis=0)
     lengths = {face: float(np.linalg.norm(hi - lo)) for face, (lo, hi) in boxes.items()}
+    boxes.update({face: _reach(domain, boxes[face]) for face, domain in domains.items()})    # tolerances: as planned
     axes = _axes(model, members, refuse) if policy.member_face_connections else {}
     check()
     length, area = model.tolerance.effective_length, model.tolerance.effective_area
@@ -204,16 +216,6 @@ def _survey(model, faces, members, policy, seam_policy, session):
                         pair(first, second)
                     except _REFUSALS as error:
                         refuse(error, ("face", first), ("face", second))
-
-    # A face that its outline does not enclose, near something that its outline is not near: as planned.
-    for curved, other in unproved_contacts(domains, corners, boxes, lambda: {edge: item[1] for edge, item in axes.items()},
-                                           model.tolerance, faces=policy.face_connections, poll=check):
-        error = refusal(curved, other, len(faces) + len(members) > 2)
-        if other[0] == "face":
-            refuse(error, *sorted((curved, other)))
-        else:
-            for member in axes[other[1]][0]:
-                refuse(error, ("member", member), curved)
 
     contacts = _member_contacts(model, axes, domains, corners, boxes, lengths, traces, points, session, check, refuse)
 

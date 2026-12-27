@@ -114,7 +114,8 @@ A face on a plane, a cylinder, a ruled or an extruded surface lies inside the bo
 past them, and so does a cone face that holds the apex. Planning with members, or with more faces than one plate and one
 NURBS face, does not cut such a face in its interior. Where another face or a member is near the whole face, but not
 near its edges, the planner therefore has to prove that they are apart; otherwise the plan is refused and the error
-names both. `survey_intersections` lists the same pairs under `refused`. Members at a NURBS face are decided from the
+names both. `survey_intersections` lists every such pair under `refused` whose boxes meet, without that proof, so it can
+name a harmless neighbour as well. Members at a NURBS face are decided from the
 box of the whole face, without that proof.
 
 The proof compares pieces of the curved face, halved up to a fixed amount of work, with the hull of the edges of the

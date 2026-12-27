@@ -178,18 +178,23 @@ def _pieces(curve, count=1):
     return found
 
 
-def cone_apex_inside(support, loops, tolerance):
-    """The apex of a cone when it can lie inside the trim and outside the box of the edges, else ``None``.
+def cone_apex_inside(support, loops, tolerance, *, boxed=True):
+    """The apex of a cone when it can lie inside the trim, else ``None``; ``boxed``: ``None`` too when the world box of
+    the edges holds it, because that box then holds the whole face.
 
     ``loops``: per loop its ``(curve, forward)``. The apex is inside when an odd number of loops goes round the axis.
     What cannot be decided counts as inside."""
     if not isinstance(support, Cone) or min(support.radius_start, support.radius_end) > 0.:
         return None
     apex = support.origin + (support.height if support.radius_end == 0. else 0.) * support.axis
-    boxes = [curve.bounds() for loop in loops for curve, _forward in loop]
-    if (np.all(apex >= np.min([low for low, _ in boxes], axis=0) - tolerance)
-            and np.all(apex <= np.max([high for _, high in boxes], axis=0) + tolerance)):
-        return None                        # every ruling ends on an edge or at the apex: the box holds the face
+    if boxed:
+        boxes = [curve.bounds() for loop in loops for curve, _forward in loop]
+        if (np.all(apex >= np.min([low for low, _ in boxes], axis=0) - tolerance)
+                and np.all(apex <= np.max([high for _, high in boxes], axis=0) + tolerance)):
+            return None                    # every ruling ends on an edge or at the apex
+    elif any(np.linalg.norm(np.asarray(curve.evaluate(end)) - apex) <= tolerance
+             for loop in loops for curve, _forward in loop for end in (0., 1.)):
+        return None                        # a corner of the face
     frame = np.array((support.radial_direction, support.circumferential_direction))
     turning = 0
     for loop in loops:
@@ -237,11 +242,12 @@ def nurbs_body(support, loops):
     return _NurbsBody(support, tuple((float(a), float(b)) for a, b in zip(low, high)))
 
 
-def bulging_body(support, loops, tolerance):
-    """The :class:`Body` of a face that its edges need not enclose; ``None`` for every other support."""
+def bulging_body(support, loops, tolerance, *, boxed=True):
+    """The :class:`Body` of a face that its edges need not enclose; ``None`` for every other face. ``boxed``: see
+    :func:`cone_apex_inside`; false for a caller who does not use the world box of the edges."""
     if isinstance(support, NurbsSurface):
         return None if ruled(support) else nurbs_body(support, loops)
-    apex = cone_apex_inside(support, loops, tolerance)
+    apex = cone_apex_inside(support, loops, tolerance, boxed=boxed)
     if apex is None:
         return None
     rim = curves_body([curve for loop in loops for curve, _forward in loop], support)
