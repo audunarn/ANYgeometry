@@ -10,6 +10,7 @@ from anygeometry import (GeometryModel, IntersectionBatchPolicy, IntersectionReu
 from anygeometry.intersection_reuse import IntersectionReuseRefused
 from anygeometry.plan_adoption import encode_intersection_plan
 
+from test_intersection_reuse import _cone_and_web, _CURVED, _forget_plans, _outcome, _two_webs
 from test_intersection_survey import POLICY, beam, box, deck_and_wall, operands, plate, sagging, warped
 
 STAGES = ("crossings", "arrangements")
@@ -73,6 +74,49 @@ def test_only_missing_steps_are_shared_after_an_edit():
     assert 0 < len(seen) < 20 and not set(seen) & set(entries(store))
     assert plan_intersections(model, operands(model), policy=POLICY, reuse=after) == plan_intersections(
         model, operands(model), policy=POLICY)
+
+
+@pytest.mark.parametrize("name", ["cone_pipe", "cones", "walls"])
+def test_the_plan_of_curved_parts_is_that_of_one_process(name):
+    model, _loose = _CURVED[name]()
+    _forget_plans()
+    alone = IntersectionReuse()
+    plan = _outcome(model, store=alone, policy=POLICY)
+    assert not isinstance(plan[0], type) and plan == _outcome(model, policy=POLICY)
+    _forget_plans()
+    store = shared(model, 2)
+    assert entries(store) == entries(alone)
+    assert _outcome(model, store=store, policy=POLICY) == plan
+    assert store.report.arrangement.calculated == 0 and store.report.arrangement.reused > 2
+
+
+@pytest.mark.parametrize("build", [lambda: _cone_and_web(0.), _two_webs], ids=["web", "two webs"])
+def test_steps_do_not_depend_on_the_equal_supports_that_a_process_met(build):
+    """Found in review: webs on one plane, equal but for signs of zero, whose steps two processes calculate in other
+    orders and one of them after an equal model with the other signs."""
+    model, other, alone = build(), _cone_and_web(-0.), IntersectionReuse()
+    _forget_plans()
+    plan = _outcome(model, store=alone, policy=POLICY)
+    assert not isinstance(plan[0], type) and plan == _outcome(model, policy=POLICY)
+    stores = IntersectionReuse(), IntersectionReuse()
+    for stage in STAGES:
+        packets = []
+        for number, store in enumerate(stores):
+            _forget_plans()                         # as in a process of its own
+            if number == 0:
+                _outcome(other, policy=POLICY)
+            share_intersection_steps(model, operands(model), policy=POLICY, reuse=store, stage=stage,
+                                     share=lambda costs: list(costs)[number::2][::-1])
+            packets.append(store.take_new())
+        assert packets[0] is not None
+        for store, packet in zip(stores, packets[::-1]):
+            if packet is not None:
+                store.merge(packet)
+    for store in stores:
+        assert entries(store) == entries(alone)
+        _forget_plans()
+        assert _outcome(model, store=store, policy=POLICY) == plan
+        assert store.report.arrangement.calculated == 0
 
 
 def test_a_refused_model_is_refused_as_always_and_its_survey_is_the_same():

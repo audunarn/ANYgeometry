@@ -1,8 +1,9 @@
 """``plan_intersections(..., reuse=store)``: the plan or refusal of a call without the store, never an older one."""
 import ast
 import contextvars
-from dataclasses import fields, replace
+from dataclasses import fields, is_dataclass, replace
 from functools import lru_cache
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -20,7 +21,7 @@ import anygeometry
 from anygeometry import (GeometryError, GeometryModel, IntersectionReuse, IntersectionReuseRefused, OrientedEdge, Plane,
                          TolerancePolicy, apply_intersections, from_dict, plan_intersections, to_dict)
 from anygeometry import intersection_reuse as reuse
-from anygeometry import material_arrangement
+from anygeometry import material_arrangement, quadric_algebra, quadric_supports
 from anygeometry.batch_intersections import IntersectionBatchPolicy
 from anygeometry.generators import cone, cylinder
 from anygeometry.plan_adoption import PlanAdoptionRefused, encode_intersection_plan
@@ -79,6 +80,42 @@ def _heave_plate():
     return model
 
 
+def _sharing(value):
+    """For each object of a plan, in the order of a walk through it: the place where this object was met first.
+
+    Objects are those of the store: records, arrays and the tuples that hold one of them, not tuples of numbers."""
+    met, places = {}, []
+
+    def walk(item):
+        """Whether ``item`` is an object, or holds one."""
+        if not isinstance(item, (tuple, np.ndarray)) and not is_dataclass(item):
+            return False
+        if id(item) in met:
+            place, _, held = met[id(item)]
+            if held:
+                places.append(place)
+            return held
+        place = len(places)
+        places.append(place)
+        parts = (item if isinstance(item, tuple) else
+                 [getattr(item, field.name) for field in fields(item)] if is_dataclass(item) else ())
+        held = any([walk(part) for part in parts]) or not isinstance(item, tuple)
+        if not held:
+            places.pop()                         # nothing in it left a place
+        met[id(item)] = place, item, held
+        return held
+    walk(value)
+    return places
+
+
+def _forget_plans():
+    """The kernel's memos of plans as in a fresh process."""
+    from anygeometry import branch_algebra
+    for cache in (quadric_algebra._cached_plan, branch_algebra._cached_poly_plan, branch_algebra.directrix_of):
+        cache.cache_clear()
+    quadric_supports._FIRST_CHOICE.clear()
+
+
 def _outcome(model, *, store=None, policy="connect", operands=None):
     """Everything a caller sees of the plan, or of the refusal."""
     options = {} if store is None else {"reuse": store}
@@ -89,7 +126,13 @@ def _outcome(model, *, store=None, policy="connect", operands=None):
     try:
         return encode_intersection_plan(plan, job_id="job")
     except PlanAdoptionRefused:                  # curved supports outside the transport's records
-        return plan.content_checksum, exact_projection(plan)
+        return plan.content_checksum, exact_projection(plan), _sharing((plan.arrangements, plan.axes, plan.contacts))
+
+
+def _sha(outcome):
+    if type(outcome) is not bytes:               # the projection names types by their address in this process, too
+        outcome = re.sub(r"\(\d+, <", "(<", repr(outcome)).encode()
+    return hashlib.sha256(outcome).hexdigest()
 
 
 def _same(model, store, **options):
@@ -239,12 +282,11 @@ def test_curved_plates():
     _same(model, store)
     _plate(model, (1, -4, 8.5), (1, 4, 8.5), (1, 4, 9.5), (1, -4, 9.5))
     _same(model, store)
-    assert _counts(store)["arrangement"][1] >= 6                    # four curved faces are never stored
+    assert _counts(store)["arrangement"] == (5, 2)                  # the plate that is cut and the new one
     before = _counts(store)["axis_axis"]
     assert before[0] and not before[1]
     _same(model, store)
-    reused, calculated = _counts(store)["arrangement"]
-    assert reused >= 2 and calculated >= 4
+    assert _counts(store)["arrangement"] == (7, 0)
 
 
 def test_arcs_in_plates_and_beams_are_reused():
@@ -499,6 +541,468 @@ def test_certificates_are_encoded_field_by_field():
             del chart._binds["key"]
 
 
+# ------------------------------------------------------------------------------------ cones, extrusions, splines
+
+def _spline(model, *points):
+    start, *poles, end = model.add_points(points)
+    return model.add_spline(start, poles, end)
+
+
+def _arc(model, *points):
+    return model.add_arc(*model.add_points(points))
+
+
+def _loose(model):
+    """Two plates that cross each other away from the rest; returns the model and the one that the edits move."""
+    model._model_id = UUID("12345678-1234-5678-1234-567812345678")
+    _plate(model, (20, 0, 0), (22, 0, 0), (22, 2, 0), (20, 2, 0))
+    return model, _plate(model, (21, .5, -1), (21, 1.5, -1), (21, 1.5, 1), (21, .5, 1))
+
+
+def _cone_plates(start=.4, end=.8, z=-1., x=0., turn=0.):
+    """A cone cut in circles, in a hyperbola and in an ellipse, with a beam through it."""
+    model = cone(start, end, 2., origin=(x, 0, z), circumferential_segments=3,
+                 radial_direction=(np.cos(turn), np.sin(turn), 0))
+    _plate(model, (-2, -2, 0), (2, -2, 0), (2, 2, 0), (-2, 2, 0))
+    _plate(model, (-3, .2, .2), (3, .2, .2), (3, .2, 2), (-3, .2, 2))
+    _plate(model, (-2, -2, -.7), (2, -2, -.7), (2, 2, -.4), (-2, 2, -.4))
+    _beam(model, (-1.5, -.7, .33), (1.5, .7, .37))
+    return _loose(model)
+
+
+def _cone_pipe(start=.4, end=.8, radius=.2, tip=.2):
+    model = cone(start, end, 2., origin=(0, 0, -1), circumferential_segments=3)
+    model.insert_model(cone(radius, tip, 4., origin=(-2, 0, .5), axis=(1, 0, 0), radial_direction=(0, 1, 0),
+                            circumferential_segments=3) if radius != tip else
+                       cylinder(radius, 4., origin=(-2, 0, .5), axis=(1, 0, 0), radial_direction=(0, 1, 0),
+                                circumferential_segments=3))
+    return _loose(model)
+
+
+def _walls(bulge=.6, x=0., lean=0., height=2., pole=-.4):
+    """Two walls on splines that cross in rulings, a plate across them and a plate along their rulings."""
+    model = GeometryModel()
+    model.extrude([_spline(model, (x-1, 0, -1), (x-.4, bulge, -1), (x+.4, -.6, -1), (x+1, 0, -1))], (lean, 0, height))
+    model.extrude([_spline(model, (x, -1, -1), (x+.5, pole, -1), (x-.5, .4, -1), (x, 1, -1))], (lean, 0, height))
+    _plate(model, (-3, -3, 0), (3, -3, 0), (3, 3, 0), (-3, 3, 0))
+    _plate(model, (-.7, -2, -2), (-.7, 2, -2), (-.7, 2, 2), (-.7, -2, 2))
+    return _loose(model)
+
+
+def _parabolas(bulge=.8, pole=.9, shift=0.):
+    model = GeometryModel()
+    model.extrude([_spline(model, (-1, 0, -1), (0, bulge, -1), (1, 0, -1))], (0, 0, 2))
+    model.extrude([_spline(model, (shift-.2, -1, .2), (shift, -1, pole), (shift+.4, -1, .2))], (0, 2, 0))
+    _plate(model, (-3, -3, -.5), (3, -3, -.5), (3, 3, -.5), (-3, 3, -.5))
+    return _loose(model)
+
+
+def _ellipses(radius=.5, lean=.3, width=.8, lift=.4):
+    """Two arcs extruded obliquely, which cross, and a plate across the first."""
+    model = GeometryModel()
+    half = np.sqrt(.5)
+    model.extrude([_arc(model, (radius, 0, -1), (radius*half, radius*half, -1), (0, radius, -1))], (lean, 0, 2))
+    model.extrude([_arc(model, (width, -2, 0), (width*half + .1, -2, width*half), (.1, -2, width))], (0, 3, lift))
+    _plate(model, (-2, -2, -.5), (2, -2, -.5), (2, 2, -.5), (-2, 2, -.5))
+    return _loose(model)
+
+
+def _loft(rise=.5, x=0.):
+    model = GeometryModel()
+    model.loft([_arc(model, (x-1, 0, -1), (x, rise, -1), (x+1, 0, -1))],
+               [_arc(model, (x-1, 0, 1), (x, rise, 1), (x+1, 0, 1))])
+    _plate(model, (-2, -2, 0), (2, -2, 0), (2, 2, 0), (-2, 2, 0))
+    return _loose(model)
+
+
+def _spline_beams(bulge=.6, z=0., tilt=0.):
+    """Beams on splines: in a plate, through its edges, through a cone and across other beams."""
+    model = cone(.4, .8, 2., origin=(0, 4, -1), circumferential_segments=3)
+    _plate(model, (-2, -2, 0), (2, -2, 0), (2, 2, 0), (-2, 2, 0))
+    for points in (((-1, 0, z), (-.4, bulge, z), (.4, -.6, z), (1, 0, z)),
+                   ((-4, 0, 0), (-2, 5.6, 0), (2, -5.6, 0), (4, 0, tilt)),
+                   ((-1, 4.1, -.5), (-.4, 4+bulge, -.2), (.4, 3.4, .7), (1, 4, .5))):
+        model.add_member([_spline(model, *points)])
+    _beam(model, (-1, .1, 0), (1, -.1, 0))
+    return _loose(model)
+
+
+_CURVED = dict(cone=_cone_plates, cone_pipe=_cone_pipe, cones=lambda **k: _cone_pipe(**{"tip": .3, **k}), walls=_walls,
+               parabolas=_parabolas, ellipses=_ellipses, loft=_loft, spline_beams=_spline_beams)
+
+# Changes of the curved part itself: radius, half angle, base curve, direction, position. The identifiers stay.
+_VARIANTS = dict(
+    cone=[dict(start=.45), dict(end=.75), dict(end=np.nextafter(.8, 1)), dict(z=-.95), dict(x=.05), dict(turn=.01)],
+    cone_pipe=[dict(start=.45), dict(end=.85), dict(radius=.21, tip=.21)],
+    cones=[dict(end=.85), dict(radius=.21), dict(tip=.31)],
+    walls=[dict(bulge=.7), dict(bulge=np.nextafter(.6, 1)), dict(pole=-.3), dict(x=.05), dict(lean=.1),
+           dict(height=2.5)],
+    parabolas=[dict(bulge=.7), dict(pole=.8), dict(shift=.05)],
+    ellipses=[dict(radius=.55), dict(lean=.35), dict(width=.85), dict(lift=.5)],
+    loft=[dict(rise=.4), dict(x=.1)],
+    spline_beams=[dict(bulge=.7), dict(z=.1), dict(tilt=.5)])
+
+_CURVES = dict(cone={"EllipticArc", "QuadricIntersectionCurve"}, cone_pipe={"QuadricIntersectionCurve"},
+               cones={"QuadricIntersectionCurve"}, walls={"BezierPath"}, parabolas={"BezierPath", "BezierQuadricCurve"},
+               ellipses={"EllipticArc", "QuadricIntersectionCurve"}, loft={"EllipticArc"}, spline_beams={"BezierPath"})
+
+
+@lru_cache(maxsize=None)
+def _filled(name):
+    """(the outcome of a curved model without a store, the bytes of a store filled with it, the counts of a reuse)"""
+    model, _ = _CURVED[name]()
+    store = IntersectionReuse()
+    first = _same(model, store)
+    assert not isinstance(first[0], type), first                                  # a plan, not a refusal
+    assert all(f".{kind}'" in repr(first[1]) for kind in _CURVES[name])
+    assert _outcome(model, store=store) == first
+    return first, store.to_bytes(), _counts(store)
+
+
+@pytest.mark.parametrize("name", _CURVED)
+def test_curved_faces_and_spline_beams_are_reused(name):
+    first, data, unchanged = _filled(name)
+    model, loose = _CURVED[name]()
+    assert all(not calculated for kind, (_, calculated) in unchanged.items() if kind != "face_pair")
+    # What is left are patches of one cone or pipe: their pairs read the sheets of the model.
+    shells = [tuple(face.surface.origin) for face in model.faces.values()
+              if type(face.surface).__name__ in ("Cone", "Cylinder")]
+    neighbours = sum(shells.count(shell)*(shells.count(shell)-1)//2 for shell in set(shells))
+    assert unchanged["face_pair"][1] == neighbours
+    store = IntersectionReuse.from_bytes(data)
+    assert _outcome(model, store=store) == first and _counts(store) == unchanged
+    _move(model, _face_vertices(model, loose), (.05, 0., 0.))
+    assert _same(model, store) != first
+    after = _counts(store)
+    assert after["face_pair"][1] == neighbours + 1 and after["arrangement"][1] == 2
+    assert after["axis_face"][1] == after["axis_axis"][1] == 0
+
+
+@pytest.mark.parametrize("name", _CURVED)
+def test_an_edit_of_a_curved_part_calculates_it_again(name):
+    """One store for models with the same identifiers and another curved part, and back."""
+    def calculated(counts):
+        return sum(number for _, number in counts.values())
+    plain, data, unchanged = _filled(name)
+    store, outcomes = IntersectionReuse.from_bytes(data), [plain]
+    for change in _VARIANTS[name]:
+        outcomes.append(_same(_CURVED[name](**change)[0], store))
+        assert calculated(_counts(store)) > calculated(unchanged), change
+    assert len({repr(outcome) for outcome in outcomes}) == len(outcomes)
+    assert _outcome(_CURVED[name]()[0], store=store) == plain
+
+
+@pytest.mark.parametrize("name", sorted(_CURVED.keys() - {"spline_beams"}))
+def test_other_curved_parts_have_other_keys(name):
+    keys = {}
+    for change in ({}, *_VARIANTS[name]):
+        model, _ = _CURVED[name](**change)
+        for face in model.faces:
+            domain = model._material_domain(face)
+            if type(domain.support) is not Plane:
+                content = repr((domain.support, domain.boundaries))
+                keys.setdefault(content, set()).add(reuse._digest(reuse._domain_content(domain))[0])
+    assert len(keys) > len(_VARIANTS[name])
+    assert all(len(found) == 1 for found in keys.values()) and len(set.union(*keys.values())) == len(keys)
+
+
+def test_a_far_edit_of_a_cone_through_many_decks():
+    model = cone(.8, 1.2, 10., circumferential_segments=6)
+    for level in range(5):
+        z = 1.7*level + .4
+        _plate(model, (-3, -3, z), (3, -3, z), (3, 3, z), (-3, 3, z))
+    _, loose = _loose(model)
+    store = IntersectionReuse()
+    plan_intersections(model, _operands(model), policy="connect", reuse=store)
+    _move(model, _face_vertices(model, loose), (.05, 0., 0.))
+    _same(model, store)
+    counts = _counts(store)
+    assert counts["face_pair"][0] >= 30 and sum(counts["face_pair"]) == 37        # the rest: neighbours and the edit
+    assert counts["arrangement"] == (11, 2) and counts["axis_face"][1] == 0
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_random_edits_of_models_with_curved_parts(seed):
+    rng = np.random.default_rng(seed)
+    x, y = rng.integers(-2, 3, 2)/4
+    model = cone(*rng.choice([.3, .5, .8], 2, replace=False), 2., origin=(x, 0, -1),
+                 circumferential_segments=int(rng.integers(3, 5)))
+    kind = seed % 3
+    if kind == 0:
+        model.extrude([_spline(model, (3, y, -1), (3.5, y+1, -1), (4.5, y-1, -1), (5, y, -1))],
+                      (rng.choice([0, .3]), 0, 2))
+    elif kind == 1:
+        model.extrude([_arc(model, (3, y, -1), (4, y+.5, -1), (5, y, -1))], (rng.choice([.2, .3]), 0, 2))
+    else:
+        model.extrude([_spline(model, (3, y, -1), (4, y+1, -1), (5, y, -1))], (0, .2, 2))
+    _plate(model, (-3, -3, .1), (6, -3, .1), (6, 3, .1), (-3, 3, .1))
+    web = _plate(model, (-3, .15, .3), (2, .15, .3), (2, .15, 2), (-3, .15, 2))
+    spline = model.add_member([_spline(model, (-2, -1, .1), (-1, y, .1), (1, -y, .5), (2, 1, .1))])
+    beam = _beam(model, (-2, .4, .6), (2, .3, .6))
+    store, plans, reused, extra = IntersectionReuse(), 0, 0, []
+    assert _same(model, store) == _outcome(model, store=store) and _counts(store)["arrangement"][1] == 0
+    for step in range(6):
+        edit = rng.integers(5)
+        if edit == 0:
+            _move(model, _face_vertices(model, web), (0, rng.choice([-.1, .1, 1e-10]), 0))
+        elif edit == 1:
+            _move(model, _member_vertices(model, beam), (0, rng.choice([-.1, .1]), 0))
+        elif edit == 2:
+            _move(model, _member_vertices(model, spline), (0, 0, rng.choice([-.1, .1])))
+        elif edit == 3 and extra:
+            model.remove_face(extra.pop())
+        else:
+            z = .2 + .15*rng.integers(1, 5)
+            lean = rng.choice([0, .2])
+            extra.append(_plate(model, (-1.5, -2, z), (1.5, -2, z), (1.5, 2, z+lean), (-1.5, 2, z+lean)))
+        outcome = _same(model, store)
+        plans += not isinstance(outcome[0], type)
+        assert store.report.declined is None
+        reused += sum(value[0] for value in _counts(store).values())
+        if step == 2:
+            store = IntersectionReuse.from_bytes(store.to_bytes())
+    assert plans > 2 and reused > 50
+
+
+def _exact_cone():
+    """A quarter cone whose corners lie exactly on it, so that its certificate is that of an authored sector."""
+    from anygeometry.surfaces import Cone
+    model = GeometryModel()
+    low = model.add_points(((5, 0, 0), (3, 4, 0), (0, 5, 0)))
+    high = model.add_points(((10, 0, 5), (6, 8, 5), (0, 10, 5)))
+    model.add_face([model.add_arc(*low), model.add_line(low[2], high[2]), model.add_arc(*high[::-1]),
+                    model.add_line(high[0], low[0])],
+                   surface=Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 5., 10., 5., 0., np.pi/2))
+    _plate(model, (0, -1, 2), (20, -1, 2), (20, 20, 2), (0, 20, 2))
+    return model
+
+
+def test_the_certificate_of_an_exact_cone_is_in_its_key():
+    from anygeometry.r4_trim_membership import ConeTrim
+    model = _exact_cone()
+    store = IntersectionReuse()
+    first = _same(model, store)
+    assert not isinstance(first[0], type), first
+    assert _same(model, store) == first and all(not calculated for _, calculated in _counts(store).values())
+    domain = model._material_domain(min(model.faces))
+    certificate, boundaries = domain._default_partial_trim
+    assert type(certificate) is ConeTrim
+
+    def digest(trim):
+        copy = object.__new__(type(domain))
+        for item in fields(domain):
+            object.__setattr__(copy, item.name, getattr(domain, item.name))
+        object.__setattr__(copy, "_default_partial_trim", (trim, boundaries))
+        return reuse._digest(reuse._domain_content(copy))[0]
+    changes = [{}]
+    for item in fields(certificate):
+        value = getattr(certificate, item.name)
+        changes.append({item.name: value[1:] if type(value) is tuple else
+                        replace(value) if item.name == "support" else value + 1})
+    assert len({digest(replace(certificate, **change)) for change in changes}) == len(changes) == 10
+
+
+def _records_of_curved_parts():
+    """One object of each kind, with other values for the fields that are no floats or vectors."""
+    from anygeometry.arrangement_geometry import BezierPath
+    from anygeometry.branch_algebra import BezierRuledSupport
+    from anygeometry.extrusions import BezierDirectrix, EllipseDirectrix
+    from anygeometry.quadric_algebra import QuadricSupport, RuledSupport, _aligned, ruled_support
+    from anygeometry.quadric_curves import QuadricIntersectionCurve
+    from anygeometry.surfaces import Cone, ExtrudedSurface
+    points = (0., 0., 0.), (1., 2., 0.), (3., 0., 0.)
+    ellipse = EllipseDirectrix((0., 0., 0.), (1., 0., 0.), (0., 2., 0.), 0., 1.)
+    ruled = RuledSupport((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), .5, .25)
+    second, other = (_aligned(ruled, QuadricSupport("plane", (0., 0., z), (0., .6, .8))) for z in (1., 2.))
+    shift = (1., 0., 0., 1.), (0., 1., 0., 0.), (0., 0., 1., 0.), (0., 0., 0., 1.)
+    return (
+        (Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), .5, 1., 2., 0., 1.), {}),
+        (ExtrudedSurface(BezierDirectrix(points), (0., 0., 2.)), dict(directrix=ellipse)),
+        (BezierDirectrix(points), dict(controls=points[::-1])),
+        (ellipse, {}),
+        (BezierPath(points), dict(controls=points[::-1])),
+        (ruled, {}),
+        (ruled_support(ExtrudedSurface(ellipse, (0., 0., 2.))), {}),
+        (BezierRuledSupport(points, (0., 0., 1.)), dict(controls=points[::-1])),
+        (QuadricIntersectionCurve(ruled, second, .1, .5, 1),
+         dict(first=replace(ruled, radius=.6), second=other, branch=-1, parameterization="left_square", transform=shift)),
+    )
+
+
+def test_every_field_and_derived_attribute_of_a_curved_part_is_in_its_key():
+    kinds = set()
+    for value, given in _records_of_curved_parts():
+        kinds.add(type(value).__name__)
+        record = reuse._record_types()[type(value)]
+        assert {item.name for item in fields(value)} == set(record.held)
+
+        def digest(name=None, new=None):
+            copy = replace(value)
+            if name is not None:
+                object.__setattr__(copy, name, new)
+            return reuse._digest(copy)[0]
+        keys = [digest()]
+        for name in (*record.held, *record.derived):
+            old = getattr(value, name)
+            keys.append(digest(name, given[name] if name in given else old + .125 if type(old) in (float, np.ndarray)
+                               else (*old[:-1], old[-1] + .125)))
+            if type(old) is np.ndarray or name in ("vector", "u_vector", "origin"):              # other signs of zero
+                keys.append(digest(name, -(0. - old) if type(old) is np.ndarray else tuple([-(0. - v) for v in old])))
+        assert digest() == keys[0] and len(set(keys)) == len(keys), type(value)
+        if hasattr(value, "__dict__"):
+            with pytest.raises(reuse._Unaudited):
+                digest("added_later", 1)
+    assert len(kinds) == 9
+
+
+def test_the_tables_of_a_directrix_are_not_in_its_key():
+    from anygeometry.extrusions import BezierDirectrix
+    used, fresh = (BezierDirectrix(((0., 0., 0.), (1., 2., 0.), (3., 0., 0.))) for _ in range(2))
+    names = set(vars(used))
+    used.invert(np.array([[1., 1., 0.], [2., 1., 0.]]))
+    used.invert_one(np.array([1., 1., 0.]))
+    assert set(vars(used)) - names == {"_inversion", "_inversion_one"}
+    assert set(reuse._record_types()[BezierDirectrix].lazy) == {"_inversion", "_inversion_one"}
+    assert reuse._digest(used)[0] == reuse._digest(fresh)[0]
+
+
+def test_an_axis_that_lies_on_a_face_as_a_whole_stays_the_axis():
+    """The part of a spline beam in a plate is the axis object itself, also when it comes from the store."""
+    from anygeometry.arrangement_geometry import BezierPath
+    model = GeometryModel()
+    _plate(model, (-2, -2, 0), (2, -2, 0), (2, 2, 0), (-2, 2, 0))
+    model.add_member([_spline(model, (-1, 0, 0), (-.4, .6, 0), (.4, -.6, 0), (1, 0, 0))])
+    session = reuse._Session(IntersectionReuse(), TolerancePolicy())
+    axis = BezierPath(((-1., 0., 0.), (-.4, .6, 0.), (.4, -.6, 0.), (1., 0., 0.)))
+    for counts in ([0, 1], [1, 1]):
+        hits, parts = session.axis_face(axis, model._material_domain(min(model.faces)), 1e-9, lambda: None,
+                                       lambda: (None, (axis,)))
+        assert hits is None and len(parts) == 1 and parts[0] is axis and session.counts["axis_face"][:2] == counts
+    store = IntersectionReuse()
+    _same(model, store)
+    _same(model, store)
+    assert _counts(store)["axis_face"] == (1, 0)
+
+
+def _cone_and_web(zero):
+    """A cone and a plate that cuts it in hyperbolas; ``zero`` stands for the zeros of the plate's plane."""
+    model = cone(.4, .8, 2., origin=(0, 0, -1), circumferential_segments=3)
+    web = _plate(model, (-3, .2, .2), (3, .2, .2), (3, .2, 2), (-3, .2, 2))
+    plane = Plane((-3., .2, .2), (6., zero, zero), (zero, zero, 1.8))
+    model._put_entity("face", replace(model.faces[web], surface=plane))
+    model._model_id = UUID("12345678-1234-5678-1234-567812345678")
+    return model
+
+
+def _two_webs(zeros=(0., -0.)):
+    """``_cone_and_web`` with a second web beside the first, on the same plane; each has its own signs of zero."""
+    model = _cone_and_web(zeros[0])
+    web = _plate(model, (-3, .2, -.9), (3, .2, -.9), (3, .2, -.1), (-3, .2, -.1))
+    plane = Plane((-3., .2, .2), (6., zeros[1], zeros[1]), (zeros[1], zeros[1], 1.8))
+    model._put_entity("face", replace(model.faces[web], surface=plane))
+    return model
+
+
+@pytest.mark.parametrize("foreign_first", [True, False])
+def test_a_store_is_right_for_a_process_that_met_equal_supports_with_other_zeros(foreign_first):
+    """The kernel's memos tell 0.0 and -0.0 apart: a plan does not depend on what the process met before, with a store
+    as without one, and the steps of one history are right in the other."""
+    own, other = _cone_and_web(0.), _cone_and_web(-0.)
+    clean = _outcome(own)
+    _forget_plans()
+    assert _outcome(other) != clean                             # else this shows nothing
+    store = IntersectionReuse()
+    for foreign in (foreign_first, not foreign_first):
+        for options in (dict(store=store), {}):
+            _forget_plans()
+            if foreign:
+                _outcome(other)
+            assert _outcome(own, **options) == clean
+    assert _counts(store)["face_pair"][0] and _counts(store)["arrangement"][1] == 0
+
+
+def test_a_store_is_right_whichever_plans_the_kernel_forgets():
+    """Found in review: the plan of an equal web with other zeros is the oldest of a full memo."""
+    own, other = _cone_and_web(0.), _cone_and_web(-0.)
+    store = IntersectionReuse()
+    clean = _same(own, store)
+    for reused in (None, IntersectionReuse(), store):
+        _forget_plans()
+        _outcome(other)
+        first = quadric_algebra.RuledSupport((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), .5, .25)
+        for level in range(1, 512):
+            quadric_algebra.get_plan(first, quadric_algebra.QuadricSupport("plane", (0., 0., float(level)), (0., 0., 1.)))
+        assert quadric_algebra._cached_plan.cache_info().currsize == 512
+        assert _outcome(own, store=reused) == clean
+
+
+def test_a_table_that_a_reused_step_did_not_build_can_raise():
+    """The accepted difference where NumPy errors raise (found in review, documented): the table that inverts a
+    directrix underflows when it is first needed. It is no difference of a value, and none without such a setting."""
+    from anygeometry.branch_algebra import BezierRuledSupport, directrix_of
+    from anygeometry.extrusions import BezierDirectrix
+    from anygeometry.quadric_algebra import number_bits
+    from anygeometry.surfaces import ExtrudedSurface
+    tiny, model = 1.234567890123456e-306, GeometryModel()
+    for controls, vector in ((((-1., 2., 1.), (tiny, 2.8, 1.), (2., 2., 1.)), (0., 0., 2.)),
+                             (((-.2, 1., 2.2), (.01, 1., 2.9), (.4, 1., 2.2)), (0., 2., 0.))):
+        model.extrude([_spline(model, *controls)], vector)
+        surface = ExtrudedSurface(BezierDirectrix(controls), vector)
+        surface.directrix.invert_one((0., 0., 0.))
+        face = max(model.faces)
+        model._put_entity("face", replace(model.faces[face], surface=surface))
+    _plate(model, (20, 1, 1), (22, 1, 1), (22, 3, 1), (20, 3, 1))
+    _plate(model, (21, 2, 1), (23, 2, 1), (23, 4, 1), (21, 4, 1))
+    ruled = BezierRuledSupport.from_surface(model.faces[min(model.faces)].surface)
+
+    def outcome(warm, **options):
+        directrix_of.cache_clear()
+        if warm:
+            with np.errstate(under="ignore"):
+                directrix_of(ruled, number_bits(ruled)).invert_one((0., 0., 0.))
+        try:
+            return _outcome(model, **options)
+        except FloatingPointError as error:
+            return type(error), str(error)
+    store = IntersectionReuse()
+    with np.errstate(under="raise"):
+        plan = outcome(True)
+        assert plan[0] is not FloatingPointError and outcome(True, store=store) == plan
+        assert store.report.declined is None and len(store)
+        assert outcome(False)[0] is FloatingPointError and outcome(False, store=store) in (plan, outcome(False))
+    entries = len(store)
+    ordinary = outcome(False)
+    assert ordinary == plan == outcome(False, store=store)
+    assert len(store) > entries                  # the error state is part of the keys
+
+
+def test_a_packet_holds_its_result_only():
+    """Found in review: a mark before each packet made a full store forget steps that it had kept."""
+    model, store = _panel()[0], IntersectionReuse()
+    _same(model, store)
+    for kind, packet in store._entries.values():
+        if kind in ("face_pair", "arrangement"):
+            assert json.dumps(json.loads(packet), separators=(",", ":")).encode() == packet
+        else:
+            assert packet[:1] in ((b"H", b"L", b"G") if kind == "axis_face" else (b"", b"f", b"n"))
+    exact = IntersectionReuse(max_bytes=store.size_bytes)
+    for _ in range(2):
+        _same(model, exact)
+    assert len(exact) == len(store) and all(not calculated for _, calculated in _counts(exact).values())
+
+
+def test_the_comparison_of_shared_objects_sees_where_they_are():
+    from anygeometry.arrangement_geometry import BezierPath
+    a, b = (BezierPath(((0., 0., 0.), (1., 0., 0.))) for _ in range(2))
+    assert len({tuple(_sharing(value)) for value in ((a, a, b), (a, b, a), (a, b, b), (a, a, a), (a, b))}) == 5
+    row = (a,)
+    same, other = (row, row), (row, tuple([a]))
+    assert exact_projection(same) == exact_projection(other) and reuse._pack(same) != reuse._pack(other)
+    assert _sharing(same) != _sharing(other)
+    numbers = (1., 2.)                           # values, wherever they are held
+    assert _sharing((numbers, numbers, a)) == _sharing((numbers, tuple([1., 2.]), a))
+
+
 def test_the_objects_two_faces_share_are_in_the_key_of_their_pair():
     from anygeometry.arrangement_geometry import LinePath
     from anygeometry.material_arrangement import ArrangementPath, MaterialDomain
@@ -517,7 +1021,7 @@ def test_the_objects_two_faces_share_are_in_the_key_of_their_pair():
 
 def test_the_declarations_of_all_audited_types_are_the_reviewed_ones():
     """A field added to one of them leaves the type out: its steps are calculated until the field is reviewed."""
-    assert len(reuse._record_types()) == 24
+    assert len(reuse._record_types()) == 34
     assert all(reuse._record_types.__wrapped__()[cls] == record for cls, record in reuse._record_types().items())
 
 
@@ -795,13 +1299,14 @@ def test_a_filled_hidden_domain_slot_is_not_audited(slot):
 
 
 def test_unaudited_paths_and_curves_are_calculated():
-    from anygeometry.arrangement_geometry import BezierPath, LinePath
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.nurbs import NurbsCurve
     from anygeometry.material_arrangement import ArrangementPath, SourceStationPath
     line = LinePath((0., 0., 0.), (1., 0., 0.))
     reuse._digest(ArrangementPath(line))
     for path in (ArrangementPath(line, event=object()),
                  SourceStationPath(line, identity_curve=line, endpoint_stations=()),
-                 ArrangementPath(BezierPath((line.start, line.end)))):
+                 ArrangementPath(NurbsCurve(1, (0., 0., 1., 1.), (line.start, line.end)))):
         with pytest.raises(reuse._Unaudited):
             reuse._digest(path)
 
@@ -1149,19 +1654,19 @@ def test_the_fingerprint_covers_source_and_runtime(monkeypatch, tmp_path):
 
 
 _CHILD = """
-import hashlib, json, sys
+import json, sys
 sys.path.insert(0, sys.argv[3])
 import test_intersection_reuse as t
 model = t.from_dict(json.load(open(sys.argv[1])))
 store = t.IntersectionReuse.from_bytes(open(sys.argv[2], 'rb').read())
 fresh, reused = t._outcome(model), t._outcome(model, store=store)
-print(json.dumps([fresh == reused, hashlib.sha256(reused if type(reused) is bytes else repr(reused).encode()).hexdigest(), t._counts(store), hash('seed')]))
+print(json.dumps([fresh == reused, t._sha(reused), t._counts(store), hash('seed')]))
 """
 
 
-@pytest.mark.parametrize("build", [_panel, _pipe_and_plates], ids=["panel", "pipe"])
+@pytest.mark.parametrize("build", [_panel, _pipe_and_plates, lambda: _CURVED["cone"](), lambda: _CURVED["ellipses"]()],
+                         ids=["panel", "pipe", "cone", "ellipses"])
 def test_the_store_in_another_process_with_another_hash_seed(tmp_path, build):
-    import hashlib
     model = from_dict(to_dict(build()[0]))
     store = IntersectionReuse()
     expected = _same(model, store)
@@ -1174,9 +1679,11 @@ def test_the_store_in_another_process_with_another_hash_seed(tmp_path, build):
                                str(Path(__file__).parent)], capture_output=True, text=True, env=environment, timeout=100)
         assert done.returncode == 0, done.stderr
         same, digest, counts, marker = json.loads(done.stdout)
-        assert same and digest == hashlib.sha256(expected).hexdigest()
+        assert same and digest == _sha(expected)
         calculated = {kind for kind, (_, number) in counts.items() if number}
-        assert calculated == (set() if build is _panel else {"face_pair"})     # patches next to each other
+        assert calculated <= {"face_pair"}
+        assert (counts["face_pair"][1] > 0) == any(type(face.surface).__name__ in ("Cone", "Cylinder")
+                                                   for face in model.faces.values())   # patches next to each other
         seeds.add(marker)
     assert len(seeds) == 2
 
