@@ -750,3 +750,98 @@ def test_a_damaged_ancestor_still_stops_a_clone_and_an_existing_material_apply()
         clone_prepared_geometry(prepared)
     with pytest.raises((GeometryError, RecursionError)):
         apply_intersections(prepared, plan, policy=POLICY)
+
+
+def retired_label(model, kind, replacement, name):
+    """Store a tag on a point or edge that is gone and that resolves to ``replacement``; return the reloaded model.
+
+    The live entity keeps its own tags only: recording a replacement would copy the retired tag onto it."""
+    live = EntityRef(kind, replacement)
+    own = set(model.tags.get(live, ()))
+    point = model.add_point(7., 7., 7.)
+    identifier = point if kind == 'vertex' else model.add_line(point, model.add_point(8., 7., 7.))
+    retired = EntityRef(kind, identifier)
+    with model.transaction():
+        model.tag(retired, name)
+        stored = set(model.tags[retired])
+        model._delete_entity(kind, identifier)
+        model.record_replacement(retired, (live,))
+    model._tags[retired] = stored
+    model._tags.pop(live, None)
+    if own:
+        model._tags[live] = own
+    model = from_dict(to_dict(model))
+    assert set(model.tags[retired]) == {name} and model.resolve_ref(retired) == (live,)
+    assert set(model.tags.get(live, ())) == own
+    return model
+
+
+def seamed_faces():
+    """Two plane faces on one shared edge that carries the seam tag."""
+    model = GeometryModel()
+    a, b, c, d, e, f = (model.add_point(*xyz) for xyz in (
+        (0., 0., 0.), (1., 0., 0.), (1., 1., 0.), (0., 1., 0.), (1., 0., 1.), (0., 0., 1.)))
+    shared = model.add_line(a, b)
+    model.add_face([shared, model.add_line(b, c), model.add_line(c, d), model.add_line(d, a)],
+                   surface=Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.)))
+    model.add_face([shared, model.add_line(b, e), model.add_line(e, f), model.add_line(f, a)],
+                   surface=Plane((0., 0., 0.), (1., 0., 0.), (0., 0., 1.)))
+    model.tag(EntityRef('edge', shared), 'intersection_decomposition_seam')
+    return model, shared
+
+
+def test_a_retired_tag_does_not_hide_that_a_plan_takes_the_seam_tag_from_a_face_edge():
+    source, shared = seamed_faces()
+    source = retired_label(source, 'edge', shared, 'intersection_decomposition_seam')
+    prepared = clone_prepared_geometry(source)
+    links = transfer._LINKS[prepared]
+    applied(prepared, IntersectionBatchPolicy(intent=ConnectionIntent.IMPRINT))
+    assert not prepared.tags_for(EntityRef('edge', shared))
+    assert_refused(source, prepared, links)
+
+
+@pytest.mark.parametrize('retired', (False, True))
+def test_a_retired_tag_does_not_hide_a_tag_that_moves_to_a_rim_edge(retired):
+    """A member on a second copy of a plate edge: the plan puts it, and its tag, on the plate's own edge."""
+    source = flat_plate()
+    own_id = next(iter(source.faces.values())).loop[1].edge
+    own = source.edges[own_id]
+    copy = source.add_line(own.start, own.end)
+    member = source.add_member([copy])
+    source.tag(EntityRef('edge', copy), 'mark')
+    if retired:
+        source = retired_label(source, 'edge', own_id, 'mark')
+    prepared = clone_prepared_geometry(source)
+    links = transfer._LINKS[prepared]
+    plan = plan_intersections(prepared, [prepared.handle('member', member)], policy=POLICY)
+    apply_intersections(prepared, plan, policy=POLICY)
+    assert copy not in prepared.edges and 'mark' in prepared.tags_for(EntityRef('edge', own_id))
+    assert_refused(source, prepared, links)
+
+
+@pytest.mark.parametrize('retired', (False, True))
+def test_a_retired_tag_does_not_hide_a_tag_that_moves_to_a_corner(retired):
+    source = flat_plate()
+    tag_start(source, member_line(source, (0., 0., 0.), (-1., 0., 0.)))
+    corner = source.edges[next(iter(source.faces.values())).loop[0].edge].start
+    assert tuple(source.vertex_position(corner)) == (0., 0., 0.)
+    if retired:
+        source = retired_label(source, 'vertex', corner, 'mark')
+    prepared = clone_prepared_geometry(source)
+    links = transfer._LINKS[prepared]
+    applied(prepared)
+    assert 'mark' in prepared.tags_for(EntityRef('vertex', corner))
+    assert_refused(source, prepared, links)
+
+
+@pytest.mark.parametrize('kind', ('vertex', 'edge'))
+def test_a_retired_tag_on_an_unchanged_entity_keeps_the_source_transfer(kind):
+    source = nurbs_plate()
+    face = next(iter(source.faces.values()))
+    own = face.loop[0].edge
+    target = own if kind == 'edge' else source.edges[own].start
+    source.tag(EntityRef(kind, target), 'mark')
+    source = retired_label(source, kind, target, 'mark')
+    prepared = clone_prepared_geometry(source)
+    assert not applied(prepared).reused
+    assert_transfers(source, prepared)

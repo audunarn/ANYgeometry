@@ -804,6 +804,140 @@ class NurbsSurface:
         s0, s1 = sorted(Fraction(value) for value in u_interval)
         t0, t1 = sorted(Fraction(value) for value in v_interval)
         p, q, count_v = self.degree_u, self.degree_v, len(net[0])
+        tuple_kind = ().__class__
+        kind = tuple_kind.__class__
+        rational = Fraction
+        float_kind = (0.).__class__
+
+        def reduced(value):
+            """Exactly a normalized Fraction; any other number keeps the general route and its arithmetic."""
+            if kind(value) is not rational:
+                return False
+            try:
+                n, d = value._numerator, value._denominator
+            except AttributeError:
+                return False
+            if kind(n) is not int or kind(d) is not int or d < 1:
+                return False
+            if not d & (d - 1):                                    # a power of two needs no division
+                return d == 1 or n & 1 == 1
+            while n:
+                d, n = n, d % n
+            return d == 1 or d == -1
+
+        def refined(degree, knots, count, low, high):
+            """Active controls of ``_exact_refine`` as ``(first, factors)``: integer combinations of ``degree + 1``
+            original controls, each up to one positive factor. ``None``: not the regular case."""
+            if kind(knots) is not tuple_kind or len(knots) != count + degree + 1 or count <= degree:
+                return None
+            ratios = []
+            for knot in knots:
+                if kind(knot) is not float_kind or knot - knot != 0.:
+                    return None
+                ratios.append(knot.as_integer_ratio())
+            base = max(d for _n, d in ratios)                      # powers of two
+            coarse = [n * (base // d) for n, d in ratios]
+            if any(a > b for a, b in zip(coarse, coarse[1:])) or coarse[degree] >= coarse[count]:
+                return None
+            common = base
+            for d in (low._denominator, high._denominator):
+                if d % common == 0:
+                    common = d
+                elif common % d:
+                    common *= d
+            fine = [value * (common // base) for value in coarse]
+            a = low._numerator * (common // low._denominator)
+            b = high._numerator * (common // high._denominator)
+            full = list(fine)
+            for value in ((a,) if a == b else (a, b)):
+                if fine[degree] < value < fine[count]:
+                    full.extend([value] * (degree - fine.count(value)))
+            full.sort()
+            size = len(full) - degree - 1
+            if a < b:
+                active = [i for i in range(size) if full[i] < b and full[i + degree + 1] > a]
+            elif a <= full[degree]:
+                active = [0]
+            elif a >= full[size]:
+                active = [size - 1]
+            else:
+                active = [max(i for i, knot in enumerate(full) if knot == a) - degree]
+            result = []
+            for i in active:
+                # Blossom of the polynomial piece on one original span inside this control's support.
+                for j in range(i, i + degree + 1):
+                    if full[j] < full[j + 1] and fine[degree] <= full[j] < fine[count]:
+                        break
+                else:
+                    return None
+                span = degree
+                while fine[span + 1] <= full[j]:
+                    span += 1
+                factors = [1]
+                for r in range(1, degree + 1):
+                    value, first = full[i + r], span - r + 1
+                    lengths = [coarse[k + r] - coarse[k] for k in range(first, span + 1)]
+                    scale = 1
+                    for length in lengths:
+                        if length % scale == 0:
+                            scale = length
+                        elif scale % length:
+                            scale *= length
+                    following = [0] * (r + 1)
+                    for k, factor in enumerate(factors):
+                        factor *= scale // lengths[k]
+                        following[k] += (fine[first + k + r] - value) * factor
+                        following[k + 1] += (value - fine[first + k]) * factor
+                    factors = following
+                result.append((span - degree, factors))
+            return result
+
+        points = None
+        if (kind(self) is NurbsSurface and kind(net) is tuple_kind and kind(p) is int and kind(q) is int
+                and p >= 1 and q >= 1
+                and all(kind(row) is tuple_kind and len(row) == count_v for row in net)
+                and all(kind(entry) is tuple_kind and len(entry) == 4 for row in net for entry in row)
+                and all(map(reduced, (s0, s1, t0, t1)))
+                # Also outside the active spans: the general route reads those entries.
+                and all(reduced(value) for row in net for entry in row for value in entry)):
+            over_u = refined(p, self.knots_u, len(net), s0, s1)
+            over_v = refined(q, self.knots_v, count_v, t0, t1) if over_u else None
+            if over_v:
+                # Only controls of the active spans enter; one common scale of the
+                # homogeneous coordinates cancels in every projected point.
+                first_u, last_u = min(k for k, _f in over_u), max(k for k, _f in over_u) + p
+                first_v, last_v = min(k for k, _f in over_v), max(k for k, _f in over_v) + q
+                window = [[net[i][j] for j in range(first_v, last_v + 1)] for i in range(first_u, last_u + 1)]
+                common = 1
+                for row in window:
+                    for entry in row:
+                        for value in entry:
+                            d = value._denominator
+                            if d % common == 0:
+                                common = d
+                            elif common % d:
+                                common *= d
+                window = [[[value._numerator * (common // value._denominator) for value in entry]
+                           for entry in row] for row in window]
+                lines = []
+                for k, factors in over_u:
+                    chosen = window[k - first_u: k - first_u + p + 1]
+                    lines.append([[sum([f * row[j][axis] for f, row in zip(factors, chosen)])
+                                   for axis in range(4)] for j in range(last_v - first_v + 1)])
+                points = []
+                for k, factors in over_v:
+                    for line in lines:
+                        chosen = line[k - first_v: k - first_v + q + 1]
+                        x, y, z, w = [sum([f * entry[axis] for f, entry in zip(factors, chosen)])
+                                      for axis in range(4)]
+                        if w == 0:                             # keep the original division exception
+                            points = None
+                            break
+                        points.append((Fraction(x, w), Fraction(y, w), Fraction(z, w)))
+                    if points is None:
+                        break
+        if points is not None:
+            return points
         rows = [sum(row, ()) for row in net]
         _knots_u, rows, active_u = _exact_refine(p, [Fraction(k) for k in self.knots_u], rows, s0, s1)
         columns = [sum((rows[i][4 * j: 4 * j + 4] for i in active_u), ()) for j in range(count_v)]

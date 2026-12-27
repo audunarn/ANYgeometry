@@ -417,16 +417,19 @@ def _route_is_current(source, model, row):
 def _labels(model):
     """The tags and groups of each entity. A seam tag decides which faces are one material region.
 
-    A stored reference can name an entity that is gone; its label then belongs to what replaced it."""
+    A stored reference can name an entity that is gone; its label then belongs to what replaced it.
+    Each label says whether it is stored on the entity itself: a stored one must not be replaced by an inherited one.
+    Limit: an inherited label does not say which retired reference gave it, so a second one with the same label is not seen."""
     labels = {}
-    def add(reference, values):
+    def add(reference, kind, values):
         for holder in {reference, *model.resolve_ref(reference)}:
-            labels.setdefault((holder.kind, holder.id), set()).update(values)
+            direct = holder == reference
+            labels.setdefault((holder.kind, holder.id), set()).update((direct, kind, value) for value in values)
     for reference, tags in model.tags.items():
-        add(reference, {('tag', tag) for tag in tags})
+        add(reference, 'tag', tags)
     for name, members in model.groups.items():
         for reference in members:
-            add(reference, {('group', name)})
+            add(reference, 'group', (name,))
     return labels
 
 
