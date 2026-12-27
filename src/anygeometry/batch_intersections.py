@@ -67,7 +67,7 @@ from .member_arrangements import (MemberAxisArrangement, MemberPointContact,
 from .predicates import IntersectionDimension, IntersectionKind, qualified_plane_plane
 from .serialization import _decision_document as to_dict, _serialized_model_state, _qualified_model_state
 from .structural import ConnectionIntent, Orientation
-from .surfaces import Cone, Cylinder, ExtrudedSurface, Plane
+from .surfaces import CoonsSurface, Cone, Cylinder, ExtrudedSurface, Plane
 from .transactions import AABBChange, ChangeSet, _Announcement
 from .definition_binding import definition_checksum
 
@@ -1018,6 +1018,17 @@ def _synchronize_member_events(arrangements, axes, check):
 def _domain_bounds(domain):
     boxes = [path.curve.bounds() for loop in domain.boundaries for path in loop]
     return np.min([box[0] for box in boxes], axis=0), np.max([box[1] for box in boxes], axis=0)
+
+
+def _coons_box(surface):
+    """A box that holds a sampled Coons surface: the bilinear surface of its corners, and at each point at most the
+    largest distance of the one pair of sides from their chords plus that of the other pair."""
+    corners = np.array((surface.bottom[0], surface.bottom[-1], surface.top[0], surface.top[-1]))
+    def off(side):
+        return np.max(np.abs(side-np.linspace(side[0], side[-1], len(side))), axis=0)
+    reach = (np.maximum(off(surface.bottom), off(surface.top))
+             + np.maximum(off(surface.left), off(surface.right)))
+    return np.min(corners, axis=0)-reach, np.max(corners, axis=0)+reach
 
 
 class CoplanarEdgeJoin(str, Enum):
@@ -3516,8 +3527,13 @@ def _prepare_intersections(model, operands, *, policy, route,
             box = domain_bounds[face_id] if face_id in domains else (
                 np.min(boundary_only[face_id], axis=0), np.max(boundary_only[face_id], axis=0))
             low, high = box
-            # Straight lines on these surfaces end on the boundary, so its box holds the face.
-            if face_id not in domains or type(domains[face_id].support) not in (Plane, Cylinder, Cone, ExtrudedSurface):
+            # The stored surface: a nearly flat Coons face is planned as a plane, but its middle can be further off.
+            # Straight lines on the four named surfaces end on the boundary, so its box holds the face.
+            surface = read_faces[face_id].surface
+            if type(surface) is CoonsSurface and surface.has_boundaries:
+                bounds = _coons_box(surface)
+                low, high = np.minimum(low, bounds[0]), np.maximum(high, bounds[1])
+            elif face_id in domains and type(surface) not in (Plane, Cylinder, Cone, ExtrudedSurface):
                 bounds = np.asarray(model.conservative_face_bounds(face_id))
                 low, high = np.minimum(low, bounds[:3]), np.maximum(high, bounds[3:])
             residual = model.tolerance.effective_surface_residual(float(np.linalg.norm(high-low)))

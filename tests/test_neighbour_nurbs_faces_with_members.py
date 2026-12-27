@@ -8,9 +8,10 @@ from anygeometry import (ConnectionIntent, GeometryError, GeometryModel, Interse
     apply_intersections, clone_prepared_geometry, has_current_intersection_preparation,
     plan_intersections, query_prepared_material_source_transfer, to_dict)
 from anygeometry.joint_edges import declare_joint_edge
+from anygeometry.material_arrangement import MaterialDomain
 from anygeometry.nurbs import CurveOnSurface, NurbsCurve, NurbsSurface
 from anygeometry.structural import AttachmentKind
-from anygeometry.surfaces import CoonsSurface
+from anygeometry.surfaces import CoonsSurface, Plane
 from test_applied_plan_source_lineage import cell_receipt
 
 POLICY = IntersectionBatchPolicy()
@@ -279,9 +280,9 @@ def test_a_twisted_plate_in_the_bulge_is_not_passed_over(as_sheets):
     assert to_dict(model) == before
 
 
-def seam_and(add):
-    """Two flat strips at z = .5 with one more face that ``add`` makes."""
-    model = strips(lambda x, y: .5, .5).model
+def seam_and(add, height=.5):
+    """Two flat strips at z = ``height`` with one more face that ``add`` makes."""
+    model = strips(lambda x, y: height, .5).model
     model.add_sheet((add(model),))
     return model
 
@@ -316,9 +317,56 @@ def test_a_twisted_plate_whose_points_lie_just_off_its_own_surface():
     assert_crossing_refused(seam_and(add))
 
 
+def coons_plate(x, wave):
+    """A plate with straight edges at z = 0; the sides of its surface run from -wave over +wave to -wave."""
+    def add(model):
+        corners = np.array(((x, .2, 0.), (x + .6, .2, 0.), (x + .6, .8, 0.), (x, .8, 0.)))
+        points = model.add_points(corners)
+        edges = [model.add_line(points[i], points[(i + 1) % 4]) for i in range(4)]
+        def side(first, second):
+            values = np.linspace(corners[first], corners[second], 3)
+            values[:, 2] = (-wave, wave, -wave)
+            return values
+        return model.add_face(edges, surface=CoonsSurface(
+            bottom=side(0, 1), right=side(1, 2), top=side(3, 2), left=side(0, 3)))
+    return add
+
+
+def test_a_nearly_flat_plate_is_measured_by_its_own_surface():
+    """All sides are within the surface tolerance of a plane, so it counts as one; its middle is three times as far off."""
+    model = seam_and(coons_plate(.2, 9e-9), 25e-9)
+    face = max(model.faces)
+    assert type(MaterialDomain.from_model(model, face).support) is Plane
+    assert model.faces[face].surface.evaluate(.5, .5)[2] > 26e-9
+    model.add_member([model.add_line(model.add_point(0., 0., 9.), model.add_point(1., 0., 9.))])
+    assert_crossing_refused(model)
+
+
+def test_the_box_of_a_coons_surface_holds_it():
+    from anygeometry.batch_intersections import _coons_box
+    rng = np.random.default_rng(7)
+    for _ in range(20):
+        a, b, c, d = rng.uniform(-1., 1., (4, 3))
+        def side(first, second, count):
+            values = np.linspace(first, second, count)
+            values[1:-1] += rng.uniform(-1., 1., (count - 2, 3))
+            return values
+        surface = CoonsSurface(bottom=side(a, b, 5), right=side(b, c, 4), top=side(d, c, 3), left=side(a, d, 6))
+        low, high = _coons_box(surface)
+        for u in np.linspace(0., 1., 21):
+            for v in np.linspace(0., 1., 21):
+                point = surface.evaluate(u, v)
+                assert np.all(point >= low - 1e-12) and np.all(point <= high + 1e-12)
+
+
+def test_a_nearly_flat_plate_beside_the_strips():
+    model = seam_and(coons_plate(4.2, 9e-9), 0.)
+    model.add_member([model.add_line(model.add_point(0., 0., 9.), model.add_point(1., 0., 9.))])
+    assert applied(model).reused
+
+
 def test_a_plate_beside_the_strips_whose_plane_runs_past_them():
     """The surface of a plate has no end; only the plate counts."""
-    from anygeometry import Plane
     def add(model):
         points = model.add_points(((7., 0., 0.), (8., 0., 0.), (8., 1., 1.), (7., 1., 1.)))
         return model.add_face([model.add_line(points[i], points[(i + 1) % 4]) for i in range(4)],
