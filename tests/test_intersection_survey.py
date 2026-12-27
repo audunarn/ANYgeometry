@@ -2187,6 +2187,36 @@ def test_the_cuts_of_a_curve_of_points_are_all_found_and_exact(numbers, edges, o
     assert len(wanted) >= 2 and all(np.min(np.abs(cuts - place), initial=1.) < 5e-6 for place in wanted)
 
 
+def test_a_line_that_moves_only_at_a_knot_is_refused():
+    """The numbers of a review: between the points that were looked at the slope was 100 times less, at a knot: the line moves by 3 mm."""
+    from anygeometry.nurbs import NurbsSurface
+    model, far = GeometryModel(), 5000.
+    net = tuple(tuple((far + x, y, 1e-4 * (y - .5) * b) for y in (0., 1.)) for x, b in ((0., .3002), (.3, .0002), (1., .7002)))
+    first = patch_face(model, NurbsSurface(1, 1, (0., 0., .3, 1., 1.), (0., 0., 1., 1.), net))
+    flat = np.array([(far + x, y, 0.) for x, y in ((.1, .1), (.9, .1), (.9, .9), (.1, .9))])
+    other = coons_plate(model, flat, flat + (0., 0., 6e-11))
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert survey.loose == () and [set(item.operands) for item in survey.refused] == [{("face", first), ("face", other)}]
+
+
+@pytest.mark.parametrize("wide, deep, drawn", [(.001, 2e-7, 0), (.48, 2e-7, 0), (.48, 1e-2, 2)])
+def test_the_chords_of_a_curved_side_of_a_patch_make_no_line(wide, deep, drawn):
+    """The numbers of a review: a flat plate just below the curved side of a patch had a line of 2 mm, where one of the chords of that side
+    is below it; and a wider one had a line over a gap of 2.8 mm. Where it is clearly above the side, the two lines are drawn."""
+    from anygeometry.nurbs import NurbsCurve, NurbsSurface
+    model, c = GeometryModel(), .5 + 1 / 512
+    surface = NurbsSurface(1, 1, (0., 0., 1., 1.), (0., 0., 1., 1.), tuple(tuple((u, 0., v) for v in (0., 1.)) for u in (0., 1.)))
+    low, high = .5 - .1 * c * c, .5 - .1 * (1 - c) ** 2
+    edge = NurbsCurve(2, (0., 0., 0., 1., 1., 1.), ((0., low), (.5, low + .1 * c), (1., high)))
+    first = patch_face(model, surface, ((0., low), (1., high), (1., .9), (0., .9)), {0: edge})
+    other = four_points(model, [(x, y, .5 - deep) for x, y in ((c - wide, -.1), (c + wide, -.1), (c + wide, .1), (c - wide, .1))])
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert [set(item.operands) for item in survey.refused] == ([] if drawn else [{("face", first), ("face", other)}])
+    lines = [curve.evaluate(np.array((0., 1.))) for curve in loose_curves(survey, first, other)]
+    gap = (deep / .1) ** .5
+    assert len(lines) == drawn and all(min(abs(abs(end[0] - c) - gap) for end in line) < 1.4e-4 for line in lines)
+
+
 def test_the_points_of_an_outline_are_compared_near_the_plate():
     """The numbers of a review: 7.1107e-11 beside the stated surface, and 7.1074e-11 allowed; the rounding at 5 km took 3e-13 away."""
     from anygeometry.material_arrangement import MaterialDomain
@@ -2198,6 +2228,11 @@ def test_the_points_of_an_outline_are_compared_near_the_plate():
     surface = ag.CoonsSurface([a, b], [b, c], [d, c], [a, d])
     face = model.add_face([model.add_line(v[i], v[(i + 1) % 5]) for i in range(5)], surface=surface)
     assert sides_offset(MaterialDomain.from_model(model, face), surface) >= 7.11074e-11
+    a, b, c, d = np.array([(-1., -1., 0.), (1., -1., 0.), (1., 1., 0.), (-1., 1., 0.)])           # 65 units, rounded to the 64 allowed
+    model, surface = GeometryModel(), ag.CoonsSurface([a, b], [b, c], [d, c], [a, d])
+    v = model.add_points([tuple(point.tolist()) for point in (a, b, np.array((1. + 65 * np.spacing(1.), 0., 0.)), c, d)])
+    face = model.add_face([model.add_line(v[i], v[(i + 1) % 5]) for i in range(5)], surface=surface)
+    assert sides_offset(MaterialDomain.from_model(model, face), surface) > 2 ** -46
 
 
 @pytest.mark.parametrize("patch", [False, True])
@@ -2216,7 +2251,7 @@ def test_a_line_that_leaves_at_a_small_angle_or_at_a_corner_is_drawn(patch):
         with pytest.MonkeyPatch.context() as patched:
             patched.setattr(survey_crossings, "_is_steady", lambda *given: tried.append(steady(*given)) or tried[-1])
             survey = survey_intersections(model, operands(model), policy=POLICY)
-        assert survey.refused == () and len(loose_curves(survey, first, other)) >= 1 and len(tried) in (2, 8) and all(tried), (low, high, tried)
+        assert survey.refused == () and len(loose_curves(survey, first, other)) >= 1 and len(tried) in (2, 8, 12) and all(tried), (low, high, tried)
 
 
 def test_a_line_beside_a_side_or_a_fold_of_a_patch_is_drawn():

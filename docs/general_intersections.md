@@ -137,7 +137,8 @@ them within 1e-4 of the size of the face for certain, and samples, or the bound 
 at knots so close together that the rounding of a parameter could move it by more than 1e-6 of the size. The same goes for a
 calculation that fails: two that lie almost in one plane, two that are so nearly parallel where they cross that the rounding of
 coordinates (or a stated surface that is beside the outline by as little) could move the line, one of its ends or the contact by more than 1e-4 of the size (the end moves far
-where the line meets a side at a small angle, and in the middle of a line a notch can do the same), a
+where the line meets a side at a small angle, and in the middle of a line a notch can do the same; the distance of a curved side of a
+NURBS face from its chords counts here too, so a flat plate that only just reaches such a side is refused), a
 beam along a line of the plate, a section that touches an edge of the patch, a plate with a stated surface that
 is not the one of its outline, or an overflow. A place within the length tolerance of a side of the flat plate is on that side, as in
 the plan: a line that runs along a side at up to about that distance can be drawn whole, or up to where it leaves the side.

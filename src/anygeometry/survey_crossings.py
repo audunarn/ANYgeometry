@@ -246,6 +246,7 @@ def sides_offset(domain, surface):
     outwards = np.cross(chords, normal / np.linalg.norm(normal))
     out = np.sum((corners - np.roll(corners, 1, axis=0)) * outwards, axis=1) / np.linalg.norm(outwards, axis=1)
     return (min(_way_offset(_around_from(corners[0], corners[1:]), way) for way in ways) + fitted_plane(domain)[1]
+            + 2. ** -51 * float(np.max(np.abs(outline)))                     # the differences from the corner are rounded
             + float(np.linalg.norm(room)) + max(0., -float(np.min(out))))
 
 
@@ -459,11 +460,18 @@ class _Outline:
             near[near] = there | (ends <= slack)
         return (away < 1) & between(places), near
 
-    def clear(self, points, away):
-        """Whether points are farther than ``away`` from every side."""
-        near = np.any(_distance(points[:, None], self.start, self.end) <= away, axis=1)
-        for side in self.arcs:
-            near |= self._near_arc(points, side, away)[1]
+    def under(self, points):
+        """Which straight sides, and which round ones, all of some points are on."""
+        return (np.all(_distance(points[:, None], self.start, self.end) <= self.slack, axis=0),
+                np.array([np.all(self._near_arc(points, side, self.slack)[1]) for side in self.arcs], dtype=bool))
+
+    def clear(self, points, away, but=None):
+        """Whether points are farther than ``away`` from every side, ``but`` for some, as ``under`` gives them."""
+        near = _distance(points[:, None], self.start, self.end) <= away
+        near = np.any(near if but is None else near & ~but[0], axis=1)
+        for k, side in enumerate(self.arcs):
+            if but is None or not but[1][k]:
+                near |= self._near_arc(points, side, away)[1]
         return ~near
 
     def passes(self, points, away, piece=None):
@@ -471,15 +479,13 @@ class _Outline:
         to a side: that one does not count there, if the next point is farther from it than the curve is from its chord. Of a ``piece``
         of a line, that says which of its ends are those of the line, a side that all the points are on does not count, as in ``cuts``."""
         starts, ends, rooms = [self.start], [self.end], [np.zeros(len(self.start))]
-        on = [np.all(_distance(points[:, None], self.start, self.end) <= self.slack, axis=0)]
         for side in self.arcs:                   # 16 chords, and how far they are from it
             arc = side[-1]
             angles = arc.middle + arc.half * np.linspace(-1., 1., 17)
             places = arc.centre + np.stack((np.cos(angles), np.sin(angles)), axis=1) @ np.linalg.inv(arc.inverse).T
             starts, ends = [*starts, places[:-1]], [*ends, places[1:]]
             rooms.append(np.full(16, arc.sizes[0] * (arc.half / 16) ** 2 / 2))
-            on.append(np.full(16, np.all(self._near_arc(points, side, self.slack)[1])))
-        start, end, room, on = map(np.concatenate, (starts, ends, rooms, on))
+        start, end, room = map(np.concatenate, (starts, ends, rooms))
         turns = np.linalg.norm(points[2:] + points[:-2] - 2 * points[1:-1], axis=1)
         bow = np.maximum(np.append(turns, 0.), np.append(0., turns))[:, None] / 3 + room + away              # an eighth of it is usual
         first, last, places = points[:-1], points[1:], _distance(points[:, None], start, end)
@@ -490,7 +496,10 @@ class _Outline:
             clear[0] |= (places[0] <= 20 * away + room) & (places[1] > bow[0])
         if closes:
             clear[-1] |= (places[-1] <= 20 * away + room) & (places[-2] > bow[-1])
-        return bool(np.all(clear | on)) if piece else bool(np.all(clear))
+        if piece:
+            straight, arcs = self.under(points)
+            clear |= np.concatenate((straight, np.repeat(arcs, 16)))
+        return bool(np.all(clear))
 
     def cuts(self, net, points):
         """Where a curve with the homogeneous controls ``net`` can enter or leave: parameters in 0..1. A side that is not near, or on
@@ -1025,14 +1034,15 @@ def _bezier_parts(curve):
 def _chords(curve, lengths):
     """A side of a NURBS face as chords in its parameters: its parts from knot to knot, halved until all are close to their chords.
     A bound (``off``) tells that, but it can be far too large. Once it is below ``CERTAIN``, samples tell it of a part that reaches no
-    knot of the surface, which is smooth there. One side of a knot can be much steeper than the other, unseen by samples."""
+    knot of the surface, which is smooth there. One side of a knot can be much steeper than the other, unseen by samples.
+    Returns also how far the side is from them in the ``lengths``: half as much again as at the samples."""
     parts = _bezier_parts(curve.pcurve)
     net = parts[..., :2] / parts[..., 2:]
     rounding = 1e-12 * lengths.size + 1e-15 * np.max(np.abs(curve.support.controls))
     degree, limit = parts.shape[1] - 1, MARGIN / 2 * lengths.size
     halved = np.zeros(len(parts))
     if lengths.off(net.reshape(1, -1, 2), degree, halved[:1])[0][0] <= rounding:
-        return lengths.bent(curve.chart(np.array((0., 1.))))
+        return lengths.bent(curve.chart(np.array((0., 1.)))), rounding
     places = .5 - .5 * np.cos(np.pi * (np.arange(degree + 2) + .5) / (degree + 2))
     mean = np.array([[math.comb(degree, k) * t ** k * (1 - t) ** (degree - k) for k in range(degree + 1)] for t in places])
     while True:
@@ -1054,25 +1064,29 @@ def _chords(curve, lengths):
         parts, halved = np.repeat(parts, 1 + far, axis=0), np.repeat(halved + far, 1 + far)
         parts[at[far]], parts[at[far] + 1] = np.stack(first, axis=1), np.stack(second[::-1], axis=1)
         net = parts[..., :2] / parts[..., 2:]
+    inner = mean @ parts
+    away = np.max(_distance(lengths(inner[..., :2] / inner[..., 2:]), lengths(net[:, :1]), lengths(net[:, -1:])), axis=1)
+    away = float(np.max(np.where(smooth, np.minimum(1.5 * away, bound), bound)))
     points, fixed = np.clip(np.concatenate((net[:, 0], net[-1:, -1])), 0., 1.), curve._iso_fixed()
     points[[0, -1]] = curve.chart(np.array((0., 1.)))
     if fixed is not None:
         points[:, fixed[0]] = points[0, fixed[0]]
-    return lengths.bent(points)
+    return lengths.bent(points), away + rounding
 
 
 def _trim(domain, lengths, tolerance, poll):
-    """The outline of a NURBS face in the ``lengths`` of its parameters."""
+    """The outline of a NURBS face in the ``lengths`` of its parameters, and how far its curved sides are from it there."""
     from .nurbs import CurveOnSurface
-    sides = []
+    sides, away = [], 0.
     for loop, paths in enumerate(domain.boundaries):
         for curve in (path.curve for path in paths):
             poll()
             if not isinstance(curve, CurveOnSurface) or curve.support != domain.support:
                 raise GeometryError("a side of the NURBS face is no curve in its parameters")
-            points = _chords(curve, lengths)
+            points, off = _chords(curve, lengths)
+            away = max(away, off)
             sides += [(loop, start, end, None) for start, end in zip(points, points[1:])]
-    return _Outline(sides, tolerance)
+    return _Outline(sides, tolerance), away
 
 
 def _sampled_cuts(places, count, fine, poll):
@@ -1101,7 +1115,7 @@ def _sampled_cuts(places, count, fine, poll):
                 if len(found):
                     beside = (found + np.array(((-1.,), (1.,))) * fine / max(chord, fine)).reshape(-1, 1)
                     beside = start + beside * (end - start) + 2 * beside * (1 - beside) * bow
-                    if short or off <= outline.slack and np.all(outline.clear(beside, 2 * off)):
+                    if short or off <= outline.slack and np.all(outline.clear(beside, 2 * off, outline.under(five))):
                         cuts += (at[k, 0] + width * found).tolist()
                         continue
                 again[k] |= not short and (len(found) > 0 or off > outline.slack and not outline.passes(
@@ -1115,24 +1129,34 @@ def _sampled_cuts(places, count, fine, poll):
     return np.array(cuts)
 
 
-def _steepness(curve, chart, plane, lengths):
-    """How far the surface of a patch goes above and below a plane within ``CERTAIN`` of the size around a line, and is from it in one
-    direction and in the opposite one, at least: at a knot the slope can be another one on each side. This is looked at in nine
-    points, with the parameters ``chart``, and between them where the slope is least, as a parabola through three of them has it."""
-    steps = CERTAIN * lengths.size * np.array([(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1), (1, -1), (-1, 1)])
+def _joints(curve, count):
+    """Where a part of a section with ``count`` arcs goes from one to the next: it passes no knot between those places."""
+    first, last = curve.domain
+    inner = np.arange(math.floor(min(first, last) * count) + 1, math.ceil(max(first, last) * count)) / count
+    return (inner - first) / (last - first)
 
-    def around(chart):
-        places = lengths.back(lengths(chart)[:, None] + steps)
+
+def _steepness(curve, at, chart, plane, lengths):
+    """How far the surface of a patch goes up and down within ``CERTAIN`` of the size around a line, and changes in one
+    direction and in the opposite one, at least: at a knot the slope can be another one on each side. This is looked at in the
+    parameters ``at``, with the places ``chart``. Between them it is looked at beside the line, which takes much less time, and on
+    it in up to three places where it is least there."""
+    steps = CERTAIN * lengths.size * np.array([(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1), (1, -1), (-1, 1)])
+
+    def around(places):
+        places = lengths.back(places[:, None] + steps)
         heights = _heights(lengths.surface.evaluate_many(places.reshape(-1, 2)), plane).reshape(-1, len(steps))
+        heights = heights[:, 1:] - heights[:, :1]
         both = np.max(np.minimum(np.abs(heights[:, ::2]), np.abs(heights[:, 1::2])), axis=1)
-        return heights, float(min(np.min(np.max(heights, axis=1)), np.min(-np.min(heights, axis=1)), np.min(both)))
-    heights, least = around(chart)
-    slopes = (heights[:, 0] - heights[:, 1]) ** 2 + (heights[:, 2] - heights[:, 3]) ** 2
-    before, here, after = slopes[:-2], slopes[1:-1], slopes[2:]
-    some = (here <= before) & (here <= after) & (before + after > 2 * here)
-    if np.any(some):
-        between = np.linspace(0., 1., 9)[1:-1][some] + (before - after)[some] / (before + after - 2 * here)[some] / 16
-        least = min(least, around(curve.chart(between))[1])
+        return np.min((np.max(heights, axis=1), -np.min(heights, axis=1), both), axis=0)
+    places = lengths(chart)
+    least, share = float(np.min(around(places))), np.arange(1, 8) / 8
+    between = np.sort(np.concatenate(at[:-1, None] + share * np.diff(at)[:, None]))
+    beside = around(np.stack([np.interp(between, at, places[:, axis]) for axis in (0, 1)], axis=1))
+    padded = np.concatenate(((np.inf,), beside, (np.inf,)))
+    low = np.flatnonzero((beside <= padded[:-2]) & (beside <= padded[2:]) & (beside < least))
+    if len(low):
+        least = min(least, float(np.min(around(lengths(curve.chart(between[low[np.argsort(beside[low])[:3]]]))))))
     return least
 
 
@@ -1143,24 +1167,34 @@ def nurbs_face_lines(domains, plane, margin, tolerance, poll, unsure=0., known=l
     from .support_curves import PlaneNurbsCurve
     patch, plate = domains
     surface, lengths, (outline, local) = patch.support, _Lengths(patch.support), _flat_outline(plate, plane, tolerance)
-    trim = _trim(patch, lengths, tolerance, poll)
-    limit, near, charts = shown_within(margin, tolerance), CERTAIN * lengths.size, {}
+    trim, away = _trim(patch, lengths, tolerance, poll)
+    limit, near, counts, charts, still = shown_within(margin, tolerance), CERTAIN * lengths.size, {}, {}, np.zeros(2)
 
-    def lines(plane, aside=(0., 0.)):
-        section, found = _section(plane, surface, poll), []
+    def crossed(plane):
+        section = _section(plane, surface, poll)
         if section.coincident:
             raise GeometryError("they lie in one plane")
-        for number, path in enumerate(section.paths):
+        return [(PlaneNurbsCurve.from_plane(plane, surface, number), len(path.arcs), {}) for number, path in enumerate(section.paths)]
+
+    def lines(curves, aside=still, inside=still):
+        """The parts of some curves that are in both outlines; ``aside`` and ``inside`` are how the curves are moved in their frames."""
+        found = []
+        for curve, count, seen in curves:
             poll()
-            curve = PlaneNurbsCurve.from_plane(plane, surface, number)
 
             def places(at):
-                uv = curve.chart(at)
-                return (lengths(uv), trim), (local(lengths.surface.evaluate_many(uv))[:, :2] + aside, outline)
-            found += _split(curve, _sampled_cuts(places, 2 * len(path.arcs), near / 100, poll),
-                            lambda at: np.all([side.holds(points) for points, side in places(at)], axis=0), tolerance)
+                new = [place for place in dict.fromkeys(at.tolist()) if place not in seen]
+                if new:                          # an exact place takes a millisecond, and most are the same after a move
+                    seen.update(zip(new, curve.chart(np.array(new))))
+                uv = np.array([seen[place] for place in at.tolist()]).reshape(-1, 2)
+                return (lengths(uv) + inside, trim), (local(lengths.surface.evaluate_many(uv))[:, :2] + aside, outline)
+            parts = _split(curve, _sampled_cuts(places, 2 * count, near / 100, poll),
+                           lambda at: np.all([side.holds(points) for points, side in places(at)], axis=0), tolerance)
+            counts.update((id(part), count) for part in parts)
+            found += parts
         return [curve for curve in found if not known(curve)]
-    found = lines(plane)
+    whole = crossed(plane)
+    found = lines(whole)
 
     def on_patch(curve, points):
         uv = charts[id(curve)] = curve.chart(np.linspace(0., 1., len(points)))
@@ -1171,17 +1205,32 @@ def nurbs_face_lines(domains, plane, margin, tolerance, poll, unsure=0., known=l
         """Whether a line goes straight through the sides of the flat plate, and of the patch: there it has no other place than its ends
         that is close to a side."""
         both = lambda uv: np.hstack((local(lengths.surface.evaluate_many(uv))[:, :2], lengths(uv)))
-        points = both(charts[id(curve)])
+        points = both(samples[id(curve)][1])
         part = _part(points[:, :2], near)
         ends = _before_and_behind(lambda at: both(curve.chart(at)), part)
         points[[0, -1]] = ends[:2]
         return [bool(np.all(side.clear(ends[:, axes], near / 10))) and side.passes(points[:, axes], near / 10)
                 for side, axes in ((outline, slice(2)), (trim, slice(2, 4)))]
+    corners = np.array(((1., 1.), (1., -1.), (-1., 1.), (-1., -1.)))             # both signs across a side of any direction
+    if not found and away > tolerance and any(
+            np.linalg.norm(np.ptp(curve.evaluate(np.array((0., .5, 1.))), axis=0)) > near
+            for corner in corners for curve in lines(whole, still, away * corner)):
+        raise GeometryError(UNSURE)              # a curved side hides it, or its chords do
     if kept:
+        samples = {}
+        for curve in kept:
+            joints, chart = _joints(curve, counts[id(curve)]), charts[id(curve)]
+            at = np.concatenate((np.linspace(0., 1., len(chart)), joints))
+            order = np.argsort(at, kind="stable")
+            samples[id(curve)] = at[order], (np.concatenate((chart, curve.chart(joints))) if len(joints) else chart)[order]
         flat, own = map(all, zip(*map(through, kept)))
-        steep = min(_steepness(curve, charts[id(curve)], plane, lengths) for curve in kept)
-        if steep <= 2 * unsure or not (flat and own and steep > DOUBT * 2 * unsure) and not all(
-                _is_steady(found, lines(replace(plane, origin=plane.origin + move * plane.normal), aside), near, tolerance)
-                for move, aside in _moves(unsure, not flat)):
+        steep = min(_steepness(curve, *samples[id(curve)], plane, lengths) for curve in kept)
+        steady = lambda *moved: _is_steady(found, lines(*moved), near, tolerance)
+        if steep <= 2 * unsure or not own and not all(steady(whole, still, away * corner) for corner in corners):
             raise GeometryError(UNSURE)
+        if not (flat and own and steep > DOUBT * 2 * unsure):
+            for move in (unsure, -unsure):
+                moved = crossed(replace(plane, origin=plane.origin + move * plane.normal))
+                if not all(steady(moved, unsure * corner) for corner in (still[None] if flat else corners)):
+                    raise GeometryError(UNSURE)
     return kept, failure
