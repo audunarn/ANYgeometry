@@ -154,7 +154,8 @@ the plan: a line that runs along a side at up to about that distance can be draw
 
 Most lines and contacts that depend on rounding are refused too. For lines, the calculation is repeated with one part moved by the rounding of the
 coordinates (or by a stated surface that is beside the outline by as little), and with the curved sides of a NURBS face moved by
-their distance from the chords; if a line or one of its ends moves by more than 1e-4 of the size, or is gone, the pair is refused. For
+their distance from the chords; if an end of a line is then more than 1e-4 of the size away, or a line is gone, the pair is refused. Only the
+ends are compared, and lines that are clearly steeper than that and clear of all sides are not calculated again. For
 a contact, the heights of the plate 1e-4 of the size before and after it along the beam have to be larger than that rounding. This
 is a precaution, not a promise: it does not find every such line, and those that it lets through still obey the rule above.
 

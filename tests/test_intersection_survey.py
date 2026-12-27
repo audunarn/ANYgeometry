@@ -2713,3 +2713,93 @@ def test_the_bound_for_the_bend_of_a_section_is_never_less_than_its_bend():
             assert true <= bound * (1 + 1e-6) + 1e-12 * max(1., far)
             ratios.append(bound / max(true, 1e-9))
     assert np.median(ratios) < 10
+
+
+@pytest.mark.parametrize("of_the_patch", [False, True])
+@pytest.mark.parametrize("turned", [False, True])
+def test_a_line_that_goes_flat_through_a_side_leaves_the_plate(of_the_patch, turned):
+    """Around each crossing it is on the side, within the tolerance, for longer than a sampled piece, and changes sides there. It was drawn on,
+    up to 4 mm outside (from a review)."""
+    from anygeometry.nurbs import NurbsSurface
+    knots, line = (0.,) * 4 + tuple(i / 5 for i in range(1, 5) for _ in range(3)) + (1.,) * 4, (0., 0., 1., 1.)
+    net = tuple(((i / 15, -.5, -.5 - y), (i / 15, .5, .5 - y)) for i, y in enumerate([.256, -.064, .016, -.004, .016, -.064, .256] + [.256] * 9))
+    chart = ((0., .5), (1., .5), (1., 1.), (0., 1.)) if of_the_patch else ((0., 0.), (1., 0.), (1., 1.), (0., 1.))
+    surface = NurbsSurface(1, 3, line, knots, tuple(zip(*net))) if turned else NurbsSurface(3, 1, knots, line, net)
+    model = GeometryModel()
+    first = patch_face(model, surface, tuple(place[::-1] for place in chart[::-1]) if turned else chart)
+    other = plate(model, (-.1, -.2 if of_the_patch else 0., 0.), (1.2, 0., 0.), (0., .9, 0.))
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert named(survey) == [(("face", first), ("face", other))]
+    drawn = [np.array(curve.evaluate(np.linspace(0, 1, 401))) for curve in loose_curves(survey, first, other)]
+    assert all(np.min(points[:, 1]) > -2e-6 for points in drawn)
+    if not survey.refused:                       # the crossings are at .16 and .24, where the line is on the side for a while
+        assert sorted(end for points in drawn for end in (points[0, 0], points[-1, 0])) == pytest.approx([0, .16, .24, 1], abs=2e-3)
+
+
+def test_a_section_in_a_sliver_of_the_parameters_is_not_drawn_beyond_a_side():
+    """The section takes 3e-14 of one parameter: the bound for its bend was a hundredth of what it had to be (from a review)."""
+    from anygeometry.nurbs import NurbsSurface
+    tiny = 2. ** -44
+    net = tuple(tuple((j / 5, h + i / 2, (0., .5, .25)[i] - tiny * (1 + j / 5))
+                      for j, h in enumerate((0., .005859375, -.037109375, .14453125, -.42578125, 1.025390625))) for i in range(3))
+    model = GeometryModel()
+    first = patch_face(model, NurbsSurface(2, 5, (0.,) * 3 + (1.,) * 3, (0.,) * 6 + (1.,) * 6, net))
+    other = plate(model, (-.1, -.00005, 0.), (1.2, 0., 0.), (0., 1.3, 0.))
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert named(survey) == [(("face", first), ("face", other))]
+    for curve in loose_curves(survey, first, other):
+        assert np.min(curve.evaluate(np.linspace(0, 1, 401))[:, 1]) > -.00005 - 1e-4
+
+
+def test_a_chain_of_places_that_goes_through_a_side_does_not_pass_it():
+    from anygeometry.survey_crossings import _Outline
+    corners = np.array([(.4, -1), (.6, -1), (.6, 1), (.4, 1)])
+    outline = _Outline([(0, one, two, None) for one, two in zip(corners, np.roll(corners, -1, axis=0))], 1e-9)
+    points = np.stack((np.arange(5.), np.zeros(5)), axis=1)
+    assert not outline.passes(points, .1) and outline.passes(points + (.7, 0), .05) and outline.passes(points + (0, 1.2), .1)
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_flat_crossings_touches_and_stretches_along_a_side_are_cut_right(seed):
+    """Curves y = a (x - r1)^k1 (x - r2)^k2 .., also a hair above or below, along a side of a plate with or without a notch, turned. Between two
+    cuts a curve is inside or outside as a whole, but for much less than the eye sees."""
+    from anygeometry.survey_crossings import _Outline, _sampled_cuts
+    rng, near = np.random.default_rng(seed), 1.5e-4
+    for _ in range(60):
+        roots = rng.uniform(.05, .95, int(rng.integers(1, 4)))
+        height = np.poly1d(10 ** rng.uniform(-1, 1.5) * rng.choice([-1, 1]) * np.poly(np.repeat(roots, rng.choice([1, 2, 3, 3, 4, 5], len(roots)))))
+        height = height + rng.choice([0., 0., 1e-10, -1e-10, 3e-9, -3e-9, 1e-6, -1e-6])
+        low, high = sorted(rng.uniform(.1, .9, 2))
+        depth, angle = rng.uniform(.01, .4) * rng.choice([-1, 0, 1]), rng.uniform(0, 6.3) * rng.integers(2)
+        turn = np.array([[np.cos(angle), np.sin(angle)], [-np.sin(angle), np.cos(angle)]])
+        corners = np.array([(-.2, 0), (low, 0), (low, depth), (high, depth), (high, 0), (1.2, 0), (1.2, 2), (-.2, 2)])
+        corners = corners if depth else corners[[0, 5, 6, 7]]
+        outline = _Outline([(0, one, two, None) for one, two in zip(corners @ turn, np.roll(corners, -1, axis=0) @ turn)], 1e-9)
+        curve = lambda at: np.stack((at, height(at)), axis=-1) @ turn
+
+        def bends(at):
+            inner = at[:, :1] + (at[:, 4:] - at[:, :1]) * np.linspace(0, 1, 17)
+            return (1.2 * np.max(np.abs(np.polyder(height, 2)(inner)), axis=1) * ((at[:, 4] - at[:, 0]) / 4) ** 2 / 8,)
+        cuts = _sampled_cuts(lambda at: ((curve(at), outline),), bends, 2 * int(rng.integers(1, 4)), near / 100, near / 4, lambda: None)
+        cuts = np.unique(np.concatenate(((0., 1.), cuts)))
+        held = outline.holds(curve((cuts[1:] + cuts[:-1]) / 2))
+        at = np.linspace(0, 1, 3001)
+        shown = held[np.clip(np.searchsorted(cuts, at, "right") - 1, 0, len(held) - 1)]
+        floor = np.where((at > low) & (at < high), depth, 0.)
+        beside = np.minimum(np.abs(at - low), np.abs(at - high))              # of the sides of the notch
+        off = np.minimum(np.minimum(np.abs(height(at) - floor), np.abs(height(at) - 2)), np.where(depth, beside, 1.))
+        assert not np.any((shown != ((height(at) >= floor) & (height(at) <= 2))) & (off > near))
+
+
+@pytest.mark.parametrize("middle", [.5, .4375, .3])
+def test_a_part_outside_that_touches_a_side_in_its_middle_is_not_inside(middle):
+    """y = 30 (x - m)^2 ((x - m)^2 - h^2): outside between m - h and m + h, and on the side at m. One place decided for the whole part."""
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.survey_crossings import _Outline, _split
+    corners = np.array([(-1, 0), (2, 0), (2, 9), (-1, 9)], dtype=float)
+    outline = _Outline([(0, one, two, None) for one, two in zip(corners, np.roll(corners, -1, axis=0))], 1e-9)
+    height = lambda at: 30 * (at - middle) ** 2 * ((at - middle) ** 2 - .04)
+    line = LinePath((0., 0., 0.), (1., 0., 0.))
+    parts = _split(line, np.array([middle - .2, middle + .2]), lambda at: outline.sees(np.stack((at, height(at)), axis=1)), 1e-9)
+    assert [part.evaluate(np.array((0., 1.)))[:, 0].tolist() for part in parts] == [
+        pytest.approx(ends) for ends in ((0, middle - .2), (middle + .2, 1))]

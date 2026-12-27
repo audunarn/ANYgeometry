@@ -492,7 +492,10 @@ class _Outline:
         bow = np.maximum(np.append(turns, 0.), np.append(0., turns))[:, None] / 3 + room + away              # an eighth of it is usual
         first, last, places = points[:-1], points[1:], _distance(points[:, None], start, end)
         sides = np.minimum(*(_distance(corner[:, None], first, last).T for corner in (start, end)))
-        clear = np.minimum(np.minimum(places[:-1], places[1:]), sides) > bow
+        clear = np.minimum(np.minimum(places[:-1], places[1:]), sides) > bow                # these are the distances if they do not cross
+        left = lambda a, b, c: (b[..., 0] - a[..., 0]) * (c[..., 1] - a[..., 1]) - (b[..., 1] - a[..., 1]) * (c[..., 0] - a[..., 0]) > 0
+        first, last = first[:, None], last[:, None]
+        clear &= (left(first, last, start) == left(first, last, end)) | (left(start, end, first) == left(start, end, last))
         if was_cut:
             clear[0] |= (places[0] <= 20 * away + room) & (places[1] > bow[0])
             clear[-1] |= (places[-1] <= 20 * away + room) & (places[-2] > bow[-1])
@@ -500,6 +503,12 @@ class _Outline:
             straight, arcs = self.under(points)
             clear |= np.concatenate((straight, np.repeat(arcs, 16)))
         return bool(np.all(clear))
+
+    def follows(self, points):
+        """Whether all of some points are on a side, or on its line: ``cuts`` leaves it out."""
+        off = self.along[:, :1] * (points[:, 1] - self.start[:, 1:]) - self.along[:, 1:] * (points[:, 0] - self.start[:, :1])
+        return bool(np.any(np.max(np.abs(off), axis=1) <= self.slack)) or any(
+            np.all(self._near_arc(points, side, self.slack)[1]) for side in self.arcs)
 
     def cuts(self, net, points):
         """Where a curve with the homogeneous controls ``net`` can enter or leave: parameters in 0..1. A side that is not near, or on
@@ -521,6 +530,10 @@ class _Outline:
                 found.append(_circle_cuts(np.hstack(((net[:, :2] - centre * net[:, 2:]) @ inverse.T, net[:, 2:]))))
         found = np.concatenate(found)
         return np.clip(found[(found >= -1e-9) & (found <= 1 + 1e-9)], 0., 1.)
+
+    def sees(self, points):
+        """Whether points are inside or on a side, and whether they are on one."""
+        return self.holds(points), ~self.clear(points, self.slack)
 
     def holds(self, points, slack=None):
         """Whether points are inside or on a side. Inside is decided by the angle under which a loop goes
@@ -742,9 +755,14 @@ def _is_steady(curves, moved, limit, tolerance):
 
 
 def _split(curve, cuts, inside, tolerance):
-    """The parts of a curve between ``cuts`` whose middles are ``inside``, neighbours joined."""
+    """The parts of a curve between ``cuts`` whose middles are ``inside``, neighbours joined. ``inside`` tells also which places are on a
+    side. There a part that is outside can touch it, in its middle if the model is symmetric: two more places decide."""
     cuts = np.unique(np.concatenate(((0., 1.), cuts)))
-    held = inside((cuts[1:] + cuts[:-1]) / 2)
+    held, on = inside((cuts[1:] + cuts[:-1]) / 2)
+    for share in (.25, .75):                     # a piece along a side has them already
+        some = np.flatnonzero(held & on)
+        if len(some):
+            held[some] = inside(cuts[some] + share * (cuts[some + 1] - cuts[some]))[0]
     changes = np.flatnonzero(np.diff(np.concatenate(((False,), held, (False,))).astype(int)))
     parts = [(start, end, curve.evaluate(np.linspace(start, end, 3))) for start, end in cuts[changes].reshape(-1, 2).tolist()]
     return [curve if (start, end) == (0., 1.) else curve.subcurve(start, end)
@@ -798,7 +816,7 @@ def warped_plate_lines(ring, domain, plane, margin, tolerance, poll, unsure=0., 
             weights, at = np.array(((1.,), (weight,), (1.,))), np.linspace(0., 1., 9)[:, None]
             points = curve.evaluate(at[:, 0])
             parts = _split(curve, outline.cuts(np.hstack((flat((start, middle, end)) * weights, weights)), flat(points)),
-                           lambda at: outline.holds(flat(curve.evaluate(at))), tolerance)
+                           lambda at: outline.sees(flat(curve.evaluate(at))), tolerance)
             near, far = at / (at + (1 - at) * math.sqrt(ratio)), at / (at + (1 - at) / math.sqrt(ratio))
             place = _bilinear(ring, u0 + (u1 - u0) * near, v0 + (v1 - v0) * far)
             if np.max(_distance(place, start, end) if isinstance(curve, LinePath) else np.linalg.norm(place - points, axis=1)) > limit:
@@ -1146,18 +1164,28 @@ def _restriction(degree, first, last):
     return np.stack(rows, axis=1)
 
 
+#: The rounding of a control point of ``_restriction``: every step is a mean, so it is less than this part of the largest one.
+_RESTRICTED = 2. ** -47
+
+
 def _derivatives(net, widths):
     """Bounds of the derivatives s, x, ss, sx, xx of polynomials with vector values over rectangles with these ``widths``."""
     degrees, (s, x) = (net.shape[1] - 1, net.shape[2] - 1), widths
-    most = lambda values: np.max(np.linalg.norm(values, axis=-1), axis=(1, 2), initial=0.)
-    one, two = np.diff(net, axis=1), np.diff(net, axis=2)
-    return (degrees[0] * most(one) / s, degrees[1] * most(two) / x, degrees[0] * (degrees[0] - 1) * most(np.diff(one, axis=1)) / s ** 2,
-            degrees[0] * degrees[1] * most(np.diff(one, axis=2)) / s / x, degrees[1] * (degrees[1] - 1) * most(np.diff(two, axis=2)) / x ** 2)
+    size = lambda values: np.max(np.linalg.norm(values, axis=-1), axis=(1, 2), initial=0.)
+    error, one, two = _RESTRICTED * size(net), np.diff(net, axis=1), np.diff(net, axis=2)
+    return (degrees[0] * (size(one) + 2 * error) / s, degrees[1] * (size(two) + 2 * error) / x,
+            degrees[0] * (degrees[0] - 1) * (size(np.diff(one, axis=1)) + 4 * error) / s ** 2,
+            degrees[0] * degrees[1] * (size(np.diff(one, axis=2)) + 4 * error) / s / x,
+            degrees[1] * (degrees[1] - 1) * (size(np.diff(two, axis=2)) + 4 * error) / x ** 2)
 
 
 def _share_of(rows, size):
     """Exact numbers as parts of a ``size``: each may be too large or too small for a floating-point number."""
     return np.array([[float(value / size) for value in row] for row in rows])
+
+
+#: The least width of a rectangle for ``_Bends``, as a part of the box of the arc.
+SLIVER = 1e-9
 
 
 class _Bends:
@@ -1194,15 +1222,19 @@ class _Bends:
         s = np.stack([ends[0][0] + at * (ends[0][1] - ends[0][0]) for at in (first, last)])        # all in 0..1 of the box
         low, width = float(ranges[1][0]), float(ranges[1][1] - ranges[1][0])
         x = np.clip((places[..., 1 - turned] - low) / width, 0., 1.)
-        wide, least, most = np.abs(s[1] - s[0]), np.min(x, axis=1), np.max(x, axis=1)
-        step, s = wide / 4, (np.minimum(*s), np.maximum(*s))
-        room, held, result = .75 * np.max(np.abs(np.diff(x, axis=1)), axis=1) + 1e-12, np.zeros(count, dtype=bool), None
+        least, most, step = np.min(x, axis=1), np.max(x, axis=1), np.abs(s[1] - s[0]) / 4 + 2. ** -52
+        # a rectangle is never narrower than ``SLIVER``, or the differences of its control points would be rounding
+        spare = np.maximum(SLIVER - 4 * step, 0.) + 2. ** -52
+        s = np.maximum(np.minimum(*s) - spare, 0.), np.minimum(np.maximum(*s) + spare, 1.)
+        room, held = .75 * np.max(np.abs(np.diff(x, axis=1)), axis=1) + SLIVER, np.zeros(count, dtype=bool)
         parts = lambda net, s, x: np.einsum("nik,njl,klc->nijc", _restriction(net.shape[0] - 1, *s), _restriction(net.shape[1] - 1, *x), net)
         for _ in range(5):                       # a rectangle that the curve cannot leave between two samples, by its slope there
             x = np.clip(least - room, 0., 1.), np.clip(most + room, 0., 1.)
-            widths = np.maximum(wide, 1e-12), np.maximum(x[1] - x[0], 1e-12)
+            widths = s[1] - s[0], x[1] - x[0]
             local = parts(height, s, x)
-            rise = np.min(np.abs(np.diff(local, axis=2)), axis=(1, 2, 3)) * (local.shape[2] - 1) / widths[1]
+            rises = np.diff(local, axis=2)
+            rise = np.maximum(np.min(rises, axis=(1, 2, 3)), np.min(-rises, axis=(1, 2, 3))) - 2 * _RESTRICTED * np.max(np.abs(local), axis=(1, 2, 3))
+            rise = rise * (local.shape[2] - 1) / widths[1]
             slopes = _derivatives(local, widths)
             slope = np.divide(slopes[0], rise, out=np.full(count, np.inf), where=rise > 0)
             held = (slope * step / 2 <= room) | (x[0] <= 0) & (x[1] >= 1) & (rise > 0)
@@ -1249,7 +1281,7 @@ def _sampled_cuts(places, bends, count, fine, rough, poll):
     points each, are taken for parabolas. One without a cut is halved while it can be closer to a side than to its parabola. One with
     a cut is halved until it is a parabola to the slack, and the curve is farther from every side than that ``fine`` before and
     after the cut: where it meets a side at a small angle, the place depends on much less than the slack. Pieces that are not
-    longer than ``fine`` are not halved. ``bends(parameters)`` tells for each outline how far the pieces can be from the chords between
+    longer than ``fine`` are not halved. One that is on a side has a cut at both ends: it can come from inside and go on outside. ``bends(parameters)`` tells for each outline how far the pieces can be from the chords between
     their points: more than ``rough`` is only accepted if no side is as close as that."""
     ends, cuts = np.linspace(0., 1., count + 1), []
     at = np.linspace(ends[:-1], ends[1:], 5, axis=1)
@@ -1267,6 +1299,8 @@ def _sampled_cuts(places, bends, count, fine, rough, poll):
                 found = outline.cuts(np.hstack((np.stack((start, middle + bow / 2, end)), np.ones((3, 1)))), five)
                 width, off = at[k, 4] - at[k, 0], np.max(np.linalg.norm(off, axis=1))
                 chord = float(np.linalg.norm(end - start))
+                if outline.follows(five):
+                    cuts += at[k, (0, 4)].tolist()
                 hidden = not bent[k] <= rough and (len(found) > 0 or not outline.passes(five, bent[k]))
                 if hidden and width < 1e-9:
                     raise GeometryError("the line bends too much beside a side")
@@ -1367,8 +1401,11 @@ def nurbs_face_lines(domains, plane, margin, tolerance, poll, unsure=0., known=l
                 uv = np.array([seen[place] for place in at.tolist()]).reshape(-1, 2)
                 flat = local(lengths.surface.evaluate_many(uv))[:, :2] + aside, outline
                 return ((lengths(uv) + inside, trim), flat) if own else (flat,)
-            parts = _split(curve, _sampled_cuts(places, bent, 2 * count, near / 100, rough, poll),
-                           lambda at: np.all([side.holds(points) for points, side in places(at)], axis=0), tolerance)
+
+            def seen_there(at):
+                held, on = zip(*(side.sees(points) for points, side in places(at)))
+                return np.all(held, axis=0), np.any(on, axis=0)
+            parts = _split(curve, _sampled_cuts(places, bent, 2 * count, near / 100, rough, poll), seen_there, tolerance)
             counts.update((id(part), count) for part in parts)
             found += parts
         return [curve for curve in found if not known(curve)]
