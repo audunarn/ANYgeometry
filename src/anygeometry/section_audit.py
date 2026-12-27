@@ -31,10 +31,13 @@ import math
 
 import numpy as np
 
-from .branch_predicates import JOINT_BALL
 from .curves import Straight
 from .plane_nurbs import CURRENT_WORK, PlaneNurbsNotCertified, plane_nurbs_section
 from .support_curves import PlaneNurbsCurve
+
+# Radius of a certified joint's departure stretch, in tolerances (see ``branch_predicates._prefix_within``). It is kept here
+# because every planning process loads this module, and ``branch_predicates`` only when a section curve needs it.
+JOINT_BALL = 8
 
 
 class Work:

@@ -553,7 +553,7 @@ def _segments_through_joints(model, loops, plane):
                     curve = model.edges[use.edge].curve
                     if isinstance(curve, PlaneNurbsCurve):
                         limit = curve_limit(curve, int(last == use.forward), n, d)
-                        ends.append(world_end(limit)._replace(side=limit.at))
+                        ends.append(world_end(limit).on_side(limit.at))
                     else:
                         corner = [Fraction(value) for value in _edge_points(model, use, plane)[last]]
                         ends.append(point_end(corner, height(corner)))

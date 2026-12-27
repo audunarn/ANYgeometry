@@ -272,7 +272,7 @@ def _segments_through_joints(model, loops, chart, ends, tol2):
                     curve, which = curve_of(use), int(last == use.forward)
                     if isinstance(curve, PlaneNurbsCurve):
                         limit = curve_limit(curve, which, patches=_line_patches(a, b, c))
-                        joint.append(_chart_end(chart, limit)._replace(side=limit.at))
+                        joint.append(_chart_end(chart, limit).on_side(limit.at))
                     else:
                         corner = curve.pcurve.exact_point(which)
                         joint.append(point_end(corner, height(corner)))
