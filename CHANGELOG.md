@@ -4,6 +4,13 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Fixed:** faces that lie side by side on one NURBS surface can be planned and applied together with members and with
+  faces of other surfaces (`plan_intersections`, `apply_intersections`), so a plate that is divided along its stiffeners can
+  be prepared. Such a plan was refused with `analytic cylinder intersection needs two Cylinders`. The faces need what they
+  need without members: whole shared edges, and under `CONNECT` one Sheet or a declared joint; the refusal now names what
+  is missing. Faces and edges stay as they are, and a member on a shared edge gets the one attachment that it gets on the
+  edge of an undivided plate. Overlapping faces, faces that meet only at a vertex, and members that touch a NURBS face
+  away from its edges are refused as before. See [General intersection contract](docs/general_intersections.md).
 - **Fixed:** `apply_intersections` on a clone from `clone_prepared_geometry` keeps the clone's source lineage when the
   plan leaves every face as it was, for example when it only attaches a member to a plate edge.
   `query_prepared_material_source_transfer` refused such a clone with `no current authenticated immediate source/clone

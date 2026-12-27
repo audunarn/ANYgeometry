@@ -3489,6 +3489,38 @@ def _prepare_intersections(model, operands, *, policy, route,
                 return path
         return ArrangementPath(value,owners=owners)
 
+    from .nurbs import NurbsSurface
+    # Faces on one identical NURBS surface: no trace between them, but a proof that they need none.
+    neighbours = {}
+    if policy.face_connections:
+        from .existing_material_preparation import neighbour_groups, prove_neighbours
+        neighbours = {face_id: group for group in neighbour_groups(model, [
+            face_id for face_id, domain in domains.items() if type(domain.support) is NurbsSurface])
+            for face_id in group}
+    proved_neighbours = set()
+
+    def prove_group(group):
+        """Every pair of the group, also those with boundary boxes apart: a face can lie in the bulge of another.
+        For the same reason a face of another support must be clear of the whole faces, not of their boundary."""
+        prove_neighbours(model, group, policy.intent, check)
+        def apart(first, second, tolerance):
+            return bool(np.any(first[1] < second[0]-tolerance) or np.any(second[1] < first[0]-tolerance))
+        def whole(face_id):
+            if type(domains[face_id].support) is not NurbsSurface:
+                return domain_bounds[face_id]
+            bounds = model.conservative_face_bounds(face_id)
+            return np.asarray(bounds[:3]), np.asarray(bounds[3:])
+        others = {face_id: whole(face_id) for face_id in domains if face_id not in group}
+        for face_id in group:
+            enclosure = whole(face_id)
+            for other_id, bounds in others.items():
+                check()
+                tolerance = model.tolerance.effective_length(max(lengths[face_id], lengths[other_id]))
+                if (not apart(enclosure, bounds, tolerance)
+                        and apart(domain_bounds[face_id], domain_bounds[other_id], tolerance)):
+                    raise GeometryError(f"intersection batch face:{face_id}/face:{other_id}: a contact inside the "
+                                        "boundary of a curved NURBS face is not certified")
+
     for first_id, second_id in candidate_face_pairs():
         check()
         first, second = domains[first_id], domains[second_id]
@@ -3499,6 +3531,12 @@ def _prepare_intersections(model, operands, *, policy, route,
         check_pair()
         if (first_id,second_id) in existing_pairs:
             existing_cap_edges.update(existing_pairs[first_id,second_id])
+            continue
+        group = neighbours.get(first_id)
+        if group is not None and second_id in group:
+            if group not in proved_neighbours:
+                prove_group(group)
+                proved_neighbours.add(group)
             continue
         if cap_events_enabled and type(first.support) is Cylinder and type(second.support) is Cylinder:
             from .exact_predicates import exact_cross, exact_vector
@@ -4112,6 +4150,14 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
             raise GeometryError("intersection application budget exhausted")
     # REUSE_EXISTING publishes no new topology and keeps its own refusal.
     checked_supports = policy.intent is not ConnectionIntent.REUSE_EXISTING
+    joined = ()
+    if policy.face_connections:
+        from .existing_material_preparation import neighbour_edges
+        planned = {operand.id for operand in plan.operands if operand.kind == "face"}
+        for operand in plan.operands:
+            if operand.kind == "sheet":
+                planned.update(model.face_uses[use].face_id for use in model.sheets[operand.id].face_use_ids)
+        joined = neighbour_edges(model, planned)
     earlier_quadric_edges = quadric_edges(model) if checked_supports else {}
     with model.transaction():
         check()
@@ -4876,6 +4922,8 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
         if _accept is not None:
             _accept(model)
         check()
+    # Neighbouring NURBS faces: the edges that already join them, as from the faces-only route. Reported, not edited.
+    joint_ids.update(ref.id for edge_id in joined for ref in model.resolve_ref(EntityRef("edge", edge_id)))
     change_set=model.last_change_set
     reused=model.revision == plan.revision
     if outer_journal is not None:

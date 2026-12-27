@@ -133,6 +133,18 @@ not be seen. A source with an open transaction counts as changed when a prepared
 clone is cloned, split or prepared again: its route is dropped. Change hooks can run before the route is carried; it is current when
 `apply_intersections` returns, unless a hook has edited the source or the clone.
 
+Faces on one identical NURBS surface, such as a shell plate divided along its
+stiffeners, are never cut by each other. The planner proves instead that they
+only touch along whole shared edges: exactly, in the parameters of the surface,
+for every pair of such faces as soon as two of them are close. This holds alone
+and together with members and faces of other surfaces. CONNECT needs each of
+the faces in a Sheet and a declared joint where a shared edge joins two Sheets.
+Refused are faces that overlap, meet only at a vertex (four panels round one
+point), or store the shared edge twice, and a face of another surface that lies
+within the bulge of such a face. The shared edges are among the `joint_edges` of
+the application. The number of pairs grows with the square of the number of
+faces: 20 strips take some 15 s, 40 strips some 100 s, with and without members.
+
 Single-pair Member CONNECT and IMPRINT plans use the same arrangement engine
 for every qualified occurrence and material interval. CONTACT_ONLY and
 KEEP_DISCONNECTED preserve topology and retain all qualified relations.
