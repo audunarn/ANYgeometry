@@ -9,7 +9,7 @@ from .branch_predicates import _rect, _range, _derivative_ranges
 from .errors import GeometryError
 from ._cert_exact_runtime import fraction_kind as _fraction_kind
 from .nurbs import NurbsSurface
-from .plane_nurbs import sub_patches_of, charge_box, charge_split, depth_limit
+from .plane_nurbs import SubPatch, sub_patches_of, charge_box, charge_split, depth_limit
 
 
 def add(a, b):
@@ -79,6 +79,53 @@ def derivative_intervals(surface, box):
         return tuple(tuple((Q(float(x)), Q(float(x))) for x in vector) for vector in (surface.u_vector, surface.v_vector))
     if not isinstance(surface, NurbsSurface):
         raise GeometryError('exact metric intervals require a NURBS support')
+    # Literal-derived builtin types cannot be replaced through module globals.
+    tuple_kind = ().__class__
+    kind = tuple_kind.__class__
+
+    def integers(values):
+        """One positive denominator and the exact numerators; ``None`` unless normalized exact Fractions."""
+        common = 1
+        for value in values:
+            if kind(value) is not Q:
+                return None
+            try:
+                n, d = value._numerator, value._denominator
+            except AttributeError:
+                return None
+            if kind(n) is not int or kind(d) is not int or d < 1:
+                return None
+            if d & (d-1):                                   # reduced? (a power of two needs no division)
+                x, y = d, n
+                while y:
+                    x, y = y, x % y
+                if x != 1 and x != -1:
+                    return None
+            elif d > 1 and not n & 1:
+                return None
+            if d % common == 0:
+                common = d
+            elif common % d:
+                common *= d
+        return common, [value._numerator*(common//value._denominator) for value in values]
+
+    def product(a, b):
+        values = a[0]*b[0], a[0]*b[1], a[1]*b[0], a[1]*b[1]
+        return min(values), max(values)
+
+    def segment(degree, full, part):
+        """Integer rows taking Bernstein coefficients over ``full`` to ``part``, up to one positive factor."""
+        width = full[1]-full[0]
+        low, high = (part[0]-full[0])/width, (part[1]-full[0])/width
+        common, (a, b) = low.denominator*high.denominator, (low.numerator*high.denominator, high.numerator*low.denominator)
+        rows = []
+        for k in range(degree+1):
+            row = [1]
+            for value in (a,)*(degree-k)+(b,)*k:
+                row = [(common-value)*x+value*y for x, y in zip(row+[0], [0]+row)]
+            rows.append(row)
+        return rows
+
     rows = _homogeneous(surface)
     chart_u, chart_v = (tuple(map(Q, r)) for r in (surface.u_range, surface.v_range))
     urange = sorted(chart_u[0]+Q(t)*(chart_u[1]-chart_u[0]) for t in box[0])
@@ -88,6 +135,51 @@ def derivative_intervals(surface, box):
         u = max(urange[0], patch.u_range[0]), min(urange[1], patch.u_range[1])
         v = max(vrange[0], patch.v_range[0]), min(vrange[1], patch.v_range[1])
         if u[0] >= u[1] or v[0] >= v[1]:
+            continue
+        # Integer route: one positive scale is common to every coefficient and cancels in the quotient rule.
+        grids = []
+        if all(len(component) > index and kind(component[index]) is SubPatch for component in rows):
+            try:
+                grids = [component[index].coefficients for component in rows]
+            except AttributeError:
+                pass
+        exact = None
+        if (grids and all(kind(grid) is tuple_kind and len(grid) > 1 for grid in grids)
+                and all(kind(line) is tuple_kind and len(line) > 1 for grid in grids for line in grid)):
+            p, q = len(grids[0])-1, len(grids[0][0])-1
+            if (all(len(grid) == p+1 for grid in grids) and all(len(line) == q+1 for grid in grids for line in grid)
+                    and kind(patch.u_range) is tuple_kind and len(patch.u_range) == 2
+                    and kind(patch.v_range) is tuple_kind and len(patch.v_range) == 2
+                    and integers((*u, *v, *patch.u_range, *patch.v_range, *chart_u, *chart_v)) is not None):
+                exact = integers([x for grid in grids for line in grid for x in line])
+        if exact is not None:
+            numbers = iter(exact[1])
+            over_u, over_v = segment(p, patch.u_range, u), segment(q, patch.v_range, v)
+            values, derivatives = [], []
+            for _component in grids:
+                grid = [[next(numbers) for _j in range(q+1)] for _i in range(p+1)]
+                lines = [[sum([f*x for f, x in zip(factors, line)]) for factors in over_v] for line in grid]
+                part = [[sum([f*line[j] for f, line in zip(factors, lines)]) for j in range(q+1)] for factors in over_u]
+                flat = [x for line in part for x in line]
+                du = [y-x for first, second in zip(part, part[1:]) for x, y in zip(first, second)]
+                dv = [y-x for line in part for x, y in zip(line, line[1:])]
+                values.append((min(flat), max(flat)))
+                derivatives.append(((min(du), max(du)), (min(dv), max(dv))))
+            w = values[3]
+            if w[0] <= 0:
+                raise GeometryError('NURBS metric denominator is not positive')
+            low2, high2 = w[1]*w[1], w[0]*w[0]
+            for axis, (span, degree, width) in enumerate(((chart_u, p, u[1]-u[0]), (chart_v, q, v[1]-v[0]))):
+                factor = degree*(span[1]-span[0])/width
+                n, d = factor.numerator, factor.denominator
+                rates = []
+                for i in range(3):
+                    first, second = product(derivatives[i][axis], w), product(values[i], derivatives[3][axis])
+                    low, high = first[0]-second[1], first[1]-second[0]
+                    bounds = (Q(low*n, (low2 if low >= 0 else high2)*d),
+                              Q(high*n, (high2 if high >= 0 else low2)*d))
+                    rates.append(bounds if n >= 0 else bounds[::-1])
+                collected[axis].append(tuple(rates))
             continue
         values, derivatives = [], []
         for component in rows:
