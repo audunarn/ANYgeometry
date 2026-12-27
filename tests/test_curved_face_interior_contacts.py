@@ -860,6 +860,67 @@ def test_a_box_beside_a_panel_on_one_side_of_a_ruled_pipe_is_kept(tapered):
     assert plan_volume_cut(model, BoxVolume((1.8, -.2, 1.8), (2.2, .2, 2.2))).operand_faces == (flat,)
 
 
+CHANNEL = [(0., 0., 0.), (8., 0., 0.), (8., 8., 0.), (7., 8., 0.), (7., 1., 0.), (1., 1., 0.), (1., 8., 0.), (0., 8., 0.),
+           (0., 0., 0.)]
+
+
+@pytest.mark.parametrize("start", range(3, 7))          # the model does not build the face from the other starts
+def test_a_panel_on_one_side_of_a_channel_section_is_held_by_its_edges(start):
+    model = GeometryModel()
+    rail = np.array(CHANNEL[start:-1] + CHANNEL[:start + 1])
+    corner = model.add_points([(2, 0, 0), (6, 0, 0), (6, 0, 1), (2, 0, 1)])
+    model.add_face([model.add_line(corner[i], corner[(i + 1) % 4]) for i in range(4)],
+                   surface=RuledSurface(rail, rail + (0, 0, 4.)))
+    flat = plate(model, (3.9, -.1, 2), (4.1, -.1, 2), (4.1, .1, 2), (3.9, .1, 2))
+    assert strict_audit(model).clean
+    assert plan_volume_cut(model, BoxVolume((3.8, -.2, 1.8), (4.2, .2, 2.2))).operand_faces == (flat,)
+
+
+def straight(*points):
+    """A closed loop of straight edges."""
+    return [(LinePath(tuple(map(float, a)), tuple(map(float, b))), True) for a, b in zip(points, points[1:] + points[:1])]
+
+
+@pytest.mark.parametrize("start", range(8))
+def test_what_encloses_a_face_on_a_channel_section_does_not_depend_on_its_start(start):
+    from anygeometry._whole_face_reach import beyond_edges, ruled_body
+    rail = np.array(CHANNEL[start:-1] + CHANNEL[:start + 1])
+    surface = RuledSurface(rail, rail + (0, 0, 4.))
+    rim = lambda z: straight(*((x, y, z) for x, y, _z in CHANNEL[:-1]))
+    panel = straight((2, 0, 0), (6, 0, 0), (6, 0, 1), (2, 0, 1))
+    outer = straight((0, 0, 0), (8, 0, 0), (8, 8, 0), (8, 8, 1), (8, 0, 1), (0, 0, 1), (0, 8, 1), (0, 8, 0))
+    for loops, whole in (([panel], False), ([outer], False), ([rim(0.), rim(1.)], False), ([rim(1.)], True)):
+        assert (beyond_edges(surface, loops, 1e-9, boxed=False) is not None) is whole
+        assert (ruled_body(surface, loops, 1e-9) is not None) is whole
+
+
+@pytest.mark.parametrize("at", [0., 2. ** 34])
+@pytest.mark.parametrize("across", [0, 2])
+def test_a_very_low_ruled_wall_with_a_single_rim_is_not_taken_for_flat(at, across):
+    from anygeometry._whole_face_reach import ruled_body
+    step, rail = 2. ** -18, np.roll(np.array([(0., 0., 0.), (4., 0., 0.), (4., 4., 0.), (0., 4., 0.), (0., 0., 0.)]), across, axis=1)
+    line = np.roll((0., 0., step), across)
+    rail = rail + at * (line > 0)
+    surface = RuledSurface(rail, rail + 4 * line)
+    body = ruled_body(surface, [straight(*(rail + 2 * line)[:-1].tolist())], 1e-9)
+    assert body is not None and np.all(body.box[1] - body.box[0] >= np.max(rail, axis=0) - np.min(rail, axis=0) + 4 * line)
+    assert ruled_body(surface, [straight(*(rail + k * line)[:-1].tolist()) for k in (1, 3)], 1e-9) is None
+
+
+def test_a_shell_that_hangs_into_a_wall_with_a_single_rim_is_seen_by_all():
+    from anygeometry._whole_face_reach import clear
+    model = GeometryModel()
+    wall_face = one_rim(model, "cylinder", arcs(model, 1., 0.))
+    hanging = patch(model, shell(size=1., height=-2., up=3., corner=(.5, -.5)))
+    assert float(shell(size=1., height=-2., up=3., corner=(.5, -.5)).evaluate(.5, .5)[2]) < 2.
+    with pytest.raises(GeometryError):
+        plan_intersections(model, operands(model), policy=POLICY)
+    (found,) = survey_intersections(model, operands(model), policy=POLICY).refused
+    assert set(found.operands) == {("face", wall_face), ("face", hanging)}
+    assert not strict_audit(model).clean
+    assert not clear(model, (("face", wall_face), ("face", hanging)), 1e-9)
+
+
 # ---------------------------------------------------------------------- the budget of the caller
 def test_a_pair_whose_edge_boxes_meet_is_charged_once():
     model = GeometryModel()

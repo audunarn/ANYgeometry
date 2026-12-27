@@ -116,7 +116,7 @@ surface whose only trim is one rim that goes round: nothing says where it ends, 
 (a cylinder or extruded surface as filled). A pipe with two rims, or with a seam, lies inside its edges. Planning with members, or with more faces than one plate and one
 NURBS face, does not cut such a face in its interior. Where another face or a member is near the whole face, but not
 near its edges, the planner therefore has to prove that they are apart; otherwise the plan is refused and the error
-names both. `survey_intersections` lists every such pair under `refused`: for a NURBS shell when the boxes meet, without
+names both. At a face with a single rim that proof is asked near the rim as well. `survey_intersections` lists every such pair under `refused`: for a NURBS shell when the boxes meet, without
 that proof, so it can name a harmless neighbour as well; for the other faces after the same proof. Members at a NURBS face are decided from the
 box of the whole face, without that proof.
 

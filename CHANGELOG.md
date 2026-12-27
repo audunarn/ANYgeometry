@@ -19,8 +19,9 @@ All notable user-visible changes to ANYgeometry are documented here.
   reaches the box. It is now refused with `VOLUME_SURFACE_UNSUPPORTED`. A box that a curved patch between four
   curves, or a closed ruled surface beyond its trim, only comes near can be refused as well. A cylinder, cone or closed
   extruded face with a single rim was left out too.
-- **Fixed:** `strict_audit` called a model clean, and the component partition two parts independent, when a cone face
-  was crossed between its rim and its apex, or a cylinder or extruded surface with a single rim beyond that rim.
+- **Fixed:** `strict_audit` called a model clean when a cone face was crossed between its rim and its apex, or a cylinder
+  or extruded surface with a single rim beyond that rim. The component partition called two parts independent then, for
+  the cone and the cylinder (it refuses extruded surfaces, as before).
 - **Faster, same results:** the final certification of curvilinear mesh cells on NURBS surfaces. The hull of a surface
   patch (`NurbsSurface.knot_patch_hull`), the derivative intervals and, for quadrilateral cells, the finite-element
   map and the bilinear part of the source map are calculated in integers, and the hull from the controls of the active

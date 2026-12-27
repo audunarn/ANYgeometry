@@ -214,9 +214,9 @@ def beyond_edges(support, loops, tolerance, *, boxed=True):
     """``(ends, tip)``: what holds a face together with its edges when they do not enclose it; ``None`` when they do.
 
     A cylinder, a cone, a closed extruded surface and a closed ruled one with parallel lines go round. A rim that goes
-    round encloses nothing without its partner, and the kernel does not say on which side of it the face lies. So when an odd number of loops goes round, the face is
-    held by the whole stored support: its ``ends`` (curves) and the ``tip`` of a cone. What cannot be decided counts as
-    odd; when the edges of a cone face then reach as far as the tip, one passes there, and the tip is enough.
+    round encloses nothing without its partner, and the kernel does not say on which side of it the face lies. So when an
+    odd number of loops goes round, the face is held by the whole stored support: its ``ends`` (curves) and the ``tip`` of
+    a cone. What cannot be decided counts as odd; when the edges of a cone face then reach as far as the tip, one passes there, and the tip is enough.
 
     ``loops``: per loop its ``(curve, forward)``. ``tolerance``: a profile whose ends are no further apart is closed.
     ``boxed``: ``None`` too when that is undecided and the world box of the edges holds the whole face anyway."""
@@ -264,10 +264,9 @@ def _closed_support(support, tolerance):
     frame = np.array([way / np.linalg.norm(way) for way in (first, np.cross(line, first))])
     if ruled:
         rail, other = support.first_boundary, support.second_boundary
-        centre = rail[0] + (rail - rail[0]).mean(axis=0)
         sides = [[LinePath(tuple(a), tuple(b)) for a, b in zip(side, side[1:]) if np.any(a != b)] for side in (rail, other)]
-        around = [_turn(side, centre, frame) for side in sides[0]]
-        return centre, frame, 0 if None in around else round(sum(around) / math.tau), lambda: sides[0] + sides[1], None
+        centre, turns = _centre(rail[np.any(np.diff(rail, axis=0, prepend=np.inf), axis=1)], sides[0], frame)
+        return centre, frame, turns, lambda: sides[0] + sides[1], None
     profile, rises = support.directrix, [way * line for way in support.v_range]
     if isinstance(profile, EllipseDirectrix):
         return np.asarray(profile.center), frame, 1, lambda: [part for rise in rises for part in _quarters(
@@ -275,9 +274,19 @@ def _closed_support(support, tolerance):
     controls = np.asarray(profile.controls)
     if np.linalg.norm(controls[-1] - controls[0]) > tolerance:
         return None
-    centre = controls[0] + (profile.point(np.linspace(0., 1., 65)) - controls[0]).mean(axis=0)      # else 0 turns
-    return centre, frame, round((_turn(BezierPath(profile.controls), centre, frame) or 0.) / math.tau), lambda: [
-        BezierPath(tuple(map(tuple, controls + rise))) for rise in rises], None
+    centre, turns = _centre(profile.point(np.linspace(0., 1., 65)), [BezierPath(profile.controls)], frame)
+    return centre, frame, turns, lambda: [BezierPath(tuple(map(tuple, controls + rise))) for rise in rises], None
+
+
+def _centre(points, profile, frame):
+    """``(centre, turns)``: a place that a closed profile through ``points`` goes round, and how often; else 0 turns.
+    The middle, or for a hollow profile the middle of three points in a row: at an ear of the polygon it is inside."""
+    flat = points - points[0]
+    for place in (flat.mean(axis=0), *(flat[:-2] + flat[1:-1] + flat[2:]) / 3):
+        around = [_turn(curve, points[0] + place, frame) for curve in profile]
+        if None not in around and round(sum(around) / math.tau):
+            return points[0] + place, round(sum(around) / math.tau)
+    return points[0], 0
 
 
 def _quarters(centre, u, v):
@@ -370,15 +379,15 @@ def whole_box(support, loops, tolerance):
 
 
 def clear(model, keys, distance):
-    """Whether two entities ``(kind, id)`` that meet nowhere near their edges are apart as a whole: proved, or no face among
-    them is one of :func:`beyond_edges`."""
+    """Whether two entities ``(kind, id)`` that a caller has found disjoint can be left at that: they are proved apart as a
+    whole, or neither is a face that :func:`beyond_edges` or :func:`ruled_body` holds by more than its edges."""
     bodies, whole = [], False
     for kind, item in keys:
         face = model.faces[item] if kind == "face" else None
         loops = [[(freeze_edge(model, item), True)]] if face is None else model_loops(model, face)
-        body = None if face is None or isinstance(face.surface, NurbsSurface) else (
+        body = None if face is None else (
             ruled_body if isinstance(face.surface, RuledSurface) else bulging_body)(face.surface, loops, distance)
-        whole = whole or body is not None
+        whole = whole or body is not None and not isinstance(face.surface, NurbsSurface)
         bodies.append(body or curves_body([curve for loop in loops for curve, _forward in loop], face and face.surface))
     return not whole or apart(*bodies, distance)
 
@@ -389,8 +398,9 @@ def ruled_body(surface, loops, tolerance):
 
     Every line of a face ends on its edges when the loops are closed on the surface too, not only in space. That is so in
     a plane, along parallel lines from an open boundary (as on an extruded surface) or between the edges that
-    :func:`beyond_edges` finds to enclose the face, and where no point of the surface is met twice. The last is proved in a plane ``(g, h)``: a map of a convex region whose derivative has a positive definite
-    symmetric part takes no value twice. A closed surface, one with a tip or a ridge, or one that meets itself fails."""
+    :func:`beyond_edges` finds to enclose the face, and where no point of the surface is met twice. The last is proved in a
+    plane ``(g, h)``: a map of a convex region whose derivative has a positive definite symmetric part takes no value
+    twice. A closed surface, one with a tip or a ridge, or one that meets itself fails."""
     first, second = (np.asarray(side, dtype=float) for side in (surface.first_boundary, surface.second_boundary))
     points = np.concatenate((first, second))
     points = points - points[0]
@@ -401,12 +411,12 @@ def ruled_body(surface, loops, tolerance):
     lines, steps = second - first, (np.diff(first, axis=0), np.diff(second, axis=0))
     way = lines.sum(axis=0) / (np.linalg.norm(lines.sum(axis=0)) or 1.)
     lengths = lines @ way
-    if np.all(lengths > small) and np.max(np.abs(lines - lengths[:, None] * way)) <= small and (
-            np.linalg.norm(np.cross(first[-1] - first[0], way)) > max(small, tolerance)
-            or beyond_edges(surface, loops, tolerance, boxed=False) is None):
+    parallel = np.all(lengths > 0) and np.max(np.abs(lines - lengths[:, None] * way)) <= small
+    if parallel and (np.linalg.norm(np.cross(first[-1] - first[0], way)) > max(small, tolerance)
+                     or beyond_edges(surface, loops, tolerance, boxed=False) is None):
         return None
     normal = np.linalg.svd(points, full_matrices=False)[2][2]
-    if np.max(np.abs(points @ normal)) <= 1e-12 * size + 2 * float(np.abs(normal) @ far):
+    if not parallel and np.max(np.abs(points @ normal)) <= 1e-12 * size + 2 * float(np.abs(normal) @ far):
         return None
     g = np.sum(steps[0] + steps[1], axis=0)
     g = g / (np.linalg.norm(g) or 1.)
@@ -644,12 +654,12 @@ def unproved_contacts(domains, corners, boxes, axes, tolerance, *, faces=True, n
     faces whose edge boxes meet is left to the caller, who examines it anyway; so is a beam at a NURBS face, which
     ``edge_clear_of_face`` decides from the whole face. ``near()`` is told of every pair that goes to a proof; a pair whose
     whole boxes are apart, or whose edge boxes meet, costs nothing: the caller has counted it. ``nurbs``: false for a
-    caller who looks at those itself."""
+    caller who looks at those itself, then only their pairs with a face that one rim does not enclose are looked at."""
     length = {face: float(np.linalg.norm(high - low)) for face, (low, high) in boxes.items()}
     bulging = {}
-    for face, domain in domains.items():
-        if not nurbs and isinstance(domain.support, NurbsSurface):
-            continue
+    for face, domain in sorted(domains.items(), key=lambda item: isinstance(item[1].support, NurbsSurface)):
+        if not nurbs and isinstance(domain.support, NurbsSurface) and not bulging:
+            break
         body = bulging_body(domain.support, _loops(domain), tolerance.effective_length(length[face]))
         if body is not None:
             bulging[face] = body
@@ -696,7 +706,7 @@ def unproved_contacts(domains, corners, boxes, axes, tolerance, *, faces=True, n
                 continue
             reach = tolerance.effective_length(max(length[face], length[other]))
             (a, b), (c, d) = boxes[face], boxes[other]
-            if not (face in rimmed or other in rimmed or np.any(b < c - reach) or np.any(d < a - reach)):
+            if not (face in rimmed or other in rimmed or nurbs and (np.any(b < c - reach) or np.any(d < a - reach))):
                 continue                                            # the caller's own candidate
             allowed = limit(extent[face], extent[other])
             if np.any(high < lows[place] - allowed) or np.any(highs[place] < low - allowed):
