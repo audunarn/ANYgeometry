@@ -475,9 +475,9 @@ class _Outline:
                 near |= self._near_arc(points, side, away)[1]
         return ~near
 
-    def passes(self, points, away, finishes=(True, True), piece=False):
-        """Whether a curve through some points is farther than ``away`` from every side also between them. The ends of a line are close
-        to a side: that one does not count where it ``finishes``, if the next point is farther from it than the curve is from its chord.
+    def passes(self, points, away, piece=False, was_cut=False):
+        """Whether a curve through some points is farther than ``away`` from every side also between them. Both ends of a line that
+        ``was_cut`` are close to a side: that one does not count there, if the next point is farther from it than the curve is from its chord.
         For a ``piece`` of a line a side that all the points are on does not count, as in ``cuts``."""
         starts, ends, rooms = [self.start], [self.end], [np.zeros(len(self.start))]
         for side in self.arcs:                   # 16 chords, and how far they are from it
@@ -492,9 +492,8 @@ class _Outline:
         first, last, places = points[:-1], points[1:], _distance(points[:, None], start, end)
         sides = np.minimum(*(_distance(corner[:, None], first, last).T for corner in (start, end)))
         clear = np.minimum(np.minimum(places[:-1], places[1:]), sides) > bow
-        if finishes[0]:
+        if was_cut:
             clear[0] |= (places[0] <= 20 * away + room) & (places[1] > bow[0])
-        if finishes[1]:
             clear[-1] |= (places[-1] <= 20 * away + room) & (places[-2] > bow[-1])
         if piece:
             straight, arcs = self.under(points)
@@ -514,7 +513,7 @@ class _Outline:
         a, b, c = (dx * (net[:, 1] - y * net[:, 2]) - dy * (net[:, 0] - x * net[:, 2])).T
         roots = _real_roots(c, 2 * b, a)
         roots = roots[np.abs(1 + roots) > 1e-6]
-        found = [roots / (1 + roots)]
+        found = [roots / (1 + roots), np.ones(int(np.any(c == 0)))]                 # the root of a curve that ends on a side is infinite
         for k in np.flatnonzero(near(*self.boxes)):
             centre, inverse = self.arcs[k][3][:2]
             if not np.all(self._near_arc(points, self.arcs[k], self.slack)[1]):
@@ -814,7 +813,7 @@ def warped_plate_lines(ring, domain, plane, margin, tolerance, poll, unsure=0., 
         part = _part(points, near)
         ends = _before_and_behind(curve.evaluate, part)
         inner = local(curve.evaluate(np.linspace(part, 1. - part, 17)))[:, :2]
-        return (bool(np.all(outline.clear(local(ends)[:, :2], near / 10))) and outline.passes(inner, near / 10),
+        return (bool(np.all(outline.clear(local(ends)[:, :2], near / 10))) and outline.passes(inner, near / 10, was_cut=True),
                 np.min(_distance(ends[:, None], ring, np.roll(ring, -1, axis=0))) > near / 10)
     if found:
         (flat, own), move = map(all, zip(*map(through, found))), _can_move(heights, ring, unsure)
@@ -836,6 +835,20 @@ def leaves_its_side(ring, side, margin):
     return bool(_distance(np.zeros(3), far[0], far[1]) > margin)
 
 
+def _beside(ring, place, at):
+    """How far the place ``(0, 0, at)`` is from a warped plate, or a little more, from the place ``(u, v)`` of the plate that is near it."""
+    ring = ring - (0., 0., at)
+    u, v = (min(1., max(0., share)) for share in place)
+
+    def share(start, end):                       # where a segment is nearest to the origin
+        along = end - start
+        return min(1., max(0., -float(start @ along) / max(float(along @ along), 1e-300)))
+    for _ in range(8):
+        u = share(_bilinear(ring, 0., v), _bilinear(ring, 1., v))
+        v = share(_bilinear(ring, u, 0.), _bilinear(ring, u, 1.))
+    return float(np.linalg.norm(_bilinear(ring, u, v)))
+
+
 @_guarded
 def warped_plate_hits(ring, curve, margin, tolerance, unsure=0.):
     """The contacts ``(parameter, position)`` of a straight axis with a warped plate, or a refusal. ``unsure`` is how far the plate can be
@@ -851,7 +864,7 @@ def warped_plate_hits(ring, curve, margin, tolerance, unsure=0.):
     side = np.cross(along, np.eye(3)[int(np.argmin(np.abs(along)))])
     side /= np.linalg.norm(side)
     ring = (ring - start) @ np.stack((side, np.cross(along, side), along)).T                # the beam goes from 0 to (0, 0, length)
-    size, places, hits = float(np.linalg.norm(np.ptp(ring, axis=0))), [], []
+    size, places, hits = float(np.linalg.norm(np.ptp(ring, axis=0))), ([], []), []
     cross = lambda x, y: float(x[0] * y[1] - x[1] * y[0])
     for order in ((0, 1, 2, 3), (0, 3, 2, 1)):
         # p + u a + v b + u v c = 0 in the plane across the beam; without u, or without v, it is quadratic
@@ -859,21 +872,26 @@ def warped_plate_hits(ring, curve, margin, tolerance, unsure=0.):
         p, a, b, c = corners[0], corners[1] - corners[0], corners[3] - corners[0], corners[0] - corners[1] + corners[2] - corners[3]
         second, first, zeroth = cross(b, c), cross(p, c) + cross(b, a), cross(p, a)
         roots = _real_roots(second, first, zeroth).tolist()
-        if not roots and abs(first) < 4 * abs(second):
+        touches = not roots and abs(first) < 4 * abs(second)
+        if touches:
             roots.append(-first / (2 * second))                                   # where it only touches, or almost
         for v in roots:
             row, off = a + v * c, p + v * b
             square = float(row @ row)
-            if square > (1e-9 * size) ** 2:
-                places.append((-float(off @ row) / square, v)[::1 if order[1] == 1 else -1])
+            if square > (1e-7 * size) ** 2:                    # the roots are not exact enough for less: one can be almost double
+                places[touches].append((-float(off @ row) / square, v)[::1 if order[1] == 1 else -1])
             elif -MARGIN <= v <= 1 + MARGIN and np.linalg.norm(off) <= margin:              # on a line of the plate
                 ends = [(1 - v) * ring[order[k], 2] + v * ring[order[3 - k], 2] for k in (0, 1)]
                 low, high = max(0., min(ends)), min(length, max(ends))
                 if high - low > margin:
                     raise GeometryError("the beam lies along a line of the plate")
-                if high - low >= -tolerance:
+                far = int((ends[1] > ends[0]) == (low == 0))                  # the line and the beam only meet at their ends
+                place = (float(far), v) if order[1] == 1 else (v, float(far))
+                if high - low >= -tolerance and _beside(ring, place, min(length, low)) <= 2 * tolerance:
                     hits = [min(length, low)]
-    for u, v in places:
+    for touches, (u, v) in [(kind, place) for kind in (False, True) for place in places[kind]]:
+        if touches and hits:                     # rounding: without u it crosses twice, and without v it touches in between
+            break
         for _ in range(6):
             du, dv = _bilinear(ring, 1., v) - _bilinear(ring, 0., v), _bilinear(ring, u, 1.) - _bilinear(ring, u, 0.)
             scale, off = cross(du, dv), _bilinear(ring, u, v)
@@ -887,12 +905,18 @@ def warped_plate_hits(ring, curve, margin, tolerance, unsure=0.):
         if (abs(u - inside[0]) * np.linalg.norm(du) <= tolerance and abs(v - inside[1]) * np.linalg.norm(dv) <= tolerance
                 and math.hypot(x, y) <= 2 * tolerance and abs(z - at) * steep <= tolerance and abs(z - at) <= margin
                 and all(abs(at - other) > margin for other in hits)):
-            away = (np.array([(0., 0., at + move) for move in (-CERTAIN * size, CERTAIN * size)]) - (x, y, z))
+            # the beam goes through the plate near this place, or away from it to both sides, also if the plate is moved by the
+            # rounding: a beam along the plate is within the tolerance in many places, and none of them is the contact
+            away = np.array([(0., 0., at + move) for move in (-CERTAIN * size, 0., CERTAIN * size)]) - (x, y, z)
             shift = np.linalg.lstsq(np.stack((du, dv), axis=1), away.T, rcond=None)[0].T         # the nearest places, about
             nearest = np.array([_bilinear(ring, *(inside + step)) for step in shift]) - (x, y, z)
-            if np.max(np.abs((away - nearest) @ normal)) <= 2 * unsure * np.linalg.norm(normal):
+            before, here, after = ((away - nearest) @ normal).tolist()
+            least = 2 * unsure * float(np.linalg.norm(normal))
+            if not (min(before, -after) > least or min(-before, after) > least
+                    or min(before - here, after - here) > least and here > -least or min(here - before, here - after) > least and here < least):
                 raise GeometryError(UNSURE)
-            hits.append(at)
+            if _beside(ring, inside, at) <= 2 * tolerance:       # near an edge it can be farther from the plate than from its plane
+                hits.append(at)
     return tuple((at / length, tuple(map(float, curve.evaluate(at / length)))) for at in sorted(hits))
 
 
@@ -1128,8 +1152,7 @@ def _sampled_cuts(places, count, fine, poll):
                     if short or off <= outline.slack and np.all(outline.clear(beside, 2 * off, outline.under(five))):
                         cuts += (at[k, 0] + width * found).tolist()
                         continue
-                again[k] |= not short and (len(found) > 0 or off > outline.slack and not outline.passes(
-                    five, 2 * off, (at[k, 0] == 0, at[k, 4] == 1), True))
+                again[k] |= not short and (len(found) > 0 or off > outline.slack and not outline.passes(five, 2 * off, True))
         old = np.concatenate((at[again, :3], at[again, 2:]))
         new = (old[:, 1:] + old[:, :-1]) / 2
         woven = lambda old, new: np.stack((old[:, 0], new[:, 0], old[:, 1], new[:, 1], old[:, 2]), axis=1)
@@ -1230,7 +1253,7 @@ def nurbs_face_lines(domains, plane, margin, tolerance, poll, unsure=0., known=l
         part = _part(points[:, :2], near)
         ends = _before_and_behind(lambda at: both(curve.chart(at)), part)
         points[[0, -1]] = ends[:2]
-        return [bool(np.all(side.clear(ends[:, axes], near / 10))) and side.passes(points[:, axes], near / 10)
+        return [bool(np.all(side.clear(ends[:, axes], near / 10))) and side.passes(points[:, axes], near / 10, was_cut=True)
                 for side, axes in ((outline, slice(2)), (trim, slice(2, 4)))]
     corners = np.array(((1., 1.), (1., -1.), (-1., 1.), (-1., -1.)))             # both signs across a side of any direction
 
@@ -1242,7 +1265,7 @@ def nurbs_face_lines(domains, plane, margin, tolerance, poll, unsure=0., known=l
         order = np.argsort(at, kind="stable")
         return at[order], chart[order]
     if not found and away > tolerance and not all(
-            trim.passes(lengths(sampled(curve)[1]), 2 * away, (False, False)) for curve in lines(whole, own=False)) and any(
+            trim.passes(lengths(sampled(curve)[1]), 2 * away) for curve in lines(whole, own=False)) and any(
             np.linalg.norm(np.ptp(curve.evaluate(np.array((0., .5, 1.))), axis=0)) > near
             for corner in corners for curve in lines(whole, still, away * corner)):
         raise GeometryError(UNSURE)              # a curved side hides it, or its chords do

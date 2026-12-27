@@ -749,7 +749,7 @@ def test_a_beam_meets_a_warped_plate_where_dense_sampling_says(seed):
         face, member = four_points(model, ring), beam(model, *(tuple(map(float, point)) for point in (start, end)))
         survey = survey_intersections(model, operands(model), policy=POLICY)
         assert survey.arrangements == survey.loose == ()
-        assert not survey.refused and named(survey) in ([], [(("member", member), ("face", face))])
+        assert named(survey) in ([], [(("member", member), ("face", face))])
         world, along, places = bilinear(ring, *np.meshgrid(grid, grid, indexing="ij")), end - start, []
         for q, r in ((world[1:, :-1], world[1:, 1:]), (world[1:, 1:], world[:-1, 1:])):          # two triangles a cell
             one, two, away = q - world[:-1, :-1], r - world[:-1, :-1], start - world[:-1, :-1]
@@ -759,6 +759,9 @@ def test_a_beam_meets_a_warped_plate_where_dense_sampling_says(seed):
             places += t[(u >= -1e-9) & (v >= -1e-9) & (u + v <= 1 + 1e-9) & (t >= 0) & (t <= 1)].tolist()
         places = [t for i, t in enumerate(sorted(places)) if i == 0 or t - sorted(places)[i - 1] > 1e-4]
         hits = sorted(contact.member_parameters[0][1] for contact in survey.contacts)
+        if survey.refused:                       # one beam that is 1e-9 beside the plate over a long way, and does not go through it
+            assert (seed, number) == (1, 5) and not places and not hits, (seed, number)
+            continue
         # near a grazing point the triangles can miss two contacts; those shown are checked below
         assert named(survey) or not places
         assert all(np.min(np.abs(np.subtract(hits, place))) < .03 / np.linalg.norm(along) for place in places)
@@ -2248,6 +2251,67 @@ def test_the_height_of_a_round_side_is_not_too_small_where_large_ones_cancel():
     lines = [model.add_curve(v[0], v[1], arc), *(model.add_line(v[i], v[(i + 1) % 4]) for i in (1, 2, 3))]
     face = model.add_face(lines, surface=ag.Plane((0., 0., -low), (1., 0., 0.), (0., 1., 0.)))
     assert plane_offset(MaterialDomain.from_model(model, face)) > 1.00002e-12
+
+
+@pytest.mark.parametrize("ring, start, end", [
+    ([(0., 0., -.34), (2., 0., -.15), (1.5, 3.3, -.16), (0., 2., .34)], (.65, .243333333, -.231666667), (.516666667, 2.19, .128333333)),
+    ([(51.7, 27.5, 38.14), (53.1, 27.5, 38.27), (53., 30., 38.27), (51.7, 29., 38.83)],
+     (52.175, 27.04166666667, 38.06833333333), (52.125, 29.79166666667, 38.75833333333)),
+    ([(0., 0., 0.), (2.1, 0., 0.), (1.2, 3.2, .27), (0., 3.9, 0.)], (.85, -1.83333333333, -.045), (.4, 3.66666666667, .09))])
+def test_a_beam_along_a_line_of_a_warped_plate_with_rounded_ends_has_no_contact_anywhere(ring, start, end):
+    """The ends of the beam are typed with 9 to 11 decimals, so it is not exactly on the line. It had one or two contacts, metres from
+    where the exact numbers cross."""
+    model = GeometryModel()
+    face, member = four_points(model, ring), beam(model, start, end)
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert survey.contacts == () and [set(item.operands) for item in survey.refused] == [{("member", member), ("face", face)}]
+
+
+def test_a_beam_that_almost_touches_a_warped_plate_never_crosses_it_three_times():
+    """The two crossings are 2 mm apart on a beam of 1.9 km, and the place where it almost touches was added between them."""
+    ring = [(-131.79377900612297, -40.24534237736117, -96.27822703072273),
+            (-864.18052691577, -267.629430659666, -701.315163591469),
+            (-714.5205579234204, -229.50647173775394, -590.0709410461885),
+            (2.035094969888003, -6.511127162480218, -0.10720190859860068)]
+    model = GeometryModel()
+    four_points(model, ring), beam(model, (-1887.0869543859872, -527.1181579152887, -1459.499292874389),
+                                   (-368.54165452829363, -140.1724558109219, -331.3665764711648))
+    assert len(survey_intersections(model, operands(model), policy=POLICY).contacts) in (1, 2)
+
+
+@pytest.mark.parametrize("gap, contacts", [(0., 1), (5e-10, 1), (1e-8, 0), (1e-7, 0), (2e-6, 0)])
+@pytest.mark.parametrize("tilt", [0., 1e-9, 1e-3])
+def test_a_beam_that_goes_on_from_an_edge_of_a_warped_plate_touches_it_only_within_the_tolerance(gap, contacts, tilt):
+    """The beam starts beside the end of a line of the plate and goes on in its direction. It had a contact up to 3e-6 beside the plate:
+    parallel to a line, or to the plate, only its distance from the plane there was looked at."""
+    ring = [(0., 0., 0.), (2., 0., .3), (2., 1., -.2), (0., 1., .4)]
+    one, two = (np.array(bilinear(np.array(ring), u, .375)) for u in (0., 1.))
+    along = (two - one) / np.linalg.norm(two - one)
+    normal = np.cross(two - one, bilinear(np.array(ring), 1., 1.) - np.array(bilinear(np.array(ring), 1., 0.)))
+    for aside in (normal / np.linalg.norm(normal), along):
+        model, start = GeometryModel(), two + gap * aside
+        four_points(model, ring), beam(model, tuple(start.tolist()), tuple((start + 1.5 * along + tilt * normal).tolist()))
+        survey = survey_intersections(model, operands(model), policy=POLICY)
+        assert len(survey.contacts) == contacts
+        assert survey.refused == () or gap == 2e-6                   # almost on the end of the line: it may be refused, not drawn
+
+
+@pytest.mark.parametrize("turned", [False, True])
+@pytest.mark.parametrize("slopes, places, side", [((.883, .582, .019), (.34, .93, .91), .9101), ((.523, .392, .091, .02), (.29, .17, .72, .62), .6239)])
+def test_a_line_that_leaves_the_flat_plate_just_before_its_end_is_cut(slopes, places, side, turned):
+    """The line ends on the edge of the patch, and is outside the flat plate just before: it was drawn up to 9 mm outside, because a cut at
+    the last end of a curve was lost. Turned around, that end is the first, and it was right."""
+    from anygeometry.nurbs import NurbsSurface
+    model, degree = GeometryModel(), len(slopes) - 1
+    x = lambda i: 1 - i / degree if turned else i / degree
+    net = tuple(((x(i), 0., -b * v), (x(i), 1., b * (1 - v))) for i, (b, v) in enumerate(zip(slopes, places)))
+    ends = lambda degree: (0.,) * (degree + 1) + (1.,) * (degree + 1)
+    first = patch_face(model, NurbsSurface(degree, 1, ends(degree), ends(1), net))
+    other = four_points(model, [(-.5, -.5, 0.), (1.5, -.5, 0.), (1.5, side, 0.), (-.5, side, 0.)])
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    lines = loose_curves(survey, first, other)
+    assert survey.refused == () and len(lines) == 2
+    assert all(np.max(line.evaluate(np.linspace(0., 1., 201))[:, 1]) < side + 1e-9 for line in lines)
 
 
 def test_the_points_of_an_outline_are_compared_near_the_plate():
