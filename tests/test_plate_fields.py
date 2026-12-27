@@ -1,0 +1,414 @@
+"""The fields of plates between the lines where plates and members meet them (``anygeometry.plate_fields``)."""
+from dataclasses import FrozenInstanceError, replace
+import math
+import subprocess
+import sys
+
+import numpy as np
+import pytest
+
+import anygeometry as ag
+from anygeometry import GeometryModel, plan_intersections, survey_intersections
+from anygeometry.batch_intersections import _InteriorContactPlan
+from anygeometry.plate_fields import CURVE_POINTS, FieldDoubt, LinePlate, _Surface, plate_fields, same_places
+from test_intersection_survey import POLICY, beam, operands, plate, ring, sagging
+
+DECK = ((0, 0, 0), (4, 0, 0), (4, 2, 0), (0, 2, 0))
+
+
+def outline(model, places):
+    """A plate that shares the points and edges that are there."""
+    known = {tuple(model.vertex_position(number)): number for number in model.vertices}
+    corner = [known.get(tuple(map(float, place))) or model.add_point(*map(float, place)) for place in places]
+    edges = {frozenset((edge.start, edge.end)): number for number, edge in model.edges.items()}
+    return model.add_face([edges.get(frozenset(pair)) or model.add_line(*pair) for pair in zip(corner, corner[1:] + corner[:1])])
+
+
+def fields(model, run=plan_intersections):
+    source = run(model, operands(model), policy=POLICY)
+    found = plate_fields(model, source)
+    assert (found.model_id, found.revision) == (model.model_id, model.revision)
+    assert sorted(face for field in found.fields for face in {face for face, _cell in field.cells}) or found.undivided
+    return found
+
+
+def opened(model, face, edges):
+    ag.trim_face(model, face, [[ag.OrientedEdge(edge, True) for edge in edges]])
+
+
+def of(found, face):
+    return [field for field in found.fields if any(owner == face for owner, _cell in field.cells)]
+
+
+def codes(field):
+    return [doubt.code for doubt in field.undecided]
+
+
+def area(field):
+    """Of a flat field, from its loops."""
+    def size(loop):
+        points = np.array([point for line in loop for point in line.points[:-1]])
+        return np.linalg.norm(np.cross(points - points[0], np.roll(points, -1, axis=0) - points[0]).sum(axis=0)) / 2
+    return size(field.loops[0]) - sum(map(size, field.loops[1:]))
+
+
+def walls(model, places=DECK):
+    return [outline(model, (a, b, (*b[:2], b[2] - 1), (*a[:2], a[2] - 1))) for a, b in zip(places, places[1:] + places[:1])]
+
+
+# ---------------------------------------------------------------------- flat plates
+def test_a_plate_that_nothing_meets_is_one_field_in_its_outline():
+    model = GeometryModel(); face = outline(model, DECK)
+    found = fields(model); field, = found.fields; division, = found.plates
+    assert (field.shape, field.length, field.width, field.radius, field.curved) == ("rectangle", 4., 2., None, False)
+    assert field.proven and not (field.undecided or field.inside or field.contacts or found.undivided) and len(field.loops) == 1
+    assert [line.kind for line in field.loops[0]] == ["boundary"] * 4 == [line.kind for line in division.lines]
+    assert {line.edge for line in field.loops[0]} == set(model.edges) and {line.face for line in field.loops[0]} == {face}
+    assert [side.length for side in field.sides] in ([4., 2., 4., 2.], [2., 4., 2., 4.]) and all(side.straight for side in field.sides)
+    assert all(one.end == two.start and one.lines[0].ends[1] == two.lines[0].ends[0] for one, two in zip(field.sides, field.sides[1:]))
+    assert division.normal((1, 1, 0)) in ((0., 0., 1.), (0., 0., -1.)) and division.tolerance == pytest.approx(1e-8, rel=.01)
+
+
+def test_a_member_and_a_plate_divide_and_the_lines_say_who_is_there():
+    model = GeometryModel(); face = outline(model, DECK); member = beam(model, (0, 1, 0), (4, 1, 0))
+    wall = plate(model, (1, 0, 0), (0, 2, 0), (.5, 0, 1))
+    found = of(fields(model), face)
+    assert sorted((field.length, field.width) for field in found) == [(1., 1.)] * 2 + [(3., 1.)] * 2 and all(field.proven for field in found)
+    joints = [line for field in found for line in field.loops[0] if line.kind == "joint"]
+    assert len(joints) == 8 and {(line.members, tuple(item.face for item in line.plates)) for line in joints} == {((member,), ()), ((), (wall,))}
+    met, = {item for line in joints for item in line.plates}
+    assert met.relation == "angle" and min(met.angle, math.pi - met.angle) == pytest.approx(math.atan(2.))
+
+
+def test_a_member_and_a_plate_on_an_edge_of_the_plate_are_on_its_line():
+    model = GeometryModel(); face = outline(model, DECK); wall, *_others = walls(model)
+    edge = next(use.edge for use in model.faces[face].loop if use.edge in {use.edge for use in model.faces[wall].loop})
+    member = model.add_member([edge]); field, = of(fields(model), face)
+    line, = (line for line in field.loops[0] if line.edge == edge)
+    assert line.kind == "joint" and line.members == (member,) and [item.face for item in line.plates] == [wall]
+
+
+def test_the_lines_of_one_side_are_together():
+    model = GeometryModel(); face = outline(model, DECK); plate(model, (1, 0, -1), (0, 0, 1), (1, 0, 0))     # along a part of a side
+    field, = of(fields(model), face)
+    assert field.shape == "rectangle" and [len(side.lines) for side in field.sides].count(3) == 1
+    side = next(side for side in field.sides if len(side.lines) == 3)
+    assert sorted(line.kind for line in side.lines) == ["boundary", "boundary", "joint"] and side.length == pytest.approx(4.)
+    assert sum(len(side.lines) for side in field.sides) == len(field.loops[0])
+
+
+@pytest.mark.parametrize("start, end, shape", [((0, 0, 0), (4, 2, 0), "triangle"), ((0, .5, 0), (4, 1.5, 0), "quadrilateral"),
+                                               ((0, 1, 0), (2, 2, 0), "polygon")])
+def test_other_shapes_have_no_length_and_width(start, end, shape):
+    model = GeometryModel(); face = outline(model, DECK); beam(model, start, end)
+    found = of(fields(model), face)
+    assert shape in [field.shape for field in found] and sum(map(area, found)) == pytest.approx(8.)
+    assert all(field.length is None is field.width for field in found)
+
+
+def test_what_ends_inside_does_not_divide_and_helper_cuts_are_no_lines():
+    model = GeometryModel(); face = outline(model, DECK); member = beam(model, (1, 1, 0), (2.5, 1, 0))
+    found = fields(model); field, = of(found, face); division, = found.plates
+    assert "helper" in {line.kind for line in division.lines} and len(field.cells) == len(division.cells) > 1
+    assert (field.length, field.width) == (4., 2.) and all(line.kind == "boundary" for line in field.loops[0])
+    assert {line.members for line in field.inside} == {(member,)} and len(field.inside) == 2 * len(set(field.inside))      # both sides
+    assert field.proven and not field.contacts
+
+
+def test_a_contact_belongs_to_the_field_that_holds_it():
+    model = GeometryModel(); face = outline(model, DECK); beam(model, (0, 1, 0), (4, 1, 0)); post = beam(model, (2, .5, 0), (2, .5, -1))
+    beam(model, (1, 1, 0), (1, 1, -1))                                          # ends on a line
+    tip = model.add_face([model.add_line(a, b) for a, b in zip(*(lambda p: (p, p[1:] + p[:1]))(
+        model.add_points([(2, 1.5, 0), (2.5, 1.5, 1), (1.5, 1.5, 1)])))])
+    found = of(fields(model), face)
+    assert sorted((contact.members, contact.plates) for field in found for contact in field.contacts) == [((), (tip,)), ((post,), ())]
+    assert all(len(field.contacts) == 1 for field in found)
+
+
+# ---------------------------------------------------------------------- openings
+def test_an_opening_is_a_loop_after_the_outline():
+    model = GeometryModel(); face = outline(model, DECK)
+    hole = model.add_points([(1, .5, 0), (3, .5, 0), (3, 1.5, 0), (1, 1.5, 0)])
+    opened(model, face, [model.add_line(hole[index - 1], hole[index]) for index in range(4)])
+    field, = of(fields(model), face)
+    assert len(field.loops) == 2 and field.shape == "rectangle" and field.length == 4. and area(field) == pytest.approx(6.)
+    beam(model, (0, 1, 0), (1, 1, 0)); beam(model, (3, 1, 0), (4, 1, 0))          # together these two divide it
+    found = of(fields(model), face)
+    assert [len(field.loops) for field in found] == [1, 1] and [field.shape for field in found] == ["polygon"] * 2
+    assert sum(map(area, found)) == pytest.approx(6.)
+
+
+def test_a_round_opening_has_curved_lines():
+    model = GeometryModel(); face = plate(model, (-2, -1, 0), (4, 0, 0), (0, 2, 0))
+    opened(model, face, ring(model, .5, 0.))
+    field, = of(fields(model), face)
+    assert [len(line.points) for line in field.loops[1]] == [CURVE_POINTS] * 4 and area(field) == pytest.approx(8 - math.pi / 4, rel=2e-3)
+
+
+# ---------------------------------------------------------------------- plates in one plane
+def test_plates_that_continue_each_other_are_one_field():
+    model = GeometryModel(); first = outline(model, DECK); second = outline(model, ((4, 0, 0), (7, 0, 0), (7, 2, 0), (4, 2, 0)))
+    found = fields(model); field, = found.fields
+    assert field.cells == ((first, 0), (second, 0)) and (field.shape, field.length, field.width) == ("rectangle", 7., 2.) and field.proven
+    assert [line.kind for plate in found.plates for line in plate.lines].count("seam") == 2 and "seam" not in {
+        line.kind for loop in field.loops for line in loop}
+    beam(model, (4, 0, 0), (4, 1.2, 0)); field, = fields(model).fields           # on a part of the seam
+    assert {line.face for line in field.inside} == {first, second} and field.shape == "rectangle"
+    beam(model, (4, 1.2, 0), (4, 2, 0)); assert len(fields(model).fields) == 2
+
+
+def test_a_plate_beside_two_others_is_joined_with_both():
+    model = GeometryModel(); outline(model, DECK)
+    for low, high in ((0, 1), (1, 2)):
+        plate(model, (4, low, 0), (3, 0, 0), (0, high - low, 0))                 # its own points and edges
+    field, = fields(model).fields
+    assert len(field.cells) == 3 and (field.shape, field.length) == ("rectangle", 7.) and area(field) == pytest.approx(14.)
+
+
+def test_folds_that_add_up_are_undecided():
+    model = GeometryModel(); x, z, slope, strips = 0., 0., 0., []
+    for _ in range(4):                                                           # each is in one plane with the next
+        ahead = x + 1, z + slope
+        strips.append(outline(model, ((x, 0, z), (ahead[0], 0, ahead[1]), (ahead[0], 2, ahead[1]), (x, 2, z))))
+        (x, z), slope = ahead, slope + 8e-8
+    field, = fields(model).fields
+    assert len(field.cells) == 4 and not field.proven
+    assert field.undecided == (FieldDoubt("not_one_plane", None, tuple(("face", face) for face in strips)),)
+
+
+def test_a_bowed_side_is_not_straight():
+    y, slope, bowed = 0., 0., [(0., 0., 0.)]
+    for index in range(5):
+        y += 2 * slope; slope += 8e-8; bowed.append((2. * (index + 1), y, 0.))
+    model = GeometryModel(); outline(model, (*bowed, (10., 4., 0.), (0., 4., 0.))); field, = fields(model).fields
+    assert len(field.sides) == 4 and field.shape == "curved outline" and sum(not side.straight for side in field.sides) == 1
+
+
+# ---------------------------------------------------------------------- curved plates
+def test_a_pipe_through_a_plate():
+    model = GeometryModel(); pipe = model.extrude(ring(model, 1., 0.), (0, 0, 2)); deck = plate(model, (-3, -3, 1), (6, 0, 0), (0, 6, 0))
+    found = fields(model); bands = of(found, pipe[0])
+    assert len(bands) == 2 and all(field.shape == "curved" and field.curved and field.radius == pytest.approx(1.) and field.proven for field in bands)
+    assert all(len(field.cells) == 4 and len(field.loops) == 2 for field in bands)               # its seams are no lines
+    inner, outer = sorted(of(found, deck), key=lambda field: len(field.loops))
+    assert (inner.shape, outer.shape, len(outer.loops)) == ("curved outline", "rectangle", 2) and not inner.curved
+    assert {item.relation for line in inner.loops[0] for item in line.plates} == {"angle"}
+    assert {round(item.angle, 9) for line in inner.loops[0] for item in line.plates} == {round(math.pi / 2, 9)}
+
+
+def test_a_flat_plate_can_go_on_as_a_curved_one():
+    model = GeometryModel(); pipe = model.extrude(ring(model, 1., 0.), (0, 0, 2)); flat = plate(model, (1, 0, 0), (0, 3, 0), (0, 0, 2))
+    found = fields(model); assert len(found.fields) == 2
+    line, = (line for line in of(found, flat)[0].loops[0] if line.plates)
+    assert line.kind == "joint" and {item.relation for item in line.plates} == {"tangent"} and {item.face for item in line.plates} <= set(pipe)
+    field, = of(found, pipe[0])
+    assert {(item.face, item.relation) for loop in field.loops for line in loop for item in line.plates if item.face == flat} <= {(flat, "tangent")}
+
+
+def test_a_cone_is_curved_and_has_no_radius():
+    model = GeometryModel(); low, high = ring(model, 2., 0.), ring(model, 1., 1.)
+    rulings = [model.add_line(model.edges[a].start, model.edges[b].start) for a, b in zip(low, high)]
+    faces = [model.add_face_from_loop([ag.OrientedEdge(low[i], True), ag.OrientedEdge(rulings[(i + 1) % 4], True),
+                                       ag.OrientedEdge(high[i], False), ag.OrientedEdge(rulings[i], False)],
+                                      surface=ag.Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 2., 1., 1., i * math.pi / 2, math.pi / 2)) for i in range(4)]
+    found = fields(model); field, = found.fields
+    assert field.shape == "curved" and field.radius is None and field.proven and [face for face, _cell in field.cells] == faces
+    assert np.allclose(np.abs(found.plates[0].normal((2., 0., 0.))), (.5 ** .5, 0., .5 ** .5)) and len(field.loops) == 2
+
+
+def test_two_cones_of_one_slope_that_touch_along_a_line_are_not_one_surface():
+    """The second is moved along a ruling of the first: the same normal there, but another radius."""
+    one = ag.Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 2., 1., 1.)
+    moved, same = ag.Cone((-1, 0, 1), (0, 0, 1), (1, 0, 0), 2., 1., 1.), ag.Cone((0, 0, .5), (0, 0, 1), (1, 0, 0), 1.5, 1., .5)
+    at = (1.25, 0., .75)
+    assert _Surface(one).at(7, _Surface(moved), at, 1e-8) == LinePlate(7, "tangent", 0.)
+    assert _Surface(one).at(7, _Surface(same), at, 1e-8) == LinePlate(7, "continues", 0.)
+
+
+@pytest.mark.parametrize("with_member", [False, True])
+def test_a_nurbs_plate_makes_a_plan_uncertain(with_member):
+    model = GeometryModel(); patch = sagging(model); far = plate(model, (9, 0, 0), (1, 0, 0), (0, 1, 0))
+    if with_member:
+        beam(model, (20, 0, 0), (21, 0, 0))
+    found = fields(model, survey_intersections); field, = of(found, far)
+    assert not codes(field) and not field.proven                                # a survey names what it cannot calculate
+    for field in of(found, patch):
+        assert field.shape == "curved" and field.radius is None and ("members_at_freeform" in codes(field)) == with_member
+    assert of(found, patch) or patch in found.undivided
+    model = GeometryModel(); outline(model, DECK); patch = sagging(model, 5.)
+    plan = plan_intersections(model, [model.handle("face", 1)], policy=POLICY)
+    assert FieldDoubt("freeform_plates", 1, (("face", patch),)) in plate_fields(model, plan).fields[0].undecided
+
+
+# ---------------------------------------------------------------------- what is not known
+def test_a_refused_pair_concerns_its_two_plates():
+    model = GeometryModel(); first = outline(model, DECK); lying = plate(model, (1, .5, 0), (1, 0, 0), (0, 1, 0))
+    apart = plate(model, (20, 0, 0), (2, 0, 0), (0, 1, 0)); found = fields(model, survey_intersections)
+    for field in found.fields:
+        concerned, = {face for face, _cell in field.cells}
+        assert not field.proven and field.undecided == (() if concerned == apart else (
+            FieldDoubt("refused_crossing", concerned, (("face", first), ("face", lying))),))
+
+
+def test_an_approximate_pair_concerns_its_two_plates():
+    model = GeometryModel(); deck = outline(model, DECK); apart = plate(model, (20, 0, 0), (2, 0, 0), (0, 1, 0))
+    corner = model.add_points([(1, .5, -1), (3, .5, 1), (3, 1.5, 2), (1, 1.5, 1)])
+    warped = model.add_face([model.add_line(corner[index - 1], corner[index]) for index in range(4)])
+    found = fields(model, survey_intersections)
+    assert all(codes(field) == ["approximate_crossing"] for field in of(found, deck)) and of(found, deck)
+    assert set(of(found, deck)[0].undecided[0].operands) == {("face", deck), ("face", warped)}
+    assert found.undivided == (warped,) and [codes(field) for field in of(found, apart)] == [[]]
+
+
+def test_an_operand_that_is_refused_alone_may_cross_any_plate():
+    model = GeometryModel(); deck = outline(model, DECK); survey = survey_intersections(model, operands(model), policy=POLICY)
+    alone = ag.RefusedIntersection((("member", 5),), "not qualified")
+    field, = plate_fields(model, replace(survey, refused=(alone, replace(alone, operands=(("member", 6),))))).fields
+    assert field.undecided == (FieldDoubt("not_compared", deck, (("member", 5), ("member", 6))),)
+    # A plate whose division was refused afterwards had been compared with all others.
+    own = replace(alone, operands=(("face", deck),))
+    field, = plate_fields(model, replace(survey, refused=(own,), loose=((deck, ()),))).fields
+    assert codes(field) == ["refused_crossing"]
+
+
+def test_what_a_plan_leaves_out_makes_every_field_undecided():
+    model = GeometryModel(); deck = outline(model, DECK); wall = plate(model, (2, 0, -1), (0, 2, 0), (0, 0, 2))
+    member = beam(model, (0, 1, 0), (4, 1, 0)); found = plate_fields(model, plan_intersections(model, [model.handle("face", deck)], policy=POLICY))
+    assert [field.undecided for field in found.fields] == [
+        (FieldDoubt("not_compared", face, (("face", wall), ("member", member))),) for face in (deck, wall)]
+    assert not any(field.proven for field in found.fields)
+
+
+def test_a_sheet_stands_for_its_plates():
+    model = GeometryModel(); deck = outline(model, DECK); outline(model, ((4, 0, 0), (7, 0, 0), (7, 2, 0), (4, 2, 0)))
+    sheet = model.add_sheet(tuple(model.faces)); assert deck
+    field, = plate_fields(model, plan_intersections(model, [model.handle("sheet", sheet)], policy=POLICY)).fields
+    assert field.proven
+
+
+def test_a_special_contact_concerns_only_its_own_plates():
+    from anygeometry.r4_skew_incidence import SkewContact
+    model = GeometryModel(); deck, other = outline(model, DECK), plate(model, (9, 0, 0), (4, 0, 0), (0, 2, 0))
+    plan = plan_intersections(model, operands(model), policy=POLICY)
+    plan = _InteriorContactPlan(**{name: getattr(plan, name) for name in plan.__dataclass_fields__},
+                                skew_contacts=(SkewContact((other, 99), 0, (), (), (), ()),))
+    found = plate_fields(model, plan)
+    assert [codes(field) for field in of(found, deck) + of(found, other)] == [[], ["special_contact"]]
+    assert of(found, other)[0].undecided[0].operands == (("face", other), ("face", 99))
+
+
+@pytest.mark.parametrize("height, touches", [(0., True), (1e-3, False)])
+def test_a_warped_plate_that_stands_on_one_corner_is_a_contact(height, touches):
+    model = GeometryModel(); deck = outline(model, DECK)
+    corner = model.add_points([(x, y, z + height) for x, y, z in ((1, .5, 0), (3, .5, 1), (3, 1.5, 2), (1, 1.5, 1.5))])
+    warped = model.add_face([model.add_line(corner[index - 1], corner[index]) for index in range(4)])
+    found = fields(model); field, = of(found, deck)
+    assert [(contact.position, contact.plates) for contact in field.contacts] == ([((1., .5, 0.), (warped,))] if touches else [])
+    assert found.undivided == (warped,)
+
+
+def test_a_seam_that_differs_and_an_outline_that_does_not_close_are_said():
+    model = GeometryModel(); first = outline(model, DECK); second = outline(model, ((4, 0, 0), (7, 0, 0), (7, 2, 0), (4, 2, 0)))
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    whole = plate_fields(model, plan_intersections(model, operands(model), policy=POLICY)); assert len(whole.fields) == 1
+    beam(model, (4, 1, 0), (9, 1, 0)); survey = survey_intersections(model, operands(model), policy=POLICY)
+    alone = tuple(item for item in survey.arrangements if item.face_id == second)          # the first is not divided at the beam
+    found = plate_fields(model, replace(survey, arrangements=alone))
+    assert "seam_mismatch" in codes(of(found, second)[0]) and all(not field.proven for field in found.fields)
+    division, = alone; division = replace(division, cells=(replace(division.cells[0], outer=division.cells[0].outer[1:]),))
+    field = of(plate_fields(model, replace(survey, arrangements=(division,))), second)[0]
+    assert "open_outline" in codes(field) and (field.loops, field.sides, field.shape, field.length) == ((), (), "unknown", None) and first
+
+
+def test_only_a_plan_or_survey_of_this_model_as_it_is_now():
+    model = GeometryModel(); outline(model, DECK); other = GeometryModel(); outline(other, DECK)
+    for run in (plan_intersections, survey_intersections):
+        source = run(model, operands(model), policy=POLICY)
+        with pytest.raises(ag.GeometryError, match="not of this model"):
+            plate_fields(other, source)
+    for wrong in (None, object(), (), source.arrangements):
+        with pytest.raises(ag.GeometryError, match="need an intersection plan"):
+            plate_fields(model, wrong)
+    model.add_point(9., 9., 9.)
+    with pytest.raises(ag.GeometryError, match="present revision"):
+        plate_fields(model, source)
+
+
+# ---------------------------------------------------------------------- the same answer however the model is written
+def grid(place, order=1, start=0):
+    """A deck of two plates with a girder line, two members, a wall and a member that ends inside; its corners in any order."""
+    model = GeometryModel()
+    for ring_ in (DECK, ((4, 0, 0), (7, 0, 0), (7, 2, 0), (4, 2, 0))):
+        outline(model, [tuple(place(*point)) for point in (ring_[start:] + ring_[:start])[::order]])
+    for a, b in (((0, 1, 0), (4, 1, 0)), ((4, 1, 0), (7, 1, 0)), ((5, .5, 0), (6, .5, 0))):
+        beam(model, tuple(place(*a)), tuple(place(*b)))
+    outline(model, [tuple(place(*point)) for point in ((2, 0, 0), (2, 2, 0), (2, 2, -1), (2, 0, -1))])
+    return model
+
+
+def summary(found, scale=1.):
+    return sorted((field.shape, round(field.length / scale, 6), round(field.width / scale, 6), len(field.inside), field.proven,
+                   tuple(sorted(tuple(sorted({line.kind for line in side.lines})) for side in field.sides))) for field in found.fields)
+
+
+EXPECTED = summary(fields(grid(lambda *point: point)))
+
+
+def test_the_grid_has_the_fields_that_one_sees():
+    assert [(shape, length, width, inside) for shape, length, width, inside, *_rest in EXPECTED] == [
+        ("rectangle", 2., 1., 0)] * 2 + [("rectangle", 2., 1., 0)] + [("rectangle", 5., 1., 0), ("rectangle", 5., 1., 2)]
+
+
+@pytest.mark.parametrize("order", [1, -1])
+@pytest.mark.parametrize("start", range(4))
+def test_the_order_of_the_corners_does_not_matter(order, start):
+    assert summary(fields(grid(lambda *point: point, order, start))) == EXPECTED
+
+
+@pytest.mark.parametrize("far", [1e3, 1e6, 8e6])
+def test_far_from_the_origin(far):
+    assert summary(fields(grid(lambda x, y, z: (x + far, y - far, z + far)))) == EXPECTED
+
+
+@pytest.mark.parametrize("scale", [1e-3, 1e4])
+def test_tiny_and_huge(scale):
+    assert summary(fields(grid(lambda x, y, z: (x * scale, y * scale, z * scale))), scale) == EXPECTED
+
+
+def test_turned_in_space():
+    one, two, up = np.array((2., 2., 1.)) / 3, np.array((-2., 1., 2.)) / 3, np.array((1., -2., 2.)) / 3
+    assert summary(fields(grid(lambda x, y, z: x * one + y * two + z * up))) == EXPECTED
+
+
+def test_a_plan_and_its_survey_differ_only_in_proof():
+    model = grid(lambda *point: point); plan, survey = fields(model), fields(model, survey_intersections)
+    assert tuple(replace(field, proven=True) for field in survey.fields) == plan.fields and not any(field.proven for field in survey.fields)
+
+
+# ---------------------------------------------------------------------- places, types and imports
+def test_far_points_do_not_join_near_ones():
+    near = [(0., 0., 0.), (4e-7, 0., 0.), (5e-8, 0., 0.)]
+    bridge = [(index * 8e-8, 50., index * 8e-8) for index in range(6)]
+    one, two, same, *_rest = same_places(near + bridge, 1e-7)
+    assert one == same != two
+    apart = [(x * 9e-8, y * 9e-8, 0.) for x, y in ((0, 1), (1, 3), (2, 0), (3, 2))]     # every two differ in x or y
+    assert len(set(same_places(apart, 1e-7))) == 4 and same_places([], 1e-7) == []
+    groups = np.array([0, 0, 1]); one, two, other = same_places([(0., 0., 0.)] * 3, [1e-7] * 3, groups)
+    assert one == two != other and groups.tolist() == [0, 0, 1]
+
+
+def test_the_result_is_read_only_and_the_model_is_untouched():
+    model = grid(lambda *point: point); before, revision = ag.to_dict(model), model.revision
+    found = fields(model); assert ag.to_dict(model) == before and model.revision == revision
+    line = found.fields[0].loops[0][0]
+    for item in (found, found.fields[0], found.plates[0], line, found.fields[0].sides[0]):
+        assert not hasattr(item, "__dict__")
+        with pytest.raises((FrozenInstanceError, AttributeError)):
+            setattr(item, next(iter(item.__dataclass_fields__)), None)
+
+
+def test_neither_the_package_nor_a_plan_loads_the_module():
+    code = ("import sys, anygeometry as ag; m = ag.GeometryModel(); m.add_plate(m.add_points([(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]));"
+            "[run(m, [m.handle('face', 1)], policy=ag.IntersectionBatchPolicy()) for run in (ag.plan_intersections, ag.survey_intersections)];"
+            "assert 'anygeometry.plate_fields' not in sys.modules and not hasattr(ag, 'plate_fields')")
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=300)

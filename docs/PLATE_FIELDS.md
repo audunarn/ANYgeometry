@@ -1,0 +1,35 @@
+# Plate fields
+
+`anygeometry.plate_fields` gives the fields of the plates of a model: the parts between the lines where other plates and
+members meet them. A planner divides each plate into cells; a field is one cell, or several that only a helper cut of the
+planner or a seam within one surface keeps apart.
+
+```python
+from anygeometry import plan_intersections, survey_intersections
+from anygeometry.plate_fields import plate_fields        # not in the package root, and not loaded with it
+
+plan = plan_intersections(model, operands, policy=policy)      # every plate and member of the model
+found = plate_fields(model, plan)                              # read-only
+for field in found.fields:
+    field.cells                       # ((face, cell number), ...)
+    field.shape, field.length, field.width, field.radius
+    field.sides                       # straight sides, or curved lines, with their lines, length and ends
+    field.loops                       # the outline, then the openings
+    field.inside, field.contacts      # lines and points where something ends inside
+    field.undecided, field.proven     # what is not known, as codes with operands
+found.undivided                       # plates without any field
+```
+
+The docstring of the module is the contract, with the codes. In short:
+
+- **Source.** A plan or a survey of the same model at the same revision; anything else is a `GeometryError`. Cell, line and
+  place numbers are those of that source and mean nothing after an edit.
+- **Lines** carry facts: the source edge, the members on them, and the other plates there with the angle between the normals and
+  a relation (`continues`, `tangent`, `angle`, `unknown`). A line where nothing else is on an edge of the plate is a `boundary`. What
+  the line means, such as a support or a girder, is for the application.
+- **Tolerances.** Two directions are equal up to a sine of 1e-7; points on one plate are one place within ten times the length
+  tolerance that the planner used for that plate. Both are part of the contract.
+- **Not known.** A field with a refused or approximate crossing, a seam that differs between its plates, or an outline that does not
+  close says so. A field from a survey is never `proven`, even when `undecided` is empty.
+- **Not covered.** A plan for a part of the model makes all its fields undecided (`not_compared`). A survey does not name its
+  operands, so that is not noticed there: give it everything. Fields are not divided around openings.

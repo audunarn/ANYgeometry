@@ -4,6 +4,10 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Added:** `anygeometry.plate_fields`: the fields of the plates between the lines where other plates and members meet them, from an
+  intersection plan or survey. Each field has its cells, outline, openings, sides, shape and size, what ends inside it, and codes for
+  what is not known. Helper cuts and seams within one surface are removed. The module is imported by its own name;
+  `import anygeometry` and the planners do not load it, and their results are unchanged. See [Plate fields](docs/PLATE_FIELDS.md).
 - **Added:** `survey_intersections` now shows, for display only, where a warped four-point plate crosses a flat plate or
   a straight beam, and where a NURBS face crosses a flat plate. The lines are in `loose` under the warped or NURBS face,
   with both faces as owners; a side of a warped plate that lies on a flat one is in the arrangement of that one. They are
