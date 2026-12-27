@@ -209,9 +209,10 @@ def cone_apex_inside(support, loops, tolerance, *, boxed=True):
 
     ``loops``: per loop its ``(curve, forward)``. The apex is inside when an odd number of loops goes round the axis.
     What cannot be decided counts as inside."""
-    if not isinstance(support, Cone) or min(support.radius_start, support.radius_end) > 0.:
+    if not isinstance(support, Cone) or support.radius_start == support.radius_end:
         return None
-    apex = support.origin + (support.height if support.radius_end == 0. else 0.) * support.axis
+    # A trim may go on past the stored height, where the radius shrinks at the same rate.
+    apex = support.origin + support.height * (support.radius_start / (support.radius_start - support.radius_end)) * support.axis
     if boxed:
         boxes = [curve.bounds() for loop in loops for curve, _forward in loop]
         if (np.all(apex >= np.min([low for low, _ in boxes], axis=0) - tolerance)
@@ -233,7 +234,7 @@ def cone_apex_inside(support, loops, tolerance, *, boxed=True):
 def _turn(curve, origin, frame):
     """The angle a curve goes round an axis; ``None`` when it passes too near to tell."""
     if isinstance(curve, EllipticArc):                      # from the axis on, so that a far place costs no digits
-        curve, origin = replace(curve, center=tuple(np.asarray(curve.center) - origin)), np.zeros(3)
+        curve, origin = replace(curve, center=tuple(np.asarray(curve.center) - origin), reversal_of=None), np.zeros(3)
     for count in (1, 16, 256):
         total, moved = 0., float(np.max(np.abs(frame) @ _arc_moves(curve)))
         for start, end, corners in _pieces(curve, count):
@@ -277,7 +278,8 @@ def bulging_body(support, loops, tolerance, *, boxed=True):
         return None
     # The straight line from the apex through a point of the face ends on an edge.
     curves = [curve for loop in loops for curve, _forward in loop]
-    pieces = [piece for curve in curves for piece in _pieces(curve, 16)]
+    pieces = [piece for curve in curves
+              for piece in _pieces(curve, 64 if isinstance(curve, EllipticArc) else 16)]
     cells = [[tuple(apex), *map(tuple, corners)] for _start, _end, corners in pieces]
     most = max(map(len, cells))
     across = np.array([np.cross(np.subtract(end, start), np.subtract(apex, start)) for start, end, _corners in pieces])
@@ -289,15 +291,35 @@ def ruled_body(surface):
     """The whole :class:`Body` of a sampled ruled surface when a face on it can end on something else than its edges,
     else ``None``.
 
-    Where all steps of both boundaries go forward along one direction, no two of the straight lines meet but in a tip,
-    and there the trim has a corner; so every line of the face ends on its edges. On a closed surface, or one with its
-    boundary folded to a ridge, a loop can go round and leave the other end open."""
-    sides = np.asarray(surface.first_boundary, dtype=float), np.asarray(surface.second_boundary, dtype=float)
-    steps = np.concatenate([np.diff(side, axis=0) for side in sides])
-    along = steps @ np.sum(steps, axis=0)
-    if np.all((along > 1e-12 * np.linalg.norm(steps, axis=1) * np.linalg.norm(np.sum(steps, axis=0))) | ~np.any(steps, axis=1)):
+    Every line of a face ends on its edges when the loops are closed on the surface too, not only in space. That is so in
+    a plane, along parallel lines of one length (as on an extruded surface), and where no point of the surface is met
+    twice. The last is proved in a plane ``(g, h)``: a map of a convex region whose derivative has a positive definite
+    symmetric part takes no value twice. A closed surface, one with a tip or a ridge, or one that meets itself fails."""
+    first, second = (np.asarray(side, dtype=float) for side in (surface.first_boundary, surface.second_boundary))
+    points = np.concatenate((first, second))
+    points = points - points.mean(axis=0)
+    size = float(np.max(np.abs(points)))
+    small = 1e-12 * size + 16 * _EPS * float(max(np.max(np.abs(first)), np.max(np.abs(second))))
+    lines, steps = second - first, (np.diff(first, axis=0), np.diff(second, axis=0))
+    if np.max(np.abs(lines - lines[0])) <= small:
         return None
-    return Body(np.stack((sides[0][:-1], sides[0][1:], sides[1][:-1], sides[1][1:]), axis=1))
+    normal = np.linalg.svd(points, full_matrices=False)[2][2]
+    if np.max(np.abs(points @ normal)) <= small:
+        return None
+    g = np.sum(steps[0] + steps[1], axis=0)
+    g = g / (np.linalg.norm(g) or 1.)
+    h = lines.mean(axis=0) - (lines.mean(axis=0) @ g) * g
+    h = h / (np.linalg.norm(h) or 1.)
+    scale = np.linalg.norm(lines, axis=1).mean() / (np.linalg.norm(steps[0] + steps[1], axis=1).mean() / 2 or 1.)
+    holds = True
+    for step in steps:                                                          # linear in both, so the ends decide
+        for line in (lines[:-1], lines[1:]):
+            a, d, off = scale * (step @ g), line @ h, (scale * (step @ h) + line @ g) / 2
+            margin = 1e-9 * (np.abs(a) + np.abs(d) + np.abs(off)) + 8 * scale * small
+            holds = holds and np.all((a > margin) & (d > margin)) and np.all((a - margin) * (d - margin) > (np.abs(off) + margin) ** 2)
+    if holds:
+        return None
+    return Body(np.stack((first[:-1], first[1:], second[:-1], second[1:]), axis=1))
 
 
 def curves_body(curves, support=None):
@@ -339,11 +361,17 @@ def apart(first, second, distance, poll=lambda: None):
     if not len(ones):
         return True
     twos = np.flatnonzero(~np.any((low[ones].min(axis=0) - to > reach) | (from_ - high[ones].max(axis=0) > reach), axis=1))
-    if len(ones) * len(twos) > _FIRST_LIMIT:
-        return False
-    one, two = np.nonzero(~np.any((from_[None, twos] - high[ones, None] > reach) | (low[ones, None] - to[None, twos] > reach),
+    met, looks = [], 0
+    for start in range(0, len(ones), 64):                                       # neighbours in the chart, mostly
+        own = ones[start:start + 64]
+        near = twos[~np.any((low[own].min(axis=0) - to[twos] > reach) | (from_[twos] - high[own].max(axis=0) > reach), axis=1)]
+        looks += len(twos) + len(own) * len(near)
+        if looks > _FIRST_LIMIT:
+            return False
+        a, b = np.nonzero(~np.any((from_[None, near] - high[own, None] > reach) | (low[own, None] - to[None, near] > reach),
                                   axis=2))
-    one, two = ones[one], twos[two]
+        met.append((own[a], near[b]))
+    one, two = (np.concatenate(part) for part in zip(*met))
     fixed = np.array([*_AXES, *first.directions, *second.directions])
     fixed = fixed[np.linalg.norm(fixed, axis=1) > 0]
     work = 0

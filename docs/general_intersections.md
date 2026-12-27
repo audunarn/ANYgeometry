@@ -121,7 +121,8 @@ box of the whole face, without that proof.
 The proof compares pieces of the curved face, halved up to a fixed amount of work, with the hull of the edges of the
 other face. For a flat plate or a member beside a shell of 4 or 12 m it holds down to 0.001 mm in the measured cases.
 Two curved shells that run beside each other need about 3 mm at 4 m and 10 mm at 12 m. A hole in a plate counts as
-material here: a dome that reaches through an opening of a deck without touching it is refused.
+material here: a dome that reaches through an opening of a deck without touching it is refused. A cone with its apex
+needs a distance of about 0.1 mm per metre of rim radius on its outer side.
 
 `has_current_intersection_preparation(model)` checks a local owner receipt from
 a complete successful batch. The receipt binds model identity, revision,

@@ -431,6 +431,63 @@ def test_a_box_at_the_ridge_of_a_ruled_roof_is_refused():
         plan_volume_cut(model, BoxVolume((.4, .4, 1.9), (.6, .6, 2.1)))
 
 
+def test_a_box_at_a_ruled_surface_that_meets_itself_is_refused():
+    model = GeometryModel()
+    rim = np.array([(.125, 0, 1), (0, .125, 1), (-.125, 0, 1), (0, -.125, 1), (.125, 0, 1)])
+    along = np.arange(5)[:, None] / 16
+    corner = model.add_points([tuple(map(float, point)) for point in rim[:4]])
+    face = model.add_face([model.add_line(corner[i], corner[(i + 1) % 4]) for i in range(4)],
+                          surface=RuledSurface((-1 + along) * rim, (2 + along) * rim))
+    at = model.faces[face].surface.evaluate(3 / 8, 11 / 32)
+    assert at[2] < .3
+    x, y, z = map(float, at)
+    plate(model, (x - .01, y - .01, z), (x + .01, y - .01, z), (x + .01, y + .01, z), (x - .01, y + .01, z))
+    with pytest.raises(VolumeCutError, match=f"interior of face {face}, a RuledSurface"):
+        plan_volume_cut(model, BoxVolume((x - .02, y - .02, z - .02), (x + .02, y + .02, z + .02)))
+
+
+@pytest.mark.parametrize("lift", [0., .3])
+def test_a_box_beside_the_trim_of_an_open_ruled_surface_is_kept(lift):
+    """A curtain along three sides of a square (its lines are parallel), and a slightly twisted panel."""
+    model = GeometryModel()
+    if lift:
+        rail = np.array([(0., 0., 0.), (1., 0., 0.), (2., .2, 0.), (3., .5, 0.)])
+        surface, box = RuledSurface(rail, rail * (1, .5, 1) + (0, lift, 1.)), ((2.7, -1, -1), (3.2, 1, 1.5))
+    else:
+        rail = np.array([(0., 0., 0.), (1., 0., 0.), (1., 1., 0.), (0., 1., 0.)])
+        surface, box = RuledSurface(rail, rail + (0, 0, 1.)), ((0, .9, -.1), (1.1, 1.1, 1.1))
+    corner = model.add_points([tuple(map(float, surface.evaluate(u, v))) for u, v in ((.05, 0.), (.3, 0.), (.3, 1.), (.05, 1.))])
+    model.add_face([model.add_line(corner[i], corner[(i + 1) % 4]) for i in range(4)], surface=surface)
+    low, high = map(np.array, box)
+    middle = (low + high) / 2
+    flat = plate(model, *(tuple(map(float, middle + (a, 0, b))) for a, b in ((-.05, -.05), (.05, -.05), (.05, .05), (-.05, .05))))
+    assert plan_volume_cut(model, BoxVolume(*box)).operand_faces == (flat,)
+
+
+def test_the_apex_past_the_stored_height_of_a_cone_counts():
+    model = GeometryModel()
+    cone = model.add_face(ring(model, 1., 0.), surface=Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., .5, 1.))
+    box = _certified_face_bound(model, cone, {use.edge for use in model.faces[cone].loop})
+    assert box[5] >= 2.
+    plate(model, (-.1, -.1, 1.9), (.1, -.1, 1.9), (.1, .1, 1.9), (-.1, .1, 1.9))
+    with pytest.raises(VolumeCutError, match=f"interior of face {cone}, a Cone"):
+        plan_volume_cut(model, BoxVolume((-.2, -.2, 1.8), (.2, .2, 2.1)))
+
+
+@pytest.mark.parametrize("at", [0., 20.])
+def test_a_cone_band_with_a_reversed_arc_is_planned_anywhere(at):
+    model = GeometryModel()
+    arcs = [EllipticArc((at, 0, z), (r, 0, 0), (0, r, 0), 0., math.pi / 2) for z, r in ((1., .5), (1.5, .25))]
+    back = EllipticArc((at, 0, 1.5), (.25, 0, 0), (0, .25, 0), math.pi / 2, -math.pi / 2, reversal_of=arcs[1])
+    corner = model.add_points([(at + .5, 0, 1), (at, .5, 1), (at, .25, 1.5), (at + .25, 0, 1.5)])
+    model.add_face([model.add_curve(corner[0], corner[1], arcs[0]), model.add_line(corner[1], corner[2]),
+                    model.add_curve(corner[2], corner[3], back), model.add_line(corner[3], corner[0])],
+                   surface=Cone((at, 0, 0), (0, 0, 1), (1, 0, 0), 1., 0., 2.))
+    plate(model, (at + 5, 0, 0), (at + 6, 0, 0), (at + 6, 1, 0), (at + 5, 1, 0))
+    beam(model, (at + 20, 0, 0), (at + 24, 0, 0))
+    assert plan_intersections(model, operands(model), policy=POLICY).arrangements == ()
+
+
 def test_a_box_beyond_the_trim_of_an_open_ruled_surface_is_kept():
     model = GeometryModel()
     surface = RuledSurface(np.array([(0., 0., 0.), (1., 0., 0.)]), np.array([(0., 1., 0.), (1e-7, 1., 0.)]))
@@ -443,9 +500,11 @@ def test_a_box_beyond_the_trim_of_an_open_ruled_surface_is_kept():
 def test_shells_of_many_pieces_are_proved_apart():
     loops = lambda surface: [[(CurveOnSurface(surface, NurbsCurve(1, (0., 0., 1., 1.), ends)), True) for ends in (
         ((0., 0.), (1., 0.)), ((1., 0.), (1., 1.)), ((1., 1.), (0., 1.)), ((0., 1.), (0., 0.)))]]
-    surfaces = shell(size=1., degree=2, count=60, height=1.), shell(size=.1, degree=2, count=60, height=0., up=.5, corner=(.45, .45))
-    bodies = [nurbs_body(surface, loops(surface)) for surface in surfaces]
-    assert apart(*bodies, 0.) and apart(*bodies[::-1], 0.)
+    small = shell(size=.1, degree=2, count=60, height=0., up=.5, corner=(.45, .45))
+    for surfaces in ((shell(size=1., degree=2, count=60, height=1.), small),
+                     (shell(degree=2, count=70, height=.3), shell(degree=2, count=70, height=.3, up=.06))):
+        bodies = [nurbs_body(surface, loops(surface)) for surface in surfaces]
+        assert apart(*bodies, 0.) and apart(*bodies[::-1], 0.)
 
 
 def test_a_shell_does_not_keep_the_pieces_of_all_its_neighbours():
