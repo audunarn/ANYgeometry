@@ -415,13 +415,18 @@ def _route_is_current(source, model, row):
 
 
 def _labels(model):
-    """The tags and groups of each entity. A seam tag decides which faces are one material region."""
+    """The tags and groups of each entity. A seam tag decides which faces are one material region.
+
+    A stored reference can name an entity that is gone; its label then belongs to what replaced it."""
     labels = {}
+    def add(reference, values):
+        for holder in {reference, *model.resolve_ref(reference)}:
+            labels.setdefault((holder.kind, holder.id), set()).update(values)
     for reference, tags in model.tags.items():
-        labels.setdefault((reference.kind, reference.id), set()).update(('tag', tag) for tag in tags)
+        add(reference, {('tag', tag) for tag in tags})
     for name, members in model.groups.items():
         for reference in members:
-            labels.setdefault((reference.kind, reference.id), set()).add(('group', name))
+            add(reference, {('group', name)})
     return labels
 
 
@@ -450,11 +455,11 @@ def _prepare_unchanged_face_lineage(model, candidate):
                 if edge in candidate.edges and same('edge', edge, record, candidate.edges[edge])}
         own = {use.edge for face in model.faces.values() for loop in (face.loop, *face.holes) for use in loop}
         own.update(model.interior_edges)
-        corners = {vertex for edge in own for vertex in (model.edges[edge].start, model.edges[edge].end)}
+        points = [vertex for vertex in model.vertices if not own.isdisjoint(model.edges_using_vertex(vertex))]
         if (future[2] != live[0][1][2][2] or not kept.issuperset(own)
                 or not all(same('face', face, record, candidate.faces[face]) for face, record in model.faces.items())
                 or not all(same('vertex', vertex, model.vertices[vertex], candidate.vertices[vertex])
-                           for vertex in corners)
+                           for vertex in points)
                 or not all(_same_definition(record, candidate.vertices[vertex])   # a tag of a member's point may move
                            for vertex, record in model.vertices.items() if vertex in candidate.vertices)
                 or not all(_same_definition(dict(getattr(model, name)), dict(getattr(candidate, name)))

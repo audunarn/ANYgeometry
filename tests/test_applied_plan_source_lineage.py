@@ -8,7 +8,7 @@ import pytest
 from anygeometry import (ConnectionIntent, CurvilinearMaterialCell, EntityRef, GeometryError, GeometryModel, IntersectionBatchPolicy, Plane, CoonsSurface, Cylinder,
     apply_intersections, clone_prepared_geometry, declare_prepared_sheet, plan_intersections,
     query_material_surface_regions, query_prepared_material_boundary_chords,
-    query_prepared_material_source_transfer, to_dict, validate_prepared_material_curvilinear_cells,
+    query_prepared_material_source_transfer, from_dict, to_dict, validate_prepared_material_curvilinear_cells,
     validate_prepared_material_source_transfer_binding)
 from anygeometry import prepared_material_source_transfer as transfer
 from anygeometry.curves import LineRange
@@ -365,9 +365,57 @@ def test_a_label_that_moves_to_an_interior_edge_keeps_the_refusal(label, intent)
     plan = plan_intersections(prepared, [prepared.handle('member', member)], policy=policy)
     apply_intersections(prepared, plan, policy=policy)
     assert copy not in prepared.edges and interior in prepared.interior_edges
-    moved = 'mark' in prepared.tags_for(EntityRef('edge', interior)) or 'mark' in prepared.groups
-    assert moved is (label is not None)
+    marked = set(prepared.groups.get('mark', ())) | {ref for ref, tags in prepared.tags.items() if 'mark' in tags}
+    assert marked == ({EntityRef('edge', interior)} if label else set())
     assert (transfer._LINKS[prepared] is links) is (label is not None)
+
+
+@pytest.mark.parametrize('label', (None, 'tag', 'group'))
+@pytest.mark.parametrize('side', ('arc', 'spline'))
+def test_a_label_that_moves_to_a_control_point_of_the_rim_keeps_the_refusal(side, label):
+    """Two members meet at the point that shapes a curved side; the plan merges their ends."""
+    source = GeometryModel()
+    points = [source.add_point(x, y, 0.) for x, y in CORNERS]
+    control = source.add_point(.5, -.25, 0.)
+    curved = (source.add_arc(points[0], control, points[1]) if side == 'arc'
+              else source.add_spline(points[0], [control], points[1]))
+    edges = [curved, *(source.add_line(points[i], points[(i + 1) % 4]) for i in (1, 2, 3))]
+    source.add_sheet((source.add_face(edges, surface=Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.))),))
+    source.add_member([source.add_line(control, source.add_point(.5, -1., 0.))])
+    second = member_line(source, (.5, -.25, 0.), (1., -1., 0.))
+    if label == 'tag':
+        tag_start(source, second)
+    elif label == 'group':
+        edge = source.member_edge_uses[source.members[second].edge_use_ids[0]].edge_id
+        source.add_to_group('mark', [EntityRef('vertex', source.edges[edge].start)])
+    prepared = clone_prepared_geometry(source)
+    links = transfer._LINKS[prepared]
+    plan = plan_intersections(prepared, [prepared.handle('member', member) for member in prepared.members], policy=POLICY)
+    apply_intersections(prepared, plan, policy=POLICY)
+    assert len(prepared.vertices) == len(source.vertices) - 1
+    marked = set(prepared.groups.get('mark', ())) | {ref for ref, tags in prepared.tags.items() if 'mark' in tags}
+    assert marked == ({EntityRef('vertex', control)} if label else set())
+    assert (transfer._LINKS[prepared] is links) is (label is not None)
+
+
+def test_a_group_of_a_retired_point_that_moves_to_a_plate_corner_keeps_the_refusal():
+    """A stored group may name a point that is gone; it then holds the point that replaced it."""
+    source = flat_plate()
+    member = member_line(source, (0., 0., 0.), (-1., 0., 0.))
+    edge = source.member_edge_uses[source.members[member].edge_use_ids[0]].edge_id
+    retired = EntityRef('vertex', source.add_point(7., 7., 7.))
+    with source.transaction():
+        source.add_to_group('mark', [retired])
+        source._delete_entity('vertex', retired.id)
+        source.record_replacement(retired, (EntityRef('vertex', source.edges[edge].start),))
+    source._groups['mark'] = {retired}
+    source = from_dict(to_dict(source))
+    assert set(source.groups['mark']) == {retired}
+    prepared = clone_prepared_geometry(source)
+    links = transfer._LINKS[prepared]
+    applied(prepared)
+    assert len(prepared.vertices) == len(source.vertices) - 1
+    assert_refused(source, prepared, links)
 
 
 @pytest.mark.parametrize('changed', ('source', 'clone', 'collected'))
