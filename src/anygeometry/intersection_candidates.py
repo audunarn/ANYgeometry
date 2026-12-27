@@ -4,13 +4,14 @@ import numpy as np
 from .errors import GeometryError
 
 
-def swept_face_pairs(bounds, padding, *, poll=None):
+def swept_face_pairs(bounds, padding, *, poll=None, only=None):
     """Return box candidates in original lexicographic face order.
 
     ``padding`` bounds every final pair tolerance. Expiry uses the *same*
     subtraction/comparison as the final box predicate, avoiding asymmetric
     rounding from adding padding to upper bounds. The caller still applies
     its exact per-pair predicate and accounts for omitted logical predicates.
+    ``only`` are the faces of which a pair must have one; the others are not compared with each other.
     """
     ids = sorted(bounds)
     if len(ids) < 2:
@@ -24,7 +25,7 @@ def swept_face_pairs(bounds, padding, *, poll=None):
     widths = np.maximum(np.mean(highs - lows, axis=0), np.finfo(float).tiny)
     axis = int(np.argmax(np.ptp(lows, axis=0) / widths))
     order = sorted(range(len(ids)), key=lambda i: (lows[i, axis], ids[i]))
-    active = {}
+    active, chosen = {}, {}                  # ``chosen``: those of ``active`` that are in ``only``
     expiry = []
     pairs = []
     for i in order:
@@ -34,7 +35,9 @@ def swept_face_pairs(bounds, padding, *, poll=None):
         while expiry and expiry[0][0] < cutoff:
             _, expired = heapq.heappop(expiry)
             active.pop(expired, None)
-        indices = np.fromiter(active, dtype=np.intp, count=len(active))
+            chosen.pop(expired, None)
+        near = active if only is None or ids[i] in only else chosen
+        indices = np.fromiter(near, dtype=np.intp, count=len(near))
         # Test in bounded chunks so cancellation remains available in dense
         # active sets. Only bbox comparisons are vectorized.
         for start in range(0, len(indices), 4096):
@@ -46,6 +49,8 @@ def swept_face_pairs(bounds, padding, *, poll=None):
             pairs.extend((min(ids[i], ids[j]), max(ids[i], ids[j]))
                          for j in selected[keep])
         active[i] = None
+        if only is not None and ids[i] in only:
+            chosen[i] = None
         heapq.heappush(expiry, (highs[i, axis], i))
     if poll is not None:
         poll()
