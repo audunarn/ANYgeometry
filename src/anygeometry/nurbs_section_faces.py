@@ -201,14 +201,24 @@ def segment_section(curve: PlaneNurbsCurve, p0, p1, shared, tolerance):
 def ray_crossings(curve: PlaneNurbsCurve, origin, direction, tolerance):
     """Number of crossings of the chart ray ``origin + r direction`` (r > 0) with the section curve's chart
     image, or ``None`` when undecided (a crossing near the origin, tangency, an unresolved root)."""
+    passage = _ray_passage(curve, origin, direction, tolerance)
+    return None if passage is None else passage[0]
+
+
+def _ray_passage(curve, origin, direction, tolerance):
+    """``ray_crossings`` with the exact sides of the ray's line on which the true curve starts and ends."""
     chart = _Chart(curve.surface)
     p1 = (origin[0] + direction[0], origin[1] + direction[1])
     a, b, c = chart.line(origin, p1)
     count = [0]
+    pieces = []                                                 # per arc piece, in the order of the parameter
     tol2 = Fraction(tolerance) ** 2
 
     def classify(context) -> str:
         low, high = context.g2_range()
+        if not pieces or pieces[-1][0] != context.k:
+            whole = (low > 0) - (high < 0)                      # the first range of a piece is all of it
+            pieces.append((context.k, whole or context.sign_from, whole or context.sign_to))
         if low > 0 or high < 0:
             return "done"
         rect = _context_rect(chart, context)
@@ -231,7 +241,8 @@ def ray_crossings(curve: PlaneNurbsCurve, origin, direction, tolerance):
         _engine(curve, None, None, classify, MAX_DEPTH, patches=_line_patches(a, b, c))
     except PlaneNurbsNotCertified:
         return None
-    return count[0]
+    sides = pieces[0][1], pieces[-1][2]
+    return count[0], (sides if curve.domain[0] < curve.domain[1] else sides[::-1])
 
 
 # ------------------------------------------------------------------ face validation
@@ -573,22 +584,29 @@ def _pair_extent(a, b) -> float:
 
 
 def _inside(model, loop, point, chart, tolerance):
-    return contains_chart_curves([model.edges[item.edge].curve for item in loop], point, tolerance)
+    return contains_chart_curves([model.edges[item.edge].curve for item in loop], point, tolerance,
+                                 [item.forward for item in loop])
 
 
-def contains_chart_curves(curves, point, tolerance):
-    """Chart ray parity over a fixed sequence of rational directions; ``None`` when no ray decides."""
+def contains_chart_curves(curves, point, tolerance, forward=None):
+    """Chart ray parity over a fixed sequence of rational directions; ``None`` when no ray decides.
+
+    ``curves`` run around the loop in order; ``forward`` tells which of them are passed along their parameter (default:
+    all). At a joint two curves end within the joint tolerance, not at one point, and a ray between the two ends misses
+    the boundary there or meets it twice: such a ray does not decide."""
     tol2 = tolerance * tolerance
+    forward = (True,) * len(curves) if forward is None else forward
     for k in range(_RAYS):
         direction = (Fraction(1000 + 37 * k), Fraction(377 - 101 * k))
-        count, decided = 0, True
-        for curve in curves:
+        count, decided, ends = 0, True, []
+        for curve, along_parameter in zip(curves, forward, strict=True):
             if isinstance(curve, PlaneNurbsCurve):
-                crossings = ray_crossings(curve, point, direction, tolerance)
-                if crossings is None:
+                passage = _ray_passage(curve, point, direction, tolerance)
+                if passage is None:
                     decided = False
                     break
-                count += crossings
+                count += passage[0]
+                ends.append(passage[1] if along_parameter else passage[1][::-1])
                 continue
             if not hasattr(curve, 'pcurve') or not _is_segment_pcurve(curve):
                 return None
@@ -598,6 +616,8 @@ def contains_chart_curves(curves, point, tolerance):
             if side0 == 0 or side1 == 0:
                 decided = False                                 # the ray passes a vertex
                 break
+            sides = (-1 if side0 > 0 else 1), (-1 if side1 > 0 else 1)      # as `_ray_passage` counts them
+            ends.append(sides if along_parameter else sides[::-1])
             if (side0 > 0) != (side1 > 0):
                 r = side0 / (side0 - side1)
                 crossing = (p0[0] + r * (p1[0] - p0[0]), p0[1] + r * (p1[1] - p0[1]))
@@ -607,7 +627,7 @@ def contains_chart_curves(curves, point, tolerance):
                     break
                 if along > 0:
                     count += 1
-        if decided:
+        if decided and all(end == start != 0 for (_start, end), (start, _end) in zip(ends, ends[1:] + ends[:1])):
             return count % 2 == 1
     return None
 

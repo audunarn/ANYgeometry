@@ -453,13 +453,53 @@ def _ray_segment_crossing(point, direction, a, b):
     return True
 
 
+def _end_box(model, use, last, frame):
+    """Chart box of the true start or end of an oriented edge: exact for a straight piece, else its certified root."""
+    curve = model.edges[use.edge].curve
+    if type(curve) in (Straight, LineRange):
+        return tuple((value, value) for value in _line_endpoints(model, use, frame)[last])
+    lower, upper = curve.end_box(int(last == use.forward))
+    return _project_interval(frame, tuple((Q(float(a)), Q(float(b))) for a, b in zip(lower, upper)))
+
+
+def _joint_crossings(model, loop, sides, point, slope, frame):
+    """Parity of the straight pieces that close the loop where the true ends of two consecutive edges differ.
+
+    The edges of a joint end within the joint tolerance of each other, not at one point, so the edges alone are not a
+    closed curve: a ray through such a gap misses the boundary there or meets it twice. ``sides`` holds, per edge, the
+    exact sides of the ray's line on which the edge starts and ends; ends on one side leave nothing to count."""
+    count = 0
+    for i, use in enumerate(loop):
+        following = (i+1) % len(loop)
+        side, other = sides[i][1], sides[following][0]
+        if side == other != 0:
+            continue
+        boxes = _end_box(model, use, True, frame), _end_box(model, loop[following], False, frame)
+        ahead = [(p[0]-point[0])+slope*(p[1]-point[1]) for box in boxes for p in _corners(box)]
+        if max(ahead) < 0:
+            continue
+        if min(ahead) <= 0 or side == 0 or other == 0:
+            raise _UndecidedRay()
+        count += 1
+    return count
+
+
 def _contains(model, loop, point, frame, check):
-    """Exact branch-root parity in the plane, never a sampled polygon."""
+    """Exact branch-root parity in the plane, never a sampled polygon.
+
+    The boundary is the loop's true edges, closed at each joint by the straight piece between their ends."""
     if all(type(model.edges[e.edge].curve) in (Straight, LineRange) for e in loop):
-        return point_in_region(point, (tuple(_line_endpoints(model, e, frame)[0] for e in loop),)) is Outcome.ABOVE
+        ends = [_line_endpoints(model, e, frame) for e in loop]
+        polygon = []
+        for i, (start, _end) in enumerate(ends):
+            if ends[i-1][1] != start:
+                polygon.append(ends[i-1][1])
+            polygon.append(start)
+        return point_in_region(point, (tuple(polygon),)) is Outcome.ABOVE
     from .branch_predicates import _engine
     for slope in (Q(0), Q(1, 3), Q(-2, 5), Q(7, 11)):
         count = [0]
+        sides = []
         direction = (Q(1), slope)
         normal = tuple((slope*u-v)/frame._scale for u, v in zip(frame._dual_u, frame._dual_v))
         offset = sum(n*x for n, x in zip(normal, frame.origin))+slope*point[0]-point[1]
@@ -472,10 +512,16 @@ def _contains(model, loop, point, frame, check):
                     a, b = _line_endpoints(model, OrientedEdge(item.id, True), frame)
                     if _ray_segment_crossing(point, direction, a, b):
                         count[0] += 1
+                    heights = [slope*(p[0]-point[0])-(p[1]-point[1]) for p in ((a, b) if use.forward else (b, a))]
+                    sides.append(tuple((height > 0)-(height < 0) for height in heights))
                     continue
+                pieces = []                                     # per arc piece, in the order of the parameter
                 def classify(context):
                     check()
                     low, high = context.g2_range()
+                    if not pieces or pieces[-1][0] != context.k:
+                        whole = (low > 0)-(high < 0)            # the first range of a piece is all of it
+                        pieces.append((context.k, whole or context.sign_from, whole or context.sign_to))
                     if low > 0 or high < 0:
                         return 'done'
                     if context.sign_from == 0 or context.sign_to == 0:
@@ -492,7 +538,9 @@ def _contains(model, loop, point, frame, check):
                             return 'done'
                     return 'split'
                 _engine(curve, normal, offset, classify, 32)
-            return bool(count[0]%2)
+                ends = pieces[0][1], pieces[-1][2]
+                sides.append(ends if (curve.domain[0] < curve.domain[1]) == use.forward else ends[::-1])
+            return bool((count[0]+_joint_crossings(model, loop, sides, point, slope, frame))%2)
         except _UndecidedRay:
             continue
     raise GeometryError('bounded plate cycle nesting is not certified')

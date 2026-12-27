@@ -447,12 +447,27 @@ def _segment_distance(point, start, end) -> float:
     return float(np.linalg.norm(np.asarray(point) - (start + lam * direction)))
 
 
+def _true_ends(model, item, plane):
+    """Where the edge itself starts and ends: at a joint two edges end within the joint tolerance, not at one point."""
+    edge = model.edges[item.edge]
+    if not isinstance(edge.curve, PlaneNurbsCurve):
+        return tuple(np.asarray(p, dtype=float) for p in _edge_points(model, item, plane))
+    ends = np.asarray(edge.curve.evaluate(0.), dtype=float), np.asarray(edge.curve.evaluate(1.), dtype=float)
+    return ends if item.forward else ends[::-1]
+
+
 def _crossings(model, loop, point, direction, frame, tolerance):
     """Crossings of the ray ``point + r direction`` (r > 0, in the plane) with a loop, or ``None``
     when this ray is not decidable (through a vertex, tangent, an unresolved crossing)."""
     normal = frame.normal
     across = np.cross(normal, direction)                        # the ray's plane normal (in-plane)
     count = 0
+    ends = [_true_ends(model, item, frame.plane) for item in loop]
+    for (_start, end), (start, _end) in zip(ends, ends[1:] + ends[:1]):
+        sides = float((end - point) @ across), float((start - point) @ across)
+        if min(sides) <= tolerance and max(sides) >= -tolerance and (
+                max(float((end - point) @ direction), float((start - point) @ direction)) > -tolerance):
+            return None                                         # the ray passes a joint, maybe through its gap
     for item in loop:
         edge = model.edges[item.edge]
         if isinstance(edge.curve, PlaneNurbsCurve):

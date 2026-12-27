@@ -157,7 +157,7 @@ def _inside(model, loops, point, clearance=Q(0)):
         contact = chart_boundary_contact(curves, point, clearance)
         if contact is not False:
             return None
-        answer = contains_chart_curves(curves, point, clearance)
+        answer = contains_chart_curves(curves, point, clearance, [e.forward for e in loop])
         if answer is None:
             return None
         answers.append(answer)
