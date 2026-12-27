@@ -500,9 +500,11 @@ def test_a_box_beyond_the_trim_of_an_open_ruled_surface_is_kept():
 def test_shells_of_many_pieces_are_proved_apart():
     loops = lambda surface: [[(CurveOnSurface(surface, NurbsCurve(1, (0., 0., 1., 1.), ends)), True) for ends in (
         ((0., 0.), (1., 0.)), ((1., 0.), (1., 1.)), ((1., 1.), (0., 1.)), ((0., 1.), (0., 0.)))]]
+    canopy = lambda up: NurbsSurface(2, 2, knots(2, 60), knots(2, 60), tuple(tuple(
+        (4 * i / 59, 4 * j / 59, up + 2 * i * (59 - i) * j * (59 - j) / 29.5 ** 4) for j in range(60)) for i in range(60)))
     small = shell(size=.1, degree=2, count=60, height=0., up=.5, corner=(.45, .45))
     for surfaces in ((shell(size=1., degree=2, count=60, height=1.), small),
-                     (shell(degree=2, count=70, height=.3), shell(degree=2, count=70, height=.3, up=.06))):
+                     (canopy(0.), canopy(.06))):
         bodies = [nurbs_body(surface, loops(surface)) for surface in surfaces]
         assert apart(*bodies, 0.) and apart(*bodies[::-1], 0.)
 
