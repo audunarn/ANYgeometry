@@ -20,6 +20,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from fractions import Fraction
 from functools import lru_cache
+from itertools import chain
 import math
 
 import numpy as np
@@ -27,7 +28,7 @@ import numpy as np
 from .analytic_roots import _integer_row
 from .errors import GeometryError
 from .extrusions import BezierDirectrix
-from .quadric_algebra import QuadricSupport, _chart_roots, _fraction_vec, _padd, _pmul
+from .quadric_algebra import QuadricSupport, _chart_roots, _fraction_vec, _padd, _pmul, number_bits
 from .surfaces import ExtrudedSurface
 
 _EPS = float(np.finfo(float).eps)
@@ -69,6 +70,10 @@ class BezierRuledSupport:
         if isinstance(surface, ExtrudedSurface) and isinstance(directrix, BezierDirectrix):
             return cls(directrix.controls, surface.vector)
         raise GeometryError("a Bezier ruled support is an extruded Bezier curve")
+
+    def numbers(self):
+        """Every number of the support, for :func:`~anygeometry.quadric_algebra.number_bits`."""
+        return *chain.from_iterable(self.controls), *self.direction
 
     @property
     def degree(self):
@@ -361,25 +366,23 @@ class PolyPlan:
 
 
 @lru_cache(maxsize=256)
-def directrix_of(first):
-    """The planar :class:`~anygeometry.extrusions.BezierDirectrix` of a ruled support (built once per curve)."""
+def directrix_of(first, bits=b""):
+    """The planar :class:`~anygeometry.extrusions.BezierDirectrix` of a ruled support (built once per curve).
+
+    Call it with ``number_bits(first)``: the directrix is then that of these control points, not of equal ones with
+    other signs of zero. ``bits`` has a default because the planner's tests of its memo reset call the memos bare."""
     return BezierDirectrix(first.controls)
 
 
 @lru_cache(maxsize=512)
-def _cached_poly_plan(first, second, zeros=()):
+def _cached_poly_plan(first, second, bits=b""):
     return PolyPlan(first, second)
 
 
 def get_poly_plan(first, second):
-    """The shared plan for a pair; ``second`` may be a surface or a quadric.
-
-    Cuts hold the ``second`` of this plan. ``0.0 == -0.0``, so the signs of its numbers are part of the key: else a cut
-    got the zeros of another support that the process had met before."""
+    """The shared plan for a pair; ``second`` may be a surface or a quadric."""
     second = QuadricSupport.from_surface(second)
-    zeros = tuple([math.copysign(1.0, value) for row in (second.origin, second.axis, second.matrix, second.linear,
-                                                         second.u_vector, second.v_vector) for value in row])
-    return _cached_poly_plan(first, second, zeros)
+    return _cached_poly_plan(first, second, number_bits(first, second))
 
 
 # ---------------------------------------------------------------------------

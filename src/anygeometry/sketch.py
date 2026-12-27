@@ -254,6 +254,8 @@ def face_sketch_plane(geometry: "GeometryModel", face_id: int) -> SketchPlane:
     """Return a deterministic local frame and reject non-flat support faces."""
 
     face = geometry.faces[int(face_id)]
+    from .nurbs_curve_faces import require_not_curve_trimmed
+    require_not_curve_trimmed(geometry, face, "a sketch plane")
     samples = np.vstack([geometry.sample_edge(item.edge, np.linspace(0.0, 1.0, 9)) for item in face.loop])
     centre = samples.mean(axis=0)
     _left, singular, _vectors = np.linalg.svd(samples - centre)

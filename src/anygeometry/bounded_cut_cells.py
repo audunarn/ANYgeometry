@@ -112,6 +112,8 @@ def complete_tips(model, plate_id, traces, check, edge_draft, source_draft):
     from .exact_predicates import Outcome
     from .planar_exact import _segments_cross, point_in_region
     face = model.faces[plate_id]
+    from .nurbs_curve_faces import require_not_curve_trimmed
+    require_not_curve_trimmed(model, face, 'an intersection')
     boundary = {model.oriented_start_vertex(u) for loop in (face.loop, *face.holes) for u in loop}
     degree = Counter()
     for edge in traces:
@@ -207,6 +209,8 @@ def extract_plate_cells(model, plate_id, cut_edges, check):
     station exactly two; a cell loop that would repeat an edge refuses; nesting uses ``_witness_inside``;
     certified signed areas must contain the exact oriented source area."""
     face = model.faces[plate_id]
+    from .nurbs_curve_faces import require_not_curve_trimmed
+    require_not_curve_trimmed(model, face, 'an intersection')
     frame, _loops = plate_loops(model, face)
     source_loops = (face.loop, *face.holes)
     links = []

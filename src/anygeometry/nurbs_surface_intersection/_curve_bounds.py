@@ -388,16 +388,25 @@ def _bound_segment(result, component_index, arc_index, parameter_range, local_ra
         l,r = knots[free]
         phi = Interval(max(region[free][0],(min(start.lo,end.lo)-l)/(r-l)),
                        min(region[free][1],(max(start.hi,end.hi)-l)/(r-l)))
-        region,pair = _contracted(pair,knots,free,phi,region,w.region,tick,*(() if stations is None else (64,_ENOUGH)),
-                                  settled=part)
+        while True:
+            region,pair = _contracted(pair,knots,free,phi,region,w.region,tick,*(() if stations is None else (64,_ENOUGH)),
+                                      settled=part)
+            if positions_only:
+                break
+            _,jac = pair.value_and_jacobian(pair.enclose(region))
+            minor = [[row[k] for k in columns] for row in jac]
+            try:
+                dependent = solve(minor,[-row[free]*speed for row in jac])
+                break
+            except Refused:
+                if pair.origin is not None:
+                    raise
+                pair = pair.anchored(w.region)  # the box stalled too wide; contract it as the segment was proved
         # A proof box may pass the edges, the curve does not.
         native = tuple((max(l+x*(r-l),low),min(l+y*(r-l),high)) for (x,y),(l,r),(low,high) in
                        zip(region,knots,supports[0].ranges+supports[1].ranges))
         native_a,native_b = native[:2],native[2:]
         if not positions_only:
-            _,jac = pair.value_and_jacobian(pair.enclose(region))
-            minor = [[row[k] for k in columns] for row in jac]
-            dependent = solve(minor,[-row[free]*speed for row in jac])
             velocity = tuple(speed if k == free else dependent[columns.index(k)] for k in range(4))
             if part:
                 return ((chart_box(native_a,a.u_range,a.v_range),chart_box(native_b,b.u_range,b.v_range)),

@@ -52,6 +52,8 @@ def _curve_box(model, edge, frame, lo=0., hi=1.):
 
 
 def plate_loops(model, face):
+    from .nurbs_curve_faces import require_not_curve_trimmed
+    require_not_curve_trimmed(model, face, 'an intersection')
     frame = ExactPlane.from_plane(face.surface)
     loops = []
     for loop in (face.loop, *face.holes):
@@ -454,15 +456,28 @@ def _ray_segment_crossing(point, direction, a, b):
 
 
 def _contains(model, loop, point, frame, check):
-    """Exact branch-root parity in the plane, never a sampled polygon."""
+    """Exact branch-root parity in the plane, never a sampled polygon.
+
+    The boundary is the loop's true edges, closed at each joint by the straight piece between their ends."""
     if all(type(model.edges[e.edge].curve) in (Straight, LineRange) for e in loop):
-        return point_in_region(point, (tuple(_line_endpoints(model, e, frame)[0] for e in loop),)) is Outcome.ABOVE
-    from .branch_predicates import _engine
+        ends = [_line_endpoints(model, e, frame) for e in loop]
+        polygon = []
+        for i, (start, _end) in enumerate(ends):
+            if ends[i-1][1] != start:
+                polygon.append(ends[i-1][1])
+            polygon.append(start)
+        return point_in_region(point, (tuple(polygon),)) is Outcome.ABOVE
+    from .branch_predicates import BoundaryEnd, _engine, closing_crossings, point_end, world_end
     for slope in (Q(0), Q(1, 3), Q(-2, 5), Q(7, 11)):
         count = [0]
+        ends = []                                               # per edge: where it truly starts and ends
         direction = (Q(1), slope)
         normal = tuple((slope*u-v)/frame._scale for u, v in zip(frame._dual_u, frame._dual_v))
         offset = sum(n*x for n, x in zip(normal, frame.origin))+slope*point[0]-point[1]
+        def ahead(p):
+            return (p[0]-point[0])+slope*(p[1]-point[1])
+        def height(p):
+            return slope*(p[0]-point[0])-(p[1]-point[1])
         try:
             for use in loop:
                 curve = model.edges[use.edge].curve
@@ -472,27 +487,33 @@ def _contains(model, loop, point, frame, check):
                     a, b = _line_endpoints(model, OrientedEdge(item.id, True), frame)
                     if _ray_segment_crossing(point, direction, a, b):
                         count[0] += 1
+                    ends.append(tuple(point_end(p, height(p)) for p in ((a, b) if use.forward else (b, a))))
                     continue
                 def classify(context):
                     check()
                     low, high = context.g2_range()
                     if low > 0 or high < 0:
                         return 'done'
-                    if context.sign_from == 0 or context.sign_to == 0:
+                    if not context.sides and 0 in (context.sign_from, context.sign_to):
                         raise _UndecidedRay()
-                    if context.view.monotone(context.s_range, context.x_range):
-                        if context.sign_from == context.sign_to:
+                    if context.sides or context.view.monotone(context.s_range, context.x_range):
+                        if not context.sides and context.sign_from == context.sign_to:
                             return 'done'
                         box = _box(frame, context.world())
-                        values = [(p[0]-point[0])+slope*(p[1]-point[1]) for p in _corners(box)]
+                        values = [ahead(p) for p in _corners(box)]
                         if min(values) > 0:
                             count[0] += 1
                             return 'done'
                         if max(values) < 0:
                             return 'done'
                     return 'split'
-                _engine(curve, normal, offset, classify, 32)
-            return bool(count[0]%2)
+                passed = [world_end(end) for end in _engine(curve, normal, offset, classify, 32)]
+                passed = [BoundaryEnd(end.side, lambda end=end: [frame.uv(p) for p in end.corners()]) for end in passed]
+                ends.append(tuple(passed if use.forward else passed[::-1]))
+            closing = closing_crossings(ends, height, ahead)
+            if closing is None:
+                continue
+            return bool((count[0]+closing)%2)
         except _UndecidedRay:
             continue
     raise GeometryError('bounded plate cycle nesting is not certified')
@@ -521,6 +542,8 @@ def _witness_inside(model, loop, witness, frame, check):
 
 def fragment_plate(model, parent, traces, frame, check):
     face = model.faces[parent]
+    from .nurbs_curve_faces import require_not_curve_trimmed
+    require_not_curve_trimmed(model, face, 'an intersection')
     source_loops = (face.loop, *face.holes)
     source_area = [_polygon_area(model, loop, frame)[0] for loop in source_loops]
     positive = [source_loops[0] if source_area[0] > 0 else _reverse(source_loops[0])]

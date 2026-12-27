@@ -1,8 +1,8 @@
 """Exact owner-loop qualification for embedded scalar intersection branches.
 
 This first connected family admits a complete simple closed branch strictly
-inside an authored chart rectangle. Crosscuts, multiple/nested traces and
-pretrimmed operands remain explicit refusals until their event graph is proved.
+inside an authored chart rectangle. Faces with other loops of intersection
+curves and straight chart edges are checked in ``nurbs_curve_faces``.
 """
 from fractions import Fraction as Q
 
@@ -122,6 +122,9 @@ loop_area = operation_cached(_loop_area_key)(_uncached_loop_area)
 
 def validate_intersection_face(model,face_id):
     face = model.faces[face_id]
+    from .nurbs_curve_faces import is_curve_trimmed_face,validate_curve_trimmed_face
+    if is_curve_trimmed_face(model,face):
+        return validate_curve_trimmed_face(model,face_id)
     try:
         with intersection_curve_operation():
             loops = (face.loop,*face.holes)

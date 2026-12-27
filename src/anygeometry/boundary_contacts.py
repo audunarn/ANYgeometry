@@ -16,6 +16,8 @@ from .surfaces import CoonsSurface, Plane
 
 def bilinear_boundary(model, face_id):
     face = model.faces[face_id]
+    from .nurbs_curve_faces import require_not_curve_trimmed
+    require_not_curve_trimmed(model, face, 'an intersection')
     if (not isinstance(face.surface, CoonsSurface) or face.holes
             or len(face.loop) != 4
             or any(not isinstance(model.edges[use.edge].curve, Straight) for use in face.loop)):
@@ -32,6 +34,8 @@ def bilinear_boundary(model, face_id):
 
 
 def plane_boundary_contacts(model, face_id, corners, domain, tolerance, check):
+    from .nurbs_curve_faces import require_not_curve_trimmed
+    require_not_curve_trimmed(model, model.faces[face_id], "an intersection")
     if not isinstance(domain.support, Plane):
         raise GeometryError("bilinear boundary contact requires a plane support")
     values = (np.asarray(corners)-domain.support.origin) @ domain.support.normal

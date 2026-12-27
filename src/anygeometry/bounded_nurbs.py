@@ -163,6 +163,8 @@ def plan_bounded(model, handles, policy, qualification=None, *, stored_policy=No
     # ``policy`` is the caller's object (pinned in _candidate); ``stored_policy`` (default the same)
     # is only what the issued plan stores.
     from .batch_intersections import IntersectionPlan, _plan_content, _policy
+    from .intersections import _require_ordinary_operands
+    _require_ordinary_operands(model, handles)
     policy = _policy(policy)
     stored_policy = policy if stored_policy is None else stored_policy
     if policy.intent not in (ConnectionIntent.CONNECT, ConnectionIntent.IMPRINT):
@@ -298,6 +300,10 @@ def _connected_trace_curves(staged, traces):
 
 
 def _query_pair(model, first, second, qualification, work):
+    from .intersections import _undecided_operands
+    undecided = _undecided_operands(model, first, second)
+    if undecided is not None:
+        return undecided
     from .nurbs_pair_imprint import handles_pair,query_pair as query_nurbs_pair
     if handles_pair(model,(first,second)):
         return query_nurbs_pair(model,first,second,qualification)

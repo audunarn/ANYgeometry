@@ -485,6 +485,12 @@ def _joint_plane(curve, piece, vertex, n, d, norm_n, tol, angular, work) -> bool
     return _joint_within(curve, a, b, at_start, x, w, limit, 1, work, radius)
 
 
+def _undecided(model, *faces) -> bool:
+    """Whether a face is trimmed by surface intersection curves: its pairs are not decided here yet."""
+    from .nurbs_curve_faces import is_curve_trimmed_face
+    return any(is_curve_trimmed_face(model, face) for face in faces)
+
+
 def _face_chart_box(model, face):
     lows, highs = [], []
     for loop in (face.loop,) + tuple(face.holes):
@@ -659,7 +665,7 @@ def edge_face(model, edge_id: int, face_id: int, tolerance: float, work: Work | 
     work = work or Work()
     edge, face = model.edges[edge_id], model.faces[face_id]
     curve = _curve_of(model, edge_id)
-    if curve is None:
+    if curve is None or _undecided(model, face):
         return None
     face_vertices = {model.oriented_start_vertex(item) for loop in (face.loop,) + tuple(face.holes) for item in loop}
     shared = sorted({edge.start, edge.end} & face_vertices)
@@ -702,6 +708,8 @@ def vertex_face(model, vertex_id: int, face_id: int, tolerance: float, work: Wor
     the face's chart box (exact sub-patch hulls), else ``None``."""
     work = work or Work()
     face = model.faces[face_id]
+    if _undecided(model, face):
+        return None
     surface = face.surface
     point = _ex(model.vertices[vertex_id].position)
     tol2 = Fraction(float(tolerance)) ** 2
@@ -755,6 +763,8 @@ def face_face(model, first_id: int, second_id: int, tolerance: float, work: Work
     from .section_faces import _cross, _exact, _same_plane
     work = work or Work()
     first, second = model.faces[first_id], model.faces[second_id]
+    if _undecided(model, first, second):
+        return None
     if not isinstance(first.surface, Plane):
         first, second = second, first
     plane, surface = first.surface, second.surface
@@ -966,17 +976,20 @@ def _inside_stretches(model, face, other, direction, tolerance, slack, shared_sp
     ``slack`` (rounding) are dropped.
     Stretches within ``shared_spans`` (the joint band, where contact is allowed) count as inside
     unclassified: their midpoints may lie within the tolerance of the boundary."""
-    from .branch_predicates import section_roots
+    from .branch_predicates import joint_crossings, point_end, section_roots
     from .section_faces import _Frame, _inside
     n = _cross(_ex(other.surface.u_vector), _ex(other.surface.v_vector))
     d = _dot(n, _ex(other.surface.origin))
     values, uncertain = [], []
     for loop in (face.loop,) + tuple(face.holes):
+        ends = []                                               # per edge: where it truly starts and ends
         for item in loop:
             edge = model.edges[item.edge]
             if isinstance(edge.curve, Straight):
                 a, b = _ex(model.vertices[edge.start].position), _ex(model.vertices[edge.end].position)
                 fa, fb = _dot(n, a) - d, _dot(n, b) - d
+                passed = [point_end(a, fa), point_end(b, fb)]
+                ends.append(passed if item.forward else passed[::-1])
                 if fa == 0 and fb == 0:
                     values += [float(direction @ model.vertices[v].position) for v in (edge.start, edge.end)]
                 elif (fa <= 0 <= fb) or (fb <= 0 <= fa):
@@ -984,10 +997,12 @@ def _inside_stretches(model, face, other, direction, tolerance, slack, shared_sp
                     point = [x + r * (y - x) for x, y in zip(a, b)]
                     values.append(float(direction @ np.asarray([float(v) for v in point])))
             elif isinstance(edge.curve, PlaneNurbsCurve):
+                passed = []
                 try:
-                    roots = section_roots(edge.curve, n, d)
+                    roots = section_roots(edge.curve, n, d, ends=passed)
                 except PlaneNurbsNotCertified:
                     return None
+                ends.append(passed if item.forward else passed[::-1])
                 for root in roots:
                     centre = .5 * (np.asarray(root.lower) + np.asarray(root.upper))
                     if root.isolated:
@@ -1012,6 +1027,11 @@ def _inside_stretches(model, face, other, direction, tolerance, slack, shared_sp
                     values.append(float(direction @ centre))
             else:
                 return None
+        # the line passes between the two ends of a joint: a crossing of no edge, somewhere between them
+        for decided, low, high in joint_crossings(ends, lambda p: _dot(n, p) - d, lambda p: _dot(_ex(direction), p)):
+            if decided:
+                uncertain.append((float(low), float(high)))
+                values += [float(low), float(high)]
     values = sorted(values)
     frame = _Frame(face.surface, model.vertices[model.oriented_start_vertex(face.loop[0])].position)
     # a point of the line at parameter s: on both planes; anchor from any crossing point

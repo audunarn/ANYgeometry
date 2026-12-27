@@ -154,7 +154,10 @@ def _selector(model: GeometryModel, batch: CommandBatch, raw: object, *, command
         raw["where"], str(raw.get("order_by", "handle")), bool(raw.get("descending", False)),
         1000, None, tuple(raw["expected_cardinality"]), False,  # type: ignore[arg-type]
     )
-    return tuple(item.handle for item in select_entities(model, spec).entities)
+    selection = select_entities(model, spec)
+    if selection.diagnostics:                    # a command must not act on a selection that is not decided
+        raise _error("UNSUPPORTED", f"{command}: {selection.diagnostics[0]}")
+    return tuple(item.handle for item in selection.entities)
 
 
 def _existing_inputs(model: GeometryModel, batch: CommandBatch, raw: object, known: Mapping[str, tuple[str, ...]], *, command: str, path: str) -> tuple[EntityHandle, ...]:

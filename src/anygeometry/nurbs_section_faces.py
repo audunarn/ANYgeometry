@@ -30,7 +30,7 @@ import math
 import numpy as np
 from ._fixed_sums import weighted_sum
 
-from .branch_predicates import _engine
+from .branch_predicates import BoundaryEnd, _engine, closing_crossings, curve_limit, joint_crossing, point_end
 from .plane_nurbs import PlaneNurbsNotCertified
 from .support_curves import PlaneNurbsCurve
 
@@ -201,6 +201,12 @@ def segment_section(curve: PlaneNurbsCurve, p0, p1, shared, tolerance):
 def ray_crossings(curve: PlaneNurbsCurve, origin, direction, tolerance):
     """Number of crossings of the chart ray ``origin + r direction`` (r > 0) with the section curve's chart
     image, or ``None`` when undecided (a crossing near the origin, tangency, an unresolved root)."""
+    passage = _ray_passage(curve, origin, direction, tolerance)
+    return None if passage is None else passage[0]
+
+
+def _ray_passage(curve, origin, direction, tolerance):
+    """``ray_crossings`` with the ``BoundaryEnd`` of the true curve at t = 0 and t = 1."""
     chart = _Chart(curve.surface)
     p1 = (origin[0] + direction[0], origin[1] + direction[1])
     a, b, c = chart.line(origin, p1)
@@ -215,8 +221,8 @@ def ray_crossings(curve: PlaneNurbsCurve, origin, direction, tolerance):
         along = [(x - origin[0]) * direction[0] + (y - origin[1]) * direction[1] for x, y in _corners(rect)]
         if max(along) < 0 and _rect_point_gap2(rect, origin) > tol2:
             return "done"
-        signs = (context.sign_from, context.sign_to)
-        if 0 not in signs and context.view.monotone(context.s_range, context.x_range):
+        signs = context.sides or (context.sign_from, context.sign_to)
+        if 0 not in signs and (context.sides or context.view.monotone(context.s_range, context.x_range)):
             if signs[0] == signs[1]:
                 return "done"
             if min(along) > 0 and _rect_point_gap2(rect, origin) > tol2:
@@ -228,10 +234,52 @@ def ray_crossings(curve: PlaneNurbsCurve, origin, direction, tolerance):
         return "split"
 
     try:
-        _engine(curve, None, None, classify, MAX_DEPTH, patches=_line_patches(a, b, c))
+        ends = _engine(curve, None, None, classify, MAX_DEPTH, patches=_line_patches(a, b, c))
     except PlaneNurbsNotCertified:
         return None
-    return count[0]
+    return count[0], tuple(_chart_end(chart, end) for end in ends)
+
+
+def _chart_end(chart, limit) -> BoundaryEnd:
+    """A curve's end as ``_engine`` returns it, with the corners of its chart rectangle."""
+    return BoundaryEnd(limit.side, lambda: [corner for rect in limit.rects() for corner in _corners(chart.rect(*rect))])
+
+
+def _segments_through_joints(model, loops, chart, ends, tol2):
+    """``(joint's loop, its first edge, segment's loop, segment)`` where a chart segment may pass between the true ends
+    of two other edges, or through one of them: it then meets the boundary there without crossing any edge."""
+    def curve_of(item):
+        return model.edges[item.edge].curve
+    lines = [(index, item, *(curve_of(item).pcurve.exact_point(end) for end in (0, 1)))
+             for index, loop in enumerate(loops) for item in loop if not isinstance(curve_of(item), PlaneNurbsCurve)]
+    for index, loop in enumerate(loops):
+        for position, item in enumerate(loop):
+            following = loop[(position + 1) % len(loop)]
+            pair = (item, True), (following, False)
+            if not any(isinstance(curve_of(use), PlaneNurbsCurve) for use, _last in pair):
+                continue                                        # chart segments meet exactly
+            for other, line, p, q in lines:
+                if line.edge in (item.edge, following.edge) or \
+                        _segment_distance2(_center(ends[(index, position)][1]), p, q) > 4 * tol2:
+                    continue
+                a, b, c = chart.line(p, q)
+                e = (q[0] - p[0], q[1] - p[1])
+
+                def height(x):
+                    return e[0] * (x[1] - p[1]) - e[1] * (x[0] - p[0])
+                joint = []
+                for use, last in pair:
+                    curve, which = curve_of(use), int(last == use.forward)
+                    if isinstance(curve, PlaneNurbsCurve):
+                        limit = curve_limit(curve, which, patches=_line_patches(a, b, c))
+                        joint.append(_chart_end(chart, limit)._replace(side=limit.at))
+                    else:
+                        corner = curve.pcurve.exact_point(which)
+                        joint.append(point_end(corner, height(corner)))
+                found = joint_crossing(*joint, height, lambda x: ((x[0] - p[0]) * e[0] + (x[1] - p[1]) * e[1])
+                                       / (e[0] * e[0] + e[1] * e[1]))
+                if found and found[1] >= 0 and found[0] <= 1:
+                    yield index, item, other, line
 
 
 # ------------------------------------------------------------------ face validation
@@ -453,6 +501,11 @@ def validate_nurbs_section_face(model, face_id: int) -> list[str]:
                               "disjoint in the chart")
     if result:
         return result
+    for index, item, other, line in _segments_through_joints(model, loops, chart, ends, tol2):
+        result.append(f"face {face_id} edge {line.edge} of loop {other} is not certified clear of the joint after edge "
+                      f"{item.edge} of loop {index} in the chart")
+    if result:
+        return result
     for index, loop in enumerate(loops):
         centers = [_center(ends[(index, position)][0]) for position in range(len(loop))]
         span = max(max(abs(float(p[0] - q[0])), abs(float(p[1] - q[1]))) for p in centers for q in centers) or 1.0
@@ -573,22 +626,32 @@ def _pair_extent(a, b) -> float:
 
 
 def _inside(model, loop, point, chart, tolerance):
-    return contains_chart_curves([model.edges[item.edge].curve for item in loop], point, tolerance)
+    return contains_chart_curves([model.edges[item.edge].curve for item in loop], point, tolerance,
+                                 [item.forward for item in loop])
 
 
-def contains_chart_curves(curves, point, tolerance):
-    """Chart ray parity over a fixed sequence of rational directions; ``None`` when no ray decides."""
+def contains_chart_curves(curves, point, tolerance, forward=None):
+    """Chart ray parity over a fixed sequence of rational directions; ``None`` when no ray decides.
+
+    ``curves`` run around the loop in order; ``forward`` tells which of them are passed along their parameter (default:
+    all). The straight pieces between the true ends of two consecutive curves belong to the boundary
+    (``joint_crossing``)."""
     tol2 = tolerance * tolerance
+    forward = (True,) * len(curves) if forward is None else forward
     for k in range(_RAYS):
         direction = (Fraction(1000 + 37 * k), Fraction(377 - 101 * k))
-        count, decided = 0, True
-        for curve in curves:
+        count, decided, ends = 0, True, []
+
+        def height(p):                                          # as ``_ray_passage`` signs the sides
+            return (p[1] - point[1]) * direction[0] - (p[0] - point[0]) * direction[1]
+        for curve, along_parameter in zip(curves, forward, strict=True):
             if isinstance(curve, PlaneNurbsCurve):
-                crossings = ray_crossings(curve, point, direction, tolerance)
-                if crossings is None:
+                passage = _ray_passage(curve, point, direction, tolerance)
+                if passage is None:
                     decided = False
                     break
-                count += crossings
+                count += passage[0]
+                ends.append(passage[1] if along_parameter else passage[1][::-1])
                 continue
             if not hasattr(curve, 'pcurve') or not _is_segment_pcurve(curve):
                 return None
@@ -598,6 +661,8 @@ def contains_chart_curves(curves, point, tolerance):
             if side0 == 0 or side1 == 0:
                 decided = False                                 # the ray passes a vertex
                 break
+            sides = point_end(p0, height(p0)), point_end(p1, height(p1))
+            ends.append(sides if along_parameter else sides[::-1])
             if (side0 > 0) != (side1 > 0):
                 r = side0 / (side0 - side1)
                 crossing = (p0[0] + r * (p1[0] - p0[0]), p0[1] + r * (p1[1] - p0[1]))
@@ -608,12 +673,37 @@ def contains_chart_curves(curves, point, tolerance):
                 if along > 0:
                     count += 1
         if decided:
-            return count % 2 == 1
+            closing = closing_crossings(
+                ends, height, lambda p: (p[0] - point[0]) * direction[0] + (p[1] - point[1]) * direction[1],
+                Fraction(tolerance) * Fraction(1.000001 * math.hypot(*direction)))
+            if closing is not None:
+                return (count + closing) % 2 == 1
     return None
 
 
-def chart_boundary_contact(curves, point, tolerance, max_pieces=1 << 16):
-    """Certified near-boundary predicate: True within chart tolerance, False clear, None unresolved."""
+def _joint_contact(curves, point, tolerance, forward):
+    """``chart_boundary_contact`` for the straight pieces between the true ends of consecutive curves."""
+    ends = []
+    for curve, along_parameter in zip(curves, forward, strict=True):
+        if isinstance(curve, PlaneNurbsCurve):
+            chart = _Chart(curve.surface)
+            pair = [chart.rect(*curve.chart_enclosure(t)) for t in (0., 1.)]
+        else:
+            pair = [tuple((x, x) for x in curve.pcurve.exact_point(t)) for t in (0, 1)]
+        ends.append(pair if along_parameter else pair[::-1])
+    for (_start, end), (start, _end) in zip(ends, ends[1:] + ends[:1]):
+        # the piece runs from one box to the other: within ``reach`` of the segment between their centres
+        reach = max(high - low for rect in (end, start) for low, high in rect)
+        distance2 = _segment_distance2(point, _center(end), _center(start))
+        if distance2 <= (tolerance + reach) ** 2:
+            return True if tolerance >= reach and distance2 <= (tolerance - reach) ** 2 else None
+    return False
+
+
+def chart_boundary_contact(curves, point, tolerance, max_pieces=1 << 16, forward=None):
+    """Certified near-boundary predicate: True within chart tolerance, False clear, None unresolved.
+
+    ``curves`` and ``forward`` as in ``contains_chart_curves``; the pieces that close the loop belong to the boundary."""
     tolerance2 = Fraction(tolerance)**2
     examined = 0
     for curve in curves:
@@ -640,4 +730,4 @@ def chart_boundary_contact(curves, point, tolerance, max_pieces=1 << 16):
                 return None
             mid = (lo+hi)/2
             pending.extend(((lo, mid), (mid, hi)))
-    return False
+    return _joint_contact(curves, point, Fraction(tolerance), (True,) * len(curves) if forward is None else forward)
