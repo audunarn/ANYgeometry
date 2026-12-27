@@ -81,29 +81,35 @@ def _is_closed_scalar_loop(curves) -> bool:
             and all(curve.owner == owner for curve in curves[1:]))
 
 
+def _segment_ends(pcurve):
+    knots = pcurve.knots
+    if pcurve.domain == (knots[0], knots[-1]):
+        return pcurve.controls                                       # the same numbers, without the arithmetic
+    return pcurve.exact_point(0), pcurve.exact_point(1)
+
+
 def _is_full_square(loop, curves, surface) -> bool:
     """Whether the loop is the boundary of the whole chart square, run through once in any number of straight edges."""
     if not all(_is_chart_segment(curve, surface) for curve in curves):
         return False
     ends = []
     for use, curve in zip(loop, curves):
-        pair = curve.pcurve.exact_point(0), curve.pcurve.exact_point(1)
+        pair = _segment_ends(curve.pcurve)
         ends.append(pair if use.forward else pair[::-1])
     if any(tuple(a[1]) != tuple(b[0]) for a, b in zip(ends, ends[1:]+ends[:1])):
         return False
-    turned = Fraction(0)
     signs = set()
     for (u0, v0), (u1, v1) in ends:
-        # the way along the side of the square on which both ends lie, positive when the square is on the left
+        # both ends lie on one side of the square: is the square on the left?
         if v0 == v1 and v0 in (0, 1):
-            way = (u1-u0)*(1 if v0 == 0 else -1)
+            left = (u1 > u0) == (v0 == 0) if u0 != u1 else None
         elif u0 == u1 and u0 in (0, 1):
-            way = (v1-v0)*(1 if u0 == 1 else -1)
+            left = (v1 > v0) == (u0 == 1) if v0 != v1 else None
         else:
             return False
-        turned += way
-        signs.add((way > 0)-(way < 0))
-    return abs(turned) == 4 and len(signs) == 1
+        signs.add(left)
+    # always the same way along the sides: so many rounds as there are edges that start in one corner
+    return len(signs) == 1 and None not in signs and sum(tuple(start) == (0, 0) for start, _end in ends) == 1
 
 
 def is_curve_trimmed_face(model, face) -> bool:

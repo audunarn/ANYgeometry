@@ -9,18 +9,24 @@ from fractions import Fraction as Q
 import importlib
 import inspect
 from pathlib import Path
+import pkgutil
 
 import numpy as np
 import pytest
 
 import anygeometry
 from _curve_face_cases import LEFT, RIGHT, SHEET, SHEET2, Builder, height, parabola, scalar_circle, scalar_parabola
-from anygeometry import (ConnectivityPolicy, GeometryError, GeometryModel, IntersectionBatchPolicy, IntersectionKind, Plane,
-                         SheetTopologyPolicy, apply_intersections, clone_prepared_geometry, editing, from_dict, has_current_intersection_preparation,
-                         measure, plan_intersections, query_intersection, query_material_surface_regions,
+from anygeometry import (ConnectivityPolicy, GeometryError, GeometryModel, IntersectionBatchPolicy, IntersectionKind,
+                         IntersectionResult, Plane,
+                         SheetTopologyPolicy, apply_intersections, bounded_nurbs, clone_prepared_geometry,
+                         curved_intersections, editing, find_coplanar_overlaps, from_dict,
+                         has_current_intersection_preparation, measure, nurbs_pair_imprint, plan_plane_split,
+                         split_face_at, strip_face, plan_intersections, query_intersection, query_material_surface_regions,
                          query_same_support_material_disjoint_interiors, query_trimmed_surface_charts, reverse_edge, strict_audit,
                          survey_intersections, to_dict, trim_face)
-from anygeometry.automation.selection import describe_entities, describe_model, summarize_entity
+from anygeometry.automation import AutomationError
+from anygeometry.automation.planning import _selector
+from anygeometry.automation.selection import describe_entities, describe_model, select_entities, summarize_entity
 from anygeometry.cleaner import review_geometry
 from anygeometry.cleaner_diagnostics import diagnose_geometry
 from anygeometry.display_tessellation import DisplayTolerance, face_display_mesh
@@ -169,12 +175,15 @@ UNDECIDED = {
     'source_tensor_chart': lambda answer, face: answer is None,
     'query_translational_profile_interfaces': lambda answer, face: answer is None,
 }
-# Refused with the words of main: for every NURBS face, or because the curve would have to be proved in its new place.
-MAINS_REFUSAL = names("""
+# Refused with the words of main, because the curve would have to be proved in its new place.
+MOVES = names("""
     circular_pattern copy_rotated copy_translated linear_pattern mirror_entities move_entities pattern_entities
-    rectangular_pattern rotate_entities translate_entities""") | names("""
+    rectangular_pattern rotate_entities translate_entities""")
+# Refused for the twin as well: no NURBS face, no face without four corners, not without a current preparation. Nothing is
+# learnt here about the new face; those that go further with other arguments are called below.
+REFUSED_FOR_BOTH = names("""
     declare_prepared_sheet find_coplanar_overlaps fragment_coplanar_overlaps intersect_faces plan_coplanar_fragmentation
-    plan_plane_split query_cylinder_atlas query_cylinder_patch query_prepared_authored_boundary_correspondence
+    query_cylinder_atlas query_cylinder_patch query_prepared_authored_boundary_correspondence
     query_prepared_authored_constraint_scope query_prepared_authored_face_definition query_prepared_edge_subcurve_preimages
     query_prepared_face_preimages query_prepared_member_sheet_joint_component query_prepared_member_sheet_joint_network
     query_prepared_mixed_sheet_joint_network query_prepared_model_scope query_prepared_native_arc_parameter_maps
@@ -190,12 +199,14 @@ NEEDS_A_RESULT = names("""
     query_prepared_authored_curve_stations query_prepared_authored_internal_stations query_prepared_authored_material_stations
     query_prepared_material_source_transfer query_prepared_native_arc_station_incidence query_prepared_source_station_transport
     set_prepared_face_corners share_intersection_steps
-    """) | {name for name in PUBLIC if name.startswith('validate_') and name not in ('validate_sketch_cut', 'validate_panel_geometry')}
+    """) | {name for name in PUBLIC if name.startswith('validate_')
+             and name not in ('validate_sketch_cut', 'validate_panel_geometry')}
 BELOW = names('survey_intersections plan_intersections plan_imprint write_geometry materialize_sketch_on_plane')
 # They make something new from other arguments, or concern a kind of entity that is not a face or its edge.
 OTHERS = names("""
-    add_arc add_attachment add_change_hook add_curve add_face add_faces add_interior_edge add_junction add_line add_lines add_members
-    add_plate add_points add_polyline add_solid_prism add_spline arc_frame construction_owner ensure_attachment ensure_junction
+    add_arc add_attachment add_change_hook add_curve add_face add_faces add_interior_edge add_junction add_line add_lines
+    add_members add_plate add_points add_polyline add_solid_prism add_spline arc_frame construction_owner
+    ensure_attachment ensure_junction
     loft order_loop record_replacement record_replacements_atomic regenerate_solid_prism remove_attachment remove_change_hook
     remove_interior_edge remove_junction remove_part resolve_structural_key restore_design set_solid_face_group
     solid_region_snapshot validate_solid_region_snapshot""", 'GeometryModel.') | names("""
@@ -232,7 +243,8 @@ def call(name, model, values):
 
 
 def test_the_tables_name_existing_functions_once():
-    tables = [TOPOLOGY, EDGES, CHANGES, OWN_ANSWER, COORDINATES, set(UNDECIDED), MAINS_REFUSAL, NEEDS_A_RESULT, BELOW, OTHERS]
+    tables = [TOPOLOGY, EDGES, CHANGES, OWN_ANSWER, COORDINATES, set(UNDECIDED), MOVES, REFUSED_FOR_BOTH,
+              NEEDS_A_RESULT, BELOW, OTHERS]
     assert not set().union(*tables)-set(PUBLIC)
     assert sum(map(len, tables)) == len(set().union(*tables))
     assert len(CALLED) > 150
@@ -247,18 +259,25 @@ def test_every_public_function_refuses_the_face_or_is_known_to_read_it(cases, na
         assert model.validate_topology() == ()
     elif name in UNDECIDED:
         assert UNDECIDED[name](call(name, model, values), case.face)
-    elif name in MAINS_REFUSAL:
+    elif name in MOVES | REFUSED_FOR_BOTH:
         with pytest.raises((GeometryError, ValueError)) as refusal:
             call(name, model, values)
         assert not isinstance(refusal.value, CurveTrimmedFaceUnavailable) and str(refusal.value)
+        if name in REFUSED_FOR_BOTH:
+            with pytest.raises((GeometryError, ValueError)):
+                call(name, *twin.arguments())
+        else:
+            call(name, *twin.arguments())
     else:
         with pytest.raises(CurveTrimmedFaceUnavailable, match=UNAVAILABLE):
             call(name, model, values)
 
 
-REFUSES = sorted(set(CALLED)-ANSWERS-set(UNDECIDED)-MAINS_REFUSAL)
-# The twin has no answer either, because nothing inverts a NURBS sheet or because the call has no real definition or loop.
-NOT_FOR_THE_TWIN = names("""closest_point fragment_face project project_to_face_many punch_hole split_face split_face_between
+REFUSES = sorted(set(CALLED)-ANSWERS-set(UNDECIDED)-MOVES-REFUSED_FOR_BOTH)
+# The twin has no answer either, because nothing inverts a NURBS sheet or because the call has no real definition or loop;
+# plan_plane_split takes no model with a member.
+NOT_FOR_THE_TWIN = names("""
+    closest_point fragment_face plan_plane_split project project_to_face_many punch_hole split_face split_face_between
     apply_sketch_cut materialize_sketch validate_sketch_cut""") | names("""closest_face face_local_uv face_local_uv_many
     face_support_local_uv project_to_face project_to_face_many""", 'GeometryModel.')
 
@@ -266,6 +285,28 @@ NOT_FOR_THE_TWIN = names("""closest_point fragment_face project project_to_face_
 @pytest.mark.parametrize('name', sorted(set(REFUSES)-NOT_FOR_THE_TWIN))
 def test_the_same_call_is_answered_for_the_twin(cases, name):
     call(name, *cases[0].arguments())
+
+
+WORDS = {'a sampled trim': 'face_trim_loops_uv', 'a trim polyline': 'trim_loops_uv_certified', 'a normal': 'face_normal',
+         'an edge in local coordinates': 'face_boundary_uv', 'a nearest point': 'project_to_face project_to_face_many closest_face',
+         'a point of the face': 'face_point face_support_point evaluate_face_many',
+         'a derivative': 'face_derivatives_many face_normal_many',
+         'a local coordinate': 'face_local_uv face_local_uv_many face_support_local_uv', 'splitting an edge': 'split_edge'}
+
+
+@pytest.mark.parametrize(('what', 'name'), [
+    *((what, f'GeometryModel.{name}') for what, group in WORDS.items() for name in group.split()),
+    ('a sketch plane', 'face_sketch_plane'), ('a measurement', 'measure'), ('a plane split', 'plan_plane_split'),
+    ('a material region', 'query_material_surface_regions')])
+def test_each_function_refuses_by_itself(cases, what, name):
+    """Not only because something that it calls refuses: then an early answer, as for no points at all, would pass."""
+    model, values = cases[1].arguments()
+    with pytest.raises(CurveTrimmedFaceUnavailable, match=f'face {cases[1].face}: {what} {UNAVAILABLE}'):
+        call(name, model, values)
+    none = {key: np.empty((0, size)) for key, size in (('uv', 2), ('points', 3), ('xyz', 3))}
+    if set(none) & set(inspect.signature(PUBLIC[name]).parameters):
+        with pytest.raises(CurveTrimmedFaceUnavailable, match=what):
+            call(name, model, {**values, **none})
 
 
 # ------------------------------------------------------------------ the variants that change the way through a function
@@ -306,7 +347,7 @@ def test_material_moments_shells_and_display(cases):
     refuses(lambda: hydrostatics(model, [plate, face], (0, 0, 0)))
     with pytest.raises(GeometryError, match='support is not a plane'):
         face_display_mesh(model, face, DisplayTolerance(.1))
-    with pytest.raises(GeometryError, match='VOLUME_SURFACE_UNSUPPORTED: face 1 near the box'):
+    with pytest.raises(GeometryError, match='VOLUME_SURFACE_UNSUPPORTED: face 1: a volume cut'):
         plan_volume_cut(model, BoxVolume((.2, -1, -2), (.6, 2, 2)))
 
 
@@ -334,6 +375,303 @@ def test_changes_end_in_a_checked_face(cases):
     assert face not in model.faces and model.validate_topology() == ()
 
 
+def bulging():
+    """z = 8 u(1-u) v(3/8-v), cut at v = 3/8: all edges of the face lie in z = 0, and its middle reaches z = 9/128."""
+    from anygeometry.nurbs_intersection_curve import NurbsSurfaceIntersectionCurve
+    from test_nurbs_pair_publication import owner
+    along, across = (0., .5, 0.), (0., .1875, -.625)                    # Bezier values of u(1-u) and of v(3/8-v)
+    ends = (0.,)*3+(1.,)*3
+    surface = NurbsSurface(2, 2, ends, ends, tuple(tuple((i/2, j/2, 8*along[i]*across[j]) for j in range(3)) for i in range(3)))
+    wall = NurbsSurface(1, 1, (0., 0., 1., 1.), (0., 0., 1., 1.),
+                        (((-1., .375, -1.), (-1., .375, 2.)), ((2., .375, -1.), (2., .375, 2.))))
+    shape = NurbsSurfaceIntersectionCurve(owner(surface, wall))
+    left, right = sorted(tuple(point) for point in shape.for_support(surface).chart([0., 1.]))
+    made = Builder(surface)
+    return made.model, made.face([made.curve(shape, right, left), *made.chain(left, (0., 0.), (1., 0.), right)])
+
+
+INSIDE = (.45, .15, .05), (.55, .2, .08)
+
+
+def test_what_bulges_between_the_edges_is_not_left_out():
+    model, face = bulging()
+    assert np.allclose(model.faces[face].surface.evaluate(.5, .1875), (.5, .1875, 9/128))
+    assert model.face_contains_uv(face, (.5, .1875))
+    assert max(model.entity_bounds_many([('edge', use.edge)])[0][5] for use in model.faces[face].loop) < 1e-9
+    for box in (model.bounds(), model.conservative_face_bounds(face), model.entity_bounds_many([('face', face)])[0]):
+        assert box[5] > 9/128
+    assert model.spatial_candidates(*INSIDE, kinds=('face',)) == (('face', face),)
+    volume = BoxVolume(*INSIDE)
+    for _ in range(2):                                          # alone, and beside a plate that the box does cut
+        with pytest.raises(GeometryError, match=f'VOLUME_SURFACE_UNSUPPORTED: face {face}: a volume cut {UNAVAILABLE}'):
+            plan_volume_cut(model, volume)
+        plate = model.add_plate(points(model, (.4, .1, .06), (.6, .1, .06), (.6, .3, .06), (.4, .3, .06)))
+    with pytest.raises(GeometryError, match=UNAVAILABLE):
+        find_coplanar_overlaps(model, [face, plate])
+    far = model.add_plate(points(model, (5, 0, 0), (6, 0, 0), (6, 1, 0), (5, 1, 0)))
+    assert plan_volume_cut(model, BoxVolume((5.2, .2, -1), (5.8, .8, 1))).operand_faces == (far,)
+
+
+def test_the_routines_behind_a_query_do_not_decide_either(cases):
+    """Also where the boxes alone would show that nothing meets."""
+    for case in cases:
+        model, values = case.arguments()
+        face, handle = case.face, values['handle']
+        line = model.add_line(*points(model, (0, .2, 1), (1, .2, 1)))
+        plate = model.handle('face', model.add_plate(points(model, (0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1))))
+        results = [curved_intersections.qualified_curve_face(model, model.handle('edge', line), handle),
+                   curved_intersections.qualified_face_face(model, plate, handle), query_intersection(model, plate, handle)]
+        if case is cases[0]:
+            assert results[0].kind is IntersectionKind.DISJOINT
+            assert curved_intersections.edge_clear_of_face(model, line, face)
+            continue
+        results += [curved_intersections.qualified_face_face(model, handle, plate),
+                    bounded_nurbs.query_pair(model, plate, handle, None),
+                    nurbs_pair_imprint.query_pair(model, handle, plate, None)]
+        for result in results:
+            assert result.kind is IntersectionKind.UNCLASSIFIED and UNAVAILABLE in result.diagnostics[0]
+        assert not curved_intersections.edge_clear_of_face(model, line, face)
+        refuses(lambda: bounded_nurbs.plan_bounded(model, (handle, plate), IntersectionBatchPolicy()))   # noqa: B023
+
+
+def test_a_plane_that_misses_the_face_does_not_split_it():
+    above = Plane((0, 0, 1), (1, 0, 0), (0, 1, 0))
+    for curved in (False, True):
+        model = GeometryModel()
+        face = add_face(model, curved)
+        if curved:
+            refuses(lambda: plan_plane_split(model, [face], above))              # noqa: B023
+        else:
+            assert plan_plane_split(model, [face], above).negative_faces == (face,)
+
+
+def test_four_corners_do_not_open_the_face(cases):
+    model, _values = cases[1].arguments()
+    face = cases[1].face
+    model.set_face_corners(face, (0, 1, 2, 3))
+    refuses(lambda: split_face_at(model, face, 0, .5))
+    refuses(lambda: strip_face(model, face, 1, 3))
+    refuses(lambda: model.face_point(face, .5, .1))
+
+
+# ------------------------------------------------------------------ selections
+
+
+def quantity(value, unit='m'):
+    return {'value': value, 'unit': unit}
+
+
+def test_a_selection_by_area_or_centroid_names_the_face_as_undecided():
+    model = GeometryModel()
+    new, twin = add_face(model, True), add_face(model, False)           # areas 7/24 and 3/8, centroids y = 83/560 and 3/16
+    plate = model.add_plate(points(model, (5, 0, 0), (7, 0, 0), (7, 1, 0), (5, 1, 0)))
+    large = {'area': {'min': quantity(.2, 'm^2')}}
+    high = {'centroid_axis': {'axis': 'y', 'min': quantity(.18), 'max': quantity(.2)}}
+    vast, faces = {'area': {'min': quantity(1., 'm^2')}}, {'kind': 'face'}
+
+    def select(where, order='handle', cardinality=None):
+        spec = {'protocol_version': 1, 'request_id': 'r', 'model_id': str(model.model_id), 'expected_revision': model.revision,
+                'where': where, 'order_by': order, **({} if cardinality is None else {'expected_cardinality': cardinality})}
+        found = select_entities(model, spec)
+        return [item.handle.id for item in found.entities], ' '.join(found.diagnostics)
+    left_out = f'faces {new} are left out'
+    for where, expected, undecided in [
+            (large, [twin, plate], True), ({'not': large}, [], True), (high, [twin], True), ({'not': high}, [plate], True),
+            ({'all': [large, vast]}, [plate], True), ({'any': [vast, high]}, [twin, plate], True),
+            ({'any': [large, faces]}, [new, twin, plate], False), ({'all': [large, {'not': faces}]}, [], False),
+            ({'not': {'not': vast}}, [plate], True), (faces, [new, twin, plate], False)]:
+        found, words = select({'all': [faces, where]})
+        assert found == expected, where
+        assert words.startswith(left_out) if undecided else words == '', where
+    for order in ('area', 'centroid'):
+        found, words = select(faces, order)
+        assert found[-1] == new and words.startswith(f'faces {new} are placed last')
+    assert select(faces, 'bounds')[1] == ''
+    # a number of entities that is asked for is only confirmed when the undecided ones cannot change it
+    assert select(large, cardinality=[2, 3])[0] == [twin, plate] and select(large, cardinality=[1, 5])[0] == [twin, plate]
+    for wrong in ([2, 2], [3, 3]):
+        with pytest.raises(AutomationError, match='CARDINALITY_MISMATCH.*left out|left out'):
+            select(large, cardinality=wrong)
+    summary = summarize_entity(model, model.handle('face', new), detail=True).measurements
+    assert not set(summary) & {'area', 'centroid'}
+    assert {'area', 'centroid'} <= set(summarize_entity(model, model.handle('face', twin), detail=True).measurements)
+
+
+def test_a_command_does_not_act_on_an_undecided_selection():
+    from types import SimpleNamespace
+    model = GeometryModel()
+    add_face(model, True)
+    plate = model.add_plate(points(model, (5, 0, 0), (7, 0, 0), (7, 1, 0), (5, 1, 0)))
+    batch = SimpleNamespace(request_id='r', model_id=model.model_id, expected_revision=model.revision)
+
+    def take(where):
+        return _selector(model, batch, {'where': where, 'expected_cardinality': [1, 9]}, command='delete')
+    with pytest.raises(AutomationError, match='faces 1 are left out'):
+        take({'area': {'min': quantity(1., 'm^2')}})
+    assert take({'handle': {'model_id': str(model.model_id), 'kind': 'face', 'id': plate}}) == (model.handle('face', plate),)
+
+
+# ------------------------------------------------------------------ the public functions of the single modules
+
+
+def module_functions():
+    """What the package does not pass on, by module. The ``r4_`` modules are left out.
+
+    They start from a cylinder, a cone or a plane.
+    """
+    found = {}
+    known = {id(function) for function in PUBLIC.values()}
+    for module in pkgutil.walk_packages(anygeometry.__path__, 'anygeometry.'):
+        path = module.name.split('.')[1:]
+        if any(part.startswith(('_', 'r4_')) for part in path):
+            continue
+        for name, function in inspect.getmembers(importlib.import_module(module.name), inspect.isfunction):
+            if name[0] != '_' and function.__module__ == module.name and id(function) not in known and reaches_a_model(function):
+                found['.'.join((*path, name))] = function
+    return found
+
+
+MODULE = module_functions()
+# Records, structure and boxes; answers about edges; "not mine"; reports that are looked at below or by the first test.
+MODULE_KNOWN = names("""
+    arrangement_geometry.freeze_edge audit_parallel.strict_audit_parallel automation.selection.describe_entities
+    automation.selection.describe_model automation.selection.summarize_entity
+    batch_intersections.intersection_planning_record bounded_nurbs.handles_bounded bounded_nurbs.query_pair
+    chains.chain_breaks chains.chain_point chains.sample_chain cleaner.review_geometry
+    cleaner_diagnostics.diagnose_geometry curved_intersections.edge_clear_of_face
+    curved_intersections.qualified_curve_face curved_intersections.qualified_face_face
+    curves.has_certified_boundary curves.has_in_plane_curves existing_material_preparation.eligible
+    existing_material_preparation.try_plan_existing extruded_supports.extruded_support
+    face_moments.has_hole_directions face_moments.winding_with_outer in_plane_curves.chart_box
+    interchange.face_support_for_interchange interior_edges.validate_interior_edges
+    joint_edges.declare_joint_edge material_pair.pair_plan_operands model_transport.capture_model_transfer
+    native_support_snapshots.capture_material_validation_read_pin
+    native_support_snapshots.capture_native_supports nurbs_curve_faces.is_curve_trimmed_face
+    nurbs_curve_faces.validate_curve_trimmed_face nurbs_intersection_faces.has_intersection_edges
+    nurbs_intersection_faces.validate_intersection_face nurbs_pair_imprint.handles_pair
+    nurbs_pair_imprint.query_pair nurbs_runtime_binding.validate_model_curve_runtimes
+    nurbs_section_faces.has_section_edges nurbs_section_faces.validate_nurbs_section_face
+    nurbs_sweep_chart.source_sweep_chart_model plane_section_plate.validate_complete_path_face
+    section_audit.edge_edge section_audit.edge_face section_audit.face_face section_audit.plane_faces
+    section_audit.vertex_face section_faces.has_section_edges section_faces.loop_area
+    section_faces.validate_plane_section_face solid_regions.validate_regions
+    tensor_interfaces.disjoint_plane_nurbs_faces tensor_interfaces.tensor_boundary_contacts
+    translational_imprint.query_translational_ring_preparation
+    """)
+MODULE_REFUSES = names("""
+    bounded_nurbs.plan_bounded edge_attachment_remapping.split_edge_attachments face_measures.face_area_centroid
+    hydrostatics.float_at hydrostatics.hydrostatics material_pair.domains_for_pair
+    material_pair.query_exact_pair separating_plane_certificate.face_record_from_model shell_volume.closed_shell
+    shell_volume.enclosed_volume
+    """)
+# They need a plan, a domain, a proof or another object that a refused function makes, or refuse the twin with these
+# arguments too. Volume cuts, selections, display and moments are called on their own below.
+MODULE_OTHERS = names("""
+    attachment_remapping.capture_face_attachments attachment_remapping.remap_face_attachments
+    attachment_stations.certified_angular_attachment_station
+    attachment_stations.certified_tangent_attachment_station attachment_stations.has_qualified_vertex_attachment
+    attachment_stations.require_route_station audit.run_audit automation.planning.apply_plan
+    automation.planning.execute_query automation.planning.plan_commands automation.selection.select_entities
+    boundary_contacts.bilinear_boundary boundary_contacts.plane_boundary_contacts
+    bounded_cut_cells.complete_tips bounded_cut_cells.extract_plate_cells bounded_cut_cells.split_edge_at_vertex
+    bounded_cut_cells.split_edge_new_vertex bounded_cut_cells.split_generated_edge
+    bounded_cut_graph.clearance_gate bounded_cut_graph.plate_roots bounded_cut_graph.vertex_in_root_enclosure
+    bounded_nurbs.apply_bounded cleaner.apply_repair cleaner.propose_repair cleaner.validate_repair_plan
+    closure_source.qualify_model_closure_source curved_intersections.qualified_curve_curve
+    cylinder_angular_lifts.query_cylinder_straight_ruling_lift
+    cylinder_angular_lifts.validate_cylinder_straight_ruling_lift_binding
+    cylinder_boundary_correspondence.query_prepared_cylinder_boundary_correspondence
+    cylinder_boundary_correspondence.validate_prepared_cylinder_boundary_correspondence_binding
+    cylinder_open_component.evaluate_cylinder_open_component_occurrences
+    cylinder_open_component.query_cylinder_open_component
+    cylinder_open_component.validate_cylinder_open_component_binding
+    cylinder_ruling_batch.query_cylinder_ruling_batch
+    cylinder_ruling_batch.validate_cylinder_ruling_batch_binding display_tessellation.display_rounding_allowance
+    display_tessellation.edge_display_samples display_tessellation.face_display_mesh
+    existing_material_preparation.apply_existing face_moments.face_moments face_moments.shell_moments
+    floating_envelope.build_envelope floating_envelope.planar_boundary_vertex_ids floating_overlap.overlap_area
+    floating_overlap.overlap_polygon hydrostatics.float_free_trim hydrostatics.gz_curve
+    hydrostatics.hydrostatic_table in_plane_curves.certified_boundary in_plane_curves.local_plane
+    in_plane_curves.loops_with_outer in_plane_curves.moment_boundary in_plane_curves.moment_chart
+    in_plane_curves.validate_in_plane_face interior_edges.bind_interior_edge
+    interior_edges.decode_interior_edges local_approximation_field.bind_local_approximation_field
+    local_approximation_field.prepare_local_boundary_limit_query
+    local_approximation_field.prepare_local_cell_limit_query
+    local_approximation_field.query_local_approximation_field
+    local_approximation_field.query_local_approximation_limit
+    local_approximation_field.validate_local_approximation_allocation
+    local_approximation_field.validate_local_approximation_field
+    local_contact_transport.query_local_contact_exclusion local_contact_transport.query_local_contact_transport
+    local_contact_transport.validate_local_contact_transport local_field_transport.query_local_field_transport
+    local_field_transport.validate_local_field_transport local_sweep_plane_contact.certify_sweep_plane_window
+    local_sweep_plane_contact.query_sweep_plane_section_law
+    local_sweep_plane_contact.validate_sweep_plane_contact_stars
+    local_sweep_plane_contact.validate_sweep_plane_section_law
+    local_sweep_plane_contact.validate_sweep_plane_window loft.build_loft loft.loft_profile_options
+    loft.loft_profiles_from_sketch loft_circles.build_circle_loft loft_circles.circle_options
+    loft_circles.circle_profile material_pair.recovered_extrusion member_arrangements.plan_member_arrangements
+    member_joints.declare_member_boundaries member_joints.declare_member_contacts
+    nurbs_curve_faces.curve_trimmed_face_contains nurbs_curve_faces.require_not_curve_trimmed
+    nurbs_intersection_faces.loop_area nurbs_intersection_faces.qualify_closed_loop
+    nurbs_intersection_faces.rectangle_loop nurbs_pair_imprint.candidate_pair
+    nurbs_plane_arrangement.fragment_nurbs_plane nurbs_section_faces.chart_loop_area
+    nurbs_sweep_chart.authored_query_uv
+    nurbs_sweep_chart.chart_model nurbs_sweep_chart.install_sweep_chart plan_adoption.adopt_intersection_plan
+    plane_section_plate.certify_trace_embedding plane_section_plate.fragment_plate plane_section_plate.loop_area
+    plane_section_plate.plate_loops plane_section_plate.trace_cycles plane_section_plate.trace_in_plate
+    plane_source_reference.planar_spline_controls
+    prepared_material_curvilinear.query_prepared_material_boundary_chords
+    prepared_material_curvilinear.query_prepared_material_boundary_sampling
+    prepared_material_curvilinear.validate_prepared_material_boundary_chords_binding
+    prepared_material_curvilinear.validate_prepared_material_boundary_sampling_binding
+    prepared_material_curvilinear.validate_prepared_material_curvilinear_cells
+    prepared_material_curvilinear.validate_prepared_material_curvilinear_cells_binding
+    r3_source_stations.certify_axis_normal_trace section_faces.decide_with_pieces
+    shell_detail.derive_shell_detail_box sketch_entities.materialize_entities solid_regions.add_prism
+    solid_regions.decode_regions solid_regions.regenerate_prism solid_regions.region_snapshot
+    source_cell_complex.certify_source_cells translational_imprint.clone_translational_ring_prepared_geometry
+    translational_imprint.imprint_translational_ring_plane volume_cut.apply_volume_cut
+    volume_cut.plan_volume_cut
+    """)
+
+
+def test_a_new_function_of_a_module_must_be_placed():
+    assert set(MODULE) == MODULE_KNOWN | MODULE_REFUSES | MODULE_OTHERS
+    assert len(MODULE) == len(MODULE_KNOWN)+len(MODULE_REFUSES)+len(MODULE_OTHERS)
+
+
+def call_module(name, case):
+    model, values = case.arguments()
+    values.update(qualification=None, first_id=case.face, second_id=case.plate, vertex_id=1,
+                  edge_id=model.faces[case.face].loop[0].edge,
+                  policy=IntersectionBatchPolicy(), faces=[case.face], handles=values['operands'],
+                  volume=1.)
+    kinds = {case.face}, {model.faces[case.face]}, {values['handle']}
+    for (face,) in kinds:                                 # an id, a record or a handle: each module has its own way
+        given = {**values, **dict.fromkeys(('face', 'first', 'face_id'), face)}
+        keywords = {key: given[key] for key, item in inspect.signature(MODULE[name]).parameters.items()
+                    if item.default is item.empty and item.kind is not item.VAR_KEYWORD}
+        try:
+            return MODULE[name](**keywords)
+        except (TypeError, AttributeError, KeyError) as error:
+            failure = error
+    raise failure
+
+
+@pytest.mark.parametrize('name', sorted(MODULE_REFUSES))
+def test_functions_of_modules_that_refuse(cases, name):
+    refuses(lambda: call_module(name, cases[1]))
+
+
+@pytest.mark.parametrize('name', sorted(MODULE_KNOWN))
+def test_functions_of_modules_that_are_known_to_read_the_face(cases, name):
+    answer = call_module(name, cases[1])
+    if isinstance(answer, IntersectionResult):
+        assert answer.kind is IntersectionKind.UNCLASSIFIED
+    elif name.startswith('audit'):
+        assert not answer.clean and not answer.certifiable
+
+
 # ------------------------------------------------------------------ containment and bounds through the model
 
 
@@ -350,7 +688,8 @@ def flat_wall():
     """z = 2v - 1/2 over the creased sheet: v = 1/4 + |u - 1/2|/2 on it, with a corner on the crease."""
     from anygeometry.nurbs_intersection_curve import NurbsSurfaceIntersectionCurve
     from test_nurbs_pair_publication import owner
-    other = NurbsSurface(1, 1, (0., 0., 1., 1.), (0., 0., 1., 1.), (((-1., -.25, -1.), (2., -.25, -1.)), ((-1., 1.25, 2.), (2., 1.25, 2.))))
+    other = NurbsSurface(1, 1, (0., 0., 1., 1.), (0., 0., 1., 1.),
+                         (((-1., -.25, -1.), (2., -.25, -1.)), ((-1., 1.25, 2.), (2., 1.25, 2.))))
     return NurbsSurfaceIntersectionCurve(owner(creased(), other))
 
 
@@ -462,7 +801,8 @@ def test_whole_model_questions_name_the_face_and_go_on(kind):
     assert [('face', face)] == [operand for item in survey.refused for operand in item.operands if operand == ('face', face)]
     assert survey.arrangements                                                    # the two far plates
     refuses(lambda: plan_intersections(model, [handle, other], policy=IntersectionBatchPolicy()))
-    refuses(lambda: plan_intersections(model, [model.handle('sheet', model.add_sheet([face])), *far], policy=IntersectionBatchPolicy()))
+    refuses(lambda: plan_intersections(model, [model.handle('sheet', model.add_sheet([face])), *far],
+                                       policy=IntersectionBatchPolicy()))
     review = review_geometry(model)
     assert not review.complete and any(('face', face) in {(ref.kind, ref.id) for ref in item.refs} for item in review.findings)
     assert any(('face', face) in {(ref.kind, ref.id) for ref in item.refs} for item in diagnose_geometry(model).findings)
@@ -580,7 +920,8 @@ HARMLESS = names("""
     extruded_supports.extruded_support face_measures._loops face_moments._chart_box face_moments.has_hole_directions
     face_moments.winding_with_outer hydrostatics._hull_points interior_edges._coalesced_trim
     interior_edges._face_boundary_checksum intersections._face_length_scale intersections._face_plane
-    model._material_domain_inputs native_support_snapshots._translation_snapshot nurbs_curve_faces._require_valid nurbs_curve_faces.is_curve_trimmed_face
+    model._material_domain_inputs native_support_snapshots._translation_snapshot nurbs_curve_faces._require_valid
+    nurbs_curve_faces.is_curve_trimmed_face
     nurbs_intersection_faces.has_intersection_edges nurbs_intersection_faces.validate_intersection_face
     nurbs_section_faces.has_section_edges nurbs_section_faces.validate_nurbs_section_face
     nurbs_sweep_chart.source_sweep_chart_model plane_section_plate.validate_complete_path_face

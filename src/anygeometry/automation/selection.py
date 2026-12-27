@@ -16,6 +16,7 @@ from ..errors import GeometryError
 from ..coordinates import world_to_model_points
 from ..identity import ENTITY_KINDS, EntityHandle, ResolutionStatus, validate_entity_kind
 from ..model import GeometryModel
+from ..nurbs_curve_faces import CurveTrimmedFaceUnavailable, is_curve_trimmed_face
 from ..serialization import VERSION as GEOMETRY_SCHEMA_VERSION
 from ..operations import closest_point
 from .types import (
@@ -292,6 +293,11 @@ def _semantic_owner_part(model: GeometryModel, handle: EntityHandle) -> int | No
     return next(iter(owners)) if len(owners) == 1 else None
 
 
+def _is_unmeasured(model: GeometryModel, handle: EntityHandle) -> bool:
+    """A face trimmed by surface intersection curves: its area and centroid are not known yet, but not wrong either."""
+    return handle.kind == "face" and is_curve_trimmed_face(model, model.faces[handle.id])
+
+
 def _measurements(model: GeometryModel, handle: EntityHandle) -> Mapping[str, object]:
     result: dict[str, object] = {}
     try:
@@ -312,7 +318,7 @@ def _measurements(model: GeometryModel, handle: EntityHandle) -> Mapping[str, ob
             ).to_dict()
     except GeometryError:
         pass
-    bounds = _bounds(model, handle)
+    bounds = None if _is_unmeasured(model, handle) else _bounds(model, handle)
     if bounds is not None:
         result["centroid"] = Quantity(
             tuple(float((bounds[i] + bounds[i + 3]) * 0.5) for i in range(3)),
@@ -424,7 +430,8 @@ def _inside(value: float, limits: tuple[float | None, float | None]) -> bool:
     return (low is None or value >= low) and (high is None or value <= high)
 
 
-def _handle_predicate(model: GeometryModel, handle: EntityHandle, node: Mapping[str, object], *, depth: int, counter: list[int]) -> bool:
+def _handle_predicate(model: GeometryModel, handle: EntityHandle, node: Mapping[str, object], *, depth: int, counter: list[int]) -> bool | None:
+    """Whether the entity is selected; ``None`` when that depends on a measurement that is not available yet."""
     if depth > 8:
         raise _error("SELECTOR_TOO_DEEP", "Boolean selector depth exceeds 8")
     counter[0] += 1
@@ -439,11 +446,13 @@ def _handle_predicate(model: GeometryModel, handle: EntityHandle, node: Mapping[
         results = [_handle_predicate(model, handle, item, depth=depth + 1, counter=counter) for item in value if isinstance(item, Mapping)]
         if len(results) != len(value):
             raise _error("MALFORMED_SELECTOR", f"{op} entries must be objects")
-        return all(results) if op == "all" else any(results)
+        settled = op == "any"                    # one entry with this value settles the answer
+        return settled if settled in results else None if None in results else not settled
     if op == "not":
         if not isinstance(value, Mapping):
             raise _error("MALFORMED_SELECTOR", "not requires an object")
-        return not _handle_predicate(model, handle, value, depth=depth + 1, counter=counter)
+        inner = _handle_predicate(model, handle, value, depth=depth + 1, counter=counter)
+        return None if inner is None else not inner
     if op == "kind":
         values = value if isinstance(value, Sequence) and not isinstance(value, (str, bytes)) else (value,)
         return handle.kind in {_kind(item) for item in values}
@@ -512,12 +521,14 @@ def _handle_predicate(model: GeometryModel, handle: EntityHandle, node: Mapping[
             return False
         scalar = (bounds[index] + bounds[index + 3]) * 0.5  # type: ignore[operator]
         limits = _range({key: value[key] for key in ("min", "max") if key in value}, model, "length", path="$.where.centroid_axis")
-        return _inside(scalar, limits)
+        return None if _is_unmeasured(model, handle) else _inside(scalar, limits)
     if op in ("length", "area", "radius"):
         if handle.kind not in (("edge",) if op in ("length", "radius") else ("face",)):
             return False
         try:
             result = measure(model, _entity_ref(handle), quantity=op).value
+        except CurveTrimmedFaceUnavailable:
+            return None
         except GeometryError:
             return False
         assert isinstance(result, float)
@@ -557,6 +568,8 @@ def _sort_key(model: GeometryModel, handle: EntityHandle, order: str, distances:
     if order == "bounds":
         return (bounds is None, bounds or (), handle)
     if order == "centroid":
+        if _is_unmeasured(model, handle):
+            bounds = None
         centroid = () if bounds is None else tuple((bounds[i] + bounds[i + 3]) * 0.5 for i in range(3))
         return (bounds is None, centroid, handle)
     try:
@@ -684,22 +697,32 @@ def _cursor_offset(spec: SelectionSpec) -> int:
         raise _error("STALE_CURSOR", "cursor does not match this model revision and selector") from error
 
 
+def _unmeasured_text(handles: Sequence[EntityHandle], what: str) -> tuple[str, ...]:
+    if not handles:
+        return ()
+    named = ", ".join(str(item.id) for item in handles[:20]) + (f" and {len(handles) - 20} more" if len(handles) > 20 else "")
+    return (f"faces {named} are {what}: area and centroid are not available yet for a face trimmed by surface intersection curves",)
+
+
 def select_entities(model: GeometryModel, spec: SelectionSpec | Mapping[str, object]) -> SelectionResult:
     made = spec if isinstance(spec, SelectionSpec) else SelectionSpec.from_dict(spec)
     _header(model, made)
     where = made.where
     distances: dict[EntityHandle, float] = {}
+    undecided: list[EntityHandle] = []
     if set(where) == {"nearest"}:
         nearest = _nearest(model, where["nearest"])
         handles = [item[0] for item in nearest]
         distances = dict(nearest)
     else:
         _validate_selector_shape(where, depth=1, counter=[0])
-        handles = [
-            handle
+        verdicts = [
+            (handle, _handle_predicate(model, handle, where, depth=1, counter=[0]))
             for handle in _candidate_handles(model, where)
-            if _handle_predicate(model, handle, where, depth=1, counter=[0])
         ]
+        handles = [handle for handle, verdict in verdicts if verdict]
+        undecided = [handle for handle, verdict in verdicts if verdict is None]
+    diagnostics = _unmeasured_text(undecided, "left out, because it is not known whether they are selected")
     if made.order_by == "handle":
         handles.sort(reverse=made.descending)
     else:
@@ -710,12 +733,18 @@ def select_entities(model: GeometryModel, spec: SelectionSpec | Mapping[str, obj
             reverse=made.descending,
         )
         missing.sort()
+        if made.order_by in ("area", "centroid"):
+            unmeasured = [item for item in missing if _is_unmeasured(model, item)]
+            diagnostics += _unmeasured_text(unmeasured, "placed last")
         handles = [*valid, *missing]
     matched = len(handles)
     handles = handles[:1_000]
     total = len(handles)
     if made.expected_cardinality is not None:
         low, high = made.expected_cardinality
+        if low <= matched <= high < matched + len(undecided) or matched < low <= matched + len(undecided):
+            raise _error("CARDINALITY_MISMATCH", f"selection returned {matched}; expected {low}..{high}; {diagnostics[0]}",
+                         details={"actual": matched, "minimum": low, "maximum": high, "undecided": len(undecided)})
         if not low <= matched <= high:
             code = "AMBIGUOUS_SELECTION" if matched > high else "CARDINALITY_MISMATCH"
             raise _error(code, f"selection returned {matched}; expected {low}..{high}", details={"actual": matched, "minimum": low, "maximum": high})
@@ -731,6 +760,7 @@ def select_entities(model: GeometryModel, spec: SelectionSpec | Mapping[str, obj
         total, next_cursor,
         evidence={"ordering": made.order_by, "candidate_count": len(handles), "page_offset": offset,
                   **({"matched_count": matched} if matched > total else {})},
+        diagnostics=diagnostics,
     )
 
 

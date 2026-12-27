@@ -4735,6 +4735,16 @@ def query_intersection(
         return _query_intersection(geometry, first, second, qualification=qualification)
 
 
+def _undecided_operands(geometry, first, second) -> IntersectionResult | None:
+    """The answer when an operand is, or has, a face trimmed by surface intersection curves; else ``None``."""
+    from .nurbs_curve_faces import CurveTrimmedFaceUnavailable
+    try:
+        _require_ordinary_operands(geometry, (first, second))
+    except CurveTrimmedFaceUnavailable as unavailable:
+        return _qualified_result(geometry, first, second, IntersectionKind.UNCLASSIFIED, diagnostics=(str(unavailable),))
+    return None
+
+
 def _require_ordinary_operands(geometry, handles) -> None:
     """Refuse before any route starts when an operand is, or has, a face trimmed by surface intersection curves."""
     from .nurbs_curve_faces import require_not_curve_trimmed
@@ -4760,12 +4770,9 @@ def _query_intersection(geometry, first, second, *, qualification=None):
     first_handle = _normalize_operand(geometry, first)
     second_handle = _normalize_operand(geometry, second)
     pair = (first_handle.kind, second_handle.kind)
-    from .nurbs_curve_faces import CurveTrimmedFaceUnavailable
-    try:
-        _require_ordinary_operands(geometry, (first_handle, second_handle))
-    except CurveTrimmedFaceUnavailable as unavailable:
-        return _qualified_result(geometry, first_handle, second_handle, IntersectionKind.UNCLASSIFIED,
-                                 diagnostics=(str(unavailable),))
+    undecided = _undecided_operands(geometry, first_handle, second_handle)
+    if undecided is not None:
+        return undecided
     refusal = _query_admission(geometry, (first_handle, second_handle))
     if refusal is not None:
         result = _qualified_result(geometry, first_handle, second_handle, IntersectionKind.UNCLASSIFIED,

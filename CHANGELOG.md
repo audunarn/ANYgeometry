@@ -13,6 +13,9 @@ All notable user-visible changes to ANYgeometry are documented here.
   `nurbs_curve_faces.CurveTrimmedFaceUnavailable` (a `GeometryError`):** points and normals of the face, splitting its edges, projection,
   `measure`, material regions and charts for the mesh, moments, closed shells, sketch planes and intersections. A query
   of an intersection gives `UNCLASSIFIED`, a survey lists the face as refused, and an audit names it and is never clean.
+  Display, volume cuts, shell details and certified hydrostatics refuse with their own error types, as for other surfaces.
+  A selection by area or centroid leaves the face out and names it as undecided in its diagnostics; a command that
+  selects in this way is refused.
   Models without such faces keep their answers. Files with such a face cannot be loaded by older versions.
 - **Changed result:** `measure` gives the area and centroid of a face as it is trimmed, holes taken out. A four-sided
   face without holes was integrated over the whole `(u, v)` square of its surface, so the trim was ignored: a 4 x 3 m

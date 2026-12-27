@@ -39,7 +39,10 @@ def _curves(model,handles,qualification,check=lambda:False):
 
 
 def query_pair(model,first,second,qualification):
-    from .intersections import _qualified_result
+    from .intersections import _qualified_result,_undecided_operands
+    undecided = _undecided_operands(model,first,second)
+    if undecided is not None:
+        return undecided
     from .predicates import (IntersectionKind,IntersectionDimension,IntersectionComponent,
         IntersectionQuality,IntersectionCertificate,CertifiedCurveTrace)
     from .nurbs_surface_intersection._evaluate import published_gap_squared

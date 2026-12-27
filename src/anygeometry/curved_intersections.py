@@ -1990,8 +1990,11 @@ def edge_clear_of_face(geometry: GeometryModel, edge_id: int, face_id: int) -> b
     """
     from .line_ranges import LineRange
     from .nurbs import NurbsSurface
+    from .nurbs_curve_faces import is_curve_trimmed_face
 
     face = geometry.faces[face_id]
+    if is_curve_trimmed_face(geometry, face):
+        return False
     support = face.support_surface
     if type(support) not in (Plane, Cylinder, Cone, RuledSurface, CoonsSurface, ExtrudedSurface, NurbsSurface):
         return False
@@ -2051,6 +2054,10 @@ def qualified_curve_face(
 ) -> IntersectionResult:
     """Return complete bounded curve/material point or contained intervals."""
 
+    from .intersections import _undecided_operands
+    undecided = _undecided_operands(model, edge, face)
+    if undecided is not None:
+        return undecided
     policy = qualification or DEFAULT_INTERSECTION_QUALIFICATION_POLICY
     edge_bounds = _curve_bounds(model, edge.id, 0.0, 1.0)
     face_bounds_raw = model.conservative_face_bounds(face.id)
@@ -3445,6 +3452,10 @@ def qualified_face_face(
 ) -> IntersectionResult:
     """Qualified fallback for every built-in curved support pair."""
 
+    from .intersections import _undecided_operands
+    undecided = _undecided_operands(model, first, second)
+    if undecided is not None:
+        return undecided
     try:
         return _qualified_face_face(model, first, second, qualification)
     except NoLocalInverseError:
