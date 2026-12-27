@@ -4,6 +4,19 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Changed result, was silently wrong:** `plan_intersections` with members, or with other operands than one plate and
+  one NURBS face, looked for contacts of a curved face only near its edges. A plate or shell that crosses a NURBS shell
+  in its bulge, and a plate or beam that crosses a cone face with its apex above the rim, was left out without a word:
+  the plan was made and applied, nothing was cut. Such a plan is now refused and the error names both faces. Neighbours
+  that only come near are still planned, when they are proved apart: a flat plate down to 0.001 mm, two shells beside
+  each other down to about 3 mm (4 m shells) or 10 mm (12 m). A shell that reaches through an opening of a plate is
+  refused. `survey_intersections` lists the same pairs, and no longer lists neighbours that are proved apart. Models
+  of planes, cylinders, cones without their apex, ruled and extruded surfaces are planned exactly as before. See
+  [General intersection contract](docs/general_intersections.md).
+- **Changed result, was silently wrong:** `plan_volume_cut` left a curved face out of a submodel when only its interior
+  reaches the box. It is now refused with `VOLUME_SURFACE_UNSUPPORTED`.
+- **Fixed:** `strict_audit` called a model clean, and the component partition two parts independent, when a cone face
+  was crossed between its rim and its apex.
 - **Faster, same results:** the final certification of curvilinear mesh cells on NURBS surfaces. The hull of a surface
   patch (`NurbsSurface.knot_patch_hull`), the derivative intervals and, for quadrilateral cells, the finite-element
   map and the bilinear part of the source map are calculated in integers, and the hull from the controls of the active

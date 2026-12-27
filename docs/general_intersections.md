@@ -108,6 +108,20 @@ the contacts at faces are those of the plan; contacts between two beams are neve
 it has no checksums and nothing can apply it. Budgets, topology-certified planning, planning in an epoch and the
 experimental R3/R4 contexts are not supported.
 
+## Curved faces that reach past their edges
+
+A face on a plane, a cylinder, a ruled or an extruded surface lies inside the box of its edges. A NURBS shell can bulge
+past them, and so does a cone face that holds the apex. Planning with members, or with more faces than one plate and one
+NURBS face, does not cut such a face in its interior. Where another face or a member is near the whole face, but not
+near its edges, the planner therefore has to prove that they are apart; otherwise the plan is refused and the error
+names both. `survey_intersections` lists the same pairs under `refused`. Members at a NURBS face are decided from the
+box of the whole face, without that proof.
+
+The proof compares pieces of the curved face, halved up to a fixed amount of work, with the hull of the edges of the
+other face. For a flat plate or a member beside a shell of 4 or 12 m it holds down to 0.001 mm in the measured cases.
+Two curved shells that run beside each other need about 3 mm at 4 m and 10 mm at 12 m. A hole in a plate counts as
+material here: a dome that reaches through an opening of a deck without touching it is refused.
+
 `has_current_intersection_preparation(model)` checks a local owner receipt from
 a complete successful batch. The receipt binds model identity, revision,
 complete checksum, covered faces and immutable plan content; partial batches

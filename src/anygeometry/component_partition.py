@@ -52,6 +52,14 @@ def _certified_face_bound(model, face_id, edges, *, allow_bilinear=False):
     if type(support) is Plane:
         return boundary
     axis = support.axis
+    if type(support) is Cone:
+        # Along the axis a cone also ends at its apex, where that lies inside the trim.
+        from ._whole_face_reach import cone_apex_inside
+        from .arrangement_geometry import freeze_edge
+        apex = cone_apex_inside(support, [[(freeze_edge(model, use.edge), use.forward) for use in loop]
+                                          for loop in (face.loop, *face.holes)], 0.)
+        if apex is not None:
+            lower, upper = np.minimum(lower, apex), np.maximum(upper, apex)
     offset_low, offset_high = lower-support.origin, upper-support.origin
     axial_low = float(np.minimum(axis*offset_low, axis*offset_high).sum())
     axial_high = float(np.maximum(axis*offset_low, axis*offset_high).sum())

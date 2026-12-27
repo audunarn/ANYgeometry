@@ -247,6 +247,37 @@ def _face_extent(model, face_id: int, volume: BoxVolume) -> Tuple[np.ndarray, np
     return np.min([e[0] for e in extents], axis=0), np.max([e[1] for e in extents], axis=0)
 
 
+def _interior_clear(model, face_id: int, volume: BoxVolume, tolerance: float) -> bool:
+    """Whether a face whose edges stay clear of the box is proved clear of it as a whole.
+
+    The edges enclose a face on a plane, a cylinder, a ruled or an extruded surface, and one with two opposite straight
+    sides. A NURBS surface, a cone with its apex and a patch between four curves can bulge past them."""
+
+    from . import _whole_face_reach as reach
+    from .surfaces import Cone, CoonsSurface, ExtrudedSurface, RuledSurface
+    from .nurbs import NurbsSurface
+
+    face = model.faces[face_id]
+    surface = face.surface
+    if surface is None or isinstance(surface, (Plane, Cylinder, ExtrudedSurface, RuledSurface)):
+        return True
+    try:
+        if isinstance(surface, CoonsSurface):
+            extent = reach.coons_extent(model, face, volume.local)
+            return (extent is not None and not volume.reaches(extent, tolerance)) or _planar_coons(model, face_id, surface)
+        if not isinstance(surface, (Cone, NurbsSurface)):
+            return False
+        loops = reach.model_loops(model, face)
+        body = reach.bulging_body(surface, loops, tolerance)
+        if body is None:
+            return True
+        low, high = volume.lower, volume.upper
+        corners = volume.world(np.array([[(low, high)[i >> k & 1][k] for k in range(3)] for i in range(8)]))
+        return reach.apart(body, reach.Body([corners], directions=tuple(map(tuple, volume.rotation.T))), tolerance)
+    except GeometryError:
+        return False
+
+
 def _contained(model, face_id: int, volume: BoxVolume, tolerance: float, what: str) -> None:
     """Refuse unless the face's extent lies in the box; loose bounds refuse as unsupported."""
 
@@ -476,9 +507,14 @@ def plan_volume_cut(model, volume: BoxVolume, *, droppable_members: Iterable[int
     operands = []
     for face_id, face in sorted(model.faces.items()):
         extent = _face_extent(model, face_id, volume)
-        if not volume.reaches(extent, tolerance):
-            continue
         surface = getattr(face, "surface", None)
+        if not volume.reaches(extent, tolerance):
+            if not _interior_clear(model, face_id, volume, tolerance):
+                raise VolumeCutError("VOLUME_SURFACE_UNSUPPORTED",
+                                     f"the interior of face {face_id}, a {type(surface).__name__}, reaches the box away "
+                                     "from its edges, or comes too near to be proved clear of it; planes, cylinders and "
+                                     "planar four-sided patches are supported")
+            continue
         if surface is not None and not isinstance(surface, (Plane, Cylinder)):
             if not _planar_coons(model, face_id, surface):
                 raise VolumeCutError("VOLUME_SURFACE_UNSUPPORTED",
