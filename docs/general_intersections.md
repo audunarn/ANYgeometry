@@ -142,8 +142,9 @@ of other surfaces are planned too. Plates and NURBS faces without any member are
 still planned by the bounded route, which refuses such faces. CONNECT needs each of
 the faces in a Sheet and a declared joint where a shared edge joins two Sheets.
 Refused are faces that overlap, meet only at a vertex (four panels round one
-point), or store the shared edge twice, and a face of another surface that comes
-near such a face only within its bulge, away from the boundary. The shared edges are among the `joint_edges` of
+point), or store the shared edge twice. A face of another surface is refused too
+when the boundaries are apart but the boxes round the whole surfaces are not, as
+for a plate through the bulge of the shell. The shared edges are among the `joint_edges` of
 the application. The number of pairs grows with the square of the number of
 faces: 20 strips take some 15 s, 40 strips some 100 s, with and without members.
 
