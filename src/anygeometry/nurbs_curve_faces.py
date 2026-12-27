@@ -37,6 +37,8 @@ from __future__ import annotations
 from fractions import Fraction
 import math
 
+import numpy as np
+
 from .errors import GeometryError
 from .intersection_chart import IntersectionChartContactUndecided
 from .nurbs import _IDENTITY, CurveOnSurface, NurbsSurface
@@ -137,6 +139,26 @@ def require_not_curve_trimmed(model, face, what: str) -> None:
     if is_curve_trimmed_face(model, face):
         raise CurveTrimmedFaceUnavailable(
             f'face {face.id}: {what} is not available yet for a face trimmed by surface intersection curves')
+
+
+def box_is_clear(bounds, matrix, low, high, reach: float) -> bool:
+    """Whether certified bounds, widened by ``reach`` and seen through an affine 4 x 4 ``matrix``, are clear of ``low``..``high``.
+
+    The margin is a millionth of the largest number that goes in, far above all rounding here and in the caller's frames. An
+    entry of ``low`` or ``high`` may be infinite. False means undecided, also when the matrix or a number is not usable.
+    """
+    matrix = np.asarray(np.eye(4) if matrix is None else matrix, dtype=float)
+    if not np.array_equal(matrix[3], (0., 0., 0., 1.)):
+        return False
+    turn, shift = matrix[:3, :3], matrix[:3, 3]
+    low, high = np.asarray(low, dtype=float), np.asarray(high, dtype=float)
+    with np.errstate(over='ignore', invalid='ignore'):
+        lower, upper = np.asarray(bounds[:3], dtype=float)-reach, np.asarray(bounds[3:], dtype=float)+reach
+        middle, half = turn@((lower+upper)/2)+shift, abs(turn)@((upper-lower)/2)
+        furthest = np.maximum(abs(lower), abs(upper))
+        sizes = np.concatenate((furthest, abs(turn)@furthest, abs(shift), low[np.isfinite(low)], high[np.isfinite(high)]))
+        margin = 1e-6*np.max(np.abs(sizes))
+        return bool(np.any(middle-half > high+margin) or np.any(middle+half < low-margin))
 
 
 # ------------------------------------------------------------------ exact arithmetic in the chart

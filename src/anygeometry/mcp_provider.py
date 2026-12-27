@@ -421,6 +421,7 @@ class Session:
             "offset": offset,
             "more": offset + len(entities) < total,
             **({"only_first_listable": result.total} if total > result.total else {}),
+            **({"undecided": list(result.diagnostics)} if result.diagnostics else {}),
             "entities": [self._entity(item, detail) for item in entities],
         }
 

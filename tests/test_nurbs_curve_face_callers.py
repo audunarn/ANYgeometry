@@ -10,6 +10,7 @@ import importlib
 import inspect
 from pathlib import Path
 import pkgutil
+import re
 
 import numpy as np
 import pytest
@@ -135,16 +136,20 @@ def readers_of_a_model(sources):
     """(module, function, parameter) for each parameter whose faces or edges are read, also by what it is passed on to.
 
     ``sources`` gives the text of each module. The list does not depend on how a model is called: a parameter is followed
-    through other names and through calls by name or as ``module.function``. A function that only calls methods of a model is not
-    in it: they refuse by themselves (``PUBLIC``).
+    through other names and through calls by name or as ``module.function``, however the module was imported. A function that
+    only calls methods of a model is not in it: they refuse by themselves (``PUBLIC``).
     """
     given, passed, found = {}, {}, set()
     for module, text in sources.items():
         tree, home, parts = ast.parse(text), {}, module.split('.')
         for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom) and node.level:
-                origin = '.'.join((*parts[:-node.level], *filter(None, [node.module])))
+            if isinstance(node, ast.ImportFrom):
+                origin = '.'.join((*(parts[:-node.level] if node.level else ()), *filter(None, [node.module])))
                 home.update({item.asname or item.name: (origin, item.name) for item in node.names})
+            elif isinstance(node, ast.Import):                       # ``import a.b`` gives the name ``a``
+                for item in node.names:
+                    top = item.name if item.asname else item.name.partition('.')[0]
+                    home[item.asname or top] = (top,)
         for function in tree.body:
             if not isinstance(function, ast.FunctionDef):
                 continue
@@ -172,8 +177,10 @@ def readers_of_a_model(sources):
                         called = home.get(node.func.id, (module, node.func.id))
                         if node.func.id == 'getattr' and getattr(node.args[1], 'value', None) in FACE_RECORDS:
                             found.update((module, function.name, name) for name in behind(node.args[0]))
-                    elif isinstance(node.func, ast.Attribute) and getattr(node.func.value, 'id', None) in home:
-                        called = '.'.join(home[node.func.value.id]), node.func.attr
+                    elif isinstance(node.func, ast.Attribute):
+                        first, _dot, rest = ast.unparse(node.func.value).partition('.')
+                        if first in home:
+                            called = '.'.join((*home[first], *filter(None, [rest]))), node.func.attr
                     for place, value in (*enumerate(node.args), *((item.arg, item.value) for item in node.keywords)):
                         if called:
                             passed.setdefault((called, place), set()).update(
@@ -595,7 +602,7 @@ def test_a_selection_by_area_or_centroid_names_the_face_as_undecided():
                 'where': where, 'order_by': order, **({} if cardinality is None else {'expected_cardinality': cardinality})}
         found = select_entities(model, spec)
         return [item.handle.id for item in found.entities], ' '.join(found.diagnostics)
-    left_out = f'faces {new} are left out'
+    named = f' whether they are selected: face {new}. Box, '
     for where, expected, undecided in [
             (large, [twin, plate], True), ({'not': large}, [], True), (high, [twin], True), ({'not': high}, [plate], True),
             ({'all': [large, vast]}, [plate], True), ({'any': [vast, high]}, [twin, plate], True),
@@ -603,15 +610,15 @@ def test_a_selection_by_area_or_centroid_names_the_face_as_undecided():
             ({'not': {'not': vast}}, [plate], True), (faces, [new, twin, plate], False)]:
         found, words = select({'all': [faces, where]})
         assert found == expected, where
-        assert words.startswith(left_out) if undecided else words == '', where
+        assert words.startswith('left out, ') and named in words if undecided else words == '', where
     for order in ('area', 'centroid'):
         found, words = select(faces, order)
-        assert found[-1] == new and words.startswith(f'faces {new} are placed last')
+        assert found[-1] == new and words.startswith(f'placed last, without a known {order}: face {new}. ')
     assert select(faces, 'bounds')[1] == ''
     # a number of entities that is asked for is only confirmed when the undecided ones cannot change it
     assert select(large, cardinality=[2, 3])[0] == [twin, plate] and select(large, cardinality=[1, 5])[0] == [twin, plate]
     for wrong in ([2, 2], [3, 3]):
-        with pytest.raises(AutomationError, match='CARDINALITY_MISMATCH.*left out|left out'):
+        with pytest.raises(AutomationError, match='left out, .*: face 1. Box'):
             select(large, cardinality=wrong)
     summary = summarize_entity(model, model.handle('face', new), detail=True).measurements
     assert not set(summary) & {'area', 'centroid'}
@@ -621,49 +628,143 @@ def test_a_selection_by_area_or_centroid_names_the_face_as_undecided():
 def test_a_command_does_not_act_on_an_undecided_selection():
     from types import SimpleNamespace
     model = GeometryModel()
-    add_face(model, True)
+    model.add_sheet([add_face(model, True)])
     plate = model.add_plate(points(model, (5, 0, 0), (7, 0, 0), (7, 1, 0), (5, 1, 0)))
     batch = SimpleNamespace(request_id='r', model_id=model.model_id, expected_revision=model.revision)
 
     def take(where):
         return _selector(model, batch, {'where': where, 'expected_cardinality': [1, 9]}, command='delete')
-    with pytest.raises(AutomationError, match='faces 1 are left out'):
-        take({'area': {'min': quantity(1., 'm^2')}})
+    with pytest.raises(AutomationError, match='left out, .*: face 1, sheet 1. Box'):
+        take({'all': [{'kind': ['face', 'sheet']}, box((0, 0, -1), (6, 1, 1))]})
     assert take({'handle': {'model_id': str(model.model_id), 'kind': 'face', 'id': plate}}) == (model.handle('face', plate),)
 
 
-def test_a_selection_by_a_box_or_a_distance_far_from_the_origin():
-    """Between the frames of the world and of the model, a box rounded to nearest lies beside a point that is in it."""
-    far = 2.**53
+def choose(model, where, order='handle'):
+    """What a selection returns, and what it says about the rest."""
+    found = select_entities(model, {
+        'protocol_version': 1, 'request_id': 'r', 'model_id': str(model.model_id), 'expected_revision': model.revision,
+        'where': where, 'order_by': order})
+    return [item.handle.key for item in found.entities], ' '.join(found.diagnostics)
+
+
+def box(low, high, frame='model_local', unit='m'):
+    return {'aabb': {key: {**quantity(list(place), unit), 'frame': frame} for key, place in (('min', low), ('max', high))}}
+
+
+def owned(model, faces, **more):
+    """A part with one sheet of the faces, that need not touch each other."""
+    part = model.add_part()
+    return part, model.add_sheet(faces, part_id=part, policy=SheetTopologyPolicy(
+        connectivity=ConnectivityPolicy.ALLOW_DISCONNECTED), **more)
+
+
+def test_what_contains_the_face_is_as_undecided_as_the_face():
+    model = GeometryModel()
+    face = add_face(model, True)                                        # in the plane z = 0, over x = 0..1, y = 0..3/8
+    part, sheet = owned(model, [face])
+    use, = model.sheets[sheet].face_use_ids
+    plate = model.add_plate(points(model, (5, 0, 0), (7, 0, 0), (7, 1, 0), (5, 1, 0)))
+    ordinary = {'face': plate, 'sheet': owned(model, [plate])[1]}
+    middle = {'centroid_axis': {'axis': 'x', 'min': quantity(.49), 'max': quantity(.51)}}
+    away = {'centroid_axis': {'axis': 'x', 'min': quantity(1.01)}}
+    for kind, new in (('face', face), ('sheet', sheet), ('part', part), ('face_use', use)):
+        name = re.compile(rf'left out, .*: {kind} {new}\. ')
+        for where in (middle, {'not': middle}, box((.4, .1, -.1), (.6, .2, .1)), box((-9, -9, -9), (2, 2, 2)),
+                      box((1+1e-7, 0, 0), (2, 1, 1))):                  # the last one is outside, but only just
+            chosen, words = choose(model, {'all': [{'kind': kind}, where]})
+            assert (kind, new) not in chosen and name.search(words), (kind, where)
+        for where in (away, box((1.001, 0, 0), (9, 1, 1))):
+            chosen, words = choose(model, {'all': [{'kind': kind}, where]})
+            assert (kind, new) not in chosen and not words
+            if kind in ordinary:
+                assert chosen == [(kind, ordinary[kind])]
+        assert 'centroid' not in summarize_entity(model, model.handle(kind, new), detail=True).measurements
+        chosen, words = choose(model, {'kind': kind}, 'centroid')
+        assert chosen[-1] == (kind, new) and f'placed last, ' in words and f': {kind} {new}. ' in words
+    assert choose(model, {'kind': 'sheet'}, 'area') == ([('sheet', sheet), ('sheet', ordinary['sheet'])], '')
+
+
+def test_an_ordinary_plate_gives_its_sheet_the_answer_of_main():
+    """The box asked for begins at the plate's edge x = 5.05, with the rounding of the kernel and not exactly."""
+    answers = []
     for curved in (False, True):
         model = GeometryModel()
-        face = add_face(model, curved)
-        model.set_document_settings(coordinate_transform=(
-            (12., 64., 0., far), (0., 8., 0., -far), (0., 0., 1., 0.), (0., 0., 0., 1.)))
-        sheet = model.add_sheet([face], part_id=model.add_part())
+        new = add_face(model, curved)
+        model.set_document_settings(coordinate_transform=((3., 0., 0., 1e6), (0., 3., 0., 0.), (0., 0., 3., 0.), (0., 0., 0., 1.)))
+        plate = model.add_plate(points(model, (4.05, 0, 0), (5.05, 0, 0), (5.05, 1, 0), (4.05, 1, 0)))
+        _part, sheet = owned(model, [new, plate])
+        assert (Q(1000015.15)-10**6)/3 > Q(5.05)
+        at_plate = box((1000015.15, 0, -1), (1000020., 1, 1), 'world')
+        for where in ({'all': [{'kind': ['face', 'sheet']}, at_plate]}, {'all': [at_plate, {'not': {'kind': 'edge'}}, {'not': {
+                'kind': 'vertex'}}, {'any': [{'kind': 'face'}, {'kind': 'sheet'}]}]}):
+            answers.append(choose(model, where))
+            assert answers[-1] == ([('face', plate), ('sheet', sheet)], '')
+        # between the two faces: main takes the box round both, of which the new one is only known by its bounds
+        between = {'all': [{'kind': ['face', 'sheet']}, box((1000006., 0, -1), (1000009., 1, 1), 'world')]}
+        chosen, words = choose(model, between)
+        assert (chosen, words) == ([('sheet', sheet)], '') if not curved else not chosen and f': sheet {sheet}. ' in words
 
-        def select(where, order='handle'):
-            return select_entities(model, {
-                'protocol_version': 1, 'request_id': 'r', 'model_id': str(model.model_id),     # noqa: B023
-                'expected_revision': model.revision, 'where': where, 'order_by': order})       # noqa: B023
 
-        def world(*position):
-            return {'value': list(position), 'unit': 'm', 'frame': 'world'}
-        # the point (3/8, 17/128) of the face: x = far + 13, y = -far + 1 + 1/16, both inside the box
-        box = {'aabb': {'min': world(far+12, -far+1, -1.), 'max': world(far+14, -far+2, 1.)}}
-        u, v = Q(3, 8), Q(17, 128)
-        assert far+12 < Q(far)+12*u+64*v < far+14 and -Q(far)+1 < -Q(far)+8*v < -Q(far)+2 and model.face_contains_uv(face, (u, v))
-        for where, key in (({'all': [{'kind': 'face'}, box]}, ('face', face)),
-                           ({'all': [{'kind': 'sheet'}, box]}, ('sheet', sheet)),
-                           ({'all': [box, {'any': [{'kind': 'face'}]}]}, ('face', face))):
-            assert [found.handle.key for found in select(where).entities] == ([key] if curved else [])     # the twin as before
-        area = {'all': [{'kind': 'face'}, box, {'area': {'min': quantity(.1, 'm^2')}}]}
-        assert bool(select(area).diagnostics) is curved
-        nearest = {'nearest': {'point': world(far+12, -far+1, 0.), 'max_distance': quantity(1e-3), 'limit': 5}}
-        if curved:
-            refuses(lambda: select(nearest))          # noqa: B023
-        else:
-            assert face not in [item.handle.id for item in select(nearest).entities if item.handle.kind == 'face']
+def test_a_distance_exactly_at_the_limit():
+    model = GeometryModel()
+    model.set_document_settings(units='mm')
+    face = add_face(model, True)
+    assert model.face_contains_uv(face, (.5, .1)) and 15.7*.001/.001 < 15.7
+
+    def nearest(distance, z=15.7):
+        return choose(model, {'nearest': {'point': {**quantity([.5, .1, z], 'mm'), 'frame': 'model_local'},
+                                          'max_distance': quantity(distance, 'mm'), 'limit': 5}})
+    for distance, z in ((15.7, 15.7), (15.7-1e-6, 15.7), (0., 0.), (20., 15.7)):
+        refuses(lambda: nearest(distance, z))                                    # noqa: B023
+    assert nearest(15.6) == nearest(0., .001) == ([], '')
+    plate = model.add_plate(points(model, (0, 0, 20), (1, 0, 20), (1, 1, 20), (0, 1, 20)))
+    assert ('face', plate) in nearest(10.)[0]
+
+
+def test_a_selection_far_from_the_origin_is_undecided():
+    """Between the frames of the world and of the model, a box rounded to nearest lies beside a point that is in it."""
+    far = 2.**53
+    model = GeometryModel()
+    face = add_face(model, True)
+    model.set_document_settings(coordinate_transform=((12., 64., 0., far), (0., 8., 0., -far), (0., 0., 1., 0.), (0., 0., 0., 1.)))
+    _part, sheet = owned(model, [face])
+    # the point (3/8, 17/128) of the face: x = far + 13, y = -far + 1 + 1/16, both inside the box
+    asked = box((far+12, -far+1, -1.), (far+14, -far+2, 1.), 'world')
+    u, v = Q(3, 8), Q(17, 128)
+    assert far+12 < Q(far)+12*u+64*v < far+14 and -Q(far)+1 < -Q(far)+8*v < -Q(far)+2 and model.face_contains_uv(face, (u, v))
+    for kind, new in (('face', face), ('sheet', sheet)):
+        for where in ({'all': [{'kind': kind}, asked]}, {'all': [asked, {'any': [{'kind': kind}]}]}):
+            chosen, words = choose(model, where)
+            assert not chosen and f': {kind} {new}. ' in words
+    refuses(lambda: choose(model, {'nearest': {'point': {**quantity([far+12, -far+1, 0.]), 'frame': 'world'},
+                                               'max_distance': quantity(1e-3), 'limit': 5}}))
+
+
+def test_a_transform_that_is_not_exactly_affine_decides_nothing():
+    """The kernel takes a last row that is (0, 0, 0, 1) only within 1e-8; far away the division by it moves the face."""
+    model = GeometryModel()
+    face = add_face(model, True)
+    away = {'all': [{'kind': 'face'}, box((50, 0, 0), (60, 1, 1), 'world')]}
+    for last, decided in (((0., 0., 0., 1.), True), ((1e-12, 0., 0., 1.), False)):
+        model.set_document_settings(coordinate_transform=((1., 0., 0., 0.), (0., 1., 0., 0.), (0., 0., 1., 0.), last))
+        chosen, words = choose(model, away)
+        assert not chosen and (not words if decided else f': face {face}. ' in words)
+
+
+def test_the_provider_passes_on_what_is_undecided(tmp_path):
+    from anygeometry import write_geometry
+    from anygeometry.mcp_provider import provider
+    model = GeometryModel()
+    face = add_face(model, True)
+    plate = model.add_plate(points(model, (5, 0, 0), (7, 0, 0), (7, 1, 0), (5, 1, 0)))
+    write_geometry(tmp_path/'both.json', model)
+    session = provider().open({'resolve_read': lambda path: tmp_path/path, 'resolve_write': lambda path, **_: tmp_path/path})
+    session.call('open', {'path': 'both.json'})
+    faces = session.call('select', {'where': {'kind': 'face'}})
+    assert faces['total'] == 2 and 'undecided' not in faces
+    large = session.call('select', {'where': {'all': [{'kind': 'face'}, {'area': {'min': quantity(.1, 'm^2')}}]}})
+    assert large['total'] == 1 and f': face {face}. ' in large['undecided'][0] and plate != face
+    session.close()
 
 
 # ------------------------------------------------------------------ the public functions of the single modules
@@ -803,9 +904,16 @@ def renamed(x, f):
 def walrus(x, f): return reads_later(y) if (y := x) else 0
 def reads_later(z): return getattr(z, 'edges')
 def innocent(x, f): return len(x) + f
+""", 'p.sub.c': """from p.a import reads as r
+import p.a, p.b as other
+def absolute(x, f): return r(x, f)
+def dotted(x, f): return p.a.reads(x, f)
+def aliased(x, f): return other.by_name(x, f)
+def foreign(x, f): return p.c.reads(x, f)
 """}
     assert readers_of_a_model(sources) == {('p.a', 'reads', 'm'), ('p.b', 'reads_later', 'z'), *(
-        ('p.b', name, 'x') for name in ('by_name', 'by_module', 'renamed', 'walrus'))}
+        ('p.b', name, 'x') for name in ('by_name', 'by_module', 'renamed', 'walrus')), *(
+        ('p.sub.c', name, 'x') for name in ('absolute', 'dotted', 'aliased'))}
 
 
 def test_a_new_function_of_a_module_must_be_placed():
