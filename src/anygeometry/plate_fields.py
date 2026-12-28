@@ -618,7 +618,7 @@ def _joined(plates, middles, coarse, curves):
             return None
         return nearest if min(back, key=lambda item: _apart(nearest, item)) is line else None
 
-    joined, unmatched, lines, pairs, alone = set(), set(), defaultdict(list), defaultdict(list), defaultdict(list)
+    joined, unmatched, lines, pairs, alone = set(), set(), defaultdict(list), [], []
     for (face, index), cells in users.items():
         line = plates[face].lines[index]
         if line.kind == "helper" and len(cells) == 2:
@@ -628,30 +628,48 @@ def _joined(plates, middles, coarse, curves):
             other = partner(line) if len(cells) == 1 else None
             beyond = [item.face for item in line.plates if item.face in plates]
             if other is not None and len(users[other.face, other.number]) == 1:
-                pairs[frozenset((cells[0], *users[other.face, other.number]))].append(line)
+                pairs.append((cells[0], users[other.face, other.number][0], line))
             # A plate beside a larger one can have a little line that the larger one has not.
             elif _within([line], curves, max(plates[item].tolerance for item in (face, *beyond))):
-                for cell in cells:
-                    for item in beyond:
-                        alone[cell, item].append(line)
+                alone.extend((cell, item, line) for cell in cells for item in beyond)
             else:
                 unmatched.update(cells)
         for cell in cells:
             lines[cell].append((face, index))
-    for cells, seam in pairs.items():               # a seam that is within one place as a whole joins nothing
-        one, *other = cells
-        if not _within(seam, curves, min(plates[face].tolerance for face, _number in cells)):
-            parent[_root(parent, one)] = _root(parent, other[0] if other else one)
-            joined.update((line.face, line.number) for line in seam)
-        else:
-            for cell, (face, _number) in ((one, other[0]), (other[0], one)) if other else ():
-                alone[cell, face].extend(line for line in seam if line.face == cell[0])
+
+    def least(seam, others):
+        return min(plates[face].tolerance for face in {*others, *(line.face for line in seam)})
+
+    # A seam that is within one place as a whole joins nothing. What is joined already, by helper lines or other seams, is one side of it.
+    left = pairs
+    while left:
+        between = defaultdict(list)
+        for one, other, line in left:
+            between[frozenset((_root(parent, one), _root(parent, other)))].append((one, other, line))
+        left, before = [], len(left)
+        for items in between.values():
+            one, other, _line = items[0]
+            seam = [line for _one, _other, line in items]
+            if _root(parent, one) == _root(parent, other) or not _within(seam, curves, least(seam, ())):
+                parent[_root(parent, one)] = _root(parent, other)
+                joined.update((line.face, line.number) for line in seam)
+            else:
+                left.extend(items)
+        if len(left) == before:
+            break
     groups = defaultdict(dict)
     for cell in sorted(parent):
         groups[_root(parent, cell)][cell] = lines[cell]
-    for (cell, other), seam in alone.items():       # what did not join two plates must not be more than a place, all of it
-        if all(face != other for face, _number in groups[_root(parent, cell)]) and not _within(
-                seam, curves, min(plates[cell[0]].tolerance, plates[other].tolerance)):
+    # What did not join two plates must not be more than a place, all of it.
+    roots, beside = defaultdict(set), defaultdict(list)
+    for cell in parent:
+        roots[cell[0]].add(_root(parent, cell))
+    for cell, other, line in [*alone, *((one, other[0], line) for one, other, line in left)]:
+        if _root(parent, cell) not in roots[other]:
+            beside[_root(parent, cell), frozenset(roots[other])].append((other, line))
+    for (cell, _others), items in beside.items():
+        seam = [line for _other, line in items]
+        if not _within(seam, curves, least(seam, {other for other, _line in items})):
             unmatched.add(cell)
     return list(groups.values()), joined, unmatched
 
