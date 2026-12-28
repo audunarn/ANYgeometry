@@ -12,6 +12,7 @@ from anygeometry import GeometryError, GeometryModel, from_dict, plan_intersecti
 from anygeometry.batch_intersections import _InteriorContactPlan
 from anygeometry.nurbs import NurbsCurve
 from anygeometry.plate_fields import CURVE_POINTS, FieldDoubt, LinePlate, _Surface, plate_fields, same_places
+from test_nurbs_curve_face_callers import add_face as curve_trimmed
 from test_intersection_survey import POLICY, beam, operands, plate, ring, sagging
 
 DECK = ((0, 0, 0), (4, 0, 0), (4, 2, 0), (0, 2, 0))
@@ -732,3 +733,11 @@ def test_the_tolerance_of_a_plate_that_nothing_meets_is_that_of_the_planner():
                    surface=ag.Plane((0, 0, 0), (1, 0, 0), (0, 1, 0)))
     alone = fields(model).plates[0].tolerance; beam(model, (.2, .5, 0), (.8, .5, 0))
     assert alone == fields(model, survey_intersections).plates[0].tolerance
+
+
+def test_a_plate_that_intersection_curves_trim_makes_the_others_undecided():
+    model = GeometryModel(); trimmed = curve_trimmed(model, True)               # the model takes it, but answers little about it yet
+    wall = outline(model, ((.5, -1, -1), (.5, 2, -1), (.5, 2, 1), (.5, -1, 1))); found = fields(model, survey_intersections)
+    assert found.undivided == (trimmed,) and [codes(field) for field in of(found, wall)] == [["not_compared"]]
+    with pytest.raises(GeometryError, match="not available yet"):
+        fields(model)
