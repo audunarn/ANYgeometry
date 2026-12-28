@@ -455,45 +455,14 @@ NEAR_APEX_REFUSAL = ("a plane that passes close to the apex of a cone meets it i
 
 
 def steep_section(plane, cone, tolerance):
-    """The :class:`SteepSection` of a pair whose section a search by angle can miss, or None for an ordinary pair.
-
-    :func:`plane_cone_support` finds the section, and its crossings with the edges of a face, by the angle about the
-    axis. An empty answer of it is proof for an ordinary pair: a step in angle moves the section by at most 4096 times
-    that step, 16 roundings of the coordinates move it by less than ``tolerance``, it is not nearly a parabola
-    (the route by ellipse has no centre then), and no rim is touched. That route drops a stretch that spans less than
-    ``tolerance`` in angle; it can only be longer than ``tolerance`` where the section passes a corner of the patch.
-    A plane square to the axis cuts a circle."""
-    slope = (float(cone.radius_end) - float(cone.radius_start)) / float(cone.height)
-    if not slope or angular_patch_enabled():
+    """The :class:`SteepSection` of a plane with a cone, for the pairs in which :func:`plane_cone_support` finds nothing."""
+    if angular_patch_enabled():
         return None
-    normal, axis, origin = (np.asarray(value, dtype=float) for value in (plane.normal, cone.axis, cone.origin))
-    ends = [float(radius) / slope for radius in (cone.radius_start, cone.radius_end)]           # from the apex
-    along = float(normal @ axis)
-    across = abs(slope) * math.sqrt(max(0.0, float(normal @ normal) - along * along))
-    offset = float(normal @ (origin - np.asarray(plane.origin))) - ends[0] * along
-    far, lean = max(map(abs, ends)), math.hypot(1.0, slope)
-    size = float(np.abs(origin).max()) + _max_radius(cone) + abs(float(cone.height))
-    if (16 * _EPS * size * far * lean <= tolerance * abs(offset)
-            and far * far * across * lean <= 4096 * abs(offset) and abs(along * along - across * across) > 1e-2 * along * along
-            and (across * far <= 4 * tolerance or all(
-                abs(abs(offset + along * s) - across * abs(s)) > 4 * tolerance for s in ends))
-            and all(abs(offset + along * s) > 4 * tolerance for s in ends if abs(s) * lean <= tolerance)
-            and (across * far <= 4 * tolerance or far * far * across * lean <= abs(offset)
-                 or all(abs(gap) > 4096 * tolerance for gap in _corner_gaps(plane, cone)))):
-        return None
-    section = SteepSection(plane, cone, tolerance)
-    return section if section.a2 else None
-
-
-def _corner_gaps(plane, cone):
-    """The distances of the four corners of a cone patch from a plane."""
-    first = RuledSupport.from_surface(cone)
-    normal, base = np.asarray(plane.normal), np.asarray(first.origin) - np.asarray(plane.origin)
-    for angle in (float(cone.start_angle), float(cone.start_angle) + float(cone.sweep_angle)):
-        out = math.cos(angle) * np.asarray(first.radial_direction) + math.sin(angle) * np.asarray(
-            first.circumferential_direction)
-        for z in (0.0, float(cone.height)):
-            yield float(normal @ (base + z * np.asarray(first.axis) + (first.radius + first.slope * z) * out))
+    numbers = np.array((*plane.normal, *cone.axis, *cone.origin, *plane.origin, cone.radius_start, cone.radius_end,
+                        cone.height, cone.start_angle, cone.sweep_angle), dtype=float)
+    if not np.isfinite(numbers).all() or not cone.height or not np.any(numbers[:3]) or not np.any(numbers[3:6]):
+        raise GeometryError(NEAR_APEX_REFUSAL)
+    return SteepSection(plane, cone, tolerance) if cone.radius_start != cone.radius_end else None
 
 
 class SteepSection:
@@ -516,7 +485,7 @@ class SteepSection:
         self.slope, self.b0, self.c = slope, exact_dot(normal, axis), exact_dot(normal, offset)
         b1, b2 = slope * exact_dot(normal, radial), slope * exact_dot(normal, transverse)
         self.a2, self.phi = b1 * b1 + b2 * b2, math.atan2(float(b2), float(b1))
-        self.lean = math.hypot(1.0, first.slope)
+        self.lean, self.normal = math.hypot(1.0, first.slope), np.asarray(plane.normal, dtype=float)
         self.tolerance = tolerance
         self.rounding = 32 * _EPS * (max(abs(float(value)) for value in first.origin) + _max_radius(cone)
                                      + abs(float(cone.height)))             # of the coordinates of a point
@@ -572,9 +541,29 @@ class SteepSection:
         angles = {self._lowest(s) for s in wide}
         return tuple(self._on_cone(angle, s) for angle in angles for s in self.ends) if len(angles) == 1 else None
 
-    def arms(self):
-        """The two chords between the points where the section crosses the ends of the cone, or comes nearest to them."""
-        return tuple(tuple(self.point(side, s) for s in self.ends) for side in (-1.0, 1.0))
+    def strip(self):
+        """The largest distance of the section from the ruling ``tangent``, and lines in the plane beside both arms."""
+        stations = [*self.ends]
+        if self.a2 != self.b0 * self.b0:                          # where Q has its extreme value
+            top = self.b0 * self.c / (self.a2 - self.b0 * self.b0)
+            stations += [top] if min(self.ends) < top < max(self.ends) else []
+        width = abs(float(self.slope)) * math.sqrt(max(0.0, *(float(self.q(s) / self.a2) for s in stations)))
+        start, end = map(np.asarray, self.tangent)
+        across = np.cross(self.normal, end - start)
+        across *= (width + 2 * self.tolerance) / np.linalg.norm(across)
+        return width, [(tuple(start + side * across), tuple(end + side * across)) for side in (-1.0, 1.0)]
+
+    def level(self):
+        """Whether both rims lie in the direction of the plane to four times the tolerance: a plate square to the axis.
+        :func:`plane_cone_support` finds the circle of such a plate, and drops less than the tolerance of it."""
+        return math.sqrt(float(self.a2)) * max(abs(float(s)) for s in self.ends) <= 4 * self.tolerance
+
+    def rims_within(self):
+        """The heights of the rims of which a part lies within the tolerance of the plane, and whether all of it does."""
+        a = math.sqrt(float(self.a2))
+        levels = [(s, abs(float(self.c + self.b0 * s)), a * abs(float(s))) for s in self.ends if not self.at_tip(s)]
+        return [(float(s - self.apex_z), level + reach <= self.tolerance) for s, level, reach in levels
+                if level - reach <= self.tolerance]
 
     def touches(self):
         """The points where the plane touches a rim from outside, or the tip of the cone, within the tolerance."""
@@ -582,7 +571,7 @@ class SteepSection:
             if self.at_tip(s):
                 if abs(float(self.c + self.b0 * s)) <= self.tolerance:
                     yield self._on_cone(0.0, s)
-            elif math.sqrt(float(self.a2)) * abs(float(s)) > 4 * self.tolerance and 0 <= self._gap(s) <= self.tolerance:
+            elif not self.level() and 0 <= self._gap(s) <= self.tolerance:
                 yield self._on_cone(self._lowest(s), s)
 
     def lines(self):

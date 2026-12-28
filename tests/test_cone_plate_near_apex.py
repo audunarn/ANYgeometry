@@ -252,17 +252,14 @@ def _support_plate(model, plane_points):
     return model.add_plate(model.add_points(plane_points))
 
 
-@pytest.mark.parametrize("depth, silent", [(1e-15, True), (1.8e-9, False), (1e-7, False)])
-def test_a_crossing_beside_an_edge_is_not_taken_for_the_edge(depth, silent):
-    """R1-1: only edges that coincide by the tolerance touch; a plate that dips 1.8e-9 m into the cone crosses it."""
+@pytest.mark.parametrize("depth", [1e-15, 1.8e-9, 1e-7])
+def test_a_crossing_beside_an_edge_is_not_taken_for_the_edge(depth):
+    """R1-1, R10-1: both faces lie on the same side of their common edge line and cross beside it, 6e-8 m at 1e-15 m deep."""
     model = GeometryModel()
     _cone(model, 2., 1.5, 2.)
     inward = depth * math.hypot(1., .25)
     x = lambda z: 2. - inward - z / 4
     model.add_plate(model.add_points([(x(-.2), 0., -.2), (x(-.2), 1., -.2), (x(2.2), 1., 2.2), (x(2.2), 0., 2.2)]))
-    if silent:
-        assert not _shared(_plan(model))
-        return
     try:
         assert _shared(_plan(model))
     except GeometryError as error:
@@ -353,14 +350,6 @@ def test_chords_ask_whether_to_stop_before_they_work():
     chords = section.chords(1e-6, lambda: asked.append(1) or False, _refine)
     next(iter(chords))
     assert asked
-
-
-def test_ordinary_pairs_leave_before_the_exact_checks(monkeypatch):
-    """R2-13"""
-    cone = Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2., 1.5, 1., 0., math.pi / 2)
-    plane = Plane((0., .3, 0.), (1., 0., 0.), (0., 0., 1.))
-    monkeypatch.setattr(qs, "SteepSection", None)
-    assert qs.steep_section(plane, cone, 1e-9) is None
 
 
 # ---- review round 3
@@ -500,13 +489,6 @@ def test_a_segment_is_clear_of_an_edge_only_by_proof():
         assert not _clear_of(LinePath(tuple(start), tuple(end)), edge, gap * 1.001 + 1e-13)
         seen += _clear_of(LinePath(tuple(start), tuple(end)), edge, gap * .5)
     assert seen > 100                                            # and it does say yes
-
-
-def test_a_slender_cone_is_an_ordinary_cone():
-    """R5-6: the far apex of a small taper says nothing about rounding at the wall."""
-    cone = Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2., 1.99, 1., 0., math.pi / 2)
-    assert qs.steep_section(Plane((0., .3, 0.), (1., 0., 0.), (0., 0., 1.)), cone, 1e-9) is None
-    assert qs.steep_section(Plane((0., 1e-9, 0.), (1., 0., 0.), (0., 0., 1.)), cone, 1e-9) is not None
 
 
 # ---- review round 6: the route by angle answers wherever it is proved complete
@@ -737,7 +719,7 @@ def test_a_chart_is_compared_with_the_section_in_metres():
     size = np.linalg.norm(np.subtract(chart.evaluate(1.), chart.evaluate(0.)))
     parts = [chord for chord in map(_line, section.chords(2.5e-10, None, _refine)) if chord.start[0] > 0]
     from anygeometry.batch_intersections import _same_stretches
-    same = lambda charts, chords: _same_stretches(section, charts, chords, (), 1e-9)
+    same = lambda charts, chords: _same_stretches(section, charts, chords, 1e-9)
     assert same([chart], parts)
     at = lambda metres: metres / size
     for gap, held in ((5e-10, True), (1.5e-9, False), (4e-9, False)):
@@ -787,9 +769,15 @@ def test_a_corner_of_the_patch_crossed_in_a_tiny_angle_is_not_dropped(beyond):
     _cone(model, 2., 1.5, 1., start=-.5, sweep=sweep)
     model.add_plate(model.add_points([(.05, .0025, -.5), (4., .0025, -.5), (4., .0025, 1.5), (.05, .0025, 1.5)]))
     try:
-        assert _shared(_plan(model)) or _plan(model).face_contacts
+        curve, = _shared(_plan(model))
     except GeometryError as error:
         assert REFUSAL in str(error)
+    else:                                                    # all of it, from the rim to the edge of the patch (R10-10)
+        angle = sweep - .5
+        height = 4 - 2 * .0025 / math.sin(angle)
+        rim, edge = (math.sqrt(4 - .0025 ** 2), .0025, 0.), (.0025 / math.tan(angle), .0025, height)
+        assert np.allclose(sorted((tuple(curve.evaluate(t)) for t in (0., 1.)), key=lambda p: p[2]), (rim, edge),
+                           rtol=0, atol=2e-9)
 
 
 def _cone_and_radial(angle):
@@ -804,11 +792,20 @@ def test_without_a_list_for_contacts_the_ordinary_answer_stands(monkeypatch):
     from anygeometry import batch_intersections as bi
     asked = []
     original = bi._pair_paths_exact
+    model = GeometryModel()                                  # the plate cuts 5e-10 m beside the tip: a contact (R10-11)
+    at = lambda a: (math.cos(a), math.sin(a), 1.)
+    tip, start, end, middle = model.add_points([(0., 0., 0.), at(0.), at(math.pi / 2), at(math.pi / 4)])
+    model.add_face_from_loop([OrientedEdge(model.add_line(tip, start), True), OrientedEdge(
+        model.add_arc(start, middle, end), True), OrientedEdge(model.add_line(end, tip), True)],
+        surface=Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 0., 1., 1., 0., math.pi / 2))
+    model.add_plate(model.add_points([(x, 5e-10, z) for x, z in ((-.05, -.2), (2., -.2), (2., 1.2), (-.05, 1.2))]))
+    faces = [bi.MaterialDomain.from_model(model, face) for face in model.faces]
+    held = []
+    ordinary = original(*faces, model, 1e-9, lambda: None, point_contacts=held)
+    assert held
     monkeypatch.setattr(bi, "_steep_curves", lambda *args: asked.append(1) or ())
-    monkeypatch.setattr(bi, "_pair_paths_exact", lambda *args, **options: original(
-        *args, **{**options, "point_contacts": None}))
-    _plan(_cone_and_radial(.7))
-    assert not asked
+    without = original(*faces, model, 1e-9, lambda: None, point_contacts=None)
+    assert not asked and len(ordinary) == len(without)
 
 
 def test_segments_that_cross_are_never_clear():
@@ -824,22 +821,6 @@ def test_segments_that_cross_are_never_clear():
         v = u * rng.uniform(.5, 2) + rng.normal(size=3) * 10 ** rng.uniform(-9, 1)
         s, t = rng.uniform(.05, .95, 2)
         assert not _clear_of(LinePath(tuple(-s * u), tuple((1 - s) * u)), LinePath(tuple(-t * v), tuple((1 - t) * v)), 3e-9)
-
-
-def test_a_short_chart_along_an_edge_of_the_plate_is_not_complete():
-    """R9-7: an end may only differ along an edge where the section is outside of it."""
-    from anygeometry.batch_intersections import _same_stretches
-    from anygeometry.material_arrangement import MaterialDomain
-    model = GeometryModel()
-    _cone(model, 2., 1., 1.)
-    model.add_plate(model.add_points([(2., 1e-5, 0.), (1., 1e-5, 1.), (.1, 1e-5, .5)]))
-    faces = [MaterialDomain.from_model(model, face) for face in model.faces]
-    cone, plane = (face.support for face in faces)
-    section = qs.SteepSection(plane, cone, 1e-9)
-    chart, = qs.charts_support(cone, plane, tolerance=1e-9).curves
-    parts = [_line(arm) for arm in section.lines() if arm[0][0] > 0]
-    assert _same_stretches(section, [chart], parts, faces, 1e-9)
-    assert not _same_stretches(section, [chart.subcurve(.2, .8)], parts, faces, 1e-9)
 
 
 @pytest.mark.parametrize("off", [0., 1e-16, -1e-16])
@@ -862,3 +843,127 @@ def test_a_line_of_no_pair_of_faces_keeps_the_ordinary_seam():
     result = arrange_material(MaterialDomain.from_model(model, 1), [ArrangementPath(LinePath(at(.7, .25), at(.70001, .75)))],
                               tolerance=1e-9, area_tolerance=1e-12)
     assert len(result.cells) == 4
+
+
+# ---- review round 10
+
+@pytest.mark.parametrize("low", [5e-8, 3e-8, -3e-8, -.05])
+@pytest.mark.parametrize("deeper", [0., 2. ** -50])
+def test_an_edge_between_a_tangent_ruling_and_an_arm(low, deeper):
+    """R10-1: the arm lies 5.6e-8 m from the ruling at z = 1 and the chord of its ends does not show it. No silence."""
+    at = lambda y, z: (2. - z / 4 - deeper * z - (0. if deeper else 2. ** -50), y, z)
+    model = _cone_and_plate([at(low, .95), at(.1, .95), at(.1, 1.05), at(low, 1.05)])
+    try:
+        curve, = _shared(_plan(model))
+    except GeometryError as error:
+        assert low > -.05 and REFUSAL in str(error)
+    else:
+        assert np.allclose(sorted(curve.evaluate(t)[2] for t in (0., 1.)), (.95, 1.05), rtol=0, atol=1e-9)
+
+
+@pytest.mark.parametrize("shift", [5e-9, 1e-7])
+def test_a_corner_that_a_nearly_parabolic_section_crosses(shift):
+    """R10-3: 5.8e-9 m of a section 150 m long on a cone of 45 degrees; its share of the ellipse is below any angle."""
+    model = GeometryModel()
+    _cone(model, 1., 1.01, .01, start=.55 + shift, sweep=.25)
+    at = lambda y, z: (math.cos(.8) - 1.006 * z, y, z)
+    model.add_plate(model.add_points([at(-3., -1.), at(3., -1.), at(3., 1.), at(-3., 1.)]))
+    try:
+        curve, = _shared(_plan(model))
+    except GeometryError:                                    # of this route, or of the material areas
+        pass
+    else:
+        size = math.dist(curve.evaluate(0.), curve.evaluate(1.))
+        assert size == pytest.approx(1.164 * shift, rel=.02)
+
+
+def test_a_chart_without_a_half_along_an_edge_is_not_complete():
+    """R10-4: the edge of the plate leaves the section at both ends of the missing half, and holds it in between."""
+    from anygeometry.batch_intersections import _parts_in_both, _same_stretches
+    from anygeometry.material_arrangement import MaterialDomain
+    model = GeometryModel()
+    _cone(model, 2., 1., 1.)
+    y = .0004
+    f = lambda z: math.sqrt((2. - z) ** 2 - y * y)
+    x = lambda z: f(0.) + 2 * z * (f(.5) - f(0.)) + 1e-10
+    model.add_plate(model.add_points([(.1, y, 0.), (x(0.), y, 0.), (x(1.), y, 1.), (.1, y, 1.)]))
+    faces = [MaterialDomain.from_model(model, face) for face in model.faces]
+    section = qs.SteepSection(faces[1].support, faces[0].support, 1e-9)
+    parts, _corners = _parts_in_both(section, *faces, 1e-9, lambda: None)
+    chart, = qs.charts_support(faces[0].support, faces[1].support, tolerance=1e-9).curves
+    low, high = 0., 1.
+    up = chart.evaluate(1.)[2] > chart.evaluate(0.)[2]
+    for _ in range(60):
+        middle = (low + high) / 2
+        low, high = (middle, high) if (chart.evaluate(middle)[2] < .5) == up else (low, middle)
+    assert not _same_stretches(section, [chart.subcurve(low, 1.) if up else chart.subcurve(0., low)], parts, 1e-9)
+
+
+@pytest.mark.parametrize("owners", [(), (1, 2)])
+def test_only_a_plan_draws_the_seam_along_a_trace(owners):
+    """R10-5: a line on the wall that is no ruling, given to the arrangement directly, is cut as before."""
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.material_arrangement import ArrangementPath, MaterialDomain, arrange_material
+    model = GeometryModel()
+    _cone(model, 2., 1.5, 1.)
+    at = lambda a, z: ((2. - z / 2) * math.cos(a), (2. - z / 2) * math.sin(a), z)
+    trace = ArrangementPath(LinePath(at(.7, .25), at(.70001, .75)), owners=owners)
+    options = dict(tolerance=1e-9, area_tolerance=1e-12)
+    domain = MaterialDomain.from_model(model, 1)
+    assert len(arrange_material(domain, [trace], **options).cells) == 4
+    if owners:
+        assert len(arrange_material(domain, [trace], **options, trace_seams=True).cells) == 2
+
+
+@pytest.mark.parametrize("field, value", [("height", 0.), ("height", math.nan), ("radius_start", math.inf)])
+def test_damaged_numbers_of_a_cone_are_refused_with_a_type(field, value):
+    """R10-9"""
+    cone = Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2., 1.5, 1., 0., math.pi / 2)
+    object.__setattr__(cone, field, value)
+    with pytest.raises(GeometryError, match=REFUSAL):
+        qs.steep_section(Plane((0., 0., 0.), (1., 0., 0.), (0., 0., 1.)), cone, 1e-9)
+
+
+@pytest.mark.parametrize("beside", [False, True])
+@pytest.mark.parametrize("below, move", [(0., 0.), (9e-10, 0.), (0., 700.), (1e-10, 700.), (2e-9, 0.)])
+def test_a_deck_on_the_end_of_a_cone_meets_its_rim(below, move, beside):
+    """A deck on the rim, or below it by less than the tolerance, was missed where rounding put it below. One beside
+    the cone in the same plane is clear of it."""
+    model, turn = GeometryModel(), _rotation(4) if move else np.eye(3)
+    place = lambda p: turn @ np.asarray(p) + move * np.array((.6, -.64, .48))
+    _cone(model, 2., 1.5, 1., move=place, turn=lambda d: turn @ d)
+    low = 3. if beside else .05
+    model.add_plate(model.add_points([tuple(place((x, y, -below))) for x, y in ((low, .05), (5., .05), (5., 5.), (low, 5.))]))
+    curves = _shared(_plan(model))
+    if beside or below > 1e-9:
+        assert not curves
+    else:
+        length = sum(float(np.linalg.norm(np.diff(curve.evaluate(np.linspace(0., 1., 400)), axis=0), axis=1).sum())
+                     for curve in curves)
+        assert length == pytest.approx(2. * (math.pi / 2 - 2 * math.asin(.05 / 2.)), rel=1e-5)
+
+
+def test_the_distance_to_a_finite_face_is_one_distance():
+    """R10-2: against the distance in 30 digits, for points beside the wall, its edges and its corners."""
+    from mpmath import mp, mpf
+    from anygeometry.material_arrangement import MaterialDomain, on_face
+    model = GeometryModel()
+    _cone(model, 2., 1.5, 1.)
+    face, rng, seen = MaterialDomain.from_model(model, 1), np.random.default_rng(2), [0, 0]
+    lean = math.hypot(1., .5)
+    with mp.workdps(30):
+        for _ in range(400):
+            out, beyond, z = rng.uniform(-1.5e-9, 1.5e-9), rng.uniform(-1.5e-9, 1.5e-9), rng.uniform(.1, .9)
+            r = 2. - z / 2
+            point = (r + out / lean, beyond, z + out * .5 / lean)
+            # beyond the straight edge y = 0, x = 2 - z/2 the edge is nearest, else the wall
+            x, y, h = map(mpf, point)
+            wall = abs(mp.sqrt(x * x + y * y) - 2 + h / 2) / mp.sqrt(mpf(5) / 4)
+            if y < 0:
+                along = ((h) - (x - 2) / 2) / mpf('1.25')
+                wall = mp.sqrt((x - 2 + along / 2) ** 2 + y * y + (h - along) ** 2)
+            if abs(wall - mpf('1e-9')) < mpf('1e-14'):
+                continue
+            assert on_face(face, point, 1e-9) == (wall < mpf('1e-9'))
+            seen[wall < mpf('1e-9')] += 1
+    assert min(seen) > 50

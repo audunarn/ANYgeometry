@@ -62,7 +62,8 @@ from ._imprint_surface_check import quadric_edges, require_new_edges_on_supports
 from .identity import EntityHandle
 from . import r3_source_stations
 from .material_arrangement import (ArrangementPath, ArrangementPoint, ArrangementCell, MaterialDomain,
-                                   MaterialArrangement, arrange_material, _clip, _clip_intervals)
+                                   MaterialArrangement, arrange_material, on_face, plan_trace_seams, _clip,
+                                   _clip_intervals)
 from .member_arrangements import (MemberAxisArrangement, MemberPointContact,
                                   plan_member_arrangements)
 from .predicates import IntersectionDimension, IntersectionKind, qualified_plane_plane
@@ -2955,37 +2956,58 @@ def _steep_curves(first, second, clip, candidates, tolerance, check):
     section = steep_section(plane.support, cone.support, tolerance)
     if section is None:
         return ()
-    candidates.extend(section.touches())
+    touches = list(section.touches())
 
     def clipped(curves):
         return tuple(part for curve in curves for whole in clip(first, curve) for part in clip(second, whole))
 
+    def published(curves, points=()):
+        """The answer, where every end and every contact lies on both finite faces by one distance in space."""
+        faces = first, second
+        if not all(on_face(face, curve.evaluate(t), tolerance) for curve in curves for t in (0., 1.) for face in faces):
+            raise GeometryError(NEAR_APEX_REFUSAL)
+        candidates[:] = [point for point in (*touches, *candidates, *points)
+                         if all(on_face(face, point, tolerance) for face in faces)]
+        return tuple(curves)
+
+    shared = {path.source_edge for loop in plane.boundaries for path in loop} - {None}
+    if section.level():
+        # No circle was found. A rim within the tolerance of the plate all the way stands for it.
+        curves = []
+        for height, whole in section.rims_within():
+            for path in (path for loop in cone.boundaries for path in loop):
+                if (path.source_edge not in shared and type(path.curve) is not LinePath and abs(float(
+                        section.first.axial(np.asarray(path.curve.evaluate(.5)))) - height) <= tolerance):
+                    held = _clip(plane, path.curve, tolerance, check)
+                    if held and not whole:
+                        raise GeometryError(NEAR_APEX_REFUSAL)
+                    curves.extend(held)
+        return published(curves)
     lines = section.lines()
     if lines is not None:
         curves = clipped(LinePath(start, end) for start, end in lines)
-        if section.tangent and not _tangent_holds(section, curves, [clipped([LinePath(*arm)]) for arm in section.arms()],
-                                                  tolerance):
-            raise GeometryError(NEAR_APEX_REFUSAL)
         # Two faces that have an edge in common are joined there already. So are two that are tangent to each other along
         # the straight edge they both end on: they do not cross.
         edges = [[path for loop in face.boundaries for path in loop if type(path.curve) is LinePath]
                  for face in (first, second)]
         joined = [[one.curve, other.curve] for one in edges[0] for other in edges[1]
                   if section.tangent or one.source_edge is not None and one.source_edge == other.source_edge]
-        return tuple(curve for curve in curves if not any(
+        kept = [curve for curve in curves if not any(
             all(point_parameters(edge, curve.evaluate(t), tolerance=2 * tolerance) for edge in pair for t in (0., 1.))
-            for pair in joined))
+            for pair in joined)]
+        if section.tangent and not _ruling_holds(section, curves, len(kept) < len(curves), clipped, tolerance):
+            raise GeometryError(NEAR_APEX_REFUSAL)
+        return published(kept)
     parts, corners = _parts_in_both(section, first, second, tolerance, check)
     if not parts:                                            # at most corners of a face that touch the section
-        candidates.extend(corners)
-        return ()
-    known = len(candidates)
+        return published((), corners)
+    candidates.clear()
     curves = clipped(charts_support(cone.support, plane.support, tolerance=tolerance,
                                     cancellation_check=lambda: (check() or False)).curves)
-    if _same_stretches(section, curves, parts, (first, second), tolerance) and all(
-            any(math.dist(corner, point) <= tolerance for point in candidates[known:])
+    if _same_stretches(section, curves, parts, tolerance) and all(
+            any(math.dist(corner, point) <= tolerance for point in candidates)
             or any(point_parameters(curve, corner, tolerance=tolerance) for curve in curves) for corner in corners):
-        return curves
+        return published(curves)
     raise GeometryError(NEAR_APEX_REFUSAL)
 
 
@@ -3038,29 +3060,30 @@ def _parts_in_both(section, first, second, tolerance, check):
     return parts, corners
 
 
-def _tangent_holds(section, curves, arms, tolerance):
+def _ruling_holds(section, curves, dropped, clipped, tolerance):
     """Whether the ruling along which a plate is tangent stands for what both faces hold of the section.
 
-    A plate deeper by a last digit has two arms beside that ruling, 1e-7 m or so from it. ``arms`` are the clipped
-    chords of both: where the faces hold an arm, they must hold the ruling, up to the distance of the arms at an end.
-    Where they hold the ruling only, they touch each other there."""
-    width = max(math.dist(*ends) for ends in zip(*section.arms()))
+    A plate deeper by a last digit has two arms beside that ruling, up to 1e-7 m or so from it. What both faces hold of
+    a line beside each arm, further out than it is anywhere, they must hold of the ruling, up to that distance at an
+    end. An edge of a face that runs between the ruling and an arm fails that. Where they hold the ruling only, they
+    touch each other there; a ruling ``dropped`` along an edge of both stands for no arm."""
+    width, beside = section.strip()
     if width <= tolerance:
         return True
     ends = lambda pieces: [sorted(float(section.first.axial(np.asarray(piece.evaluate(t)))) for t in (0., 1.))
                            for piece in pieces]
-    slack, held = width + 2 * tolerance, ends(curves)
-    return all(any(low - slack <= a and b <= high + slack for low, high in held) for arm in arms for a, b in ends(arm))
+    slack, held = 2 * width + 4 * tolerance, ends(curves)
+    arms = ends(clipped(LinePath(*line) for line in beside))
+    return not (arms and dropped) and all(
+        any(low - slack <= a and b <= high + slack for low, high in held) for a, b in arms)
 
 
-def _same_stretches(section, curves, parts, faces, tolerance):
+def _same_stretches(section, curves, parts, tolerance):
     """Whether charts and chords hold the same stretches of a :class:`SteepSection`, by the ends of each in metres.
 
     Angles do not tell: along a ruling a step in angle of one rounding can be a step of any length. A chord may be a
-    quarter of the tolerance off the section, so three quarters are left for each end and gap. An end may differ by
-    more along an edge of a face, where the section is outside of it by half to all of the tolerance."""
+    quarter of the tolerance off the section, so three quarters are left for each end and gap."""
     near = .75 * tolerance
-    edges = [path.curve for face in faces for loop in face.boundaries for path in loop]
 
     def chained(items):
         chains = []
@@ -3074,14 +3097,6 @@ def _same_stretches(section, curves, parts, faces, tolerance):
                         break
             chains.append(chain)
         return chains
-
-    def meet(one, other):
-        if math.dist(one, other) <= near:
-            return True
-        middle = section.beside(np.add(one, other) / 2)
-        return any(all(point_parameters(edge, point, tolerance=tolerance) for point in (one, other, middle))
-                   for edge in edges) and not all(
-                       face.contains(LinePath(middle, middle), 0., tolerance / 2) for face in faces)
 
     def holds(part, point):
         """Whether a chord follows the section past ``point``. A stretch taken as a whole is no close chord: by station."""
@@ -3097,7 +3112,7 @@ def _same_stretches(section, curves, parts, faces, tolerance):
         middle = max(own, key=lambda curve: math.dist(curve.evaluate(0.), curve.evaluate(1.))).evaluate(.5)
         for stretch in stretches:
             if any(holds(part, middle) for part in stretch[2]) and any(
-                    meet(start, stretch[a]) and meet(end, stretch[1 - a]) for a in (0, 1)):
+                    math.dist(start, stretch[a]) <= near and math.dist(end, stretch[1 - a]) <= near for a in (0, 1)):
                 stretches = [kept for kept in stretches if kept is not stretch]
                 break
         else:
@@ -3911,7 +3926,8 @@ def _prepare_intersections(model, operands, *, policy, route,
                 def face_step():
                     return arrange_material(domain, traces[face_id], tolerance=face_tolerance,
                                             area_tolerance=area_tolerance, points=points[face_id],
-                                            cancellation_check=lambda: (check() or False), **seam_options)
+                                            cancellation_check=lambda: (check() or False), **seam_options,
+                                            **plan_trace_seams(domain))
                 arrangement = face_step() if _reuse is None else _reuse.arrangement(
                     domain, traces[face_id], points[face_id], face_tolerance, area_tolerance, _seam_policy, check,
                     face_step)
@@ -3925,7 +3941,7 @@ def _prepare_intersections(model, operands, *, policy, route,
             face_id=task['face']
             value=arrange_material(domains[face_id],traces[face_id],points=points[face_id],
                 tolerance=task['tolerance'],area_tolerance=task['area_tolerance'],
-                cancellation_check=lambda:(check() or False),**seam_options)
+                cancellation_check=lambda:(check() or False),**seam_options,**plan_trace_seams(domains[face_id]))
             # Same-process stage: normalise inside the task, directly after this face's arrangement as in
             # serial (its diagnostics are then published in task order with the arrangement's).
             return _normalise_cells(value) if in_process else value

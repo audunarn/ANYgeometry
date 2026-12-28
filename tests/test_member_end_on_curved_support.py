@@ -53,7 +53,7 @@ def _plan(model):
 KINDS = pytest.mark.parametrize("kind", ["pipe", "cone", "plate"])
 
 
-@KINDS
+@pytest.mark.parametrize("kind", ["pipe", "cone"])
 @pytest.mark.parametrize("arc", [False, True])
 @pytest.mark.parametrize("gap", [0., 1e-13, -1e-13, 1e-11, 5e-10])
 def test_an_end_within_the_tolerance_is_one_contact(kind, arc, gap):
@@ -70,7 +70,7 @@ def test_an_end_clear_of_the_tolerance_is_none(kind, arc, gap):
     assert not _plan(_model(kind, gap, arc=arc)).contacts
 
 
-@KINDS
+@pytest.mark.parametrize("kind", ["pipe", "cone"])
 @pytest.mark.parametrize("arc", [False, True])
 @pytest.mark.parametrize("distance", [10., 100., 300., 1000.])
 def test_an_end_on_the_face_far_from_the_origin(kind, arc, distance):
@@ -251,17 +251,12 @@ def test_curves_are_told_from_the_support_up_to_the_last_digits():
     from anygeometry.exact_curves import EllipticArc
     from anygeometry.member_arrangements import _stays_on_support
     pipe = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2., 1., 0., math.pi / 2)
-    wall = Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.))
     for gap, near in ((.5e-9, True), (.9999e-9, True), (1.0001e-9, False), (2e-9, False)):
         for sign in (1, -1):
             r = 2. + sign * gap
             arc = EllipticArc((0., 0., .5), (r, 0., 0.), (0., r, 0.), .2, 1.1)
             assert _stays_on_support(arc, 0., 1., pipe, 1e-9) is near
             assert _stays_on_support(LinePath((.6 * r, .8 * r, .1), (.6 * r, .8 * r, .9)), 0., 1., pipe, 1e-9) is near
-            flat = BezierPath(((0., 0., sign * gap), (.1, .2, sign * gap), (.5, .1, sign * gap)))
-            assert _stays_on_support(flat, 0., 1., wall, 1e-9) is near
-            bow = BezierPath(((0., 0., 0.), (.5, 0., 2 * sign * gap), (1., 0., 0.)))    # highest in its middle
-            assert _stays_on_support(bow, 0., 1., wall, 1e-9) is near
             rise = BezierPath(((.6 * 2, .8 * 2, .1), (.6 * (2 + 2 * sign * gap), .8 * (2 + 2 * sign * gap), .3),
                                (.6 * 2, .8 * 2, .9)))
             assert _stays_on_support(rise, 0., 1., pipe, 1e-9) is near
@@ -379,3 +374,63 @@ def test_an_arc_that_leaves_by_a_little_more_than_the_tolerance_has_two_contacts
     assert not _stays_on_support(arc, 0., 1., pipe, 1e-9)
     closer = EllipticArc(tuple(centre), (20 + 1e-9 - 1e-13, 0., 0.), (0., 20 + 1e-9 - 1e-13, 0.), .7 - 5e-6, 5e-6 + 1e-6)
     assert _stays_on_support(closer, 0., 1., pipe, 1e-9)
+
+
+# ---- review round 10
+
+def _pipe(*members):
+    model = GeometryModel()
+    _patch(model, 2., 2., np.zeros(3))
+    for points in members:
+        ids = model.add_points([tuple(map(float, point)) for point in points])
+        model.add_member([model.add_line(*ids) if len(points) == 2 else model.add_arc(*ids)])
+    return model
+
+
+def _contacts(model):
+    return [t for contact in _plan(model).contacts for _, t in contact.member_parameters]
+
+
+@pytest.mark.parametrize("top", [2., 1.5, 1.])
+@pytest.mark.parametrize("beyond, contact", [(9e-10, False), (7e-10, False), (4e-10, True), (0., True)])
+def test_an_end_beside_an_edge_is_measured_in_one_distance(beyond, contact, top):
+    """R10-2: 8e-10 m off the wall and ``beyond`` its straight edge: 1.2e-9 m from the face at the most."""
+    model, slope = GeometryModel(), top - 2.
+    _patch(model, 2., top, np.zeros(3))
+    lean = math.hypot(1., slope)
+    end = np.array((2. + slope / 2 + 8e-10 / lean, -beyond, .5 - 8e-10 * slope / lean))
+    model.add_member([model.add_line(*model.add_points([tuple(end + (1., 0., 0.)), tuple(end)]))])
+    assert bool(_contacts(model)) == contact
+
+
+@pytest.mark.parametrize("off", [0., 2e-10, 9e-10])
+def test_a_member_along_a_wall_crosses_it_nowhere(off):
+    """R10-6: two contacts at the ends of a member that stays within the tolerance of the wall, and none on the wall."""
+    out, side = np.array((.6, .8, 0.)), np.array((-.8, .6, 0.))
+    at = lambda t, z: (2. + off / 2) * out + t * side + (0., 0., z)
+    assert not _contacts(_pipe((at(-2e-5, .25), at(2e-5, .75))))
+
+
+@pytest.mark.parametrize("contexts", ["angular", "trim", "both"])
+def test_the_r4_contexts_keep_their_own_member_hits(contexts):
+    """R10-7: one of the two contexts alone ran the search for ends, and a plan of main was refused."""
+    from anygeometry.r4_angular_patch import experimental_angular_patch
+    from anygeometry.r4_trim_membership import experimental_trim_membership
+    from contextlib import ExitStack
+    with ExitStack() as stack:
+        if contexts != "trim":
+            stack.enter_context(experimental_angular_patch())
+        if contexts != "angular":
+            stack.enter_context(experimental_trim_membership())
+        assert not _plan(_model("pipe", 1e-11)).contacts
+
+
+@pytest.mark.parametrize("arc", [False, True])
+@pytest.mark.parametrize("gap, straight", [(0., True), (1e-13, True), (1e-10, True), (9e-10, False), (2e-9, False)])
+def test_ends_on_a_flat_plate_are_found_as_before(gap, straight, arc):
+    """R10-8, decision 316: the search for ends is for pipes and cones. An arc has a contact only where it reaches."""
+    model = GeometryModel()
+    model.add_plate(model.add_points([(-2., -2., 0.), (2., -2., 0.), (2., 2., 0.), (-2., 2., 0.)]))
+    ids = model.add_points([(0., 0., gap), (.2, 0., .1), (.4, 0., .4)])
+    model.add_member([model.add_arc(*ids) if arc else model.add_line(ids[0], ids[2])])
+    assert len(_contacts(model)) == (not gap if arc else straight)

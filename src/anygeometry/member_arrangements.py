@@ -15,7 +15,7 @@ from .quadric_curves import QuadricIntersectionCurve
 from .errors import GeometryError
 from .exact_predicates import exact_vector
 from .nurbs import NurbsSurface
-from .material_arrangement import ArrangementPath, ArrangementPoint, _clip, segment_on_support
+from .material_arrangement import ArrangementPath, ArrangementPoint, _clip, on_face, segment_on_support
 from .r4_trim_membership import trim_membership_enabled
 from .structural import Orientation
 from .surfaces import Cone, Cylinder, ExtrudedSurface, Plane
@@ -300,7 +300,7 @@ def _face_hits(curve, domain, tolerance, check, *, arc_vertices=None):
     if roots is None:
         return None
     hits = [parameter for parameter in roots if domain.contains(curve, parameter, tolerance)]
-    if not active and not (type(domain.support) is Plane and type(curve) is LinePath):
+    if type(domain.support) in (Cylinder, Cone) and not (angular_patch_enabled() or trim_membership_enabled()):
         hits = _with_touching_ends(curve, domain, hits, tolerance)
     return ((parameter, tuple(curve.evaluate(parameter))) for parameter in hits)
 
@@ -310,42 +310,31 @@ def _with_touching_ends(curve, domain, hits, tolerance):
 
     The hits are roots of the exact support equation between the two ends. A member that ends on a pipe stops one
     rounding of its coordinates short of it as often as not (1e-13 at 1000 m) and then has no root there, although its
-    end is a contact by the tolerance of the pair. ``plane_roots`` has always had that rule for a straight member.
+    end is a contact by the tolerance of the pair. A member that stays on the face from end to end crosses it nowhere.
     """
     ends = []
     for end, hit in ((0., min(hits, default=None)), (1., max(hits, default=None))):
         if (end != hit and _near_support(domain.support, curve.evaluate(end), tolerance)
-                and domain.contains(curve, end, tolerance)
+                and on_face(domain, curve.evaluate(end), tolerance)
                 # an end that reaches the next hit without leaving the face by more than the tolerance is that hit
                 and not (hit is not None and _stays_on_face(curve, end, hit, domain, tolerance))):
             ends.append(end)
+    if len(ends) == 2 and not hits and _stays_on_face(curve, 0., 1., domain, tolerance):
+        return hits
     return sorted((*hits, *ends)) if ends else hits
 
 
 def _near_support(support, point, tolerance):
-    """Whether ``point`` is proved to lie within ``tolerance`` of a Plane, Cylinder or Cone."""
+    """Whether ``point`` can lie within ``tolerance`` of a Cylinder or Cone: a float test, before the exact ones."""
     offset = [float(a - b) for a, b in zip(point, support.origin)]
     size = max(map(abs, offset))
-    # A float test first: the exact one is only for points near the support.
-    if type(support) is Plane:
-        gap, scale = abs(sum(a * b for a, b in zip(offset, support.normal))), 1.
-    elif type(support) in (Cylinder, Cone):
-        first, last = ((support.radius, support.radius) if type(support) is Cylinder
-                       else (support.radius_start, support.radius_end))
-        slope = (float(last) - float(first)) / float(support.height)
-        axial = sum(a * b for a, b in zip(offset, support.axis))
-        radial = math.sqrt(sum((a - axial * b) ** 2 for a, b in zip(offset, support.axis)))
-        gap, scale = abs(radial - float(first) - slope * axial), math.hypot(1., slope)
-    else:
-        return False
-    if gap > scale * (2 * tolerance + 1e-12 * (size + abs(float(getattr(support, 'radius_start', 0.))))):
-        return False
-    if segment_on_support(support, point, point, tolerance):
-        return True
-    if type(support) is Cone and slope:                      # the apex itself is the nearest point beyond the cone
-        apex = [float(a - first / slope * b) for a, b in zip(support.origin, support.axis)]
-        return math.dist(apex, point) <= tolerance
-    return False
+    first, last = ((support.radius, support.radius) if type(support) is Cylinder
+                   else (support.radius_start, support.radius_end))
+    slope = (float(last) - float(first)) / float(support.height)
+    axial = sum(a * b for a, b in zip(offset, support.axis))
+    radial = math.sqrt(sum((a - axial * b) ** 2 for a, b in zip(offset, support.axis)))
+    return abs(radial - float(first) - slope * axial) <= math.hypot(1., slope) * (
+        2 * tolerance + 1e-12 * (size + abs(float(first))))
 
 
 def _stays_on_face(curve, start, end, domain, tolerance):
@@ -397,11 +386,6 @@ def _bezier_stays_on_support(curve, start, end, support, tolerance):
                      for i in range(max(0, k - degree), min(degree, k) + 1)), Fraction(0)) / math.comb(2 * degree, k)
                 for k in range(2 * degree + 1)]
 
-    if type(support) is Plane:
-        normal = exact_vector(support.normal)
-        levels = [dot(normal, point) for point in controls]
-        band *= Fraction(math.sqrt(dot(normal, normal)))
-        return all(_positive_where([band - sign * value for value in levels], [Fraction(1)]) for sign in (1, -1))
     first, last = ((support.radius, support.radius) if type(support) is Cylinder
                    else (support.radius_start, support.radius_end))
     first, slope = Fraction(first), (Fraction(last) - Fraction(first)) / Fraction(support.height)
@@ -466,11 +450,6 @@ def _arc_stays_on_support(arc, start, end, support, tolerance):
     offset = tuple(a - b for a, b in zip(exact_vector(arc.center), exact_vector(support.origin)))
     u, v = exact_vector(arc.u_vector), exact_vector(arc.v_vector)
     low, high = sorted(arc.start_angle + t * arc.sweep_angle for t in (start, end))
-    if type(support) is Plane:
-        normal = exact_vector(support.normal)
-        band *= Fraction(math.sqrt(dot(normal, normal)))
-        return all(_stays_positive((sign * dot(offset, normal) + band, sign * dot(u, normal), sign * dot(v, normal),
-                                    0, 0), low, high) for sign in (1, -1))
     first, last = ((support.radius, support.radius) if type(support) is Cylinder
                    else (support.radius_start, support.radius_end))
     slope = (Fraction(last) - Fraction(first)) / Fraction(support.height)

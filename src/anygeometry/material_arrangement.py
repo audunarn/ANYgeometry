@@ -5129,18 +5129,21 @@ _PREDICATE_LEDGER = ContextVar("arrangement_predicate_ledger", default=None)
 
 
 def arrange_material(domain, traces, *, tolerance, cancellation_check=None,
-                     max_predicates=None, area_tolerance=None, points=(), seam_policy=None):
+                     max_predicates=None, area_tolerance=None, points=(), seam_policy=None, trace_seams=False):
     """Return complete cells, preserving explicit predicate-budget semantics.
 
     ``seam_policy`` (RING-SPLIT, opt-in): ``None``/``"baseline"`` keeps main's decomposition seams;
     ``"ring_split"`` asks for the ring_split seams on an exact planar face (see
     :func:`_arrange_material`); an explicit ``max_predicates`` budget keeps baseline. No environment
     variable is read here: the planner resolves the policy once per planning call.
+    ``trace_seams`` is set by plans only (:func:`plan_trace_seams`, :func:`_steep_trace_seam`).
     """
     if not any(seam_policy is value or (type(seam_policy) is str and seam_policy == value)
                for value in ARRANGEMENT_SEAM_POLICIES):
         raise GeometryError(f"arrangement seam_policy must be one of {ARRANGEMENT_SEAM_POLICIES}")
     options = {} if seam_policy in (None, "baseline") else {"seam_policy": seam_policy}
+    if trace_seams:
+        options["trace_seams"] = True
     traces = tuple(traces)
 
     def run():
@@ -5264,6 +5267,72 @@ def segment_on_support(support, start, end, tolerance):
     return True
 
 
+def on_face(domain, point, tolerance):
+    """Whether ``point`` is proved to lie within ``tolerance`` of a trimmed Plane, Cylinder or Cone: one distance in space.
+
+    That is so within the tolerance of an edge, or of the support where the nearest point of the support is inside the
+    edges. ``domain.contains`` allows the tolerance beyond an edge, next to the distance from the support. So close to
+    an edge the side is read from a point twice as far from it. A cone's nearest point is taken on its ruling."""
+    support, point = domain.support, np.asarray(point, dtype=float)
+    curves = [path.curve for loop in domain.boundaries for path in loop]
+    if any(np.linalg.norm(_nearest_on(curve, point) - point) <= tolerance for curve in curves):
+        return True
+    if not segment_on_support(support, point, point, tolerance):
+        return False
+    foot = _foot(support, point)
+    near = min((_nearest_on(curve, foot) for curve in curves), key=lambda other: np.linalg.norm(other - foot))
+    away = float(np.linalg.norm(foot - near))
+    if away <= 2 * tolerance:
+        if not away:
+            return False
+        foot = near + 2 * tolerance / away * (foot - near)
+    return domain.contains(LinePath(tuple(foot), tuple(foot)), 0., tolerance)
+
+
+def _foot(support, point):
+    """The nearest point of a Plane, Cylinder or Cone, to the rounding of the coordinates."""
+    away = point - np.asarray(support.origin)
+    if type(support) is Plane:
+        normal = np.asarray(support.normal)
+        return point - float(away @ normal) / float(normal @ normal) * normal
+    axis = np.asarray(support.axis)
+    first, last = ((support.radius, support.radius) if type(support) is Cylinder
+                   else (support.radius_start, support.radius_end))
+    slope, height = (float(last) - float(first)) / float(support.height), float(away @ axis)
+    out = away - height * axis
+    radial = float(np.linalg.norm(out))
+    if not radial:
+        return point
+    gap = (radial - float(first) - slope * height) / (1 + slope * slope)
+    return point - gap * (out / radial - slope * axis)
+
+
+def _nearest_on(curve, point):
+    """The point of a boundary curve nearest to ``point``: a point of the curve always, the nearest to rounding."""
+    if type(curve) is LinePath:
+        start, along = np.asarray(curve.start), np.subtract(curve.end, curve.start)
+        return start + min(1., max(0., float((point - start) @ along) / float(along @ along))) * along
+    stations = np.linspace(0., 1., 65)
+    away = lambda t: float(np.linalg.norm(np.asarray(curve.evaluate(t)) - point))
+    best = min(range(65), key=lambda k: away(stations[k]))
+    low, high = stations[max(0, best - 1)], stations[min(64, best + 1)]
+    # the squared distance is flat to its rounding at the nearest point: the slope of it is not
+    for _ in range(60):
+        middle = (low + high) / 2
+        step = max(1e-7 * (high - low), 1e-9)
+        a, b = (np.asarray(curve.evaluate(min(1., max(0., middle + sign * step)))) for sign in (-1, 1))
+        if float((a + b - 2 * point) @ (b - a)) > 0:
+            high = middle
+        else:
+            low = middle
+    return np.asarray(min((curve.evaluate(t) for t in (0., low, 1.)), key=lambda other: np.linalg.norm(other - point)))
+
+
+def plan_trace_seams(domain):
+    """The option of a plan's arrangement: every straight trace of two faces on a cone comes from a plane that cuts it."""
+    return {"trace_seams": True} if type(domain.support) is Cone else {}
+
+
 def _steep_trace_seam(cone, seam, point, paths, tolerance):
     """The decomposition seam at the interior end ``point`` of a trace on a frustum: the ruling ``seam``, or the trace's
     own line where that line is not a ruling but lies on the cone within ``tolerance`` from rim to rim.
@@ -5277,7 +5346,7 @@ def _steep_trace_seam(cone, seam, point, paths, tolerance):
     ruling = ruling / np.linalg.norm(ruling)
     rounding = 64 * np.finfo(float).eps * max(1.0, float(np.abs(base).max()), float(np.abs(point).max()))
     for path in paths:
-        # a crossing of two faces; a member along the wall and a line that no pair of faces has keep the ruling
+        # a crossing of two faces; a member along the wall keeps the ruling
         if (path.decomposition or path.source_edge is not None or path.member_ids or len(path.owners) < 2
                 or type(path.curve) is not LinePath):
             continue
@@ -5300,7 +5369,7 @@ def _steep_trace_seam(cone, seam, point, paths, tolerance):
 
 
 def _arrange_material(domain, traces, *, tolerance, cancellation_check=None,
-                      max_predicates=None, area_tolerance=None, points=(), seam_policy=None):
+                      max_predicates=None, area_tolerance=None, points=(), seam_policy=None, trace_seams=False):
     """Return the complete arrangement, or raise without returning partial cells.
 
     ``max_predicates`` is an explicit optional resource budget; default planning
@@ -5320,7 +5389,7 @@ def _arrange_material(domain, traces, *, tolerance, cancellation_check=None,
     """
     traces = tuple(traces)
     options = dict(tolerance=tolerance, cancellation_check=cancellation_check, max_predicates=max_predicates,
-                   area_tolerance=area_tolerance, points=points)
+                   area_tolerance=area_tolerance, points=points, **({"trace_seams": True} if trace_seams else {}))
     if seam_policy == "ring_split" and max_predicates is None:
         arrangement = _ring_split_attempt(domain, traces, options)
         if arrangement is not None:
@@ -5414,7 +5483,7 @@ def _scoped_arrangement(domain, traces, **options):
 
 def _arrange_material_once(domain, traces, *, tolerance, cancellation_check=None,
                            max_predicates=None, area_tolerance=None, points=(), seam_rotation=None, record=None,
-                           seam_policy=None):
+                           seam_policy=None, trace_seams=False):
     """One arrangement attempt; ``seam_rotation`` and ``record`` (receives ``seams``, the number of
     Plane seam ends) serve the retry of :func:`_arrange_material`. ``seam_policy="ring_split"`` asks
     :func:`_add_exact_planar_seams` for the ring_split seams (``record["ring_split"]`` is then True
@@ -5573,7 +5642,7 @@ def _arrange_material_once(domain, traces, *, tolerance, cancellation_check=None
                 seam = LinePath(tuple(support.evaluate(u, low)), tuple(support.evaluate(u, high)))
                 if high == 1:
                     seam = LinePath(seam.end, seam.start)
-                if type(support) is Cone and support.radius_start and support.radius_end:
+                if trace_seams and support.radius_start and support.radius_end:
                     seam = _steep_trace_seam(support, seam, point, paths[len(boundaries):], tolerance)
                 paths.extend(ArrangementPath(curve, decomposition=True)
                              for curve in _clip(domain, seam, tolerance, check))
