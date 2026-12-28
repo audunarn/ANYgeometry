@@ -856,7 +856,8 @@ def test_an_opening_smaller_than_a_place_of_a_plate_of_the_field_is_not_known():
 @pytest.mark.parametrize("height", [0., 8e6])
 def test_a_tiny_rounding_of_a_corner_is_no_loop_wherever_the_plate_is(height):
     model = placed(1e-8); r = 8e-9; at = lambda x, y: model.add_point(x, y, height)
-    a, b, c, d, e = at(0, 0), at(1 - r, 0), at(1, r), at(1, 1), at(0, 1); middle = at(1 - r + r * math.sin(math.pi / 4), r - r * math.cos(math.pi / 4))
+    a, b, c, d, e = at(0, 0), at(1 - r, 0), at(1, r), at(1, 1), at(0, 1)
+    middle = at(1 - r + r * math.sin(math.pi / 4), r - r * math.cos(math.pi / 4))
     model.add_face([model.add_line(a, b), model.add_arc(b, middle, c), model.add_line(c, d), model.add_line(d, e), model.add_line(e, a)],
                    surface=ag.Plane((0, 0, height), (1, 0, 0), (0, 1, 0)))
     field, = fields(model).fields; assert (codes(field), len(field.loops), field.proven) == ([], 1, True)
