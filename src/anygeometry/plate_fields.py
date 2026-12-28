@@ -76,12 +76,15 @@ import numpy as np
 
 from .arrangement_geometry import LinePath
 from .batch_intersections import IntersectionPlan, _face_arrangement_tolerance
+from .branch_curves import BezierQuadricCurve
 from .errors import GeometryError
+from .exact_curves import EllipticArc
 from .extrusions import EllipseDirectrix
 from .intersection_survey import IntersectionSurvey
 from .line_ranges import LineRange
 from .material_arrangement import MaterialDomain
 from .nurbs import NurbsSurface
+from .plane_ruled import PlaneRuledSupport
 from .serialization import to_dict
 from .surfaces import Cone, Cylinder, ExtrudedSurface, Plane
 
@@ -378,6 +381,13 @@ def _straight(curve, points, tolerance):
 
     if any(away(step, step) > tolerance for step in steps @ axes.T):
         return False
+    if isinstance(curve, EllipticArc) or isinstance(curve, BezierQuadricCurve) and isinstance(curve.first, PlaneRuledSupport):
+        # A conic bends one way only. If both of its ends go ahead, its distance from the line rises and then falls, so that the one
+        # at a middle point limits all others.
+        ends, half = np.asarray(curve.derivative(np.array((0., 1.))), dtype=float) @ along, steps[len(steps) // 2]
+        part = min(half @ along, long - half @ along) / long
+        if np.min(ends) > 0. and part > 0. and away(axes @ half, axes @ half) <= part * tolerance:
+            return True
     seen = _seen(curve, axes)
     if seen is None:
         return None
@@ -508,7 +518,12 @@ def same_places(points, tolerance, groups=None):
                       > np.minimum.reduceat(tolerance[order], starts)[:, None], axis=1)
     for group in np.flatnonzero(long).tolist():
         left = np.flatnonzero(numbers == group)
-        left = left[np.lexsort((*points[left].T, tolerance[left]))]
+        ranks = []
+        for axis in range(3):                       # what differs by rounding only counts as level, or it would decide the order
+            order = np.argsort(points[left, axis])
+            ranks.append(np.empty(len(left), dtype=np.int64))
+            ranks[-1][order] = np.cumsum(np.diff(points[left, axis][order], prepend=-math.inf) > 1e-3 * np.min(tolerance[left]))
+        left = left[np.lexsort((*points[left].T, *ranks, tolerance[left]))]
         while len(left):
             size, near = tolerance[left[0]], np.zeros(len(left), dtype=bool)                             # the least that is left
             low = high = points[left[0]]

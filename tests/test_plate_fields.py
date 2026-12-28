@@ -1064,3 +1064,26 @@ def test_a_cylinder_has_its_radius_however_it_is_stored(kind):
     model.add_face([model.add_curve(a, b, quarter(0, 0)), model.add_line(b, c), model.add_curve(d, c, quarter(lean, 3)), model.add_line(d, a)],
                    surface=surface)
     field, = fields(model).fields; assert field.curved and field.radius == (None if kind in ("not round", "oblique") else 2.)
+
+
+@pytest.mark.parametrize("turn", [0., .3])
+def test_a_wall_along_a_pipe_meets_it_in_straight_lines(turn):
+    """The planner has them as conics, whose bounds alone would not say that they are straight."""
+    c, s = math.cos(turn), math.sin(turn); at = lambda x, y, z: (c * x + s * z, y, c * z - s * x); r = 2 ** .5; model = GeometryModel()
+    corner = [model.add_points([at(math.cos(a) * 2, math.sin(a) * 2, z) for a in (0., math.pi / 2, math.pi, 1.5 * math.pi)]) for z in (0., 9.)]
+    middle = [[model.add_point(*at(math.cos(a) * 2, math.sin(a) * 2, z)) for a in np.arange(.25, 2., .5) * math.pi] for z in (0., 9.)]
+    rings = [[model.add_arc(ring_[k], mid[k], ring_[(k + 1) % 4]) for k in range(4)] for ring_, mid in zip(corner, middle)]
+    along = [model.add_line(low, high) for low, high in zip(*corner)]
+    pipe = [model.add_face([rings[0][k], along[(k + 1) % 4], rings[1][k], along[k]], surface=ag.Cylinder(
+        at(0, 0, 0), at(0, 0, 1), at(*((1, 0), (0, 1), (-1, 0), (0, -1))[k], 0), 2., 9., 0., math.pi / 2)) for k in range(4)]
+    wall = outline(model, [at(x, r, z) for x, z in ((-3, -1), (3, -1), (3, 10), (-3, 10))]); found = fields(model)
+    lines = [line for face in pipe for field in of(found, face) for loop in field.loops for line in loop
+             if any(item.face == wall for item in line.plates)]
+    assert lines and all(len(line.points) == 2 for line in lines) and all("straight_side" not in codes(field) for field in found.fields)
+
+
+def test_rounding_does_not_decide_which_points_are_one_place():
+    points = [(0., 0., 0.), (.88, 0., 0.), (1.16, 0., 0.), (1.16, -1e-17, 0.), (1.16, 1e-17, 0.)]
+    for order in ((0, 1, 2, 3, 4), (3, 2, 1, 0, 4), (4, 0, 3, 1, 2)):
+        numbers = dict(zip(order, same_places([points[index] for index in order], 1.)))
+        assert numbers[0] == numbers[1] != numbers[2] == numbers[3] == numbers[4]
