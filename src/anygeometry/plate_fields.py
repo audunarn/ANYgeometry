@@ -575,6 +575,15 @@ def _alike(one, two, middles, tolerance):
         near(one.points[0], points[0]) and near(one.points[-1], points[-1]) for points in (two.points, two.points[::-1]))
 
 
+def _apart(one, two):
+    """How far two lines lie from each other, by their ends and middles, whichever way they run."""
+    ends = min(max(abs(x - y) for a, b in zip((one.points[0], one.points[-1]), points) for x, y in zip(a, b))
+               for points in ((two.points[0], two.points[-1]), (two.points[-1], two.points[0])))
+    if len(one.points) == 2 or len(two.points) == 2:
+        return ends
+    return max(ends, *(abs(x - y) for x, y in zip(one.points[len(one.points) // 2], two.points[len(two.points) // 2])))
+
+
 def _joined(plates, middles, coarse, curves):
     """The cells of each field with their lines, the lines that are none of it, and the cells at a seam that has no partner."""
     users, seams, parent = defaultdict(list), defaultdict(list), {}
@@ -585,35 +594,65 @@ def _joined(plates, middles, coarse, curves):
                 for index, _forward in loop:
                     users[face, index].append((face, number))
                     if plate.lines[index].kind == "seam":
-                        seams[frozenset(plate.lines[index].ends), middles[face][index]].append((face, number))
-    joined, unmatched, lines, pairs = set(), set(), defaultdict(list), defaultdict(list)
+                        seams[frozenset(plate.lines[index].ends), middles[face][index]].append(plate.lines[index])
+
+    def others(line):
+        """The lines of the other plates that can be the same as this one."""
+        beyond = {item.face for item in line.plates}
+        if line.face not in coarse:
+            return [item for item in seams[frozenset(line.ends), middles[line.face][line.number]] if item.face in beyond]
+        # The places are too large here: with the tolerance of the two plates alone.
+        return [item for other in sorted(beyond & plates.keys()) for item in plates[other].lines for _cell in users.get((other, item.number), ())
+                if item.kind == "seam" and _alike(line, item, middles, max(plates[line.face].tolerance, plates[other].tolerance))]
+
+    def partner(line):
+        """The line of the other plate. Of several short ones it is the nearest, if this one is also the nearest to that."""
+        found = others(line)
+        if len(found) == 1 and line.face not in coarse and len(seams[frozenset(line.ends), middles[line.face][line.number]]) == 2:
+            return found[0]
+        if not found or len({item.face for item in found}) > 1:
+            return None
+        nearest = min(found, key=lambda item: _apart(line, item))
+        back = others(nearest)
+        if sum(item is nearest for item in found) > 1 or not back or len({item.face for item in back}) > 1:
+            return None
+        return nearest if min(back, key=lambda item: _apart(nearest, item)) is line else None
+
+    joined, unmatched, lines, pairs, alone = set(), set(), defaultdict(list), defaultdict(list), defaultdict(list)
     for (face, index), cells in users.items():
         line = plates[face].lines[index]
         if line.kind == "helper" and len(cells) == 2:
             parent[_root(parent, cells[0])] = _root(parent, cells[1])
             joined.add((face, index))
         elif line.kind == "seam":
-            beyond = {item.face for item in line.plates}
-            if face in coarse:                      # the places are too large here: with the tolerance of the two plates alone
-                others = [cell for other in beyond & plates.keys() for item in plates[other].lines if item.kind == "seam" and _alike(
-                    line, item, middles, max(plates[face].tolerance, plates[other].tolerance)) for cell in users.get((other, item.number), ())]
-            else:
-                others = [cell for cell in seams[frozenset(line.ends), middles[face][index]] if cell[0] in beyond]
-            if len(others) == 1 and len(cells) == 1:
-                pairs[frozenset((cells[0], others[0]))].append(line)
+            other = partner(line) if len(cells) == 1 else None
+            beyond = [item.face for item in line.plates if item.face in plates]
+            if other is not None and len(users[other.face, other.number]) == 1:
+                pairs[frozenset((cells[0], *users[other.face, other.number]))].append(line)
             # A plate beside a larger one can have a little line that the larger one has not.
-            elif not _within([line], curves, max(plates[item].tolerance for item in (face, *beyond) if item in plates)):
+            elif _within([line], curves, max(plates[item].tolerance for item in (face, *beyond))):
+                for cell in cells:
+                    for item in beyond:
+                        alone[cell, item].append(line)
+            else:
                 unmatched.update(cells)
         for cell in cells:
             lines[cell].append((face, index))
     for cells, seam in pairs.items():               # a seam that is within one place as a whole joins nothing
+        one, *other = cells
         if not _within(seam, curves, min(plates[face].tolerance for face, _number in cells)):
-            one, *other = cells
             parent[_root(parent, one)] = _root(parent, other[0] if other else one)
             joined.update((line.face, line.number) for line in seam)
+        else:
+            for cell, (face, _number) in ((one, other[0]), (other[0], one)) if other else ():
+                alone[cell, face].extend(line for line in seam if line.face == cell[0])
     groups = defaultdict(dict)
     for cell in sorted(parent):
         groups[_root(parent, cell)][cell] = lines[cell]
+    for (cell, other), seam in alone.items():       # what did not join two plates must not be more than a place, all of it
+        if all(face != other for face, _number in groups[_root(parent, cell)]) and not _within(
+                seam, curves, min(plates[cell[0]].tolerance, plates[other].tolerance)):
+            unmatched.add(cell)
     return list(groups.values()), joined, unmatched
 
 
