@@ -145,6 +145,10 @@ notch of the plate fails that, and so does one that misses a rim.
 point contacts. A corner or a straight edge that the two faces share is no contact of its own, and two faces that are
 tangent to each other along the straight edges they both end on do not cross there.
 
+An edge of a face can end it just beside the touching point of a rim: the two are within the tolerance of each other up to
+some 1e-5 m beside it. Where nothing else is found, the point of an edge nearest to the rim is then the contact. Beside the
+ruling of a tangent plate the same makes a refusal, because there it is a line and not a point.
+
 **One distance.** Every contact and every end of a curve that this route gives, and every member end it adds, lies within the
 tolerance of the finite faces (`on_face`): the distance in space to the nearest point of the trimmed face. The distance to
 the support and the distance beyond an edge, each within the tolerance, can add up to 1.4 times it.

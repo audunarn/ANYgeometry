@@ -943,6 +943,48 @@ def test_a_deck_on_the_end_of_a_cone_meets_its_rim(below, move, beside):
         assert length == pytest.approx(2. * (math.pi / 2 - 2 * math.asin(.05 / 2.)), rel=1e-5)
 
 
+def _leaning_plate(model, foot, along, low, high, edge):
+    """A plate through ``foot`` that starts ``edge`` beside it in y and leans in the direction ``along`` in y = 0."""
+    foot, along, y = np.asarray(foot), np.asarray(along), np.array((0., 1., 0.))
+    return model.add_plate(model.add_points([tuple(foot + s * along + t * y)
+                                             for s, t in ((low, edge), (low, 3.), (high, 3.), (high, edge))]))
+
+
+@pytest.mark.parametrize("part", [.001, .3, .95, 1.1])
+@pytest.mark.parametrize("gap", [7e-10, 0., -2e-10])
+def test_a_plate_that_ends_beside_the_touching_point_of_a_rim_still_touches(gap, part):
+    """The rim is within 1e-9 m of the leaning plate for up to 9e-5 m beside its nearest point; the plate starts there."""
+    lean = .2
+    beside = part * math.sqrt(4. * (1e-9 / math.cos(lean) - gap))
+    if gap < 0 and beside < 1.2 * math.sqrt(-4. * gap):
+        return                                               # there it is cut, by more than a point
+    model = GeometryModel()
+    _cone(model, 2., 1.5, 1., start=-math.pi / 4)
+    _leaning_plate(model, (2. + gap, 0., 0.), (math.sin(lean), 0., math.cos(lean)), -1., .6, beside)
+    plan = _plan(model)
+    points = [contact.position for contact in plan.face_contacts]
+    assert not _shared(plan)
+    assert len(points) == (part < 1)
+    for point in points:
+        assert math.dist(point, (2., beside, 0.)) < 2e-9
+
+
+@pytest.mark.parametrize("part", [.001, .3, .8, 1.3, 100.])
+@pytest.mark.parametrize("low, high", [(-1., 2.), (.3, .6)])
+def test_a_tangent_plate_that_ends_beside_the_ruling_is_refused(low, high, part):
+    """Its edge is within 1e-9 m of the wall up to 6e-5 m beside the ruling along which its plane is tangent."""
+    model = GeometryModel()
+    _cone(model, 2., 1.5, 1., start=-math.pi / 4)
+    limit = math.sqrt(2. * 1.75 * 1e-9 * math.sqrt(1.25))
+    _leaning_plate(model, (2., 0., 0.), (-.5, 0., 1.), low, high, part * limit)
+    if part < 1:
+        with pytest.raises(GeometryError, match=REFUSAL):
+            _plan(model)
+    else:
+        plan = _plan(model)
+        assert not _shared(plan) and not plan.contacts and not plan.face_contacts
+
+
 def test_the_distance_to_a_finite_face_is_one_distance():
     """R10-2: against the distance in 30 digits, for points beside the wall, its edges and its corners."""
     from mpmath import mp, mpf

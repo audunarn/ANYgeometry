@@ -62,7 +62,7 @@ from ._imprint_surface_check import quadric_edges, require_new_edges_on_supports
 from .identity import EntityHandle
 from . import r3_source_stations
 from .material_arrangement import (ArrangementPath, ArrangementPoint, ArrangementCell, MaterialDomain,
-                                   MaterialArrangement, arrange_material, on_face, plan_trace_seams, _clip,
+                                   MaterialArrangement, arrange_material, on_face, plan_trace_seams, _clip, _nearest_on,
                                    _clip_intervals)
 from .member_arrangements import (MemberAxisArrangement, MemberPointContact,
                                   plan_member_arrangements)
@@ -2968,7 +2968,24 @@ def _steep_curves(first, second, clip, candidates, tolerance, check):
             raise GeometryError(NEAR_APEX_REFUSAL)
         candidates[:] = [point for point in (*touches, *candidates, *points)
                          if all(on_face(face, point, tolerance) for face in faces)]
+        if not curves and not candidates and not section.tangent:
+            for start, nearest in section.grazes():
+                candidates.extend(sorted(beside(start, nearest), key=lambda point: math.dist(start, point))[:1])
         return tuple(curves)
+
+    def beside(point, nearest):
+        """The points of the edges of either face, next to a touching line, that both faces hold.
+
+        An edge may end a face just short of the point ``point`` where the two supports are nearest to each other. Its
+        own point nearest to the line, whose nearest points ``nearest`` gives, is then as good."""
+        for curve in (path.curve for face in (first, second) for loop in face.boundaries for path in loop):
+            old, new = None, _nearest_on(curve, np.asarray(point))
+            for _ in range(64):
+                old, new = new, _nearest_on(curve, np.asarray(nearest(new)))
+                if math.dist(old, new) <= 1e-3 * tolerance:
+                    break
+            if all(on_face(face, new, tolerance) for face in (first, second)):
+                yield tuple(map(float, new))
 
     shared = {path.source_edge for loop in plane.boundaries for path in loop} - {None}
     if section.level():
@@ -2997,6 +3014,13 @@ def _steep_curves(first, second, clip, candidates, tolerance, check):
             for pair in joined)]
         if section.tangent and not _ruling_holds(section, curves, len(kept) < len(curves), clipped, tolerance):
             raise GeometryError(NEAR_APEX_REFUSAL)
+        if section.tangent and not curves:                   # they may still touch along an edge beside the ruling
+            for start, end in lines:
+                ruling = LinePath(start, end)
+                for point in beside(ruling.evaluate(.5), lambda point: _nearest_on(ruling, np.asarray(point))):
+                    if not any(all(point_parameters(edge, point, tolerance=2 * tolerance) for edge in pair)
+                               for pair in joined):
+                        raise GeometryError(NEAR_APEX_REFUSAL)
         return published(kept)
     parts, corners = _parts_in_both(section, first, second, tolerance, check)
     if not parts:                                            # at most corners of a face that touch the section
@@ -3052,10 +3076,9 @@ def _parts_in_both(section, first, second, tolerance, check):
     parts = [part for part in parts if math.dist(part.start, part.end) > tolerance]
     corners = []
     for point in touches:
-        station = LinePath(tuple(point), tuple(point))
         if (not any(math.dist(point, corner) <= 4 * tolerance for corner in corners)
                 and not any(point_parameters(part, point, tolerance=2 * tolerance) for part in parts)
-                and all(face.contains(station, 0., tolerance) for face in faces)):
+                and all(on_face(face, point, tolerance) for face in faces)):
             corners.append(tuple(map(float, point)))
     return parts, corners
 
@@ -3330,13 +3353,13 @@ def _pair_paths_exact(first, second, model, tolerance, check, *, point_contacts=
     with _timed_phase('intersection_clipping'):
         curves=tuple(part for path in paths for clipped in clip(first,path)
                      for part in clip(second,clipped))
-    def record():
-        """Add the points that both faces hold; whether there are any."""
+    def record(proved=False):
+        """Add the points that both faces hold, or are ``proved`` to hold; whether there are any."""
         held=False
         for point in () if point_contacts is None else candidates:
             check()
             station=LinePath(tuple(point),tuple(point))
-            if first.contains(station,0.,tolerance) and second.contains(station,0.,tolerance):
+            if proved or first.contains(station,0.,tolerance) and second.contains(station,0.,tolerance):
                 held=True
                 if (not any(point_parameters(curve,point,tolerance=tolerance) for curve in curves)
                         and not any(np.linalg.norm(np.asarray(point)-old)<=tolerance for old in point_contacts)):
@@ -3354,7 +3377,7 @@ def _pair_paths_exact(first, second, model, tolerance, check, *, point_contacts=
             shared=[model.vertices[vertex].position for vertex in used[0] & used[1]]
             candidates[:]=[point for point in candidates
                            if not any(math.dist(point,corner)<=2*tolerance for corner in shared)]
-        record()
+        record(proved=True)
     return curves
 
 

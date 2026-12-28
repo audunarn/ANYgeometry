@@ -5312,9 +5312,17 @@ def _nearest_on(curve, point):
     if type(curve) is LinePath:
         start, along = np.asarray(curve.start), np.subtract(curve.end, curve.start)
         return start + min(1., max(0., float((point - start) @ along) / float(along @ along))) * along
+    if type(curve) is EllipticArc:
+        u, v = np.asarray(curve.u_vector), np.asarray(curve.v_vector)
+        size = float(u @ u)
+        if abs(float(v @ v) - size) <= 1e-13 * size and abs(float(u @ v)) <= 1e-13 * size:          # a circle
+            offset = point - np.asarray(curve.center)
+            turn = (math.atan2(float(offset @ v), float(offset @ u)) - curve.start_angle) / curve.sweep_angle
+            stations = [t for t in (turn % (math.tau / abs(curve.sweep_angle)),) if t < 1.]
+            return np.asarray(min((curve.evaluate(t) for t in (0., 1., *stations)),
+                                  key=lambda other: np.linalg.norm(other - point)))
     stations = np.linspace(0., 1., 65)
-    away = lambda t: float(np.linalg.norm(np.asarray(curve.evaluate(t)) - point))
-    best = min(range(65), key=lambda k: away(stations[k]))
+    best = int(np.argmin(np.linalg.norm(np.asarray(curve.evaluate(stations)) - point, axis=1)))
     low, high = stations[max(0, best - 1)], stations[min(64, best + 1)]
     # the squared distance is flat to its rounding at the nearest point: the slope of it is not
     for _ in range(60):

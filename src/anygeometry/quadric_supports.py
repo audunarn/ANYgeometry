@@ -565,6 +565,16 @@ class SteepSection:
         return [(float(s - self.apex_z), level + reach <= self.tolerance) for s, level, reach in levels
                 if level - reach <= self.tolerance]
 
+    def grazes(self):
+        """The rims whose nearest point to the plane, or deepest below it, is within the tolerance: it, and the nearest
+        point of that rim to any other point."""
+        first = self.first
+        for s in self.ends:
+            if not self.at_tip(s) and not self.level() and abs(self._gap(s)) <= self.tolerance:
+                yield self._on_cone(self._lowest(s), s), lambda point, s=s: self._on_cone(math.atan2(*(
+                    float(np.subtract(point, first.origin) @ np.asarray(side))
+                    for side in (first.circumferential_direction, first.radial_direction))), s)
+
     def touches(self):
         """The points where the plane touches a rim from outside, or the tip of the cone, within the tolerance."""
         for s in () if self.tangent else self.ends:
