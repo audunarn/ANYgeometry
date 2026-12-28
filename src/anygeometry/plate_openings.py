@@ -19,7 +19,9 @@ the parts are good for is for the caller to say. The contract of the fields hold
   be out of line, or the smallest place tolerance of its plates if that is more; never the larger one of a plate beside another. A
   piece of a line within this is left out. Openings this close to each other or to the outline touch: each two are compared by
   themselves. Edges of openings that do not touch, but are this close to one line, are extended as one, half-way between them.
-  What is said of lines this close to each other holds to within this distance: two members beside each other are on one side.
+* **How exact.** Every answer holds to within three times this tolerance; by default that is 4 micrometres for a field of 12 m. Of what is
+  closer together than that, but not at one place, a line can be on a side or inside, on two sides, of the plate beyond a seam, or
+  left out when it is this short. Whatever is further apart is told apart.
 * **Sides.** What lies on a side of a part is a line of the model, cut off at the ends of the side, or nothing: an open line, along
   which the plate goes on in the part beside it. A line that ends inside the field can lie along a side as well. The whole side of
   an opening counts as its edge, rounded corners included: the curves of a corner are on both sides that meet there, whole and

@@ -407,7 +407,7 @@ def same_places(points, tolerance, groups=None):
     numbers, count = np.zeros(len(points), dtype=np.int64) if groups is None else np.array(groups, dtype=np.int64), 0
     while len(points):
         for axis in range(3):                       # again until nothing changes: only points of one place may link two others
-            order = np.lexsort((points[:, axis], numbers))
+            order = np.lexsort((tolerance, points[:, axis], numbers))
             wide = tolerance[order]
             wide[1:] = np.minimum(wide[1:], wide[:-1])
             steps = ((np.diff(points[order, axis], prepend=points[order[:1], axis]) > wide)

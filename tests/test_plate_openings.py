@@ -1,5 +1,6 @@
 """Rectangles round the rectangular openings of plate fields (``anygeometry.plate_openings``)."""
 from dataclasses import FrozenInstanceError
+from itertools import permutations
 import math
 import subprocess
 import sys
@@ -510,6 +511,37 @@ def test_an_opening_far_away_does_not_decide_whether_a_member_reaches_another_on
     assert found.reason == reason
 
 
+@pytest.mark.parametrize("relative", [1e-12, 1e-5])                             # the first is the default
+@pytest.mark.parametrize("apart", [3.1, -3.1, 5., -5., 40., -40.])
+def test_beyond_three_tolerances_every_answer_is_exact(relative, apart):
+    """Edges, members and seams that are close to each other, but further apart than the contract asks for."""
+    def build(steps, *openings, plates=(((0, 0), (12, 0), (12, 8), (0, 8)),)):
+        model = GeometryModel(tolerance=ag.TolerancePolicy(relative_length=relative)); faces = joined(model, *plates)
+        members = [beam(model, (*start, 0), (*end, 0)) for start, end in steps]
+        cut(model, faces[0], *openings); return *divided(model, faces[0]), faces, members
+
+    near = max(1e-7 * 12, 10 * relative * math.hypot(12, 8)); step = apart * near; far = abs(step)
+    # A member beside the extended edge of an opening is in one part and on no side.
+    _whole, found, _faces, (member,) = build([((6, 4 + step), (9, 4 + step))], (1, 2, 4, 2, 0.))
+    there = [part for part in found.parts if part.inside]; assert not any(along(part, member) for part in found.parts)
+    assert sizes(there) == [(12., 4.) if apart > 0 else (7., 2.)]
+    # One in the middle of a narrow part is inside it only, one that goes this far into it as well.
+    middle, into = ((6, 4 + far), (9, 4 + far)), ((10, 3.8), (10, 4 + far))
+    for steps in ([middle], [into]):
+        _whole, found, _faces, (member,) = build(steps, (1, 2, 4, 2, 0.), (1, 4 + 2 * far, 4, 2, 0.))
+        there = [part for part in found.parts if part.inside]; assert not any(along(part, member) for part in found.parts)
+        assert sorted(part.width > 1 for part in there) == ([False] if steps == [middle] else [False, True])
+    # One this long on the outline stays there, wherever the opening is.
+    for x in (2., 3.):
+        _whole, found, _faces, (member,) = build([((2 - far / 2, 0), (2 + far / 2, 0))], (x, 2, 4, 2, 0.))
+        assert sum(math.dist(*line.points) for part in found.parts for line in along(part, member)) == pytest.approx(far, rel=1e-6)
+    # A part beside a seam has nothing of the plate beyond it.
+    plates = ((0, 4), (12, 4), (12, 8), (0, 8)), ((0, 0), (12, 0), (12, 4), (0, 4))
+    _whole, found, (upper, lower), (member,) = build([((6, 4 - far), (9, 4 - far))], (1, 4 + far, 4, 2, 0.), plates=plates)
+    beside = [part for part in found.parts if sizes([part]) == [(7., 2.)]]
+    assert len(beside) == 1 and {face for face, _cell in beside[0].cells} == {upper} and not beside[0].inside and not along(beside[0], member)
+
+
 def joined(model, *places):
     """Plates in one plane that share their points and edges."""
     return [outline(model, [(*place, 0) for place in ring_]) for ring_ in places]
@@ -705,6 +737,12 @@ def test_the_order_of_points_with_different_tolerances_does_not_matter():
     points, wide = [(0., 0., 0.), (0., .004, 0.), (0., .0045, 0.), (0., .006, 0.)], [.001, .01, .001, .01]
     one, other = same_places(points, wide), same_places(points[::-1], wide[::-1])[::-1]
     assert one[1] == one[2] and one[0] not in one[1:] and [a == b for a in one for b in one] == [a == b for a in other for b in other]
+    points, wide = [(.0002, 0., .0012), (0., 0., 0.), (0., .004, 0.)], [.001442, .010072, .010071]          # with equal coordinates
+    alike = set()
+    for order in permutations(range(3)):
+        there = dict(zip(order, same_places([points[number] for number in order], [wide[number] for number in order])))
+        alike.add(tuple(there[a] == there[b] for a, b in ((0, 1), (0, 2), (1, 2))))
+    assert len(alike) == 1
 
 
 def test_only_plate_fields_and_an_angle():
