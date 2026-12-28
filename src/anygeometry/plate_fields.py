@@ -24,7 +24,7 @@ What the fields mean, for strength or for a mesh, is for the caller to say. Cont
   tolerance that the planner used for that plate (:attr:`PlateDivision.tolerance`). Where plates in one surface are joined, the
   largest of them decides which ends of their lines are one place. If that makes one place of two that are apart on their own
   plate, the outline counts as open. Two surfaces are the same at a line only within the smaller tolerance of the two plates. A
-  straight line within one place is no line of a field.
+  line that is within one place as a whole is no line of a field.
 * **Contacts** are points away from the lines of the fields: one within the tolerance of its own plate from a line of a field with
   that plate is on that line and is not listed. That is never the larger one of a plate beside it, which would hide contacts on a
   small plate. One on a seam within a field is listed for each of the two plates, and once for each of them.
@@ -36,7 +36,10 @@ What the fields mean, for strength or for a mesh, is for the caller to say. Cont
 * **Rectangles** have four right angles, and opposite sides that differ by at most 1e-4 of their length. Length and width are those
   of the first two sides.
 * **What is not known** is said, never guessed: ``undecided`` of a field, ``unknown`` as a relation, ``unexplained`` as the kind
-  of a line. A field of a survey is never ``proven``, also when nothing speaks against it.
+  of a line. A field of a survey is never ``proven``, also when nothing speaks against it. ``proven`` is about the source and what
+  is read from it here: a crossing that the planner missed without a word is missing here too.
+* **Outlines.** That of a plate without a division is checked for lines that touch or cross each other or themselves, other than at
+  a place that they share, to within a millionth of their length. The lines of a division are taken as the planner gives them.
 
 Codes of :class:`FieldDoubt`, with the operands that they concern:
 
@@ -57,16 +60,18 @@ from __future__ import annotations
 
 import math
 from collections import defaultdict, deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
-from .arrangement_geometry import LinePath
+from .arrangement_geometry import BezierPath, LinePath
 from .batch_intersections import IntersectionPlan, _face_arrangement_tolerance
 from .errors import GeometryError
+from .exact_curves import EllipticArc
 from .intersection_survey import IntersectionSurvey
 from .material_arrangement import MaterialDomain
-from .nurbs import NurbsSurface
+from .nurbs import NurbsCurve, NurbsSurface
+from .nurbs_audit import _certify_pieces, certify_simple
 from .serialization import to_dict
 from .surfaces import Cone, Cylinder, Plane
 
@@ -289,7 +294,7 @@ def plate_fields(model, source) -> PlateFields:
     cells, joined, unmatched = _joined(plates, middles)
     curves = {face: [path.curve for path in item[0]] for face, item in divided.items()}
     blurred |= {face for face in plates.keys() - {item.face_id for item in source.arrangements} if _crossed(plates[face], curves)}
-    borders = [_border(item, plates, middles, joined) for item in cells]
+    borders = [_border(item, plates, middles, joined, curves) for item in cells]
     touched, doubts = _touched(model, source, plates, surfaces, cells, borders, curves), _doubts(model, source, plates, surfaces)
     proven = isinstance(source, IntersectionPlan)
     return PlateFields(source.model_id, source.revision, tuple(
@@ -492,40 +497,82 @@ def _touched(model, source, plates, surfaces, cells, borders, curves):
 
 
 def _crossed(plate, curves):
-    """Whether lines of an outline that the planner did not divide touch or cross, away from the ends that they share.
-
-    Decided with the bounds of the curves, except for a sixteenth of a line at an end that two lines share; True when it cannot be.
-    """
+    """Whether the lines of an outline that the planner did not divide touch or cross each other or themselves, away from the
+    places that they share. Decided with the bounds of the curves; True when these do not decide it."""
     lines = [plate.lines[index] for loops in plate.cells for loop in loops for index, _ahead in loop]
     shapes = [curves[line.face][line.number] for line in lines]
+    if not all(map(_simple, {id(shape): shape for shape in shapes}.values())):
+        return True
     low, high = (np.array(ends) for ends in zip(*(shape.bounds(0., 1.) for shape in shapes)))
+    normal = plate.surface.normal if isinstance(plate.surface, Plane) else (0., 0., 1.)
     for number, (one, first) in enumerate(zip(lines, shapes)):
         near = np.all((low[number + 1:] <= high[number]) & (high[number + 1:] >= low[number]), axis=1)
         for other in (number + 1 + np.flatnonzero(near)).tolist():
             two, second = lines[other], shapes[other]
             if one.edge is not None and one.edge == two.edge:                       # an edge used twice
                 continue
-            if len(one.points) == len(two.points) == 2 and set(one.ends) & set(two.ends):
+            shared = [end for end in (0, 1) if one.ends[end] in two.ends]
+            if shared and len(one.points) == len(two.points) == 2:
                 continue
-            ranges = [(0., 1., 0., 1.)]
-            if set(one.ends) & set(two.ends):
-                a, b = (tuple(end in other.ends for end in line.ends) for line, other in ((one, two), (two, one)))
-                ranges = [(a[0] / 16, 1. - a[1] / 16, 0., 1.), (0., 1., b[0] / 16, 1. - b[1] / 16)]
-            if any(_meet(first, second, item) for item in ranges):
-                return True
+            places = [np.array(one.points[-end], dtype=float) for end in shared]
+            # Seen along the first line at the end that they share, or along the longer one.
+            for end in shared or [None]:
+                part = (0., 1.) if len(shared) < 2 else (end / 2, (end + 1) / 2)
+                line = max((one, two), key=lambda item: math.dist(item.points[0], item.points[-1]))
+                along = _step(line.points[0], line.points[-1]) if end is None else first.derivative(float(end))
+                near = max(plate.tolerance, 1e-6 * math.dist(line.points[0], line.points[-1]))      # less is rounding, if they leave as one
+                if _meet(first, second, (*part, 0., 1.), along, normal, places, near):
+                    return True
     return False
 
 
-def _meet(first, second, whole):
-    """Whether parts of two curves meet; True when their bounds do not decide it."""
-    left, count = [whole], 0
+def _simple(curve):
+    """Whether a curve is certain not to cross itself; of kinds that are not listed only the planner makes any."""
+    if type(curve) is BezierPath:
+        degree = len(curve.controls) - 1
+        curve = NurbsCurve(degree, (0.,) * (degree + 1) + (1.,) * (degree + 1), curve.controls)
+    if type(curve) is EllipticArc:
+        return abs(curve.sweep_angle) <= math.tau
+    if type(curve) is not NurbsCurve or curve.dimension != 3 or curve.degree == 1 and len(curve.controls) == 2:
+        return True
+    for axes in ((0, 1), (0, 2), (1, 2)):           # simple in one view is simple
+        seen = [tuple(point[axis] for axis in axes) for point in curve.controls]
+        if len(set(seen)) < 2:
+            continue
+        flat = replace(curve, controls=tuple(seen))
+        if flat.exact_point(0.) != flat.exact_point(1.):
+            if certify_simple(flat):
+                return True
+        elif certify_simple(flat, 0., .5) and certify_simple(flat, .5, 1.) and _certify_pieces(
+                flat, (0., .5), flat, (.5, 1.), [(.5, .5), (0., 1.)], 4000):
+            return True
+    return False
+
+
+def _meet(first, second, whole, along, normal, places, tolerance):
+    """Whether parts of two curves meet away from ``places``; True when their bounds, seen along a direction, do not decide it."""
+    one = _unit(tuple(map(float, along)))
+    two = one and _unit(_cross(tuple(map(float, normal)), one))
+    if two:
+        turn = np.eye(4)
+        turn[:3, :3] = one, two, _cross(one, two)
+        turn[:3, 3] = -turn[:3, :3] @ (places[0] if places else np.asarray(first.evaluate(0.), dtype=float))
+        try:
+            first, second = (LinePath(*(tuple((turn[:3, :3] @ end + turn[:3, 3]).tolist()) for end in (curve.start, curve.end)))
+                             if type(curve) is LinePath else curve.transformed(turn) for curve in (first, second))
+            places = [turn[:3, :3] @ place + turn[:3, 3] for place in places]
+        except GeometryError:
+            pass                                    # a curve that cannot be turned is seen as it is
+    left, count = deque([whole]), 0
     while left:
-        a, b, c, d = left.pop()
+        a, b, c, d = left.popleft()
         (low, high), (below, above) = first.bounds(a, b), second.bounds(c, d)
-        if np.any(low > above) or np.any(below > high):
+        under, over = np.maximum(low, below), np.minimum(high, above)
+        if np.any(under > over) or any(np.all(np.abs(under - place) <= tolerance) and np.all(np.abs(over - place) <= tolerance)
+                                       for place in places):
             continue
         count += 1
-        if count > 4000:
+        if count > 4000 or not (a < (a + b) / 2 < b and c < (c + d) / 2 < d):
             return True
         if np.max(high - low) >= np.max(above - below):
             left += [(a, (a + b) / 2, c, d), ((a + b) / 2, b, c, d)]
@@ -672,13 +719,14 @@ def _contact_faces(contact):
     return found or None
 
 
-def _border(cells, plates, middles, joined):
+def _border(cells, plates, middles, joined, curves):
     """The lines round a field, and those inside it."""
     sides_of = defaultdict(list)
     for lines in cells.values():
         for face, index in lines:
             line = plates[face].lines[index]
-            if (face, index) not in joined and (line.ends[0] != line.ends[1] or len(line.points) > 2):
+            if (face, index) not in joined and (line.ends[0] != line.ends[1] or len(line.points) > 2 and np.max(
+                    np.subtract(*curves[face][index].bounds(0., 1.)[::-1])) > plates[face].tolerance):
                 # Each of two plates in one surface has its own copy of a line on their seam.
                 shared = any(item.relation == "continues" for item in line.plates)
                 sides_of[(frozenset(line.ends), middles[face][index]) if shared else (face, index)].append(line)

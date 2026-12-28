@@ -741,3 +741,47 @@ def test_a_plate_that_intersection_curves_trim_makes_the_others_undecided():
     assert found.undivided == (trimmed,) and [codes(field) for field in of(found, wall)] == [["not_compared"]]
     with pytest.raises(GeometryError, match="not available yet"):
         fields(model)
+
+
+FLAT = ag.Plane((0, 0, 0), (1, 0, 0), (0, 1, 0))
+
+
+@pytest.mark.parametrize("below, crosses", [(1., True), (2.5, True), (3., True), (-1., False), (0., False), (-90., False)])
+def test_a_curve_that_crosses_its_neighbour_near_their_common_end_counts(below, crosses):
+    turn = math.radians(below); x, y = 10 * math.sin(turn), 10 * math.cos(turn)             # an arc that leaves the line this far below it
+    at = [(x + 10 * math.sin(angle - turn), y - 10 * math.cos(angle - turn), 0.) for angle in (0., math.pi / 4, math.pi / 2)]
+    model = GeometryModel(); start, via, end, *corner = model.add_points([*at, (20, 0, 0), (20, 20, 0), (at[2][0], 20, 0)])
+    model.add_face([model.add_line(start, corner[0]), model.add_line(corner[0], corner[1]), model.add_line(corner[1], corner[2]),
+                    model.add_line(corner[2], end), model.add_arc(end, via, start)], surface=FLAT)
+    field, = fields(model).fields; assert (codes(field), field.proven) == ((["open_outline"], False) if crosses else ([], True))
+
+
+@pytest.mark.parametrize("loops", [True, False])
+def test_a_curve_that_crosses_itself_counts(loops):
+    model = GeometryModel(); one, two, *corner = model.add_points([(4, 2, 0), (0, 2, 0), (0, 0, 0), (4, 0, 0)])
+    middle = ((3, 2, 0), (1, 3.5, 0), (1, 1.5, 0), (3, 3.5, 0)) if loops else ((3.5, 2, 0), (3, 2.5, 0), (2, 1.5, 0), (1, 2.5, 0))
+    curve = NurbsCurve(1, (0, 0, .501, .52, .54, .56, 1, 1), ((4, 2, 0), *middle, (0, 2, 0)))
+    model.add_face([model.add_curve(one, two, curve), model.add_line(two, corner[0]), model.add_line(*corner),
+                    model.add_line(corner[1], one)], surface=FLAT)
+    field, = fields(model).fields; assert (codes(field), field.proven) == ((["open_outline"], False) if loops else ([], True))
+
+
+@pytest.mark.parametrize("length, width", [(110., .1), (300., .1), (12., .01), (1e4, .02)])
+@pytest.mark.parametrize("turn", [0., 30., 45., 91.])
+def test_a_long_narrow_plate_has_an_outline_in_every_direction(length, width, turn):
+    c, s = math.cos(math.radians(turn)), math.sin(math.radians(turn)); model = GeometryModel()
+    outline(model, [(x * c - y * s, x * s + y * c, 0.) for x, y in ((0, 0), (length, 0), (length, width), (0, width))])
+    field, = fields(model).fields; assert field.shape == "rectangle" and field.proven
+
+
+def test_a_strip_between_two_arcs_has_an_outline():
+    model = GeometryModel(); at = lambda radius, angle: model.add_point(radius * math.cos(angle), radius * math.sin(angle), 0.)
+    out, in_ = [at(10., angle) for angle in (0., .7, 1.4)], [at(9.99, angle) for angle in (0., .7, 1.4)]
+    model.add_face([model.add_arc(*out), model.add_line(out[2], in_[2]), model.add_arc(*in_[::-1]), model.add_line(in_[0], out[0])], surface=FLAT)
+    assert [(codes(field), field.proven) for field in fields(model).fields] == [([], True)]
+
+
+def test_a_short_piece_of_a_curved_side_does_not_open_the_outline():
+    model = GeometryModel(); face = model.add_face(circle(model, 0., 0., 2.), surface=FLAT)
+    beam(model, (0, 0, 0), (round(2 * math.cos(.3), 8), round(2 * math.sin(.3), 8), 0)); field, = of(fields(model), face)
+    assert "open_outline" not in codes(field) and len(field.loops) == 1
