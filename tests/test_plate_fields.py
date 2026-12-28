@@ -1494,14 +1494,13 @@ def test_a_nearly_straight_line_with_a_corner_at_any_angle_is_straight(size, tur
     field, = fields(model).fields; assert (field.shape, field.proven, codes(field)) == ("triangle", True, [])
 
 
-@pytest.mark.parametrize("back, proven", [(-.003, False), (.06, True)])
-def test_a_line_that_comes_back_to_a_nearly_straight_one_from_their_corner(back, proven):
-    """The bow of the arc leaves room for a neighbour that a straight line in its place would cross; a place is 10 mm."""
-    model = placed(1e-2); a, b, c, d = model.add_points([(0, 0, 0), (2, 0, 0), (2, .4, 0), (.8, .2, 0)])
-    way = ((.8, .2, 0), (.75, .05, 0), (.65, back, 0), (.25, .03, 0), (0, 0, 0))
-    side = model.add_curve(d, a, NurbsCurve(1, (0, 0, .25, .5, .75, 1, 1), way))
-    model.add_face([bow(model, a, b, -.009), model.add_line(b, c), model.add_line(c, d), side], surface=FLAT)
-    field, = fields(model).fields; assert (field.proven, codes(field)) == (proven, [] if proven else ["straight_side"])
+@pytest.mark.parametrize("stored", ["line", "spline"])
+def test_a_curve_that_leaves_a_straight_spline_at_a_small_angle_is_no_doubt(stored):
+    """At .57 degrees, with the default tolerance; however the straight edge is stored."""
+    model = GeometryModel(); a, b, c, d = model.add_points([(0, 0, 0), (2, 0, 0), (2, 1, 0), (1, .1, 0)])
+    base = model.add_line(a, b) if stored == "line" else model.add_spline(a, model.add_points([(1, 0, 0)]), b)
+    model.add_face([base, model.add_line(b, c), model.add_line(c, d), model.add_spline(d, model.add_points([(.5, .005, 0)]), a)], surface=FLAT)
+    field, = fields(model).fields; assert (field.proven, codes(field), len(field.sides)) == (True, [], 4)
 
 
 def test_many_straight_splines_round_a_plate_are_compared_with_their_neighbours_only(monkeypatch):
