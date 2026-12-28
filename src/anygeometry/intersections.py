@@ -2457,7 +2457,7 @@ def _overlay_components(
 
 def _whole_boundary_contact(
     geometry: GeometryModel, first: EntityHandle, second: EntityHandle, first_plane: Plane, second_plane: Plane,
-    polygons, components: tuple[IntersectionComponent, ...], area: float, tolerance: float,
+    polygons, components: tuple[IntersectionComponent, ...], overlaps: bool, tolerance: float,
 ) -> tuple[tuple[IntersectionComponent, ...], bool] | None:
     """All of the contact of two coplanar faces and whether that has a line, or None if ``components`` has it already."""
     loops = [
@@ -2467,14 +2467,10 @@ def _whole_boundary_contact(
         ]
         for handle in (first, second)
     ]
-    found = coplanar_contacts(*loops, first_plane, tolerance, [component.witnesses for component in components])
+    found = coplanar_contacts(*loops, first_plane, tolerance, [part.witnesses for part in components], overlaps)
     if found is None:
         return None
     lines, points = found
-    if not lines and not points:
-        if area:
-            return None  # an overlap under the area tolerance, away from all contacts
-        raise GeometryError("coplanar_contact_unresolved")  # a line or point across a gap
     corners = [[tuple(ring.coords) for ring in (polygon.exterior, *polygon.interiors)] for polygon in polygons]
     made = []
     for names in (*lines, *((name,) for name in points)):
@@ -2569,7 +2565,7 @@ def _query_planar_faces(
             try:
                 whole = _whole_boundary_contact(
                     geometry, first, second, first_plane, second_plane, (first_polygon, second_polygon), components,
-                    float(overlap.area), tolerance,
+                    bool(overlap.area), tolerance,
                 )
             except GeometryError as error:
                 return _qualified_result(

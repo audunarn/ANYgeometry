@@ -23,7 +23,7 @@ Floats leave this module only as coordinates (``to_float``).
 """
 from __future__ import annotations
 
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from fractions import Fraction
 import math
@@ -314,7 +314,7 @@ def _squared_distance(point, start, end, normal, size):
     return size * _integer_dot(offset, offset) - rise * rise, size
 
 
-def coplanar_contacts(first, second, plane, tolerance, known=()):
+def coplanar_contacts(first, second, plane, tolerance, known=(), overlaps=False):
     """Where the boundaries of two straight-edged regions of ``plane`` touch, or ``None`` if ``known`` has it all.
 
     ``first`` and ``second`` are loops of stored points (the outer loop, then holes; closed, simple and of non-zero
@@ -330,9 +330,10 @@ def coplanar_contacts(first, second, plane, tolerance, known=()):
     ``known`` holds, for each part of an answer that the caller has, its points (a line goes from the first to the last).
     It is complete if each contact is within ``tolerance`` of one part, a line of a part with several points, and no such
     part is shorter than that. Otherwise the answer is ``(lines, points)`` of corners, a corner being ``(region, loop,
-    index)``; it is empty if ``known`` has something and nothing touches. It is refused if a point of ``known`` is not
-    explained by the contacts, if regions touch on the same side of an edge (they overlap, or one is thinner than
-    ``tolerance``), or if corners are within ``tolerance`` in the plane but not in space.
+    index)``. It is refused if a point of ``known`` is not explained by the contacts, if regions touch on the same side of
+    an edge (they overlap, or one is thinner than ``tolerance``), or if corners are within ``tolerance`` in the plane but
+    not in space. A complete answer with a point that is not explained is refused too, unless ``overlaps`` says that
+    ``known`` has some area, too small for the caller to call it an overlap: that is left to the caller.
     """
     names, after, before, stored = ([], []), {}, {}, {}
     for side, region in enumerate((first, second)):
@@ -379,41 +380,46 @@ def coplanar_contacts(first, second, plane, tolerance, known=()):
     reach = float(tolerance)
     if height:
         reach = (reach + 2. * ((math.isqrt(height * height // size) + 1) / scale)) * (1. + 2. ** -40)
-    boxes = [[(min(values), max(values)) for values in zip(*(stored[name] for name in names[side]))] for side in (0, 1)]
-    close = [[name for name in names[side] if not any(value - b > reach or a - value > reach
-                                                      for value, (a, b) in zip(stored[name], boxes[1 - side]))] for side in (0, 1)]
-    if not any(close):
-        return ([], []) if known else None
-    spread = [max(values) - min(values) for values in zip(*(stored[name] for side in (0, 1) for name in close[side]))]
-    axis = spread.index(max(spread))                    # the longest way of what may touch, so few are near one edge
+    # Points and edges are ordered along a direction that no edge of an ordinary model is square to, so that few points
+    # have a place near that of a short edge. The sum is rounded by less than ``blur``.
+    blur = 2. ** -48 * max(abs(value) for place in stored.values() for value in place)
+
+    def place_of(place):
+        return .3671 * place[0] + .5243 * place[1] + .7683 * place[2]           # a vector no longer than 1
 
     def in_order(points):
-        """The ``(name, stored, integers)`` in the order of ``axis``, for :func:`those_on`."""
-        return sorted(points, key=lambda point: point[1][axis])
+        """The ``(name, stored, integers)`` with their places in the order of these, for :func:`those_on`."""
+        points = sorted(((place_of(point[1]), point) for point in points), key=lambda item: item[0])
+        return [place for place, _ in points], [point for _, point in points]
 
     def those_on(points, ends, *exact_ends):
         """The names of the points that are within the tolerance of the line between two stored ends."""
+        places, points = points
+        low, high = sorted(map(place_of, ends))
         extent = [(a, b) if a < b else (b, a) for a, b in zip(*ends)]
-        low, high = extent[axis]
         found = []
-        for name, place, point in points[bisect_left(points, low - 2. * reach, key=lambda item: item[1][axis]):]:
-            if place[axis] - high > reach:
-                break
-            if not any(value - b > reach or a - value > reach for value, (a, b) in zip(place, extent)) and within(point, *exact_ends):
+        some = slice(bisect_left(places, low - 2. * reach - blur), bisect_right(places, high + 2. * reach + blur))
+        for name, place, point in points[some]:
+            if not any(v - b > reach or a - v > reach for v, (a, b) in zip(place, extent)) and within(point, *exact_ends):
                 found.append(name)
         return found
 
+    boxes = [[(min(values), max(values)) for values in zip(*(stored[name] for name in names[side]))] for side in (0, 1)]
     touching, meeting = {}, {}
     for side in (0, 1):
-        points = in_order((name, stored[name], corners[name]) for name in close[side])
-        for edge in names[1 - side] if points else ():
+        close = [name for name in names[side] if not any(value - b > reach or a - value > reach
+                                                         for value, (a, b) in zip(stored[name], boxes[1 - side]))]
+        points = in_order((name, stored[name], corners[name]) for name in close)
+        for edge in names[1 - side] if close else ():
             end = after[edge]
             for name in those_on(points, (stored[edge], stored[end]), corners[edge], corners[end]):
                 touching.setdefault(name, []).append(edge)
                 for own in (before[name], name):
                     meeting.setdefault((edge, own) if side else (own, edge), []).append(name)
     if not touching:
-        return ([], []) if known else None
+        if known and not overlaps:
+            raise GeometryError("coplanar_contact_unresolved")
+        return None
 
     def product(a, b):
         return size * _integer_dot(a, b) - _integer_dot(a, normal) * _integer_dot(b, normal)
@@ -436,18 +442,24 @@ def coplanar_contacts(first, second, plane, tolerance, known=()):
     for (one, two), found in sorted(meeting.items()):
         if len(found) < 2:
             continue
-        way = along(one)
+        # Measured along both edges, and the corners in order along the longer one, so that the regions may change places.
+        ways, beside = {one: along(one), two: along(two)}, True
+        lengths = {edge: product(way, way) for edge, way in ways.items()}
 
-        def station(name):
-            return product(_integer_difference(corners[name], corners[one]), way)
+        def station(name, edge):
+            return product(_integer_difference(corners[name], corners[edge]), ways[edge])
 
-        found = sorted(found, key=station)
-        full, (low, high) = product(way, way), sorted((station(two), station(after[two])))
-        beside = min(full, high) - max(0, low)
-        if (beside <= 0 or beside * beside * unit <= limit * size * full
-                or within(corners[found[0]], corners[found[-1]], corners[found[-1]])):
+        for edge, other in ((one, two), (two, one)):
+            low, high = sorted((station(other, edge), station(after[other], edge)))
+            shared_length = min(lengths[edge], high) - max(0, low)
+            beside = beside and shared_length > 0 and shared_length ** 2 * unit > limit * size * lengths[edge]
+        if not beside:
             continue
-        if (on_left(one) != on_left(two)) == (product(way, along(two)) > 0):
+        longer = max((one, two), key=lambda edge: (lengths[edge], stored[edge]))
+        found = sorted(found, key=lambda name: (station(name, longer), stored[name]))
+        if within(corners[found[0]], corners[found[-1]], corners[found[-1]]):
+            continue
+        if (on_left(one) != on_left(two)) == (product(*ways.values()) > 0):
             lines.append((found[0], found[-1]))
         else:
             overlap = True
@@ -459,7 +471,7 @@ def coplanar_contacts(first, second, plane, tolerance, known=()):
 
     on_line = {name for line in lines for name in corners_on(*line)}
     points = []
-    for name in sorted(touching, key=lambda name: (-len(touching[name]), name)):    # first a corner that has the others near it
+    for name in sorted(touching, key=lambda name: (-len(touching[name]), stored[name], name)):  # first one with others near it
         if name not in on_line:
             points.append(name)
             on_line.update(corners_on(name, name))
@@ -473,14 +485,19 @@ def coplanar_contacts(first, second, plane, tolerance, known=()):
             whole = whole and not within(*part, part[1])
         for name in those_on(touched, (places[0], places[-1]), *part):
             has.setdefault(name, set()).add(number)
-    if whole and all(has.get(p, set()) & has.get(q, set()) & long for p, q in lines) and all(name in has for name in points):
+    whole = (whole and all(has.get(p, set()) & has.get(q, set()) & long for p, q in lines)
+             and all(name in has for name in points))
+    if whole and overlaps:
         return None
-    left_over = in_order(((number, k), place, *integers([point], scale)) for number, (part, places) in enumerate(zip(parts, known))
-                         for k, (point, place) in enumerate(zip(part, places)))
+    left_over = [((number, k), place, *integers([point], scale)) for number, (part, places) in enumerate(zip(parts, known))
+                 for k, (point, place) in enumerate(zip(part, places))]
+    ordered = in_order(left_over)
     explained = {name for line in (*lines, *((name, name) for name in touching))
-                 for name in those_on(left_over, [stored[end] for end in line], *(corners[end] for end in line))}
-    in_space = all(within(corners[name], corners[edge], corners[after[edge]], (0, 0, 0), 1)
-                   for name, edges in touching.items() for edge in edges)
-    if overlap or not in_space or len(explained) < len(left_over):
-        raise GeometryError("coplanar_contact_unresolved")
-    return lines, points
+                 for name in those_on(ordered, [stored[end] for end in line], *(corners[end] for end in line))}
+    if len(explained) == len(left_over):
+        if whole:
+            return None
+        if not overlap and all(within(corners[name], corners[edge], corners[after[edge]], (0, 0, 0), 1)
+                               for name, edges in touching.items() for edge in edges):
+            return lines, points
+    raise GeometryError("coplanar_contact_unresolved")

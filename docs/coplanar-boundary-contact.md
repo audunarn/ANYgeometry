@@ -31,15 +31,20 @@ themselves. A line shorter than the tolerance is then a point.
 
 **Why no wrong connection follows.** The distance to a straight edge is a convex function along a line. Both ends of the line are
 within the tolerance of both edges, so every point between them is too. Nothing is connected over a larger distance, and plates
-that lie over each other along the edge are not taken for neighbours. Edges that touch in one corner and part by more than the
-tolerance at the other are a point contact, also if they part slowly.
+that lie over each other along the edge are not taken for neighbours.
+
+**Edges that part slowly.** A line goes between corners only; no point is made where the distance passes the tolerance. Two edges
+that touch in one corner and are more than the tolerance apart at their next corners are a point contact. If a side is
+made of several edges in a row, each edge is judged alone: edges that are within the tolerance at both ends are common,
+and the next ones are not. So a side that parts by 2e-9 m over 4 m is a point as one edge, and has 1 m in common if it has a corner
+there, where the distance is 0.5e-9 m.
 
 **Refused, with `coplanar_contact_unresolved`** (`UNCLASSIFIED` in a query), and only where the overlay does not have the contact as it is:
 
 - the overlay has something that is not at a contact of the rule;
 - two edges touch with both plates on the same side: the plates overlap in a strip, or one is thinner than the tolerance;
 - a corner is within the tolerance as seen in the plane, but not in space, because the planes are apart by nearly the tolerance;
-- the overlay has a line or a point where nothing touches (seen only with a chart that is skewed by 1e-8).
+- the overlay has no area, but a line or a point where nothing touches (seen only with a chart that is skewed by 1e-8).
 
 ## What is as it was
 
@@ -66,4 +71,5 @@ exact line of the two planes without a tolerance. In turned models the answer ca
 
 The overlay still compares areas and lengths in the units of the chart, so a chart that is scaled by 1e10 gives wrong kinds (see
 the open defects in [coplanar-edge-joined.md](coplanar-edge-joined.md)). `plan_imprint` lists the creation of an edge also for a pair
-that touches in a point only.
+that touches in a point only. With a chart that is skewed by 1e-8 the points of the answer are right, but its parameters in that
+chart are only as exact as the chart is.

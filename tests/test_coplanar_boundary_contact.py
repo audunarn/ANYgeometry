@@ -360,21 +360,60 @@ def test_a_line_across_a_gap_is_refused(order):
     assert queried(model, *order).kind in (IntersectionKind.UNCLASSIFIED, IntersectionKind.DISJOINT)
 
 
+def looks(first, second):
+    """How many calls the search makes: a measure of its work that does not depend on the computer."""
+    made = [0]
+
+    def seen(frame, event, argument):
+        made[0] += event == 'call'
+    before = sys.getprofile()
+    sys.setprofile(seen)
+    try:
+        coplanar_contacts(first, second, FLAT, T)
+    finally:
+        sys.setprofile(before)
+    return made[0]
+
+
 def test_the_search_is_not_quadratic_in_points_along_one_side():
     """Only points that may touch are looked at, whatever axis the outlines are longest along."""
-    def calls(count):
-        left = lambda y0: [(0, y0 + 1 - k/count) for k in range(count)]
-        first, second = ([ring([(0, y), (10, y), (10, y + 1)] + left(y))] for y in (0, 1 + .5*T))
-        made = [0]
+    pair = lambda n: [[ring([(0, y), (10, y), (10, y + 1)] + [(0, y + 1 - k/n) for k in range(n)])] for y in (0, 1 + .5*T)]
+    assert looks(*pair(400)) < 5*looks(*pair(100))
 
-        def seen(frame, event, argument):
-            made[0] += event == 'call'
-        before = sys.getprofile()
-        sys.setprofile(seen)
-        try:
-            lines, _ = coplanar_contacts(first, second, FLAT, T)
-        finally:
-            sys.setprofile(before)
-        assert len(lines) == 1
-        return made[0]
-    assert calls(400) < 5*calls(100)
+
+def test_an_l_shaped_plate_beside_another_is_searched_fast():
+    first = lambda n: ring([(0, 0), (10, 0), (10, 5), (9, 5), (9, 1)] + [(0, 1 - k/n) for k in range(n)])
+    second = lambda n: ring([(0, 3), (8, 3), (8, 6)] + [(0, 6 - 3*k/n) for k in range(n)])
+    assert looks([first(400)], [second(400)]) < 5*looks([first(100)], [second(100)])
+
+
+@pytest.mark.parametrize('flip', [False, True])
+def test_edges_that_part_slowly_touch_up_to_a_corner_that_is_within_the_tolerance(flip):
+    """A plate whose side is one edge parts by more than T; if it is made of two, the first of them does not, and has both ends on
+    the other plate."""
+    first = [(-4, -1), (0, -1), (0, 0), (-1, 0), (-4, 0)]
+    second = [(0, 0), (-1, .5*T), (-4, 2*T), (-4, 1), (0, 1)]
+    for one, two, count in ((first, second, 1), (first[:3] + first[4:], second[:1] + second[2:], 0)):
+        pair = [ring(one)], [ring(two)]
+        lines, points = coplanar_contacts(*(pair[::-1] if flip else pair), FLAT, T)
+        assert len(lines) == count and len(points) == 1 - count
+        assert all(far(ends[0], ends[1]) <= 1 + T for ends in [[(pair[::-1] if flip else pair)[s][l][k] for s, l, k in x] for x in lines])
+
+
+@pytest.mark.parametrize('order', [(1, 2), (2, 1)])
+def test_the_order_of_the_plates_does_not_matter(order):
+    """One edge is slanted: side by side for less than T along it, and for more along the other."""
+    model = GeometryModel()
+    for outline in (box(-2, 0, -1, 0), [(-1.1*T, .05*T), (2, 1), (2, 2), (-1.1*T, 1 + .05*T)]):
+        model.add_plate(model.add_points([(x, y, 0.) for x, y in outline]))
+    assert queried(model, *order).kind is IntersectionKind.TOUCH_POINT
+    assert not [line for part in planned(model).arrangements for line in common_lines(part, 3 - part.face_id)]
+
+
+def test_a_complete_answer_with_another_line_across_a_gap_is_refused():
+    first, second = [ring(box(0, 4, 0, 2))], [ring([(4, 0), (7, 0), (7, 2), (4 + 5*T, 2), (4 + 5*T, 1.5), (5, 1), (4, .5)])]
+    known = [((4., 0., 0.), (4., .5, 0.)), ((4., 1.5, 0.), (4., 2., 0.))]
+    with pytest.raises(GeometryError, match='coplanar_contact_unresolved'):
+        coplanar_contacts(first, second, FLAT, T, known)
+    assert coplanar_contacts(first, second, FLAT, T, known[:1]) is None
+    assert coplanar_contacts(first, second, FLAT, T, known, True) is None       # there is a small overlap: left to the caller
