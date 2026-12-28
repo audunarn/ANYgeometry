@@ -420,12 +420,14 @@ def _point_at(first, fs, theta, s):
 # Plane meeting a Cone
 
 
-def plane_cone_support(plane, cone, *, tolerance=1e-10, cancellation_check=None):
+def plane_cone_support(plane, cone, *, tolerance=1e-10, cancellation_check=None, by_angle=None):
     """Exact plane/cone intersections inside the cone's native rectangle.
 
     Ellipses and circles are :class:`EllipticArc`; hyperbola and parabola branches are
     :class:`QuadricIntersectionCurve` charts split at the generators parallel to the
     plane; a plane through the apex gives generator segments or the apex point.
+
+    ``by_angle``: the result of :func:`section_by_angle`, if the caller has it. It is returned itself where it holds.
     """
     if not isinstance(plane, Plane) or not isinstance(cone, Cone):
         raise GeometryError("analytic plane/cone intersection needs a Plane and a Cone")
@@ -451,12 +453,30 @@ def plane_cone_support(plane, cone, *, tolerance=1e-10, cancellation_check=None)
         parts = _AngularWindow(cone, tolerance).cut(*map(np.asarray, ruling)) if ruling else ()
         if parts:
             return SupportIntersection(segments=tuple(tuple(map(tuple, part)) for part in parts))
-    if not plan.pole_roots():
-        ellipse = _plane_cone_ellipse(plane, cone, plan, tolerance, cancellation_check)
+    closed = not plan.pole_roots()
+    if closed:
+        ellipse = by_angle or _plane_cone_ellipse(plane, cone, plan, tolerance, cancellation_check)
         if _ellipse_holds(ellipse, plane, cone, plan, tolerance):
-            return ellipse
-    result = charts_support(cone, plane, tolerance=tolerance, cancellation_check=cancellation_check)
+            touches = () if resolved or ellipse.curves or ellipse.points else rim_touches(plane, cone, plan, tolerance)
+            return SupportIntersection(points=touches) if touches else ellipse
+    result = (not closed and by_angle) or charts_support(cone, plane, tolerance=tolerance,
+                                                         cancellation_check=cancellation_check)
     return result if resolved else _with_steep_arms(result, plane, cone, plan, tolerance)
+
+
+def section_by_angle(plane, cone, *, tolerance=1e-10, cancellation_check=None):
+    """The section as ellipse or angular charts alone, or None where that is all :func:`plane_cone_support` does.
+
+    Near the apex and next to a ruling this route may miss a part, so its answer needs a proof there. It goes first,
+    because where it is complete it is the answer that was always given."""
+    if angular_patch_enabled() or _resolved_by_angle(plane, cone, tolerance):
+        return None
+    plan = get_plan(RuledSupport.from_surface(cone), plane)
+    if plan.hp[2].is_zero():
+        return None
+    if plan.pole_roots():
+        return charts_support(cone, plane, tolerance=tolerance, cancellation_check=cancellation_check)
+    return _plane_cone_ellipse(plane, cone, plan, tolerance, cancellation_check)
 
 
 NEAR_APEX_REFUSAL = ("a plane that passes close to the apex of a cone meets it in a curve that is not certified at "
@@ -678,11 +698,10 @@ def _with_steep_arms(result, plane, cone, plan, tolerance):
         return rows, covered, covered and not (noisy(s0, rows[0]) or noisy(s1, rows[-1]))
 
     def noisy(s, row):
-        """Whether one rounding of the angle moves the point at the station ``s`` further along the ruling than the
-        tolerance, or the chart ``row`` is seen to miss ``s`` by more at its end."""
-        step = section.rounding(s) * reach if section.crosses(exact(s)) else 0.0
-        if step > tolerance or 64 * step <= tolerance:
-            return step > tolerance
+        """Whether rounding makes the chart ``row`` miss the station ``s`` at its end by more than the tolerance."""
+        step = max(section.rounding(s), section.noise(s)) * reach if section.crosses(exact(s)) else 0.0
+        if 64 * step <= tolerance:
+            return False
         found = [float(first.axial(curves[row[2]].evaluate(t))) + float(apex_z) for t in (0.0, 1.0)]
         return not min(abs(value - s) for value in found) * reach <= tolerance
 
@@ -931,6 +950,11 @@ def ellipse_arcs(first_surface, second_surface, tolerance):
     plan = get_plan(RuledSupport.from_surface(cone), plane)
     ellipse = None if plan.pole_roots() else _plane_cone_ellipse(plane, cone, plan, tolerance, None)
     return () if ellipse is None else tuple(arc for arc in ellipse.curves if _arc_on_cone(arc, plan, tolerance))
+
+
+def arc_on_cone(plane, cone, arc, tolerance):
+    """Whether an elliptic arc is proved to stay within ``tolerance`` of the cone."""
+    return _arc_on_cone(arc, get_plan(RuledSupport.from_surface(cone), plane), tolerance)
 
 
 def certified_steep_lines(first_surface, second_surface, tolerance):

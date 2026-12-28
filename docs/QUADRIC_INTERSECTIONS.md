@@ -106,6 +106,11 @@ own support is bounded on the arc's angular range rather than over the full circ
 
 An empty answer means "proved apart". Four places answered "nothing" without that proof (2026-12-28).
 
+**Which route answers.** `section_by_angle` is the route by ellipse or angular charts that always was. It goes first. Where
+the routes below differ from it, its curves are the answer all the same, unchanged, if they pass the completeness check
+of "What two faces hold of it": they hold every part that both faces hold, reach the rims to the tolerance, and lie inside
+both faces and on the cone. The new routes answer only where that proof fails.
+
 **A plane that nearly holds the apex.** The corners of a radial plate are rounded, so its plane misses the apex by
 `c` = 1e-16 or so. The section is then a hyperbola whose arms follow the rulings: the angle hardly moves while the
 station `s` (distance from the apex along the axis) runs over the whole patch. `charts_support` parametrises by angle.
@@ -114,7 +119,7 @@ Ordinary planes leave by a float test (`_resolved_by_angle`: a step in angle mov
 that step). For the others `_with_steep_arms` decides from the exact plane, in rational arithmetic, which ends of the
 patch the section crosses (`B = c/s + b0`, crossed when `B^2 < A^2`). For each arm:
 
-1. a chart that holds the arm to its ends is kept, unchanged;
+1. a chart that holds the arm and ends within the tolerance of its two ends is kept, unchanged;
 2. otherwise the arm is the straight line between its two exact ends, if that is proved to be within the pair
    tolerance, less the rounding of the coordinates. With `Q = A^2 s^2 - (c + b0 s)^2` the error is at most
    `slope A c^2 (ds)^2 / (8 min(Q)^(3/2))`, compared squared and exactly, station by station, so it bounds the distance
@@ -152,11 +157,13 @@ has no centre.
 **A member that ends on a pipe or cone.** Its contacts were the roots of the exact support equation between its two
 ends. A stored end is one rounding short of the pipe as often as not (1e-13 at 1000 m), and then there is no root.
 `_with_touching_ends` adds an end that is proved, from the stored numbers, to lie within the pair tolerance of the
-support and in the face, unless the whole stretch to the next contact is proved to stay within the tolerance too; where
-neither is proved the plan is refused. Straight members against plates have always had this rule, arcs against plates
+support and in the face, unless the whole stretch to the next contact stays within the tolerance too. That is decided in
+exact numbers for lines and Bezier curves (Bernstein coefficients of the distance conditions), and for arcs from
+trigonometric polynomials with exact coefficients, to the last digits of their evaluation. Straight members against plates have always had this rule, arcs against plates
 get it here. The route with the R4 contexts is unchanged.
 
-No tolerance, limit or default is new. Not covered: cone/cone, cone/cylinder and elliptic pairs that nearly share a
+No tolerance, limit or default is new. Not covered: a member that runs along the wall from outside and ends on the rim
+(its line lies on the support, and `_clip` drops the single point); cone/cone, cone/cylinder and elliptic pairs that nearly share a
 ruling still go through `charts_support` alone.
 
 ## Cost

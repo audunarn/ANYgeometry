@@ -349,34 +349,86 @@ def _near_support(support, point, tolerance):
 
 
 def _stays_on_support(curve, start, end, support, tolerance):
-    """Whether ``curve`` stays within ``tolerance`` of ``support`` between two parameters: proved, or a refusal."""
+    """Whether ``curve`` stays within ``tolerance`` of ``support`` between two parameters.
+
+    Lines and Bezier curves are decided in exact numbers. An arc whose furthest point lies at the tolerance itself, to
+    the rounding of the evaluation, counts as staying: a touching end adds no second contact to the crossing there."""
     if type(curve) is LinePath:
-        points = curve.evaluate(start), curve.evaluate(end)
-        answer = segment_on_support(support, *points, tolerance)
-        if not answer and type(support) is Cone and any(
-                float(support.radius_start) * float(support.height)
-                + (float(support.radius_end) - float(support.radius_start)) * float(np.subtract(p, support.origin) @ support.axis)
-                < 0 for p in points):
-            answer = None                                    # an end beyond the apex, that far the proof does not go
-    elif type(curve) is EllipticArc:
-        answer = _arc_stays_on_support(curve, start, end, support, tolerance)
-    else:
-        answer = None
-        if type(curve) is BezierPath:
-            second = np.diff(np.asarray(curve.controls, dtype=float), n=2, axis=0)
-            degree = len(curve.controls) - 1
-            bend = degree * (degree - 1) * max(map(float, np.linalg.norm(second, axis=1)), default=0.)
-            # Between two of ``count + 1`` stations the curve leaves its chord by at most an eighth of the tolerance.
-            count = min(256, max(1, math.ceil(abs(end - start) * math.sqrt(bend / tolerance))))
-            left = tolerance - bend * ((end - start) / count) ** 2 / 8
-            points = [curve.evaluate(start + k * (end - start) / count) for k in range(count + 1)]
-            if left > 0 and all(segment_on_support(support, a, b, left) for a, b in zip(points, points[1:])):
-                answer = True
-            elif not all(segment_on_support(support, point, point, tolerance) for point in points):
-                answer = False
-    if answer is None:
+        return segment_on_support(support, curve.evaluate(start), curve.evaluate(end), tolerance)
+    if type(curve) is EllipticArc:
+        return _arc_stays_on_support(curve, start, end, support, tolerance)
+    if type(curve) is not BezierPath:
         raise GeometryError("whether a member end and the crossing next to it are one contact is not certified")
-    return answer
+    return _bezier_stays_on_support(curve, *sorted((start, end)), support, tolerance)
+
+
+def _bezier_stays_on_support(curve, start, end, support, tolerance):
+    """The distance conditions of ``segment_on_support`` as polynomials in the parameter, by the signs of their
+    Bernstein coefficients on halved intervals."""
+    origin, band = exact_vector(support.origin), Fraction(tolerance)
+    controls = [tuple(a - b for a, b in zip(exact_vector(tuple(map(float, point))), origin)) for point in curve.controls]
+    if end < 1:
+        controls = _halves(controls, Fraction(end))[0]
+    if start > 0:
+        controls = _halves(controls, Fraction(start) / Fraction(end))[1]
+    dot = lambda a, b: sum(x * y for x, y in zip(a, b))
+    degree = len(controls) - 1
+
+    def product(a, b):
+        return [sum((math.comb(degree, i) * math.comb(degree, k - i) * dot(a[i], b[k - i])
+                     for i in range(max(0, k - degree), min(degree, k) + 1)), Fraction(0)) / math.comb(2 * degree, k)
+                for k in range(2 * degree + 1)]
+
+    if type(support) is Plane:
+        normal = exact_vector(support.normal)
+        levels = [dot(normal, point) for point in controls]
+        band *= Fraction(math.sqrt(dot(normal, normal)))
+        return all(_positive_where([band - sign * value for value in levels], [Fraction(1)]) for sign in (1, -1))
+    first, last = ((support.radius, support.radius) if type(support) is Cylinder
+                   else (support.radius_start, support.radius_end))
+    first, slope = Fraction(first), (Fraction(last) - Fraction(first)) / Fraction(support.height)
+    axis = exact_vector(support.axis)
+    norm = dot(axis, axis)
+    radii = [first + slope * dot(point, axis) / norm for point in controls]
+    across = [_across(point, axis) for point in controls]
+    square, wide = product(across, across), band * Fraction(math.hypot(1., float(slope)))
+    outer, inner = ([(radius + sign * wide,) for radius in radii] for sign in (1, -1))
+    if not (_positive_where([a - b for a, b in zip(product(outer, outer), square)], radii)
+            and _positive_where([b - a for a, b in zip(product(inner, inner), square)], [r for r, in inner])):
+        return False
+    if min(radii) >= 0:
+        return True
+    apex = tuple(-first / slope * a for a in axis)           # beyond it the apex itself is the nearest point
+    away = [tuple(a - b for a, b in zip(point, apex)) for point in controls]
+    return _positive_where([band ** 2 - value for value in product(away, away)], [-radius for radius in radii])
+
+
+def _halves(controls, t):
+    """De Casteljau: the control points of the two parts of a curve, or of a polynomial, at ``t``."""
+    mix = ((lambda a, b: tuple(x + t * (y - x) for x, y in zip(a, b))) if isinstance(controls[0], tuple)
+           else lambda a, b: a + t * (b - a))
+    low, high = [controls[0]], [controls[-1]]
+    while len(controls) > 1:
+        controls = [mix(a, b) for a, b in zip(controls, controls[1:])]
+        low.append(controls[0])
+        high.append(controls[-1])
+    return low, high[::-1]
+
+
+def _positive_where(terms, guard):
+    """Whether a polynomial is not negative wherever ``guard`` is positive, both by their Bernstein coefficients.
+
+    A place where it only touches zero is narrowed down to the spacing of the parameters and counts as positive."""
+    todo = [(terms, guard, 0)]
+    while todo:
+        terms, guard, depth = todo.pop()
+        if min(terms) >= 0 or max(guard) <= 0:
+            continue
+        if any(terms[k] < 0 < guard[k] for k in (0, -1)):
+            return False
+        if depth < 53:
+            todo += [(*pair, depth + 1) for pair in zip(_halves(terms, Fraction(1, 2)), _halves(guard, Fraction(1, 2)))]
+    return True
 
 
 def _across(vector, axis):
@@ -386,57 +438,60 @@ def _across(vector, axis):
 
 
 def _arc_stays_on_support(arc, start, end, support, tolerance):
-    """As :func:`_stays_on_support` for an arc; None where neither is proved.
+    """As :func:`_stays_on_support` for an arc, from the signs of trigonometric polynomials of degree 2 in the angle.
 
-    The bounds are trigonometric polynomials of degree 2 in the angle. Samples and the size of their coefficients
-    decide them: an arc that runs along the support has small ones, however long it is."""
-    exact = tuple(a - b for a, b in zip(exact_vector(arc.center), exact_vector(support.origin)))
-    offset = np.array([float(value) for value in exact])
-    u, v = np.asarray(arc.u_vector, dtype=float), np.asarray(arc.v_vector, dtype=float)
-    low, high = (arc.start_angle + t * arc.sweep_angle for t in (start, end))
-    forms = []                                               # constant, cos, sin, cos 2, sin 2 and the size of the rounding
+    Their coefficients are taken in exact numbers, because they cancel: an arc that runs along the support has small
+    ones, however long it is."""
+    dot = lambda a, b: sum(x * y for x, y in zip(a, b))
+    band = Fraction(tolerance)
+    offset = tuple(a - b for a, b in zip(exact_vector(arc.center), exact_vector(support.origin)))
+    u, v = exact_vector(arc.u_vector), exact_vector(arc.v_vector)
+    low, high = sorted(arc.start_angle + t * arc.sweep_angle for t in (start, end))
     if type(support) is Plane:
-        normal = np.asarray(support.normal, dtype=float) / math.hypot(*support.normal)
-        size = float(np.linalg.norm(offset) + np.linalg.norm(u) + np.linalg.norm(v)) + tolerance
-        forms = [((sign * float(offset @ normal) + tolerance, sign * float(u @ normal), sign * float(v @ normal), 0., 0.),
-                  size) for sign in (1., -1.)]
-    else:
-        first, last = ((support.radius, support.radius) if type(support) is Cylinder
-                       else (support.radius_start, support.radius_end))
-        slope = (float(last) - float(first)) / float(support.height)
-        band, axis = tolerance * math.hypot(1., slope), np.asarray(support.axis, dtype=float)
-        rise, turn = (float(u @ axis), float(v @ axis)), math.atan2(float(v @ axis), float(u @ axis))
-        a, b = sorted((low, high))
-        # the lowest and the highest point of the stretch: its ends, and the turns of the height inside it
-        angles = [a, b, *(turn + k * math.pi for k in range(math.ceil((a - turn) / math.pi),
-                                                            math.floor((b - turn) / math.pi) + 1))]
-        heights = [float(offset @ axis) + rise[0] * math.cos(t) + rise[1] * math.sin(t) for t in angles]
-        if min(float(first) + slope * height for height in heights) <= band:
-            return None                                      # a stretch round the apex
-        # The distance to the axis against the radius there: the height itself only counts through the slope.
-        # Its large part, along the axis, is taken off before anything is rounded.
-        o, p, q = (np.array([float(value) for value in _across(vector, exact_vector(support.axis))])
-                   for vector in (exact, exact_vector(arc.u_vector), exact_vector(arc.v_vector)))
-        for sign in (1., -1.):
-            r, rp, rq = float(first) + sign * band + slope * float(offset @ axis), slope * rise[0], slope * rise[1]
-            terms = (r * r - float(o @ o) + (rp * rp - float(p @ p) + rq * rq - float(q @ q)) / 2,
-                     2 * (r * rp - float(o @ p)), 2 * (r * rq - float(o @ q)),
-                     (rp * rp - float(p @ p) - rq * rq + float(q @ q)) / 2, rp * rq - float(p @ q))
-            wide = abs(r) + abs(rp) + abs(rq) + sum(float(np.linalg.norm(vector)) for vector in (o, p, q))
-            along = abs(slope) * (abs(float(offset @ axis)) + abs(rise[0]) + abs(rise[1]))
-            forms.append((tuple(sign * term for term in terms), wide * (wide + along)))
-    answer = True
-    for terms, size in forms:
-        error = 16 * np.finfo(float).eps * size
-        bend = abs(terms[1]) + abs(terms[2]) + 4 * (abs(terms[3]) + abs(terms[4]))
-        angles = np.linspace(low, high, 4097)
-        values = (terms[0] + terms[1] * np.cos(angles) + terms[2] * np.sin(angles)
-                  + terms[3] * np.cos(2 * angles) + terms[4] * np.sin(2 * angles))
-        if values.min() < -error:
+        normal = exact_vector(support.normal)
+        band *= Fraction(math.sqrt(dot(normal, normal)))
+        return all(_stays_positive((sign * dot(offset, normal) + band, sign * dot(u, normal), sign * dot(v, normal),
+                                    0, 0), low, high) for sign in (1, -1))
+    first, last = ((support.radius, support.radius) if type(support) is Cylinder
+                   else (support.radius_start, support.radius_end))
+    slope = (Fraction(last) - Fraction(first)) / Fraction(support.height)
+    band *= Fraction(math.hypot(1., float(slope)))
+    axis = exact_vector(support.axis)
+    norm = dot(axis, axis)
+    # the radius at the height of the arc, and the distance to the axis there, both as constant, cos and sin
+    radius = [Fraction(first) + slope * dot(offset, axis) / norm, slope * dot(u, axis) / norm, slope * dot(v, axis) / norm]
+    o, p, q = (_across(vector, axis) for vector in (offset, u, v))
+
+    def form(sign):
+        r, rp, rq = radius[0] + sign * band, radius[1], radius[2]
+        return tuple(sign * term for term in (
+            r * r - dot(o, o) + (rp * rp - dot(p, p) + rq * rq - dot(q, q)) / 2,
+            2 * (r * rp - dot(o, p)), 2 * (r * rq - dot(o, q)),
+            (rp * rp - dot(p, p) - rq * rq + dot(q, q)) / 2, rp * rq - dot(p, q)))
+
+    if not _stays_positive((radius[0] - band, radius[1], radius[2], 0, 0), low, high):
+        raise GeometryError("whether a member end and the crossing next to it are one contact is not certified")
+    return all(_stays_positive(form(sign), low, high) for sign in (1, -1))
+
+
+def _stays_positive(terms, low, high):
+    """Whether ``c0 + c1 cos t + c2 sin t + c3 cos 2t + c4 sin 2t`` stays positive, or zero to the rounding."""
+    terms = tuple(map(float, terms))
+    size = sum(map(abs, terms))
+    error = 16 * np.finfo(float).eps * size
+    bend = abs(terms[1]) + abs(terms[2]) + 4 * (abs(terms[3]) + abs(terms[4]))
+    todo = [(low, high)]
+    while todo:
+        a, b = todo.pop()
+        middle, half = (a + b) / 2, (b - a) / 2
+        c, s, c2, s2 = math.cos(middle), math.sin(middle), math.cos(2 * middle), math.sin(2 * middle)
+        value = terms[0] + terms[1] * c + terms[2] * s + terms[3] * c2 + terms[4] * s2
+        if value < -error:
             return False
-        if values.min() - error < bend * ((high - low) / 4096) ** 2 / 8:
-            answer = None
-    return answer
+        steep = abs(-terms[1] * s + terms[2] * c - 2 * terms[3] * s2 + 2 * terms[4] * c2)
+        if value + error < steep * half + bend * half * half / 2 and middle not in (a, b):
+            todo += [(middle, b), (a, middle)]
+    return True
 
 
 def _axis_face_step(curve, domain, tolerance, check, arc_vertices):

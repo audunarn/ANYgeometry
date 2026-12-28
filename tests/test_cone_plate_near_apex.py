@@ -106,8 +106,9 @@ def test_a_plane_that_nearly_holds_the_apex(offset):
     _radial(model, .7, ACROSS, offset)
     cone, plate = (model.faces[i].surface for i in (1, 2))
     curve, = _shared(_plan(model))
+    # each of the two ends may be off by the tolerance
     assert np.linalg.norm(np.subtract(curve.evaluate(1.), curve.evaluate(0.))) == pytest.approx(math.hypot(1, .5),
-                                                                                                abs=1e-9)
+                                                                                                abs=2e-9)
     assert _off_both(model, curve, cone, plate) < 1.0001e-9
 
 
@@ -430,16 +431,16 @@ def test_a_shortened_arm_is_completed():
     seen = []
     original = bi._checked_steep_section
     try:
-        bi._checked_steep_section = lambda *a: seen.append(a) or original(*a)
+        bi._checked_steep_section = lambda *a, **k: seen.append(a) or original(*a, **k)
         _plan(model)
     finally:
         bi._checked_steep_section = original
-    first, second, _curves, tolerance, check = seen[0][:5]
+    first, second, _cut, tolerance, check = seen[0][:5]
     plane, cone = sorted((first.support, second.support), key=lambda s: isinstance(s, Cone))
     chart, = [c for c in qs.charts_support(cone, plane, tolerance=1e-9).curves if c.evaluate(.5)[0] > 0]
     for pieces in ([chart.subcurve(.3, .7)], [chart.subcurve(0., .4), chart.subcurve(.6, 1.)], [],
                    [chart.subcurve(2e-8, 1 - 2e-8)], [chart.subcurve(0., 1 - 4e-8)], [chart.subcurve(4e-8, 1.)]):   # R3-9, R4-3
-        whole = original(first, second, tuple(pieces), tolerance, check)
+        whole = original(first, second, lambda: tuple(pieces), tolerance, check)
         z = sorted((float(c.evaluate(0.)[2]), float(c.evaluate(1.)[2])) for c in whole)
         assert min(map(min, z)) < 3e-9 and max(map(max, z)) > 1 - 3e-9 and len(z) == 1
 
@@ -490,7 +491,7 @@ def test_the_r4_route_keeps_its_own_ruling():
     model.add_plate(model.add_points([(10., 0., 0.), (10., 1., 0.), (5., 1., 3.), (5., 0., 3.)]))
     kept, original = [], bi._checked_steep_section
     try:
-        bi._checked_steep_section = lambda f, s, curves, *a: kept.append((tuple(curves), original(f, s, curves, *a))) or kept[-1][1]
+        bi._checked_steep_section = lambda f, s, cut, *a: kept.append((tuple(cut()), original(f, s, cut, *a))) or kept[-1][1]
         with experimental_angular_patch(), experimental_trim_membership():
             try:
                 _plan(model)
@@ -777,3 +778,82 @@ def test_a_slender_cone_is_an_ordinary_cone():
     cone = Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2., 1.9999, 1., 0., math.pi / 2)
     assert not qs.rounded_steep_section(Plane((0., .3, 0.), (1., 0., 0.), (0., 0., 1.)), cone, 1e-9)
     assert qs.rounded_steep_section(Plane((0., 1e-9, 0.), (1., 0., 0.), (0., 0., 1.)), cone, 1e-9)
+
+
+# ---- review round 6: the route by angle answers wherever it is proved complete
+
+@pytest.mark.parametrize("offset", [3e-6, 1e-5, -1e-5, 1e-4])
+def test_a_chart_that_reaches_both_rims_stays(offset):
+    """R6-1: rounding could have moved its ends; they lie within the tolerance of the rims, so it is the answer."""
+    model = GeometryModel()
+    _cone(model, 2., 1.5, 1.)
+    _radial(model, .7, ACROSS, offset)
+    plane, cone = sorted((model.faces[i].surface for i in (1, 2)), key=lambda s: isinstance(s, Cone))
+    chart, = [c for c in qs.charts_support(cone, plane, tolerance=1e-9).curves if c.evaluate(.5)[1] > 0]
+    curve, = _shared(_plan(model))
+    assert type(curve) is type(chart)
+    ends = [sorted(c.evaluate(t).tolist() for t in (0., 1.)) for c in (curve, chart)]
+    assert np.allclose(*ends, rtol=0, atol=1e-9)
+
+
+def test_a_corner_that_touches_a_parabola_keeps_its_contact():
+    """R6-3: the replacement of the ellipse could not be cut there, and the plan was refused."""
+    model = GeometryModel()
+    _cone(model, 2., 1.5, 2.)
+    d, z0, r = 1e-11, 1.29, lambda z: 2. - z / 4
+    y = math.sqrt(d * (2 * r(z0) - d))
+    model.add_plate(model.add_points([(r(z0) - d, y, z0), (r(z0 - .1) - d, y + .1, z0 - .1),
+                                      (r(z0 + .1) - d, y + .1, z0 + .1)]))
+    contact, = _plan(model).face_contacts
+    assert np.linalg.norm(np.subtract(contact.position, (r(z0) - d, y, z0))) < 1e-9
+
+
+def test_no_curve_beyond_the_patch_is_published():
+    """R6-5: the ends of this chart lay thousands of kilometres away."""
+    model = GeometryModel()
+    _cone(model, 2., 1.5, 2.)
+    x = lambda y, z: (2. - z / 4 + 3e-10 - 2e-5 * y, y, z)
+    model.add_plate(model.add_points([x(0., -.1), x(.2, -.1), x(.2, 2.1), x(0., 2.1)]))
+    for curve in _shared(_plan(model)):
+        assert all(-2e-9 <= float(curve.evaluate(t)[2]) <= 2. + 2e-9 for t in (0., .5, 1.))
+
+
+def test_a_plane_that_touches_the_small_rim_touches_it_in_a_point():
+    """R6-6: the plane cuts an ellipse further out, and the route to it left the rim out."""
+    cone = Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2., 1.5, 2., -.5, 1.)
+    lean = np.array((-.250001, 0., 1.)) / math.hypot(.250001, 1.)
+    result = qs.cone_support(Plane((1.5, 0., 2.), (0., 1., 0.), tuple(lean)), cone, tolerance=1e-9)
+    assert not result.curves and np.allclose(result.points, [(1.5, 0., 2.)], rtol=0, atol=1e-9)
+
+
+@pytest.mark.parametrize("cut", [4e-9, 2e-9])
+def test_an_arm_short_of_its_rim_by_more_than_the_tolerance_is_completed(cut):
+    """R6-8"""
+    from anygeometry import batch_intersections as bi
+    model = GeometryModel()
+    _cone(model, 2., 1., 1.)
+    _radial(model, 0., ACROSS, offset=1e-6)
+    seen, original = [], bi._checked_steep_section
+    try:
+        bi._checked_steep_section = lambda *a, **k: seen.append(a) or original(*a, **k)
+        _plan(model)
+    finally:
+        bi._checked_steep_section = original
+    first, second, _cut, tolerance, check = seen[0][:5]
+    plane, cone = sorted((first.support, second.support), key=lambda s: isinstance(s, Cone))
+    chart, = [c for c in qs.charts_support(cone, plane, tolerance=1e-9).curves if c.evaluate(.5)[0] > 0]
+    rows = original(first, second, lambda: (chart.subcurve(0., 1 - cut),), tolerance, check)
+    z = [float(curve.evaluate(t)[2]) for curve in rows for t in (0., 1.)]
+    assert (max(min(abs(v), abs(v - 1.)) for v in z)) * math.sqrt(2) <= 1.01e-9
+
+
+def test_a_junction_is_recovered_only_where_the_pair_is_steep():
+    """R6-9: the measure of the pair and the one of a point on its curve are the same."""
+    from anygeometry.arrangement_geometry import LinePath, curve_junctions
+    cone = Cone((1000., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2., 1.5, 1., 0., math.pi / 2)
+    plane = Plane((1000., .01, 0.), (1., 0., 0.), (0., 0., 1.))
+    assert not qs.rounded_steep_section(plane, cone, 1e-9)
+    chart = qs.charts_support(cone, plane, tolerance=1e-9).curves[0]
+    start = np.asarray(chart.evaluate(.5)) + (8e-10, 0., 0.)
+    line = LinePath(tuple(start), tuple(start + (0., .001, .0001)))
+    assert curve_junctions(chart, line, tolerance=1e-9) == ()

@@ -5228,24 +5228,32 @@ def segment_on_support(support, start, end, tolerance):
     axis = exact_vector(support.axis)
     norm = exact_dot(axis, axis)
     heights = [exact_dot(offset, axis) / norm for offset in offsets]
-    radii = [Fraction(first) + slope * height for height in heights]
-    if min(radii) < 0:
-        return False
+    first_radius = Fraction(first)
+    radii = [first_radius + slope * height for height in heights]
+    apex = tuple(-first_radius / slope * a for a in axis) if slope else None
+    for offset, radius in zip(offsets, radii):               # beyond the apex that point itself is the nearest one
+        if radius < 0 and sum((a - b) ** 2 for a, b in zip(offset, apex)) > Fraction(tolerance) ** 2:
+            return False
+    if max(radii) < 0:
+        return True
     delta = tuple(b - a for a, b in zip(*offsets))
     rise, growth = heights[1] - heights[0], radii[1] - radii[0]
     # rho^2 = square + 2 cross t + grow t^2
     square = exact_dot(offsets[0], offsets[0]) - heights[0] ** 2 * norm
     cross = exact_dot(offsets[0], delta) - heights[0] * rise * norm
     grow = exact_dot(delta, delta) - rise ** 2 * norm
+    # Between an end beyond the apex and the height of the apex the distance to the cone is convex: those two decide.
+    begin = -radii[0] / growth if radii[0] < 0 else Fraction(0)
+    finish = -radii[0] / growth if radii[1] < 0 else Fraction(1)
     for sign in (1, -1):
-        edge, low, high = radii[0] + sign * band, Fraction(0), Fraction(1)
+        edge, low, high = radii[0] + sign * band, begin, finish
         if sign < 0 and min(edge, edge + growth) < 0:
             if max(edge, edge + growth) <= 0:
                 continue
             if growth > 0:
-                low = -edge / growth
+                low = max(low, -edge / growth)
             else:
-                high = -edge / growth
+                high = min(high, -edge / growth)
         a, b, c = (sign * (growth ** 2 - grow), sign * (edge * growth - cross), sign * (edge ** 2 - square))
         stops = [low, high] + ([-b / a] if a > 0 and low < -b / a < high else [])
         if any((a * t + 2 * b) * t + c < 0 for t in stops):

@@ -543,8 +543,8 @@ class QuadricIntersectionCurve:
             return None
         size = max(float(np.abs(point).max()), float(np.abs(origin).max()))
         lean = abs(float(np.asarray(self.second.axis) @ (axis + self.first.slope * out / radial)))
-        turn = math.sqrt(square) / abs(self.sweep_angle)
-        if not 8 * _EPS * size * (radial * math.hypot(1.0, self.first.slope) + turn * lean) > tolerance * lean * radial:
+        # the measure of ``quadric_supports.rounded_steep_section``, at this point
+        if not 8 * _EPS * (size + radial) * math.hypot(1.0, self.first.slope) > tolerance * lean:
             return None
         step = float((point - self.evaluate(tau)) @ tangent) / square
         if abs(step * self.sweep_angle) > 64 * _EPS * (1.0 + abs(self.start_angle) + size / radial):

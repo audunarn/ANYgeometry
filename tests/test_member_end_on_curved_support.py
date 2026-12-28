@@ -4,7 +4,7 @@ import math
 import numpy as np
 import pytest
 
-from anygeometry import (Cone, Cylinder, GeometryModel, IntersectionBatchPolicy, OrientedEdge, apply_intersections,
+from anygeometry import (Cone, Cylinder, GeometryModel, IntersectionBatchPolicy, OrientedEdge, Plane, apply_intersections,
                          plan_intersections)
 
 
@@ -222,3 +222,56 @@ def test_an_arc_on_a_tall_pipe_up_to_the_tolerance(gap):
     wide = .02 - 1e-8 * math.cos(.2) + gap
     arc = EllipticArc((1e-8, 0., 50.), (wide, 0., 0.), (0., wide, 0.), .2, 1.1)
     assert _stays_on_support(arc, 0., .3, pipe, 1e-9)
+
+
+# ---- review round 6
+
+def _quarter_pipe(model, radius, height):
+    p = model.add_points([(radius, 0., 0.), (0., radius, 0.), (0., radius, height), (radius, 0., height),
+                          (*(radius * math.sqrt(.5),) * 2, 0.), (*(radius * math.sqrt(.5),) * 2, height)])
+    model.add_face_from_loop([
+        OrientedEdge(model.add_arc(p[0], p[4], p[1]), True), OrientedEdge(model.add_line(p[1], p[2]), True),
+        OrientedEdge(model.add_arc(p[3], p[5], p[2]), False), OrientedEdge(model.add_line(p[0], p[3]), False)],
+        surface=Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), radius, height, 0., math.pi / 2))
+
+
+def test_an_arc_that_starts_at_the_tolerance_keeps_its_one_contact():
+    """R6-2: it starts 0.999902e-9 m from the wall and comes closer all the way."""
+    model, radius = GeometryModel(), 9.901973608444807
+    _quarter_pipe(model, 10., 1.)
+    model.add_member([model.add_arc(*model.add_points(
+        [(.1 + radius * math.cos(a), radius * math.sin(a), .5) for a in (.2, .75, 1.3)]))])
+    contact, = _plan(model).contacts
+    assert contact.member_parameters[0][1] == pytest.approx(4.6e-8, abs=1e-9)
+
+
+def test_curves_are_told_from_the_support_up_to_the_last_digits():
+    """R6-2, for all three kinds of curve and up to the tolerance from either side, against known distances."""
+    from anygeometry.arrangement_geometry import BezierPath, LinePath
+    from anygeometry.exact_curves import EllipticArc
+    from anygeometry.member_arrangements import _stays_on_support
+    pipe = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2., 1., 0., math.pi / 2)
+    wall = Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.))
+    for gap, near in ((.5e-9, True), (.9999e-9, True), (1.0001e-9, False), (2e-9, False)):
+        for sign in (1, -1):
+            r = 2. + sign * gap
+            arc = EllipticArc((0., 0., .5), (r, 0., 0.), (0., r, 0.), .2, 1.1)
+            assert _stays_on_support(arc, 0., 1., pipe, 1e-9) is near
+            assert _stays_on_support(LinePath((.6 * r, .8 * r, .1), (.6 * r, .8 * r, .9)), 0., 1., pipe, 1e-9) is near
+            flat = BezierPath(((0., 0., sign * gap), (.1, .2, sign * gap), (.5, .1, sign * gap)))
+            assert _stays_on_support(flat, 0., 1., wall, 1e-9) is near
+            bow = BezierPath(((0., 0., 0.), (.5, 0., 2 * sign * gap), (1., 0., 0.)))    # highest in its middle
+            assert _stays_on_support(bow, 0., 1., wall, 1e-9) is near
+            rise = BezierPath(((.6 * 2, .8 * 2, .1), (.6 * (2 + 2 * sign * gap), .8 * (2 + 2 * sign * gap), .3),
+                               (.6 * 2, .8 * 2, .9)))
+            assert _stays_on_support(rise, 0., 1., pipe, 1e-9) is near
+
+
+def test_a_member_that_ends_beside_the_apex_from_beyond():
+    """R6-2: the apex is the nearest point of the cone there, and no undecided case."""
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.member_arrangements import _stays_on_support
+    cone = Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 0., 1., 0., math.pi / 2)
+    assert _stays_on_support(LinePath((0., 0., 1. + 5e-10), (.6e-6, .8e-6, 1. - 1e-6)), 0., 1., cone, 1e-9)
+    assert not _stays_on_support(LinePath((0., 0., 1. + 5e-10), (0., 0., .9)), 0., 1., cone, 1e-9)
+    assert not _stays_on_support(LinePath((0., 0., 1. + 5e-9), (.6e-6, .8e-6, 1. - 1e-6)), 0., 1., cone, 1e-9)
