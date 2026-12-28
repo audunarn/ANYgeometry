@@ -719,19 +719,43 @@ def test_a_plate_that_is_clear_of_the_wall_is_never_refused(far, corners):
     assert not _shared(plan) and not plan.face_contacts
 
 
+def _turned(angle):
+    c, s = math.cos(angle), math.sin(angle)
+    return lambda p: (p[0] * c - p[1] * s, p[0] * s + p[1] * c, p[2])
+
+
 def test_a_chart_is_compared_with_the_section_in_metres():
-    """R8-5: gaps of 4e-9 m passed. ``same`` allows less than the tolerance of the pair, at an end and in between."""
+    """R8-5: gaps of 4e-9 m passed. ``_same_stretches`` allows less than the tolerance of the pair, at an end and in between."""
     cone = Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2., 1.5, 1., 0., math.pi / 2)
     plane = Plane((0., .01, 0.), (1., 0., 0.), (0., 0., 1.))
     section = qs.SteepSection(plane, cone, 1e-9)
     chart, = qs.charts_support(cone, plane, tolerance=1e-9).curves
     size = np.linalg.norm(np.subtract(chart.evaluate(1.), chart.evaluate(0.)))
     parts = [chord for chord in map(_line, section.chords(2.5e-10, None, _refine)) if chord.start[0] > 0]
-    no_edge = lambda points: False
-    assert section.same([chart], parts, no_edge)
+    from anygeometry.batch_intersections import _same_stretches
+    same = lambda charts, chords: _same_stretches(section, charts, chords, [], 1e-9)
+    assert same([chart], parts)
     at = lambda metres: metres / size
     for gap, held in ((5e-10, True), (1.5e-9, False), (4e-9, False)):
-        assert section.same([chart.subcurve(at(gap), 1.)], parts, no_edge) == held
-        assert section.same([chart.subcurve(0., .5), chart.subcurve(.5 + at(gap), 1.)], parts, no_edge) == held
-    assert not section.same([chart], parts[:len(parts) // 2], no_edge)      # a chart across what a face does not hold
+        assert same([chart.subcurve(at(gap), 1.)], parts) == held
+        assert same([chart.subcurve(0., .5), chart.subcurve(.5 + at(gap), 1.)], parts) == held
+    assert not same([chart], parts[:len(parts) // 2])      # a chart across what a face does not hold
+    assert not same([chart], parts[:3] + parts[4:])
+    assert not same([], parts) and not same([chart, chart], parts)
 
+
+@pytest.mark.parametrize("top, depth, side, angle", [
+    (1.5, 8e-4, .006, .6), (1.5, 8e-4, .006, .8), (2.4, 1.4e-4, .03, .9), (.5, 2.6e-5, .01, .6), (1.9, 4.1e-3, .001, .7)])
+def test_a_corner_through_a_parabola_is_cut_from_edge_to_edge(top, depth, side, angle):
+    """Angles do not resolve this section to the tolerance, its ends in metres do: the chart was refused."""
+    slope, turn = (top - 2.) / 2., _turned(angle)
+    x = lambda z: 2. + slope * z - depth
+    y = math.sqrt(depth * (2 * (2. + slope) - depth))
+    model = GeometryModel()
+    _cone(model, 2., top, 2.)
+    model.add_plate(model.add_points([turn((x(z), y + rise, z)) for z, rise in (
+        (1., -side), (.85, .2 - side), (1.15, .2 - side))]))
+    curve, = _shared(_plan(model))
+    length = np.linalg.norm(np.subtract(curve.evaluate(1.), curve.evaluate(0.)))
+    height = 2 * side * .15 / .2                             # of the corner where the section passes it, which is nearly straight
+    assert length == pytest.approx(height * math.hypot(1., slope), rel=.2)

@@ -131,10 +131,11 @@ ruling is the answer in all three cases. The lines are cut at the edges of both 
 **Charts.** Where no line is certified, `chords` follows the *whole* section with chords proved to a quarter of the tolerance.
 A stretch that no face edge comes near, by the certified clearance tests, is judged by its middle, so only the
 surroundings of edges are refined. No part in both faces is proof of no crossing. Otherwise the clipped charts of
-`charts_support` are the answer if they hold the same stretches of the section as the chords (`same`): in both
-directions, at every end and gap, to the tolerance in metres. A chart across a notch of the plate fails that, and so does
-one that misses a rim. Only along a face edge, within the tolerance of it, an end may differ by more. Where
-rounding blurs the angles by more than a quarter of the tolerance nothing is compared and the pair is refused.
+`charts_support` are the answer if they hold the same stretches of the section as the chords (`_same_stretches`): one
+chart, or several that join, for each stretch, past the same middle and with the same two ends to three quarters of the
+tolerance in metres. Angles are not compared: along a ruling a rounding of the angle can be any length. A chart across a
+notch of the plate fails that, and so does one that misses a rim. Only along a face edge, within the tolerance of it, an
+end may differ by more.
 
 **Points.** A rim touched from outside within the tolerance, a tip, and a corner of a face that touches the section are
 point contacts. A corner or a straight edge that the two faces share is no contact of its own, and two faces that are

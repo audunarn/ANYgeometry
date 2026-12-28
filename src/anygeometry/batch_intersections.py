@@ -2980,8 +2980,7 @@ def _steep_curves(first, second, clip, candidates, tolerance, check):
     curves = clipped(charts_support(cone.support, plane.support, tolerance=tolerance,
                                     cancellation_check=lambda: (check() or False)).curves)
     edges = [path.curve for face in (first, second) for loop in face.boundaries for path in loop]
-    if section.same(curves, parts, lambda points: any(
-            all(point_parameters(edge, point, tolerance=tolerance) for point in points) for edge in edges)) and all(
+    if _same_stretches(section, curves, parts, edges, tolerance) and all(
             any(math.dist(corner, point) <= tolerance for point in candidates[known:])
             or any(point_parameters(curve, corner, tolerance=tolerance) for curve in curves) for corner in corners):
         return curves
@@ -3035,6 +3034,53 @@ def _parts_in_both(section, first, second, tolerance, check):
                 and all(face.contains(station, 0., tolerance) for face in faces)):
             corners.append(tuple(map(float, point)))
     return parts, corners
+
+
+def _same_stretches(section, curves, parts, edges, tolerance):
+    """Whether charts and chords hold the same stretches of a :class:`SteepSection`, by the ends of each in metres.
+
+    Angles do not tell: along a ruling a step in angle of one rounding can be a step of any length. A chord may be a
+    quarter of the tolerance off the section, so three quarters are left for each end and gap. An end may differ by
+    more along an edge of a face."""
+    near = .75 * tolerance
+
+    def chained(items):
+        chains = []
+        for item in items:
+            chain = [*(tuple(map(float, item.evaluate(t))) for t in (0., 1.)), [item]]
+            for other in chains[:]:
+                for a, b in ((0, 0), (0, 1), (1, 0), (1, 1)):
+                    if math.dist(chain[a], other[b]) <= near:
+                        chain = [chain[1 - a], other[1 - b], chain[2] + other[2]]
+                        chains = [kept for kept in chains if kept is not other]
+                        break
+            chains.append(chain)
+        return chains
+
+    def meet(one, other):
+        return math.dist(one, other) <= near or any(all(point_parameters(edge, point, tolerance=tolerance) for point in (
+            one, other, section.beside(np.add(one, other) / 2))) for edge in edges)
+
+    def holds(part, point):
+        """Whether a chord follows the section past ``point``. A stretch taken as a whole is no close chord: by station."""
+        low, high, station = (float(section.first.axial(np.asarray(p))) for p in (part.start, part.end, point))
+        return bool(point_parameters(part, point, tolerance=tolerance)) or (
+            min(low, high) < station < max(low, high) and math.dist(section.beside(point), section.beside(
+                part.evaluate((station - low) / (high - low)))) <= tolerance)
+
+    charts, stretches = chained(curves), chained(parts)
+    if len(charts) != len(stretches):
+        return False
+    for start, end, own in charts:
+        middle = max(own, key=lambda curve: math.dist(curve.evaluate(0.), curve.evaluate(1.))).evaluate(.5)
+        for stretch in stretches:
+            if any(holds(part, middle) for part in stretch[2]) and any(
+                    meet(start, stretch[a]) and meet(end, stretch[1 - a]) for a in (0, 1)):
+                stretches = [kept for kept in stretches if kept is not stretch]
+                break
+        else:
+            return False
+    return True
 
 
 def _clear_of(chord, edge, reach):

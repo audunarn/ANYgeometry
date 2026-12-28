@@ -672,74 +672,10 @@ class SteepSection:
                 elif verdict is None:                             # ends: the bound falls with the square of the length
                     todo += [(s0, middle, side), (middle, s1, side)]
 
-    def same(self, curves, parts, on_edge):
-        """Whether charts and the chords ``parts`` hold the same stretches of the section, by their angles.
-
-        Only where angles resolve it. A chord may be a quarter of the tolerance off the section, so three quarters are
-        left, in metres, for each end and gap. An end may differ by more along an edge of a face:
-        ``on_edge(points)`` tells whether points lie on one edge by the tolerance."""
-        if not curves or not self._angles_resolve(point for part in parts for point in (part.start, part.end)):
-            return False
-        held = [sorted((curve.start_angle, curve.start_angle + curve.sweep_angle)) for curve in curves]
-        wanted = [[self._angle_near(part.evaluate(t)) for t in (0., 1.)] for part in parts]
-        wanted = [sorted((a, a + math.remainder(b - a, TWO_PI))) for a, b in wanted]
-        return not self._left(wanted, held, on_edge) and not self._left(held, wanted, on_edge)
-
-    def _at_angle(self, angle):
-        level = float(self.b0) + math.sqrt(float(self.a2)) * math.cos(angle - self.phi)
-        return self._on_cone(angle, exact(-float(self.c) / level)) if level else (math.inf,) * 3
-
-    def _angle_near(self, point):
-        """The angle of the section next to a point of a chord: the one of the point, or of its station on either arm
-        where the section runs along the rulings."""
+    def beside(self, point):
+        """The point of the section at the station of ``point``, on the arm that is nearer to it."""
         s = exact(float(self.first.axial(np.asarray(point)))) + self.apex_z
-        tau = self._tau(s)
-        return min((self.first.angle_of(point), self.phi + tau, self.phi - tau),
-                   key=lambda angle: math.dist(self._at_angle(angle), point))
-
-    def _angles_resolve(self, points):
-        """Whether rounding moves these points of the section by less than a quarter of the tolerance along it.
-
-        A step in angle moves the station by ``s sqrt(Q)/|c|`` times it, and the angle of a point is rounded with its
-        coordinates; an error of the sum ``B``, which cancels, moves it by ``s |s_max|/|c|`` times it."""
-        first, c, far = self.first, abs(float(self.c)), max(abs(float(value)) for value in self.first.origin)
-        size = max(abs(float(s)) for s in self.ends) * (1.0 + abs(first.slope))
-        for point in points:
-            s = float(first.axial(np.asarray(point))) + float(self.apex_z)
-            radius = abs(first.slope * s)
-            step = (far + radius) / abs(first.slope) * math.sqrt(max(0.0, float(self.q(exact(s))))) + 4 * abs(s) * size
-            if 4 * _EPS * step * self.lean > c * self.tolerance / 4:
-                return False
-        return True
-
-    def _left(self, spans, others, on_edge):
-        """Whether the angles ``spans`` hold a stretch that ``others`` do not."""
-        at = self._at_angle
-
-        def near(u, v, share):
-            return abs(v - u) <= 1e-3 and math.dist(at(u), at(v)) <= share * self.tolerance
-
-        def joined(rows):
-            whole = []
-            for low, high in sorted(rows):
-                if whole and (low <= whole[-1][1] or near(whole[-1][1], low, 1 / 64)):
-                    whole[-1][1] = max(whole[-1][1], high)
-                else:
-                    whole.append([low, high])
-            return whole
-
-        others = joined(others)
-        for low, high in joined(spans):
-            gaps, stops = [(low, high)], set()
-            for a, b in others:
-                for turn in range(math.ceil((low - b) / TWO_PI), math.floor((high - a) / TWO_PI) + 1):
-                    start, end = a + turn * TWO_PI, b + turn * TWO_PI
-                    stops.update((start, end))
-                    gaps = [piece for u, v in gaps for piece in ((u, min(v, start)), (max(u, end), v)) if piece[1] > piece[0]]
-            for u, v in gaps:
-                if not near(u, v, .75) and not (len({u, v} & stops) == 1 and on_edge([at(u), at((u + v) / 2), at(v)])):
-                    return True
-        return False
+        return min((self.point(side, s) for side in (-1.0, 1.0)), key=lambda other: math.dist(other, point))
 
 
 def _exact_root(value):
