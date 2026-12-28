@@ -455,7 +455,7 @@ def coplanar_contacts(first, second, plane, tolerance, known=(), overlaps=False)
             beside = beside and shared_length > 0 and shared_length ** 2 * unit > limit * size * lengths[edge]
         if not beside:
             continue
-        longer = max((one, two), key=lambda edge: (lengths[edge], stored[edge]))
+        longer = max((one, two), key=lambda edge: (lengths[edge], stored[edge], stored[after[edge]]))
         found = sorted(found, key=lambda name: (station(name, longer), stored[name]))
         if within(corners[found[0]], corners[found[-1]], corners[found[-1]]):
             continue

@@ -8,8 +8,8 @@ All notable user-visible changes to ANYgeometry are documented here.
   models that are turned out of the axes and at slanted edges. Rounding of the points made the polygon overlay lose a part of
   the contact or all of it, so `plan_intersections` connected a part of the joint, or nothing, without a message, and
   `query_intersection` gave a shorter line, `TOUCH_POINT` or `DISJOINT`. Edges count as touching within the length tolerance
-  of the pair (1e-9 m; 1e-12 of the size for plates over 1000 m), decided in exact arithmetic; no tolerance is new. Answers that
-  had the whole contact, with no line shorter than that, are bit-identical. **Changed
+  of both plates (1e-9 m; 1e-12 of the size for a plate over 1000 m), decided in exact arithmetic; no tolerance is new. Answers
+  that had the whole contact, in lines longer than that, are bit-identical. **Changed
   result:** a gap of at most that tolerance is a contact now; it was left open without a message. What cannot be decided is
   refused with `coplanar_contact_unresolved`. See [Flat plates in one plane](docs/coplanar-boundary-contact.md).
 - **Fixed:** faces that lie side by side on one NURBS surface can be planned and applied together with members, also

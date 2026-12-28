@@ -2467,14 +2467,25 @@ def _whole_boundary_contact(
         ]
         for handle in (first, second)
     ]
-    found = coplanar_contacts(*loops, first_plane, tolerance, [part.witnesses for part in components], overlaps)
-    if found is None:
-        return None
-    lines, points = found
     corners = [[tuple(ring.coords) for ring in (polygon.exterior, *polygon.interiors)] for polygon in polygons]
+    # A skewed chart does not give a corner back within the tolerance. Then the stored point is the witness.
+    stored = {uv[:2]: point for region, rings in zip(loops, corners) for loop, ring in zip(region, rings)
+              for point, uv in zip(loop, ring)}
+    repaired = []
+    for part in components:
+        witnesses = [stored.get(uv, point) for uv, point in zip(part.first_parameter_path, part.witnesses)]
+        if any(math.dist(point, old) > tolerance for point, old in zip(witnesses, part.witnesses)):
+            part = replace(part, witnesses=tuple(tuple(map(float, point)) for point in witnesses))
+        repaired.append(part)
+    found = coplanar_contacts(*loops, first_plane, tolerance, [part.witnesses for part in repaired], overlaps)
+    if found is None:
+        if all(part is old for part, old in zip(repaired, components)):
+            return None
+        repaired.sort(key=lambda item: (item.witnesses[0], len(item.witnesses)))
+        return tuple(repaired), any(math.dist(part.witnesses[0], part.witnesses[-1]) > tolerance for part in repaired)
+    lines, points = found
     made = []
     for names in (*lines, *((name,) for name in points)):
-        # The stored points themselves: a skewed chart does not give them back within the tolerance.
         witnesses = tuple(tuple(map(float, loops[side][loop][index])) for side, loop, index in names)
         path = tuple(tuple(map(float, corners[side][loop][index][:2])) for side, loop, index in names)
         other = tuple(tuple(map(float, second_plane.local_uv(np.asarray(point)))) for point in witnesses)
@@ -2493,10 +2504,8 @@ def _query_planar_faces(
     first_plane: Plane,
     second_plane: Plane,
 ) -> IntersectionResult:
-    scale = max(
-        _face_length_scale(geometry, first.id),
-        _face_length_scale(geometry, second.id),
-    )
+    scales = _face_length_scale(geometry, first.id), _face_length_scale(geometry, second.id)
+    scale = max(scales)
     tolerance = geometry.tolerance.effective_length(scale)
     supports = qualified_plane_plane(
         first_plane,
@@ -2565,7 +2574,8 @@ def _query_planar_faces(
             try:
                 whole = _whole_boundary_contact(
                     geometry, first, second, first_plane, second_plane, (first_polygon, second_polygon), components,
-                    bool(overlap.area), tolerance,
+                    # A contact is within the tolerance of each face: an arrangement has that of its own face.
+                    bool(overlap.area), min(geometry.tolerance.effective_length(length) for length in scales),
                 )
             except GeometryError as error:
                 return _qualified_result(

@@ -417,3 +417,39 @@ def test_a_complete_answer_with_another_line_across_a_gap_is_refused():
         coplanar_contacts(first, second, FLAT, T, known)
     assert coplanar_contacts(first, second, FLAT, T, known[:1]) is None
     assert coplanar_contacts(first, second, FLAT, T, known, True) is None       # there is a small overlap: left to the caller
+
+
+@pytest.mark.parametrize('gap, touches', [(.9*T, True), (2*T, False)])
+@pytest.mark.parametrize('order', [(1, 2), (2, 1)])
+def test_a_contact_is_within_the_tolerance_of_the_smaller_plate(gap, touches, order):
+    """The tolerance of a plate of 4000 m is 4 T, but the other plate is divided with T: a line for one of them only is no joint."""
+    model = GeometryModel()
+    for outline in (box(-4000, 0, 0, 1), box(gap, 1, -1, 2)):
+        model.add_plate(model.add_points([(x, y, 0.) for x, y in outline]))
+    assert queried(model, *order).kind is (IntersectionKind.OVERLAP_CURVE if touches else IntersectionKind.DISJOINT)
+    apply_intersections(model, planned(model), policy=IntersectionBatchPolicy())
+    assert len(shared_lines(model)) == touches
+
+
+def test_the_ends_of_a_line_do_not_depend_on_the_order_of_equal_edges():
+    first = [ring([(0, 0), (1, -.25*T), (1, -1), (0, -1)])]
+    second = [ring([(0, 0), (1, .25*T), (1, 1), (0, 1)])]
+    made = []
+    for pair in ((first, second), (second, first)):
+        lines, points = coplanar_contacts(*pair, FLAT, T)
+        assert points == [] and len(lines) == 1
+        made.append({pair[side][loop][k] for side, loop, k in lines[0]})
+    assert made[0] == made[1]
+
+
+@pytest.mark.parametrize('order', [(1, 2), (2, 1)])
+def test_a_whole_edge_is_common_whichever_plate_has_the_skewed_chart(order):
+    model = GeometryModel()
+    for outline, v in ((box(0, 1, .4, 1.1), (0., 1., 0.)), (box(1, 3, .4, 1.1), (1., 1e-8, 0.))):
+        points = model.add_points([(x, y, 0.) for x, y in outline])
+        model.add_face([model.add_line(a, b) for a, b in zip(points, points[1:] + points[:1])], surface=Plane((0., 0., 0.), (1., 0., 0.), v))
+    result = queried(model, *order)
+    assert result.kind is IntersectionKind.OVERLAP_CURVE
+    assert {point for part in result.components for point in part.witnesses} == {(1., .4, 0.), (1., 1.1, 0.)}
+    apply_intersections(model, planned(model), policy=IntersectionBatchPolicy())
+    assert len(shared_lines(model)) == 1
