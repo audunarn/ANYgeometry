@@ -495,3 +495,13 @@ def test_a_plate_under_a_metre_has_the_tolerance_of_its_own_size(gap, touches):
         IntersectionKind.OVERLAP_CURVE if touches else IntersectionKind.DISJOINT)
     apply_intersections(model, planned(model), policy=IntersectionBatchPolicy())
     assert len(shared_lines(model)) == touches
+
+
+def test_the_residual_of_the_answer_is_the_distance_of_its_parameters():
+    model = pair_with(.6*T, .6*T)
+    result = queried(model)
+    part, = result.components
+    planes = [model.faces[k].surface for k in (1, 2)]
+    off = max(far(plane.evaluate(*uv), point) for plane, path in zip(planes, (part.first_parameter_path, part.second_parameter_path))
+              for uv, point in zip(path, part.witnesses))
+    assert .5*T < off <= part.max_residual <= result.tolerance_used

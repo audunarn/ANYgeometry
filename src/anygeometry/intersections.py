@@ -2499,8 +2499,11 @@ def _whole_boundary_contact(
         witnesses = tuple(tuple(map(float, loops[side][loop][index])) for side, loop, index in names)
         path = tuple(tuple(map(float, corners[side][loop][index][:2])) for side, loop, index in names)
         other = tuple(tuple(map(float, second_plane.local_uv(np.asarray(point)))) for point in witnesses)
+        residual = max(math.dist(point, support.evaluate(*uv).tolist())
+                       for support, uvs in ((first_plane, path), (second_plane, other)) for point, uv in zip(witnesses, uvs))
         made.append(IntersectionComponent(
             witnesses, IntersectionQuality.VERIFIED_APPROXIMATE, first_parameter=path[0], second_parameter=other[0],
+            max_residual=residual,
             first_parameter_path=path, second_parameter_path=other, first_subparent=first, second_subparent=second,
         ))
     made.sort(key=lambda item: (item.witnesses[0], len(item.witnesses)))

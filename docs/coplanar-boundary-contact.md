@@ -28,8 +28,10 @@ decided in whole numbers on the stored points, so rounding decides nothing.
 
 The overlay is still asked first. Its answer is kept, to the last bit, if every line and point of the rule is in it and all its
 lines are longer than the tolerance of the pair. Otherwise the answer is made of all lines and points of the rule, between the
-stored points themselves; a shorter line is then a point. The overlay is made in the chart of the first face. If that is so skewed that it
-does not give the stored corners back within the tolerance (by 1e-8, say), the overlay is not used.
+stored points themselves; a shorter line is then a point. The overlay is made in the chart of the first face. If that does not
+give the stored corners back within the tolerance (axes that are parallel but for 1e-8, or an origin some 1e6 m away), the overlay is of
+other outlines than the stored ones, and lines and points are those of the rule alone. An area over the area tolerance is
+refused before that.
 
 **Why no wrong connection follows.** The distance to a straight edge is a convex function along a line. Both ends of the line are
 within the tolerance of both edges, so every point between them is too. Nothing is connected over a larger distance, and plates
@@ -76,3 +78,12 @@ The overlay still compares areas and lengths in the units of the chart, so a cha
 the open defects in [coplanar-edge-joined.md](coplanar-edge-joined.md)). `plan_imprint` lists the creation of an edge also for a pair
 that touches in a point only. With a chart that is skewed by 1e-8 the points of the answer are right, but its parameters in that
 chart are only as exact as the chart is.
+
+A plan can leave a contact open, without a message, that the query of the pair finds. Both cases are in models without any gap too:
+
+- plates of kilometres that are apart by some 1e-9 m across their plane: the planner takes the tolerance for the two planes from the
+  charts of the faces (1e-9 m for unit axes), and the query takes it from the plates (4e-9 m for 4 km);
+- two joints on one edge that end closer to each other than the tolerance of that plate, but not of the others (2.5e-6 m on a plate
+  of 8 m, with a relative tolerance of 1e-6; or a joint of 2e-9 m with the default). One plate then has one point where the other has two.
+
+A check in the planner that both faces have received each joint would turn these into refusals. It is not a part of this change.
