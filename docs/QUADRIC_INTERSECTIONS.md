@@ -111,15 +111,15 @@ parallel to a ruling cuts a parabola, which one rounding turns into an ellipse w
 
 **Which route answers.** The ordinary route runs first, and whatever it finds for a pair of faces, a curve, a point or a
 refusal, is the answer, unchanged. Only where a plate and a cone patch get nothing at all, `_steep_curves` runs. It ends in
-one of three ways: curves proved to be all that both faces hold of the section, nothing where that is proved, or a
-refusal (`NEAR_APEX_REFUSAL`). Where the ordinary route finds a part of the section, that part stays the whole answer.
+one of three ways: curves proved to be all that both faces hold of the section, nothing where the two are proved to be
+apart, or a refusal (`NEAR_APEX_REFUSAL`). Where the ordinary route finds a part of the section, that part stays the whole answer.
 
 **No pair is taken for ordinary.** Whether an empty answer of the ordinary route is proof depends on what its smallest angle
 means in metres on that section, so every such pair takes the exact search. That costs a few milliseconds, and in
 ordinary models no pair comes here: the faces have a crossing, or their boxes are apart. A plate square to the axis is
 the exception (`level`): it cuts a circle, on which the ordinary route drops less than the tolerance. Where rounding puts
-a deck just outside the end of the cone there is no circle; a rim that is within the tolerance of the deck all the way,
-or its part inside the deck, is then the answer, and a rim that is so for a part of it only is refused.
+a deck just outside the end of the cone there is no circle; a rim that is within the tolerance of the deck all the way
+is then the answer, as far as the deck holds it.
 
 **Lines** (`SteepSection.lines`). The section is `B(t) s + c = 0` with the station `s` from the apex; its numbers are exact.
 Rational arithmetic decides which ends of the cone it crosses; a section that reaches neither end nor turns round in
@@ -130,8 +130,8 @@ it bounds the distance both ways. On a cone that ends in its tip the two chords 
 plane that comes within the tolerance of both rims and cuts them by no more than a few ulp touches the cone along the
 ruling between the two nearest points; the last digit of a corner decides whether it cuts, touches or misses, and the
 ruling is the answer in all three cases. The two arms of a plate that cuts are then 1e-7 m or so beside it. What both faces
-hold of two lines further out than the arms are anywhere, they must hold of the ruling too; where an edge runs between
-them the pair is refused (`_ruling_holds`). The lines are cut at the edges of both faces like any other line.
+hold of the arms, by the chords below, they must hold of the ruling too; where an edge runs between them the pair is
+refused (`_ruling_holds`). The lines are cut at the edges of both faces like any other line.
 
 **Charts.** Where no line is certified, `chords` follows the *whole* section with chords proved to a quarter of the tolerance.
 A stretch that no face edge comes near, by the certified clearance tests, is judged by its middle, so only the
@@ -145,9 +145,13 @@ notch of the plate fails that, and so does one that misses a rim.
 point contacts. A corner or a straight edge that the two faces share is no contact of its own, and two faces that are
 tangent to each other along the straight edges they both end on do not cross there.
 
-An edge of a face can end it just beside the touching point of a rim: the two are within the tolerance of each other up to
-some 1e-5 m beside it. Where nothing else is found, the point of an edge nearest to the rim is then the contact. Beside the
-ruling of a tangent plate the same makes a refusal, because there it is a line and not a point.
+**Nothing only by proof** (`_apart`). Two faces can come within the tolerance without a crossing that both hold: an edge
+may end a plate up to some 1e-4 m beside the ruling or the rim it touches. So "nothing" is never the outcome of a search.
+The cone patch is halved, in angle or along its rulings, until each cell is clear: all of it is further than the tolerance from
+the plane, or it is off one of the two faces, because no edge of that face comes near and one point is off it. A cell that
+both faces hold, or that stays open, ends in a refusal. What lies beside a line, a contact or a joint that is already known is
+not counted, up to 1e-4 m or so. The same proof stands behind lines along rulings and behind contacts. Charts do not need it: the
+chords have followed all of the section.
 
 **One distance.** Every contact and every end of a curve that this route gives, and every member end it adds, lies within the
 tolerance of the finite faces (`on_face`): the distance in space to the nearest point of the trimmed face. The distance to

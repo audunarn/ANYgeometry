@@ -5271,8 +5271,8 @@ def on_face(domain, point, tolerance):
     """Whether ``point`` is proved to lie within ``tolerance`` of a trimmed Plane, Cylinder or Cone: one distance in space.
 
     That is so within the tolerance of an edge, or of the support where the nearest point of the support is inside the
-    edges. ``domain.contains`` allows the tolerance beyond an edge, next to the distance from the support. So close to
-    an edge the side is read from a point twice as far from it. A cone's nearest point is taken on its ruling."""
+    edges. ``domain.contains`` allows its tolerance beyond an edge, next to the distance from the support. So it gets less
+    than the distance of that point from every edge. A cone's nearest point is taken on its ruling."""
     support, point = domain.support, np.asarray(point, dtype=float)
     curves = [path.curve for loop in domain.boundaries for path in loop]
     if any(np.linalg.norm(_nearest_on(curve, point) - point) <= tolerance for curve in curves):
@@ -5280,13 +5280,10 @@ def on_face(domain, point, tolerance):
     if not segment_on_support(support, point, point, tolerance):
         return False
     foot = _foot(support, point)
-    near = min((_nearest_on(curve, foot) for curve in curves), key=lambda other: np.linalg.norm(other - foot))
-    away = float(np.linalg.norm(foot - near))
-    if away <= 2 * tolerance:
-        if not away:
-            return False
-        foot = near + 2 * tolerance / away * (foot - near)
-    return domain.contains(LinePath(tuple(foot), tuple(foot)), 0., tolerance)
+    away = min(float(np.linalg.norm(_nearest_on(curve, foot) - foot)) for curve in curves)
+    if away <= 1e-14 * float(np.abs(foot).max()) + tolerance / 1024:                       # then an edge is as near as the foot
+        return False
+    return domain.contains(LinePath(tuple(foot), tuple(foot)), 0., min(tolerance, away / 4))
 
 
 def _foot(support, point):

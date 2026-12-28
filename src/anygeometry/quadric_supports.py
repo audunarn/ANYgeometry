@@ -541,17 +541,30 @@ class SteepSection:
         angles = {self._lowest(s) for s in wide}
         return tuple(self._on_cone(angle, s) for angle in angles for s in self.ends) if len(angles) == 1 else None
 
-    def strip(self):
-        """The largest distance of the section from the ruling ``tangent``, and lines in the plane beside both arms."""
+    def width(self):
+        """The largest distance of the section from the ruling ``tangent``."""
         stations = [*self.ends]
         if self.a2 != self.b0 * self.b0:                          # where Q has its extreme value
             top = self.b0 * self.c / (self.a2 - self.b0 * self.b0)
             stations += [top] if min(self.ends) < top < max(self.ends) else []
-        width = abs(float(self.slope)) * math.sqrt(max(0.0, *(float(self.q(s) / self.a2) for s in stations)))
-        start, end = map(np.asarray, self.tangent)
-        across = np.cross(self.normal, end - start)
-        across *= (width + 2 * self.tolerance) / np.linalg.norm(across)
-        return width, [(tuple(start + side * across), tuple(end + side * across)) for side in (-1.0, 1.0)]
+        return abs(float(self.slope)) * math.sqrt(max(0.0, *(float(self.q(s) / self.a2) for s in stations)))
+
+    def heights(self, begin, end, s0, s1):
+        """The least and the largest height above the plane of the points of the cone between two angles and stations,
+        and how much of it each of the two makes."""
+        turns = [(angle - self.phi) / math.pi for angle in (begin, end)]
+        cosines = [math.cos(math.pi * turn) for turn in turns]
+        inner = range(math.ceil(min(turns)), math.floor(max(turns)) + 1)
+        cosines += [1.0] * any(k % 2 == 0 for k in inner) + [-1.0] * any(k % 2 for k in inner)
+        size = math.sqrt(float(self.a2))
+        ends = [[float(self.c + self.b0 * s) + size * float(s) * c for c in (min(cosines), max(cosines))] for s in (s0, s1)]
+        return (min(map(min, ends)), max(map(max, ends)), max(abs(a - b) for a, b in ends),
+                max(abs(a - b) for a, b in zip(*ends)))
+
+    def lowest_ruling(self):
+        """The ruling of the cone nearest to the plane."""
+        wide = max(self.ends, key=abs)
+        return tuple(self._on_cone(self._lowest(wide), s) for s in self.ends)
 
     def level(self):
         """Whether both rims lie in the direction of the plane to four times the tolerance: a plate square to the axis.
@@ -559,21 +572,10 @@ class SteepSection:
         return math.sqrt(float(self.a2)) * max(abs(float(s)) for s in self.ends) <= 4 * self.tolerance
 
     def rims_within(self):
-        """The heights of the rims of which a part lies within the tolerance of the plane, and whether all of it does."""
+        """The heights of the rims that lie within the tolerance of the plane all the way round."""
         a = math.sqrt(float(self.a2))
-        levels = [(s, abs(float(self.c + self.b0 * s)), a * abs(float(s))) for s in self.ends if not self.at_tip(s)]
-        return [(float(s - self.apex_z), level + reach <= self.tolerance) for s, level, reach in levels
-                if level - reach <= self.tolerance]
-
-    def grazes(self):
-        """The rims whose nearest point to the plane, or deepest below it, is within the tolerance: it, and the nearest
-        point of that rim to any other point."""
-        first = self.first
-        for s in self.ends:
-            if not self.at_tip(s) and not self.level() and abs(self._gap(s)) <= self.tolerance:
-                yield self._on_cone(self._lowest(s), s), lambda point, s=s: self._on_cone(math.atan2(*(
-                    float(np.subtract(point, first.origin) @ np.asarray(side))
-                    for side in (first.circumferential_direction, first.radial_direction))), s)
+        return [float(s - self.apex_z) for s in self.ends
+                if not self.at_tip(s) and abs(float(self.c + self.b0 * s)) + a * abs(float(s)) <= self.tolerance]
 
     def touches(self):
         """The points where the plane touches a rim from outside, or the tip of the cone, within the tolerance."""

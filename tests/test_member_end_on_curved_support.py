@@ -434,3 +434,37 @@ def test_ends_on_a_flat_plate_are_found_as_before(gap, straight, arc):
     ids = model.add_points([(0., 0., gap), (.2, 0., .1), (.4, 0., .4)])
     model.add_member([model.add_arc(*ids) if arc else model.add_line(ids[0], ids[2])])
     assert len(_contacts(model)) == (not gap if arc else straight)
+
+
+# ---- review round 11
+
+@pytest.mark.parametrize("aside, height, contact", [(.4e-9, .85e-9, False), (.4e-9, -.85e-9, True), (-.4e-9, .85e-9, True),
+                                                    (.1e-9, .1e-9, True)])
+def test_an_end_beside_an_inner_corner_of_the_face(aside, height, contact):
+    """R11-1: the tolerance beside the one edge hid the distance to the other. The wall ends in an L; 1.24e-9 m at most."""
+    model = GeometryModel()
+    at = lambda a, z: (2. * math.cos(a), 2. * math.sin(a), z)
+    p = model.add_points([at(*point) for point in ((0., 0.), (1., 0.), (1., .5), (.5, .5), (.5, 1.), (0., 1.),
+                                                   (.5, 0.), (.75, .5), (.25, 1.))])
+    model.add_face_from_loop([
+        OrientedEdge(model.add_arc(p[0], p[6], p[1]), True), OrientedEdge(model.add_line(p[1], p[2]), True),
+        OrientedEdge(model.add_arc(p[2], p[7], p[3]), True), OrientedEdge(model.add_line(p[3], p[4]), True),
+        OrientedEdge(model.add_arc(p[4], p[8], p[5]), True), OrientedEdge(model.add_line(p[5], p[0]), True)],
+        surface=Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2., 1., 0., 1.))
+    out = lambda r: (r * math.cos(.5 + aside), r * math.sin(.5 + aside), .5 + height)
+    gap = .95e-9 if not contact or min(aside, height) < 0 else .2e-9
+    model.add_member([model.add_line(*model.add_points([out(2. + gap), out(3.)]))])
+    assert len(_contacts(model)) == contact
+
+
+@pytest.mark.parametrize("dip, contacts", [(-3.3e-9, 2), (.5e-9, 0)])
+def test_a_member_that_leaves_the_rim_between_its_ends(dip, contacts):
+    """R11-5: a spline 3e-10 m outside the wall; its middle is 1.4e-9 m below the rim, or it stays on the face."""
+    model = GeometryModel()
+    _patch(model, 2., 2., np.zeros(3))
+    radius, a = 2. + 3e-10, .005
+    poles = [(radius * math.cos(a), -radius * math.sin(a), .5e-9), (radius * (2 - math.cos(a)), 0., dip),
+             (radius * math.cos(a), radius * math.sin(a), .5e-9)]
+    start, control, end = model.add_points([(.6 * x - .8 * y, .8 * x + .6 * y, z) for x, y, z in poles])
+    model.add_member([model.add_spline(start, [control], end)])
+    assert len(_contacts(model)) == contacts

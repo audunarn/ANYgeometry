@@ -338,13 +338,13 @@ def _near_support(support, point, tolerance):
 
 
 def _stays_on_face(curve, start, end, domain, tolerance):
-    """As :func:`_stays_on_support`, and no point of 33 in between is outside the edges of the face."""
+    """As :func:`_stays_on_support`, and each of 31 points in between is on the face by the same distance as an end."""
     if type(curve) is LinePath and math.dist(curve.evaluate(start), curve.evaluate(end)) <= tolerance:
         return True                                          # the crossing found is a rounding from the end
     if not _stays_on_support(curve, start, end, domain.support, tolerance):
         return False
     try:
-        return all(domain.contains(curve, start + k * (end - start) / 32, 2 * tolerance) for k in range(1, 32))
+        return all(on_face(domain, curve.evaluate(start + k * (end - start) / 32), tolerance) for k in range(1, 32))
     except GeometryError:                                    # not decided: the crossing that was found stands alone
         return True
 

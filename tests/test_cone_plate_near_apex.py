@@ -870,17 +870,18 @@ def test_a_corner_that_a_nearly_parabolic_section_crosses(shift):
     model.add_plate(model.add_points([at(-3., -1.), at(3., -1.), at(3., 1.), at(-3., 1.)]))
     try:
         curve, = _shared(_plan(model))
-    except GeometryError:                                    # of this route, or of the material areas
-        pass
+    except GeometryError as error:                           # of this route, or of the check of the material areas
+        assert REFUSAL in str(error) or str(error).startswith("intersection material arrangement")
     else:
         size = math.dist(curve.evaluate(0.), curve.evaluate(1.))
         assert size == pytest.approx(1.164 * shift, rel=.02)
 
 
-def test_a_chart_without_a_half_along_an_edge_is_not_complete():
+def test_a_chart_without_a_half_along_an_edge_is_not_complete(monkeypatch):
     """R10-4: the edge of the plate leaves the section at both ends of the missing half, and holds it in between."""
-    from anygeometry.batch_intersections import _parts_in_both, _same_stretches
-    from anygeometry.material_arrangement import MaterialDomain
+    from types import SimpleNamespace
+    from anygeometry.batch_intersections import _steep_curves
+    from anygeometry.material_arrangement import MaterialDomain, _clip
     model = GeometryModel()
     _cone(model, 2., 1., 1.)
     y = .0004
@@ -888,15 +889,19 @@ def test_a_chart_without_a_half_along_an_edge_is_not_complete():
     x = lambda z: f(0.) + 2 * z * (f(.5) - f(0.)) + 1e-10
     model.add_plate(model.add_points([(.1, y, 0.), (x(0.), y, 0.), (x(1.), y, 1.), (.1, y, 1.)]))
     faces = [MaterialDomain.from_model(model, face) for face in model.faces]
-    section = qs.SteepSection(faces[1].support, faces[0].support, 1e-9)
-    parts, _corners = _parts_in_both(section, *faces, 1e-9, lambda: None)
+    clip = lambda domain, curve: _clip(domain, curve, 1e-9, lambda: None)
+    whole = _steep_curves(*faces, clip, [], 1e-9, lambda: None)
+    assert sum(abs(curve.evaluate(1.)[2] - curve.evaluate(0.)[2]) for curve in whole) == pytest.approx(1., abs=1e-6)
     chart, = qs.charts_support(faces[0].support, faces[1].support, tolerance=1e-9).curves
     low, high = 0., 1.
     up = chart.evaluate(1.)[2] > chart.evaluate(0.)[2]
     for _ in range(60):
         middle = (low + high) / 2
         low, high = (middle, high) if (chart.evaluate(middle)[2] < .5) == up else (low, middle)
-    assert not _same_stretches(section, [chart.subcurve(low, 1.) if up else chart.subcurve(0., low)], parts, 1e-9)
+    half = chart.subcurve(low, 1.) if up else chart.subcurve(0., low)
+    monkeypatch.setattr(qs, "charts_support", lambda *args, **kwargs: SimpleNamespace(curves=(half,)))
+    with pytest.raises(GeometryError, match=REFUSAL):
+        _steep_curves(*faces, clip, [], 1e-9, lambda: None)
 
 
 @pytest.mark.parametrize("owners", [(), (1, 2)])
@@ -950,23 +955,24 @@ def _leaning_plate(model, foot, along, low, high, edge):
                                              for s, t in ((low, edge), (low, 3.), (high, 3.), (high, edge))]))
 
 
-@pytest.mark.parametrize("part", [.001, .3, .95, 1.1])
+@pytest.mark.parametrize("part", [-1e4, .001, .3, .95, 1.1])
 @pytest.mark.parametrize("gap", [7e-10, 0., -2e-10])
-def test_a_plate_that_ends_beside_the_touching_point_of_a_rim_still_touches(gap, part):
+def test_a_plate_that_ends_beside_the_touching_point_of_a_rim_is_not_silent(gap, part):
     """The rim is within 1e-9 m of the leaning plate for up to 9e-5 m beside its nearest point; the plate starts there."""
     lean = .2
     beside = part * math.sqrt(4. * (1e-9 / math.cos(lean) - gap))
-    if gap < 0 and beside < 1.2 * math.sqrt(-4. * gap):
+    if gap <= 0 and beside < 1.2 * math.sqrt(-4. * gap):
         return                                               # there it is cut, by more than a point
     model = GeometryModel()
     _cone(model, 2., 1.5, 1., start=-math.pi / 4)
     _leaning_plate(model, (2. + gap, 0., 0.), (math.sin(lean), 0., math.cos(lean)), -1., .6, beside)
+    if 0 < part < 1:
+        with pytest.raises(GeometryError, match=REFUSAL):
+            _plan(model)
+        return
     plan = _plan(model)
-    points = [contact.position for contact in plan.face_contacts]
     assert not _shared(plan)
-    assert len(points) == (part < 1)
-    for point in points:
-        assert math.dist(point, (2., beside, 0.)) < 2e-9
+    assert len(plan.face_contacts) == (part < 0)
 
 
 @pytest.mark.parametrize("part", [.001, .3, .8, 1.3, 100.])
@@ -983,6 +989,90 @@ def test_a_tangent_plate_that_ends_beside_the_ruling_is_refused(low, high, part)
     else:
         plan = _plan(model)
         assert not _shared(plan) and not plan.contacts and not plan.face_contacts
+
+
+# ---- review round 11
+
+def test_an_arm_that_the_edge_of_the_cone_separates_from_the_ruling():
+    """R11-2: the straight edge of the patch runs 6.6e-8 m beside the ruling, just outside of the arm."""
+    model = GeometryModel()
+    _cone(model, 2., 1.5, 1., start=-.5, sweep=.5 + 3.29e-8)
+    at = lambda y, z: (2. - .5 * z - 2. ** -50, y, z)
+    model.add_plate(model.add_points([at(1.2e-7, -.1), at(.5, -.1), at(.5, 1.1), at(-1.2e-7, 1.1)]))
+    with pytest.raises(GeometryError, match=REFUSAL):
+        _plan(model)
+
+
+@pytest.mark.parametrize("part, near", [(1., True), (1.02, False), (2., False)])
+def test_a_tangent_plate_with_a_slanted_edge(part, near):
+    """R11-3: the edge is .98e-9 m from the cone (times ``part`` squared) in one point, and further at both ends."""
+    model = GeometryModel()
+    _cone(model, 2., .1, 1., start=-math.pi / 4)
+    radius = lambda z: 2. - 1.9 * z
+    slant = part * math.sqrt(.98e-9 * math.hypot(1., 1.9) / .84)
+    model.add_plate(model.add_points([(radius(z), slant * (radius(z) + .42) + y, z)
+                                      for z, y in ((.05, 0.), (.05, .4), (.95, .4), (.95, 0.))]))
+    if near:
+        with pytest.raises(GeometryError, match=REFUSAL):
+            _plan(model)
+    else:
+        plan = _plan(model)
+        assert not _shared(plan) and not plan.face_contacts
+
+
+def test_two_touches_beside_a_notch_are_not_one():
+    """R11-4: the notch takes away the nearest point of the rim and leaves a touch on either side of it."""
+    model = GeometryModel()
+    _cone(model, 2., 1.5, 1., start=-math.pi / 4)
+    model.add_plate(model.add_points([(2. + 7e-10 + s * math.sin(.2), y, s * math.cos(.2)) for s, y in (
+        (-1., -.3), (.6, -.3), (.6, .3), (-1., .3), (-1., .2), (6e-5, 0.), (-1., -.2))]))
+    with pytest.raises(GeometryError, match=REFUSAL):
+        _plan(model)
+
+
+@pytest.mark.parametrize("away", [2e-9, 5e-9])
+def test_a_nearly_level_plate_that_is_clear_of_the_patch(away):
+    """R11-6: only the missing part of the rim would come within the tolerance."""
+    model = GeometryModel()
+    _cone(model, 2., 1.5, 1.)
+    model.add_plate(model.add_points([(x, y, -away - 1.4e-9 * x) for x, y in ((-3., -.2), (3., -.2), (3., 3.), (-3., 3.))]))
+    plan = _plan(model)
+    assert not _shared(plan) and not plan.face_contacts
+
+
+def test_random_plates_are_silent_only_where_they_are_apart():
+    """Plates that nearly touch a cone: where the plan holds nothing, sampled points of the plate are off the patch."""
+    rng = np.random.default_rng(11)
+    seen = {True: 0, False: 0}
+    for _ in range(60):
+        r0, r1, height = rng.uniform(.5, 3.), rng.uniform(.3, 3.), rng.uniform(.5, 2.)
+        slope = (r1 - r0) / height
+        if abs(slope) < .05:
+            continue
+        model = GeometryModel()
+        _cone(model, r0, r1, height, start=-.8, sweep=1.6)
+        lean, scale = math.hypot(1., slope), math.sqrt(2e-9 * r0)
+        deep, z0, z1 = rng.choice((0., 1e-15, 1e-10, -5e-10, -2e-9)), .1 * height, .8 * height
+        out, along = np.array((1., 0., -slope)) / lean, np.array((slope, 0., 1.))
+        low, high = rng.uniform(-2., 2., 2) * scale
+        side = rng.choice((-1., 1.))
+        corner = lambda z, y: tuple(np.array((r0, 0., 0.)) + z * along - deep * out + y * np.array((0., 1., 0.)))
+        model.add_plate(model.add_points([corner(z0, low), corner(z0, low + side * .3), corner(z1, high + side * .3),
+                                          corner(z1, high)]))
+        z, t = np.meshgrid(np.linspace(z0, z1, 400), np.linspace(0., 4 * scale, 400))
+        edge = low + (high - low) * (z - z0) / (z1 - z0)
+        points = np.array((r0, 0., 0.))[:, None, None] + z * along[:, None, None] - deep * out[:, None, None]
+        points[1] += edge + side * t
+        gap = np.abs(np.hypot(points[0], points[1]) - (r0 + slope * points[2])).min() / lean
+        try:
+            plan = _plan(model)
+            silent = not _shared(plan) and not plan.face_contacts
+        except GeometryError:
+            silent = False
+        assert not (silent and gap < .99e-9), (gap, deep, low, high)
+        assert silent or gap < 1.05e-9, (gap, deep, low, high)
+        seen[silent] += 1
+    assert min(seen.values()) > 5
 
 
 def test_the_distance_to_a_finite_face_is_one_distance():
