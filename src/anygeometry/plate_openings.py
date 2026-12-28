@@ -321,9 +321,9 @@ class _Division:
                 return True
         return False
 
-    def inner(self, box):
-        """A box without a border as wide as the tolerance: what is in it goes into the box."""
-        return tuple((low + margin, high - margin) for low, high in box for margin in (min(self.near, (high - low) / 4),))
+    def inner(self, box, part=1):
+        """A box without a border as wide as the tolerance, or a part of it: what is in it goes into the box."""
+        return tuple((low + margin, high - margin) for low, high in box for margin in (min(self.near / part, (high - low) / 4),))
 
     def _opening(self, number):
         """The box of an opening, and what lies on its sides.
@@ -631,13 +631,13 @@ class _Division:
         """What of each plate is in the boxes; the openings are in none of its cells."""
         if len(self.faces) == 1:
             return (self.faces[0], (tuple(point for line in outline for point in line.points[:-1]),)),
-        found = []
+        found, least = [], 64 * _EPS * max(self.size) ** 2                                  # what rounding makes of nothing
         for cell in cells:
             rings = [[(*self.at(point), *point) for line in loop for point in line.points[:-1]] for loop in self.borders[cell]]
             for box in boxes:
                 cut = [_cut(ring, box) for ring in rings]
-                size = max((max(values) - min(values) for values in list(zip(*cut[0]))[:2]), default=0.)
-                if abs(_area(cut[0])) - sum(abs(_area(ring)) for ring in cut[1:]) > self.near * size / 16:              # else a strip
+                within = [_area(_cut(ring, self.inner(box, 16))) for ring in cut]                   # nothing of a strip along the border
+                if abs(within[0]) - sum(map(abs, within[1:])) > least:
                     found.append((cell[0], tuple(tuple(item[2:] for item in ring) for ring in cut if _area(ring))))
         return tuple(found)
 

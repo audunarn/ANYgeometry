@@ -719,6 +719,21 @@ def test_the_regions_of_a_part_are_its_plates():
             assert all((x <= seam + 1e-9) if owner == faces[0] else (x >= seam - 1e-9) for x, *_rest in ring_)
 
 
+@pytest.mark.parametrize("step", [1e-4, .005, .5])
+@pytest.mark.parametrize("side", [1, -1])
+def test_a_little_step_of_a_long_seam_is_in_the_regions(step, side):
+    """The seam runs along the extended edge of the opening for 55 m, but for a square of this size."""
+    model = GeometryModel(); y = 16.
+    seam = [(0, y), (40, y), (40, y + side * step), (40 + step, y + side * step), (40 + step, y), (55, y), (55, 15), (100, 15)]
+    lower, upper = joined(model, [(0, 0), (100, 0), *seam[::-1]], [*seam, (100, 40), (0, 40)])
+    cut(model, upper, (60, 16, 15, 8, 0.)); whole, found = divided(model, upper); assert len(whole.cells) == 2 and len(found.parts) == 4
+    for part in found.parts:
+        rings = dict(part.regions)
+        assert sum(abs(flat_area(ring_)) for polygons in rings.values() for ring_ in polygons) == pytest.approx(part.length * part.width, abs=1e-9)
+        if sizes([part]) == [(60., 8.)]:
+            assert (lower in rings) == (side > 0) and (side < 0 or abs(flat_area(rings[lower][0])) == pytest.approx(step ** 2, rel=1e-6))
+
+
 def test_a_plate_that_fills_an_opening():
     """Over a bare seam the plate goes on. A member along the rim is a line of the field, and what it encloses is an opening."""
     for held in (False, True):
