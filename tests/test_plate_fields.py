@@ -11,7 +11,8 @@ import pytest
 import anygeometry as ag
 from anygeometry import GeometryError, GeometryModel, from_dict, plan_intersections, survey_intersections, to_dict
 from anygeometry.batch_intersections import _InteriorContactPlan
-from anygeometry.nurbs import NurbsCurve
+from anygeometry.extrusions import EllipseDirectrix
+from anygeometry.nurbs import CurveOnSurface, NurbsCurve, NurbsSurface
 from anygeometry.plate_fields import CURVE_POINTS, PLACE_FACTOR, FieldDoubt, LinePlate, _Surface, plate_fields, same_places
 from test_nurbs_curve_face_callers import add_face as curve_trimmed
 from test_intersection_survey import POLICY, beam, operands, plate, ring, sagging
@@ -952,3 +953,114 @@ def test_two_plates_at_a_seam_agree_whether_it_is_straight(bow):
     model.add_face([seam, model.add_line(b, c), model.add_line(c, d), model.add_line(d, a)], surface=FLAT)
     model.add_face([seam, model.add_line(a, f), model.add_line(f, e), model.add_line(e, b)], surface=FLAT)
     field, = fields(model).fields; assert len(field.cells) == 2 and (field.shape, codes(field), field.length) == ("rectangle", [], 101.)
+
+
+def with_side(curve, places=DECK, **settings):
+    """The field of a plate with a curve as its last side."""
+    model = GeometryModel(**settings); a, b, c, d = model.add_points(places); one, two, *_rest = (np.array(place, dtype=float) for place in places)
+    model.add_face([model.add_line(a, b), model.add_line(b, c), model.add_line(c, d), model.add_curve(d, a, curve)],
+                   surface=ag.Plane(places[0], tuple(two - one), tuple(np.array(places[3], dtype=float) - one)))
+    field, = fields(model).fields
+    return field
+
+
+def cubic(*along):
+    return NurbsCurve(3, (0, 0, 0, 0, 1, 1, 1, 1), tuple((0., value, 0.) for value in along))
+
+
+@pytest.mark.parametrize("along", [(2, -.25, 1, 0), (2, 2, 0, 0), (2, .1, 1.9, 0)])
+def test_a_straight_cubic_is_straight_wherever_its_control_points_lie(along):
+    field = with_side(cubic(*map(float, along))); assert (field.shape, field.length, field.width, field.proven) == ("rectangle", 4., 2., True)
+
+
+@pytest.mark.parametrize("move", [(0., 0., 0.), (50000., 49997., 0.)])
+@pytest.mark.parametrize("back", [False, True])
+@pytest.mark.parametrize("kind", ["range", "part", "degree 1", "cubic"])
+def test_a_turned_plate_far_away_with_a_very_small_tolerance(kind, back, move):
+    c, s = math.cos(.7), math.sin(.7); places = [(move[0] + c * x - s * y, move[1] + s * x + c * y, 0.) for x, y in ((0, 0), (2, 0), (2, 1), (0, 1))]
+    places = places[::-1] if back else places
+    field = with_side(edge_of(kind, places[3], places[0]), places, tolerance=ag.TolerancePolicy(length=1e-13, relative_length=1e-15))
+    assert (field.shape, codes(field), field.proven) == ("rectangle", [], True)
+
+
+@pytest.mark.parametrize("bend, shape", [((-.0009, -.0009), "curved outline"), ((-.0011, 1.), "curved outline"), ((.0009, 1.), "rectangle")])
+def test_a_side_is_straight_by_the_distance_from_the_line_between_its_ends(bend, shape):
+    curve = NurbsCurve(1, (0, 0, .5, 1, 1), ((0, 2, 0), (*bend, 0), (0, 0, 0)))
+    field = with_side(curve, tolerance=ag.TolerancePolicy(length=1e-4, surface_residual=1e-2)); assert (field.shape, field.proven) == (shape, True)
+
+
+def test_a_side_that_cannot_be_decided_is_a_doubt():
+    """A diagonal on a flat NURBS surface: its bounds are those of a part of the surface."""
+    flat = NurbsSurface(1, 1, (0, 0, 1, 1), (0, 0, 1, 1), (((0, 0, 0), (0, 4, 0)), ((4, 0, 0), (4, 4, 0))))
+    diagonal = CurveOnSurface(flat, NurbsCurve(1, (0, 0, 1, 1), ((.75, .75), (.25, .25))))
+    model = GeometryModel(); a, b, c = model.add_points([(1, 1, 0), (3, 1, 0), (3, 3, 0)])
+    model.add_face([model.add_line(a, b), model.add_line(b, c), model.add_curve(c, a, diagonal)], surface=FLAT)
+    field, = fields(model).fields; assert (field.shape, field.proven) == ("triangle", True) or codes(field) == ["straight_side"] and not field.proven
+
+
+def test_a_short_bent_side_does_not_take_its_opening_away():
+    model = placed(1e-3); corner = model.add_points(UNIT); a, b, c = model.add_points([(.5, .5, 0), (.5009, .5, 0), (.5004, .5016, 0)])
+    face = model.add_face([model.add_line(one, two) for one, two in zip(corner, corner[1:] + corner[:1])], surface=FLAT)
+    bent = NurbsCurve(1, (0, 0, .5, 1, 1), ((.5004, .5016, 0), (.4994, .5009, 0), (.5, .5, 0)))
+    opened(model, face, [model.add_line(a, b), model.add_line(b, c), model.add_curve(c, a, bent)])
+    field, = fields(model).fields; assert len(field.loops) == 2 or not field.proven
+
+
+@pytest.mark.parametrize("member, width", [(False, .1), (True, .1), (True, 1e-3), (True, 1e-5)])       # the model takes no opening so near
+@pytest.mark.parametrize("pieces", [(3, 8), (8, 3), (3, 3)])
+def test_the_outline_of_a_round_plate_is_first_however_wide_its_opening(pieces, member, width):
+    def round_(radius, count):
+        at = lambda step: (radius * math.cos(math.pi * step / count), radius * math.sin(math.pi * step / count), 0.)
+        corner = model.add_points([at(2 * step) for step in range(count)])
+        return [model.add_arc(corner[step], model.add_point(*at(2 * step + 1)), corner[(step + 1) % count]) for step in range(count)]
+    model = GeometryModel(); face = model.add_face(round_(1., pieces[0]), surface=FLAT); inner = round_(1. - width, pieces[1])
+    if member:
+        model.add_member(inner)
+    else:
+        opened(model, face, inner)
+    field, = (field for field in fields(model).fields if len(field.loops) == 2); first, second = field.loops
+    assert field.proven and all(math.hypot(*line.points[0]) == pytest.approx(1., abs=1e-12) for line in first)
+    assert [line for side in field.sides for line in side.lines] == list(first) and len(first) == pieces[0]
+
+
+@pytest.mark.parametrize("member", [False, True])
+@pytest.mark.parametrize("cone", [False, True])
+def test_the_outline_of_a_wide_patch_of_a_pipe_is_first(cone, member):
+    model = GeometryModel(); sweep = math.radians(342.); wide = lambda z: 2. - .1 * z * cone
+    at = lambda angle, z: (wide(z) * math.cos(angle), wide(z) * math.sin(angle), z)
+    def box(a, b, low, high):
+        corner = model.add_points([at(a, low), at(b, low), at(b, high), at(a, high)]); arc = lambda one, two, z: model.add_arc(
+            corner[one], model.add_point(*at((a + b) / 2, z)), corner[two])
+        return [arc(0, 1, low), model.add_line(corner[1], corner[2]), arc(2, 3, high), model.add_line(corner[3], corner[0])]
+    frame = (0, 0, 0), (0, 0, 1), (1, 0, 0)
+    surface = ag.Cone(*frame, 2., 1.6, 4., 0., sweep) if cone else ag.Cylinder(*frame, 2., 4., 0., sweep)
+    face = model.add_face(box(0., sweep, 0., 4.), surface=surface)
+    opened(model, face, box(1., 3., .5, 3.5))
+    if member:
+        beam(model, (0, 0, 2), at(5., 2.))
+    field, = fields(model).fields
+    heights = [{round(point[2], 9) for line in loop for point in (line.points[0], line.points[-1])} for loop in field.loops]
+    assert heights == [{0., 4.}, {.5, 3.5}] and field.proven and {line.points for side in field.sides for line in side.lines} == {
+        line.points for line in field.loops[0]}
+
+
+def test_a_surface_of_a_derived_type_is_the_same_surface():
+    class Deck(ag.Plane):
+        pass
+    model = GeometryModel(); a, b, c, d, e, f = model.add_points([(0, 0, 0), (4, 0, 0), (7, 0, 0), (7, 2, 0), (4, 2, 0), (0, 2, 0)])
+    seam = model.add_line(b, e); deck = Deck((0, 0, 0), (1, 0, 0), (0, 1, 0))
+    model.add_face([model.add_line(a, b), seam, model.add_line(e, f), model.add_line(f, a)], surface=deck)
+    model.add_face([model.add_line(b, c), model.add_line(c, d), model.add_line(d, e), seam], surface=FLAT)
+    field, = fields(model).fields; assert (field.shape, field.length, field.curved, field.proven) == ("rectangle", 7., False, True)
+
+
+@pytest.mark.parametrize("kind", ["cylinder", "cone", "extruded", "not round", "oblique"])
+def test_a_cylinder_has_its_radius_however_it_is_stored(kind):
+    model = GeometryModel(); lean = .5 if kind == "oblique" else 0.; other = 1.9 if kind == "not round" else 2.
+    a, b, c, d = model.add_points([(2, 0, 0), (0, other, 0), (lean, other, 3), (2 + lean, 0, 3)])
+    quarter = lambda x, z: ag.EllipticArc((x, 0, z), (2, 0, 0), (0, other, 0), 0., math.pi / 2); frame = (0, 0, 0), (0, 0, 1), (1, 0, 0)
+    surface = (ag.Cylinder(*frame, 2., 3., 0., math.pi / 2) if kind == "cylinder" else ag.Cone(*frame, 2., 2., 3., 0., math.pi / 2) if kind == "cone"
+               else ag.ExtrudedSurface(EllipseDirectrix((0, 0, 0), (2, 0, 0), (0, other, 0), 0., math.pi / 2), (lean, 0, 3)))
+    model.add_face([model.add_curve(a, b, quarter(0, 0)), model.add_line(b, c), model.add_curve(d, c, quarter(lean, 3)), model.add_line(d, a)],
+                   surface=surface)
+    field, = fields(model).fields; assert field.curved and field.radius == (None if kind in ("not round", "oblique") else 2.)
