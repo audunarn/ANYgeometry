@@ -116,7 +116,9 @@ refusal (`NEAR_APEX_REFUSAL`). Where the ordinary route finds a part of the sect
 
 **Ordinary pairs leave at once.** `steep_section` returns None by a float test where the empty answer is proof: a step in
 angle moves the section by at most 4096 times that step, rounding does not move it by the tolerance, it is no parabola
-to 1 %, and no rim or tip is touched. A plate square to the axis cuts a circle and always leaves here.
+to 1 %, and no rim or tip is touched. The ordinary route drops stretches of less than the tolerance in angle; on a steep
+section one of them can be longer than the tolerance, but only at a corner of the patch, so none may be within 4096 times
+the tolerance of the plane there. A plate square to the axis cuts a circle and always leaves here.
 
 **Lines** (`SteepSection.lines`). The section is `B(t) s + c = 0` with the station `s` from the apex; its numbers are exact.
 Rational arithmetic decides which ends of the cone it crosses; a section that reaches neither end nor turns round in
@@ -126,7 +128,9 @@ within the pair tolerance, less the rounding of the coordinates: the error is at
 it bounds the distance both ways. On a cone that ends in its tip the two chords to the tip have a bound of their own. A
 plane that comes within the tolerance of both rims and cuts them by no more than a few ulp touches the cone along the
 ruling between the two nearest points; the last digit of a corner decides whether it cuts, touches or misses, and the
-ruling is the answer in all three cases. The lines are cut at the edges of both faces like any other line.
+ruling is the answer in all three cases. The two arms of a plate that cuts are then 1e-7 m or so beside it: where both
+faces hold a stretch of an arm and not of the ruling, because an edge runs between them, the pair is refused
+(`_tangent_holds`). The lines are cut at the edges of both faces like any other line.
 
 **Charts.** Where no line is certified, `chords` follows the *whole* section with chords proved to a quarter of the tolerance.
 A stretch that no face edge comes near, by the certified clearance tests, is judged by its middle, so only the
@@ -134,15 +138,15 @@ surroundings of edges are refined. No part in both faces is proof of no crossing
 `charts_support` are the answer if they hold the same stretches of the section as the chords (`_same_stretches`): one
 chart, or several that join, for each stretch, past the same middle and with the same two ends to three quarters of the
 tolerance in metres. Angles are not compared: along a ruling a rounding of the angle can be any length. A chart across a
-notch of the plate fails that, and so does one that misses a rim. Only along a face edge, within the tolerance of it, an
-end may differ by more.
+notch of the plate fails that, and so does one that misses a rim. Only along a face edge, where the section is outside of it
+by half to all of the tolerance, an end may differ by more.
 
 **Points.** A rim touched from outside within the tolerance, a tip, and a corner of a face that touches the section are
 point contacts. A corner or a straight edge that the two faces share is no contact of its own, and two faces that are
 tangent to each other along the straight edges they both end on do not cross there.
 
 **A trace that is no ruling.** `_steep_trace_seam` extends such a line itself where the decomposition of a cone face would
-draw a ruling beside it, far closer than any edge is long.
+draw a ruling beside it, far closer than any edge is long. Only traces of a pair of faces are extended.
 
 **A member that ends on a pipe or cone.** Its contacts were the roots of the exact support equation between its two
 ends. A stored end is one rounding short of the pipe as often as not (1e-13 at 1000 m), and then there is no root.
@@ -151,7 +155,8 @@ support and in the face, unless the whole stretch to the next contact stays with
 exact numbers for lines and Bezier curves (Bernstein coefficients of the distance conditions), and for arcs from
 trigonometric polynomials with exact coefficients, to the last digits of their evaluation. For other curves, and round an
 apex, an end is a contact of its own where one of 257 points in between is proved to leave the tolerance. It also is one
-where one of 31 points in between is outside the edges of the face. The crossings found are never put in doubt. Straight
+where one of 31 points in between is outside the edges of the face; a shorter way out of the face is not seen, and then the
+crossing stands alone. The crossings found are never put in doubt. Straight
 members against plates have always had this rule, arcs against plates get it here. The route with the R4 contexts is
 unchanged.
 

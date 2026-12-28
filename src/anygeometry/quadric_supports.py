@@ -460,8 +460,9 @@ def steep_section(plane, cone, tolerance):
     :func:`plane_cone_support` finds the section, and its crossings with the edges of a face, by the angle about the
     axis. An empty answer of it is proof for an ordinary pair: a step in angle moves the section by at most 4096 times
     that step, 16 roundings of the coordinates move it by less than ``tolerance``, it is not nearly a parabola
-    (the route by ellipse has no centre then), and no rim is touched. A plane square to the axis cuts a
-    circle."""
+    (the route by ellipse has no centre then), and no rim is touched. That route drops a stretch that spans less than
+    ``tolerance`` in angle; it can only be longer than ``tolerance`` where the section passes a corner of the patch.
+    A plane square to the axis cuts a circle."""
     slope = (float(cone.radius_end) - float(cone.radius_start)) / float(cone.height)
     if not slope or angular_patch_enabled():
         return None
@@ -476,10 +477,23 @@ def steep_section(plane, cone, tolerance):
             and far * far * across * lean <= 4096 * abs(offset) and abs(along * along - across * across) > 1e-2 * along * along
             and (across * far <= 4 * tolerance or all(
                 abs(abs(offset + along * s) - across * abs(s)) > 4 * tolerance for s in ends))
-            and all(abs(offset + along * s) > 4 * tolerance for s in ends if abs(s) * lean <= tolerance)):
+            and all(abs(offset + along * s) > 4 * tolerance for s in ends if abs(s) * lean <= tolerance)
+            and (across * far <= 4 * tolerance or far * far * across * lean <= abs(offset)
+                 or all(abs(gap) > 4096 * tolerance for gap in _corner_gaps(plane, cone)))):
         return None
     section = SteepSection(plane, cone, tolerance)
     return section if section.a2 else None
+
+
+def _corner_gaps(plane, cone):
+    """The distances of the four corners of a cone patch from a plane."""
+    first = RuledSupport.from_surface(cone)
+    normal, base = np.asarray(plane.normal), np.asarray(first.origin) - np.asarray(plane.origin)
+    for angle in (float(cone.start_angle), float(cone.start_angle) + float(cone.sweep_angle)):
+        out = math.cos(angle) * np.asarray(first.radial_direction) + math.sin(angle) * np.asarray(
+            first.circumferential_direction)
+        for z in (0.0, float(cone.height)):
+            yield float(normal @ (base + z * np.asarray(first.axis) + (first.radius + first.slope * z) * out))
 
 
 class SteepSection:
@@ -547,12 +561,20 @@ class SteepSection:
         their coordinates. The ruling through the two nearest points then lies within the tolerance of both surfaces. A
         last digit of the stored corners decides whether the plane cuts the cone, touches it or misses it, so the
         ruling is the answer in all three cases. A deeper plane has two arms of its own beside it."""
-        # a small rim is within the tolerance everywhere: that is the apex and no ruling
-        if any(math.sqrt(float(self.a2)) * abs(float(s)) <= 4 * self.tolerance
-               or not -self.rounding / 4 <= self._gap(s) <= self.tolerance for s in self.ends):
+        # a small rim has no angle to compare: all of it has to lie within the tolerance of the plane
+        reach = math.sqrt(float(self.a2))
+        wide = [s for s in self.ends if reach * abs(float(s)) > 4 * self.tolerance]
+        if not wide or any(abs(float(self.c + self.b0 * s)) + reach * abs(float(s)) > self.tolerance
+                           for s in self.ends if s not in wide):
             return None
-        angles = {self._lowest(s) for s in self.ends}
+        if any(not -self.rounding / 4 <= self._gap(s) <= self.tolerance for s in wide):
+            return None
+        angles = {self._lowest(s) for s in wide}
         return tuple(self._on_cone(angle, s) for angle in angles for s in self.ends) if len(angles) == 1 else None
+
+    def arms(self):
+        """The two chords between the points where the section crosses the ends of the cone, or comes nearest to them."""
+        return tuple(tuple(self.point(side, s) for s in self.ends) for side in (-1.0, 1.0))
 
     def touches(self):
         """The points where the plane touches a rim from outside, or the tip of the cone, within the tolerance."""

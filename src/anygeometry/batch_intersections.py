@@ -2963,6 +2963,9 @@ def _steep_curves(first, second, clip, candidates, tolerance, check):
     lines = section.lines()
     if lines is not None:
         curves = clipped(LinePath(start, end) for start, end in lines)
+        if section.tangent and not _tangent_holds(section, curves, [clipped([LinePath(*arm)]) for arm in section.arms()],
+                                                  tolerance):
+            raise GeometryError(NEAR_APEX_REFUSAL)
         # Two faces that have an edge in common are joined there already. So are two that are tangent to each other along
         # the straight edge they both end on: they do not cross.
         edges = [[path for loop in face.boundaries for path in loop if type(path.curve) is LinePath]
@@ -2979,8 +2982,7 @@ def _steep_curves(first, second, clip, candidates, tolerance, check):
     known = len(candidates)
     curves = clipped(charts_support(cone.support, plane.support, tolerance=tolerance,
                                     cancellation_check=lambda: (check() or False)).curves)
-    edges = [path.curve for face in (first, second) for loop in face.boundaries for path in loop]
-    if _same_stretches(section, curves, parts, edges, tolerance) and all(
+    if _same_stretches(section, curves, parts, (first, second), tolerance) and all(
             any(math.dist(corner, point) <= tolerance for point in candidates[known:])
             or any(point_parameters(curve, corner, tolerance=tolerance) for curve in curves) for corner in corners):
         return curves
@@ -3036,13 +3038,29 @@ def _parts_in_both(section, first, second, tolerance, check):
     return parts, corners
 
 
-def _same_stretches(section, curves, parts, edges, tolerance):
+def _tangent_holds(section, curves, arms, tolerance):
+    """Whether the ruling along which a plate is tangent stands for what both faces hold of the section.
+
+    A plate deeper by a last digit has two arms beside that ruling, 1e-7 m or so from it. ``arms`` are the clipped
+    chords of both: where the faces hold an arm, they must hold the ruling, up to the distance of the arms at an end.
+    Where they hold the ruling only, they touch each other there."""
+    width = max(math.dist(*ends) for ends in zip(*section.arms()))
+    if width <= tolerance:
+        return True
+    ends = lambda pieces: [sorted(float(section.first.axial(np.asarray(piece.evaluate(t)))) for t in (0., 1.))
+                           for piece in pieces]
+    slack, held = width + 2 * tolerance, ends(curves)
+    return all(any(low - slack <= a and b <= high + slack for low, high in held) for arm in arms for a, b in ends(arm))
+
+
+def _same_stretches(section, curves, parts, faces, tolerance):
     """Whether charts and chords hold the same stretches of a :class:`SteepSection`, by the ends of each in metres.
 
     Angles do not tell: along a ruling a step in angle of one rounding can be a step of any length. A chord may be a
     quarter of the tolerance off the section, so three quarters are left for each end and gap. An end may differ by
-    more along an edge of a face."""
+    more along an edge of a face, where the section is outside of it by half to all of the tolerance."""
     near = .75 * tolerance
+    edges = [path.curve for face in faces for loop in face.boundaries for path in loop]
 
     def chained(items):
         chains = []
@@ -3058,8 +3076,12 @@ def _same_stretches(section, curves, parts, edges, tolerance):
         return chains
 
     def meet(one, other):
-        return math.dist(one, other) <= near or any(all(point_parameters(edge, point, tolerance=tolerance) for point in (
-            one, other, section.beside(np.add(one, other) / 2))) for edge in edges)
+        if math.dist(one, other) <= near:
+            return True
+        middle = section.beside(np.add(one, other) / 2)
+        return any(all(point_parameters(edge, point, tolerance=tolerance) for point in (one, other, middle))
+                   for edge in edges) and not all(
+                       face.contains(LinePath(middle, middle), 0., tolerance / 2) for face in faces)
 
     def holds(part, point):
         """Whether a chord follows the section past ``point``. A stretch taken as a whole is no close chord: by station."""
@@ -3084,7 +3106,10 @@ def _same_stretches(section, curves, parts, edges, tolerance):
 
 
 def _clear_of(chord, edge, reach):
-    """Whether a boundary curve is certified to stay further than ``reach`` from a chord."""
+    """Whether a boundary curve is certified to stay further than ``reach`` from a chord.
+
+    For two segments: between the planes square to the line that joins their nearest points. That is proof for any
+    direction, so the nearest points need not be exact."""
     if type(edge) is not LinePath:
         return _curve_pair_clear(chord, edge, reach) or _line_clear_of_branch(chord, edge, reach)
     p, q = np.asarray(chord.start), np.asarray(edge.start)
@@ -3096,14 +3121,12 @@ def _clear_of(chord, edge, reach):
     det = a * c - b * b
     pairs = [(s, min(max((b * s + e) / c, 0.), 1.)) for s in (0., 1.)]
     pairs += [(min(max((b * t - d) / a, 0.), 1.), t) for t in (0., 1.)]
-    slip = 0.
-    if det < 1e-6 * a * c:                                   # nearly parallel: a crossing inside is not computed, but
-        eps = np.finfo(float).eps                            # it is nearer than the sides by less than this
-        slip = math.sqrt(min(a, c) * (max(det, 0.) / (a * c) + 64 * eps))
-    elif 0 <= b * e - c * d <= det and 0 <= a * e - b * d <= det:
+    if det > 0 and 0 <= b * e - c * d <= det and 0 <= a * e - b * d <= det:
         pairs.append(((b * e - c * d) / det, (a * e - b * d) / det))
-    size = max(map(abs, (*chord.start, *chord.end, *edge.start, *edge.end)))
-    return min(float(np.linalg.norm(w + s * u - t * v)) for s, t in pairs) > reach * (1 + 1e-9) + slip + 1e-12 * size
+    across = min((w + s * u - t * v for s, t in pairs), key=np.linalg.norm)
+    size, length = max(map(abs, (*chord.start, *chord.end, *edge.start, *edge.end))), float(np.linalg.norm(across))
+    return length > 0 and min(float(across @ gap) for gap in (w, w + u, w - v, w + u - v)) / length > (
+        reach * (1 + 1e-9) + 1e-12 * size)
 
 
 def _pair_paths_exact(first, second, model, tolerance, check, *, point_contacts=None, face_tolerances=None,
@@ -3304,7 +3327,8 @@ def _pair_paths_exact(first, second, model, tolerance, check, *, point_contacts=
                         and not any(np.linalg.norm(np.asarray(point)-old)<=tolerance for old in point_contacts)):
                     point_contacts.append(tuple(point))
         return held
-    if not record() and not curves and {type(a), type(b)} == {Plane, Cone}:
+    # (without a list for contacts the ordinary answer stands: a contact in it could not be told)
+    if not record() and not curves and point_contacts is not None and {type(a), type(b)} == {Plane, Cone}:
         candidates.clear()
         with _timed_phase('intersection_clipping'):
             curves=_steep_curves(first,second,clip,candidates,tolerance,check)
