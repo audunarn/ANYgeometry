@@ -426,9 +426,9 @@ def same_places(points, tolerance, groups=None):
                       > np.minimum.reduceat(tolerance[order], starts)[:, None], axis=1)
     for group in np.flatnonzero(long).tolist():
         left = np.flatnonzero(numbers == group)
-        left = left[np.lexsort((tolerance[left], *points[left].T))]     # so that the order of the points decides nothing
+        left = left[np.lexsort((*points[left].T, tolerance[left]))]     # so that the order of the points decides nothing
         while len(left):
-            near = np.all(np.abs(points[left] - points[left[0]]) <= np.minimum(tolerance[left], tolerance[left[0]])[:, None], axis=1)
+            near = np.all(np.abs(points[left] - points[left[0]]) <= tolerance[left[0]], axis=1)          # the least that is left
             numbers[left[near]] = count
             left, count = left[~near], count + 1
     return numbers.tolist()

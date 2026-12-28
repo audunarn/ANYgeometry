@@ -522,8 +522,17 @@ class _Division:
         for line in self.field.inside:
             (a, p), (b, q) = ((at[axis], at[1 - axis]) for at in (self.at(line.points[0]), self.at(line.points[-1])))
             start, end = max(min(a, b), low), min(max(a, b), high)
-            if max(abs(p - level), abs(q - level)) <= near and end - start > near and self.straight(line):
-                there.append((low if start - low <= near else start, high if high - end <= near else end, line))
+            if max(abs(p - level), abs(q - level)) <= near and end > start and (end - start > near or abs(b - a) <= near) and self.straight(line):
+                there.append((start, end, line))
+        # Little lines count when they are longer together, end to end.
+        runs = []
+        for item in sorted(there, key=lambda item: item[:2]):
+            if runs and item[0] - runs[-1][0] <= near / 16:
+                runs[-1][0] = max(runs[-1][0], item[1]); runs[-1][1].append(item)
+            else:
+                runs.append([item[1], [item]])
+        there = [(low if start - low <= near else start, high if high - end <= near else end, line) for last, items in runs
+                 for start, end, line in items if last - items[0][0] > near]
         for first, last, face in self.owners(axis, level, low, high, ahead):
             spots = [first]
             for spot in sorted(run for item in there for run in item[:2] if first < run < last):
@@ -538,6 +547,8 @@ class _Division:
                 if made and made[-1][2] == item[2] and (made[-1][3] is mine or None not in (mine, made[-1][3]) and made[-1][3].number == mine.number):
                     item = made.pop()[0], *item[1:]
                 made.append(item)
+        listed = {(item[3].face, item[3].number) for item in (*made, *more) if item[3]}
+        more += [(start, end, line.face, line) for start, end, line in there if line.face in own and (line.face, line.number) not in listed]
         return tuple([PartLine(item[2], item[3], cut(item)) for item in items] for items in (made, more))
 
     def _boxes(self, box):

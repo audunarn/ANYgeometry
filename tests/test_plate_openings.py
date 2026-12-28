@@ -540,6 +540,21 @@ def test_many_little_pieces_of_a_member_leave_no_open_line(pieces):
     assert all(line.line for line in side.lines) and sum(math.dist(*line.points) for line in side.lines) == pytest.approx(120., abs=1.21e-5)
 
 
+@pytest.mark.parametrize("start", [40., 45.])                                   # at the corner of the opening, and beyond it
+@pytest.mark.parametrize("pieces", [2, 15, 40])
+def test_many_little_pieces_of_a_member_on_an_extended_edge(start, pieces):
+    model = GeometryModel(); face = field(model, length=120., width=80., held=(None,) * 4); cut(model, face, (20, 20, 20, 20, 0.))
+    known = {tuple(model.vertex_position(number)): number for number in model.vertices}
+    points = [known.get((x, 20., 0.)) or model.add_point(x, 20, 0) for x in (*(start + k * 1e-5 for k in range(pieces + 1)), 60.)]
+    member = model.add_member([model.add_line(*pair) for pair in zip(points, points[1:])]); _whole, found = divided(model, face)
+    beside = [part for part in found.parts if along(part, member)]
+    assert len(found.parts) == 4 and len(beside) == 2 and not any(part.inside for part in found.parts)
+    for part in beside:
+        side = next(side for side in part.sides if any(line.line and member in line.line.members for line in side.lines))
+        assert sum(math.dist(*line.points) for line in side.lines if line.line is None and min(x for x, *_rest in line.points) > 39) == pytest.approx(
+            120 - 60 + start - 40, abs=3.6e-5)
+
+
 @pytest.mark.parametrize("relative", [1e-12, 1e-5])                             # the first is the default
 @pytest.mark.parametrize("apart", [3.1, -3.1, 5., -5., 40., -40.])
 def test_beyond_three_tolerances_every_answer_is_exact(relative, apart):
@@ -773,6 +788,16 @@ def test_the_order_of_points_with_different_tolerances_does_not_matter():
             there = dict(zip(order, same_places([points[number] for number in order], [wide[number] for number in order])))
             alike.add(tuple(there[a] == there[b] for a, b in ((0, 1), (0, 2), (1, 2))))
         assert len(alike) == 1
+
+
+def test_equal_points_are_one_place_whatever_their_tolerances_and_their_order():
+    draw = np.random.default_rng(7)
+    for _round in range(300):
+        points = draw.integers(0, 6, (8, 3)) * (.001, .002, 0.); points = np.concatenate([points, points[:4]])
+        wide = draw.choice([.001, .003, .01], len(points)); numbers, order = same_places(points, wide), draw.permutation(len(points))
+        turned = dict(zip(order.tolist(), same_places(points[order], wide[order])))
+        assert numbers[:4] == numbers[8:]
+        assert all((numbers[a] == numbers[b]) == (turned[a] == turned[b]) for a in range(12) for b in range(a))
 
 
 def test_only_plate_fields_and_an_angle():
