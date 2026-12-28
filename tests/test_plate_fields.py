@@ -1329,3 +1329,41 @@ def test_two_parts_of_a_seam_on_both_sides_of_a_notch(stops, pipe):
                        surface=surface)
     field, = fields(model).fields; assert len(field.cells) == 2 and field.inside == ()
     assert (len(field.loops), codes(field)) == (2, []) if stops[-1] == 40 else not field.proven
+
+
+@pytest.mark.parametrize("members", [(), (.2,), (1.8,), (.2, 1.8), (.2, .35, 1.8)])
+@pytest.mark.parametrize("stops", [(0, 7), (0, 3.5, 7), (0, 40), (0, 8, 40)])
+def test_a_seam_in_two_parts_is_judged_as_a_whole_across_the_cuts_at_members(stops, members):
+    """A member that ends on a plate cuts it into cells that are still one plate; each part of the seam is at another cell. A place is 10 mm."""
+    model = placed(1e-2); rows = [stop / 1000 for stop in stops]; end = rows[-1]; known = {}
+    at = lambda x, y: known[x, y] if (x, y) in known else known.setdefault((x, y), model.add_point(x, y, 0.))
+    for side in (lambda x: x, lambda x: 2. - x):
+        ring = [(side(0.), 0.), *((1., row) for row in rows), (side(.5), end),
+                (side(.5), 1. - end), *((1., 1. - row) for row in rows[::-1]), (side(0.), 1.)]
+        model.add_face([model.add_line(at(*one), at(*two)) for one, two in zip(ring, ring[1:] + ring[:1])], surface=FLAT)
+    for x in members:
+        model.add_member([model.add_line(model.add_point(x, .42, -.3), model.add_point(x, .42, 0.))])
+    field, = fields(model).fields
+    assert (len(field.loops), field.inside, codes(field)) == (2, (), []) if end == .04 else not field.proven
+
+
+@pytest.mark.parametrize("divided", [(), (0,), (1,), (0, 1)])
+@pytest.mark.parametrize("stops", [(0, 7), (0, 3.5, 7), (0, 40), (0, 8, 40)])
+def test_a_seam_in_two_parts_is_judged_as_a_whole_also_when_a_side_is_drawn_as_two_plates(stops, divided):
+    """As above, but instead of a member a joint of two plates in the middle divides one side or both."""
+    model = placed(1e-2); rows = [stop / 1000 for stop in stops]; end = rows[-1]; known = {}
+    at = lambda x, y: known[x, y] if (x, y) in known else known.setdefault((x, y), model.add_point(x, y, 0.))
+    def plate(ring):
+        model.add_face([model.add_line(at(*one), at(*two)) for one, two in zip(ring, ring[1:] + ring[:1])], surface=FLAT)
+    for number, side in enumerate((lambda x: x, lambda x: 2. - x)):
+        lower = [(side(0.), 0.), *((1., row) for row in rows), (side(.5), end), (side(.5), .5)]
+        upper = [(x, 1. - y) for x, y in lower[::-1]][1:]
+        if number in divided:
+            plate([*lower, (side(0.), .5)]); plate([(side(.5), .5), *upper, (side(0.), .5)])
+        else:
+            plate(lower + upper)
+    found = fields(model).fields
+    if end == .04:
+        field, = found; assert (len(field.loops), field.inside, codes(field)) == (2, (), []) and len(field.cells) == 2 + len(divided)
+    else:
+        assert not any(field.proven for field in found)
