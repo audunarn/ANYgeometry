@@ -3000,7 +3000,7 @@ def _steep_curves(first, second, clip, candidates, tolerance, check, shared=()):
             all(point_parameters(edge, curve.evaluate(t), tolerance=2 * tolerance) for edge in pair for t in (0., 1.))
             for pair in joined)]
         kept = free(curves)
-        if section.tangent and (curves or joints) and section.width() > tolerance and not _ruling_holds(
+        if section.tangent and (kept or curves and not joints) and section.width() > tolerance and not _ruling_holds(
                 section, curves, kept, free(_parts_in_both(section, first, second, tolerance, check)[0]), tolerance):
             raise GeometryError(NEAR_APEX_REFUSAL)
         return published(kept, known=curves)
@@ -3087,16 +3087,19 @@ def _apart(section, plane, cone, known, tolerance, check):
         fine = [size <= tolerance / 16 for size in (radius * wide, length)]
         if all(fine):
             return False
+        # an edge along the cell needs a narrower one, an edge across it a shorter
+        outer = [chord.subcurve(0., .25), chord.subcurve(.75, 1.)]
+        across = lambda: any(_clear_of(part, curves[i][k], reach) for i in (0, 1) for k in edges[i] or () for part in outer)
         if split is not None:
             pass
+        elif radius * wide <= min(beside / 4, length) and known and across():
+            split = False
         elif (least < -tolerance or most > tolerance) and not turning / 2 <= along <= 2 * turning:
             split = turning > along
-        else:                                                # an edge along the cell needs a narrower, one across a shorter
-            outer = [chord.subcurve(0., .25), chord.subcurve(.75, 1.)]
-            across = any(_clear_of(part, curves[i][k], reach) for i in (0, 1) for k in edges[i] or () for part in outer)
-            split = (radius * wide > length) == (across or not any(edges))
-            if fine[0 if split else 1]:
-                split = not split
+        else:
+            split = (radius * wide > length) == (not any(edges) or across())
+        if fine[0 if split else 1]:
+            split = not split
         todo += ([(begin, angle, s0, s1, edges), (angle, end, s0, s1, edges)] if split
                  else [(begin, end, s0, station, edges), (begin, end, station, s1, edges)])
     return False

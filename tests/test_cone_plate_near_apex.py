@@ -1099,3 +1099,17 @@ def test_the_distance_to_a_finite_face_is_one_distance():
             assert on_face(face, point, 1e-9) == (wall < mpf('1e-9'))
             seen[wall < mpf('1e-9')] += 1
     assert min(seen) > 50
+
+
+@pytest.mark.parametrize("lower, upper, height, angle, z, off", [
+    (5.3, 4.77, 11.8, 1.3, (.27, .41, .63, .65), 1e-11), (7.6, 5.7, 47.8, .9, (.18, .21, .75, .92), 1e-11)])
+def test_a_notched_radial_plate_beside_the_axis_keeps_both_lines(lower, upper, height, angle, z, off):
+    """The proof halves a narrow cell along the ruling at the edge of a notch; halved in angle it never came to an end."""
+    model, c, s = GeometryModel(), math.cos(angle), math.sin(angle)
+    _cone(model, lower, upper, height, 0., 2.8)
+    inner, outer = min(lower, upper), 2 * max(lower, upper)
+    edge = [(.2 * inner, z[0]), (outer, z[0]), (outer, z[1]), (.5 * inner, z[1]), (.5 * inner, z[2]), (outer, z[2]), (outer, z[3]),
+            (.2 * inner, z[3])]
+    model.add_plate(model.add_points([(r * c - off * s, r * s + off * c, height * part) for r, part in edge]))
+    assert sum(math.dist(line.start, line.end) for line in _shared(_plan(model))) == pytest.approx(
+        (z[1] - z[0] + z[3] - z[2]) * math.hypot(height, lower - upper), rel=1e-6)
