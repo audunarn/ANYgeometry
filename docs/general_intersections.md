@@ -230,11 +230,13 @@ other face. For a flat plate or a member beside a shell of 4 or 12 m it holds do
 Two curved shells that run beside each other need about 3 mm at 4 m and 10 mm at 12 m when they rise by 20 % of their
 width, 7 and 20 mm at 40 %. A hole in a plate counts as material here, and a panel of a pipe as filled between its
 edges: a dome that reaches through an opening of a deck, or into the end of a pipe, without touching it is refused. A
-cone with its apex needs a distance of about 0.1 mm per metre of rim radius on its outer side, a pipe wall with one rim
-about 1.2 mm per metre of its radius; beyond that the proof holds for flat and other convex neighbours outside, however
-they are turned.
+cone with its apex needs a distance of about 0.01 mm per metre of rim radius on its outer side, a pipe wall with one rim
+about 0.1 mm per metre of its radius; beyond that the proof holds for flat and other convex neighbours outside, however
+they are turned. A neighbour that starts at a corner of the single rim is proved apart from there on; what meets within a
+thousand tolerances of that corner (1e-6 to 1e-5 m by default) counts as the joint at the corner.
 
-Known limit: a surface may lie off its edges by the `surface_residual` of the model's tolerance (1e-8 m by default), and
+Known limit: a surface may lie off its edges by the effective surface residual of the model's tolerance (by default
+1e-8 m, or 1e-12 of the size of the face where that is more, so for faces over 10 km), and
 twice that in the middle of a flat four-sided patch with sampled sides. A face that its edges enclose is held by those
 edges, so a contact within that strip only is not noticed.
 

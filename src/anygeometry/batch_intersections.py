@@ -3661,7 +3661,8 @@ def _prepare_intersections(model, operands, *, policy, route,
             lambda: ({use.edge_id: freeze_edge(model, use.edge_id) for use in model.member_edge_uses.values()
                       if use.member_id in members} if policy.member_face_connections else {}),
             model.tolerance, faces=policy.face_connections, near=check_pair,
-            poll=check_cancellation, settled=proved_neighbours):
+            poll=check_cancellation, settled=proved_neighbours,
+            stored=lambda edge: (model.edges[edge], freeze_edge(model, edge))):
         raise GeometryError("intersection batch " + "/".join(f"{kind}:{item}" for kind, item in unproved)
                             + ": " + refusal(*unproved, len(faces) + len(members) > 2))
     paired_endpoint_roots = []

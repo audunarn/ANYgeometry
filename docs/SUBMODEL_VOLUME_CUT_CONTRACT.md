@@ -101,9 +101,9 @@ An O-grid on an explicit `Plane` surface works. Both failures are flagged separa
   ruled surface (judged by the whole surface), a face on a cylinder, cone or closed extruded surface with a single rim that
   goes round (judged by the whole stored surface, filled; a cone stored up to its apex from the rim to the
   apex) and a patch between four curves can reach the box with their edges outside it: then the plan is refused with `VOLUME_SURFACE_UNSUPPORTED`, unless the face is proved clear of the box.
-  Known limit: where the edges enclose the face, a surface that lies off its edges within the `surface_residual` of the
-  model's tolerance (1e-8 m by default; twice that in the middle of a flat patch with sampled sides) is not seen in that
-  strip. For NURBS the proof holds down to about 0.001 mm, for a cone to about 0.1 mm per metre of its radius; for a patch
+  Known limit: where the edges enclose the face, a surface that lies off its edges within the effective surface
+  residual of the model's tolerance (by default 1e-8 m, or 1e-12 of the size of the face where that is more; twice that in the middle of a flat patch with sampled sides) is not seen in that
+  strip. For NURBS the proof holds down to about 0.001 mm, for a cone to about 0.01 and a wall with one rim to about 0.1 mm per metre of the radius; for a patch
   between four curves its enclosing box decides, which can be larger than the patch by about the rise of its sides, and
   at extreme distance from the origin by the rounding there (0.24 mm at 1.7e10 m). That box also decides for a warped
   plate when two sides that meet both consist of several straight pieces.

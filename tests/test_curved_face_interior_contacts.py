@@ -1092,3 +1092,114 @@ def test_two_cones_side_by_side_are_proved_apart():
         for x, z, way in ((0., 0., 1.), (1.01, 2., -1.)))
     assert apart(first, second, 1e-6)
     assert not apart(first, Body(second.points - (.02, 0, 0), second.error), 1e-6)
+
+
+# ---------------------------------------------------------------------- edges that bend, common corners, extreme numbers
+CLOSED = ((0., 0., 0.), (3., -1., 0.), (3., 4., 0.), (-3., 4., 0.), (-3., -1., 0.), (0., 0., 0.))   # y to 2.1875, controls to 4
+
+
+def spline_wall(model):
+    """A wall 2 m high on one closed spline, held by its lower rim alone."""
+    parts = [BezierPath(CLOSED).subcurve(i / 4, (i + 1) / 4).controls for i in range(4)]
+    ends = model.add_points([part[0] for part in parts])
+    return model.add_face([model.add_spline(ends[i], model.add_points(part[1:-1]), ends[(i + 1) % 4])
+                           for i, part in enumerate(parts)], surface=ExtrudedSurface(BezierDirectrix(CLOSED), (0, 0, 2.)))
+
+
+@pytest.mark.parametrize("gap", [.3125, .02])
+def test_a_plate_beside_a_wall_on_a_spline_is_kept_by_all(gap):
+    model, y = GeometryModel(), 2.1875 + gap
+    spline_wall(model)
+    other = plate(model, (-1, y, .5), (1, y, .5), (1, y, 1.5), (-1, y, 1.5))
+    far_beam(model)
+    assert plan_intersections(model, operands(model), policy=POLICY).arrangements == ()
+    assert survey_intersections(model, operands(model), policy=POLICY).refused == ()
+    assert strict_audit(model).clean
+    assert plan_volume_cut(model, BoxVolume((-1.1, y - gap / 2, .4), (1.1, y + .1, 1.6))).operand_faces == (other,)
+
+
+def test_a_plate_through_a_wall_on_a_spline_is_still_refused():
+    model = GeometryModel()
+    spline_wall(model)
+    plate(model, (-1, 2.18, .5), (1, 2.18, .5), (1, 3., 1.5), (-1, 3., 1.5))
+    with pytest.raises(GeometryError, match=INTERIOR):
+        plan_intersections(model, operands(model), policy=POLICY)
+
+
+@pytest.mark.parametrize("kind", ["spline", "nurbs"])
+@pytest.mark.parametrize("low, kept", [(.15, True), (-.15, False)])
+def test_a_plate_with_a_bent_edge_over_a_shell_counts_with_the_edge_not_its_controls(kind, low, kept):
+    """The lowest point of the edge lies ``low`` over the shell, its controls 0.35 m lower."""
+    model = GeometryModel()
+    support = shell()
+    patch(model, support)
+    x, y, top = (float(value) for value in support.evaluate(.5, .5))
+    z = top + low
+    a, b, c, d = model.add_points([(x - .5, y, z + 1.05), (x + .5, y, z + 1.05), (x + .5, y, z + 3), (x - .5, y, z + 3)])
+    inner = [(x - .25, y, z - .35), (x + .25, y, z - .35)]
+    edge = model.add_spline(a, model.add_points(inner), b) if kind == "spline" else model.add_curve(a, b, NurbsCurve(
+        3, (0.,) * 4 + (1.,) * 4, ((x - .5, y, z + 1.05), *inner, (x + .5, y, z + 1.05))))
+    model.add_face([edge, model.add_line(b, c), model.add_line(c, d), model.add_line(d, a)],
+                   surface=Plane((x, y, z), (1, 0, 0), (0, 0, 1)))
+    far_beam(model)
+    if kept:
+        assert plan_intersections(model, operands(model), policy=POLICY).arrangements == ()
+    else:
+        with pytest.raises(GeometryError, match=INTERIOR):
+            plan_intersections(model, operands(model), policy=POLICY)
+
+
+def ellipse_wall(model):
+    """An extruded circle with its lower rim alone, and the corner of the rim at (1, 0, 0)."""
+    edges = arcs(model, 1., 0.)
+    face = model.add_face(edges, surface=ExtrudedSurface(
+        EllipseDirectrix((0, 0, 0), (1, 0, 0), (0, 1, 0), 0., math.tau), (0, 0, 2.)))
+    return face, corner_at(model, face, (1, 0, 0))
+
+
+def corner_at(model, face, place):
+    return next(vertex for use in model.faces[face].loop for vertex in (model.edges[use.edge].start, model.edges[use.edge].end)
+                if np.allclose(model.vertex_position(vertex), place))
+
+
+@pytest.mark.parametrize("end, clean", [((2, 0, 1.5), True), ((1.02, 0, 1.5), True), ((-.5, 0, 1.), False), ((-3., 0, 1.), False)])
+def test_a_beam_from_a_corner_of_a_rim_meets_the_wall_there_only(end, clean):
+    model = GeometryModel()
+    _face, corner = ellipse_wall(model)
+    model.add_member([model.add_line(corner, *model.add_points([end]))])
+    assert strict_audit(model).clean == clean
+
+
+@pytest.mark.parametrize("wall", ["ellipse", "cone"])
+@pytest.mark.parametrize("x, kept", [(2., True), (0., False)])
+def test_a_plate_from_a_corner_of_a_rim_is_planned_when_it_leaves_the_wall(wall, x, kept):
+    model = GeometryModel()
+    corner = ellipse_wall(model)[1] if wall == "ellipse" else corner_at(model, tip_of_cone(model), (1, 0, 0))
+    b, c = model.add_points([(x, -.5, 1), (x, .5, 1)])
+    way = np.array((x - 1, 0, 1)) / math.hypot(x - 1, 1)
+    model.add_face([model.add_line(corner, b), model.add_line(b, c), model.add_line(c, corner)],
+                   surface=Plane((1, 0, 0), tuple(way), (0, 1, 0)))
+    if kept:
+        assert plan_intersections(model, operands(model), policy=POLICY).arrangements == ()
+    else:
+        with pytest.raises(GeometryError):
+            plan_intersections(model, operands(model), policy=POLICY)
+
+
+def test_no_proof_at_the_ends_of_the_number_range():
+    """Hulls that meet are never proved apart, nor does the search fail: what vanishes or overflows in a product decides
+    nothing."""
+    small = 2. ** -359
+    one = np.array([(2., -4., 2.), (-4., 4., -2.), (0., -3., -3.)]) * small
+    two = np.array([(-3., 1., -5.), (1., -1., 5.)]) * small
+    normal = np.cross(one[1] - one[0], one[2] - one[0])
+    for distance in (0., 1e-9):
+        assert not apart(Body([one], across=normal[None]), Body([two]), distance)
+        assert not apart(Body([one], directions=(normal,)), Body([two]), distance)
+    big = 1e308
+    corners = np.array([(.9, -.8, 0.), (-.8, .9, 0.)]) * big, np.array([(.05, .05, -.1), (.05, .05, .1)]) * big
+    for ways in (dict(across=np.array([(2., 2., 0.)])), dict(directions=((2., 2., 0.),))):
+        assert not apart(Body([corners[0]], **ways), Body([corners[1]]), 1e-9)
+        assert not apart(Body([corners[1]]), Body([corners[0]], **ways), 1e-9)
+    diagonal = np.array([(-1., -1., 0.), (1., 1., 0.), (1., 1., 0.)]) * big
+    assert not apart(Body([diagonal]), Body([diagonal * (1, -1, 1)]), 1e-9)

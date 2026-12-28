@@ -366,10 +366,11 @@ def _survey(model, faces, members, policy, seam_policy, session):
 
     if not listing:
         from ._whole_face_reach import refusal, unproved_contacts
+        from .arrangement_geometry import freeze_edge
         for unproved in unproved_contacts(
                 domains, corners, {face: edge_boxes[face] for face in (*domains, *corners)},
                 lambda: {edge: item[1] for edge, item in axes.items()}, model.tolerance, faces=policy.face_connections,
-                poll=check, nurbs=False):
+                poll=check, nurbs=False, stored=lambda edge: (model.edges[edge], freeze_edge(model, edge))):
             (_, first), (kind, other) = unproved
             for item in ((("face", first), ("face", other)),) if kind == "face" else (
                     (("member", member), ("face", first)) for member in axes[other][0]):

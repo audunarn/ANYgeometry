@@ -15,8 +15,8 @@ hull of its edges. Two cells are apart when all points of one lie beyond all poi
 search is float64 and only proposes directions; each decision counts an outward bound of every rounding error (of the knot
 insertion, the halving, the projection and the products). The only answers are "proved apart" and "not proved".
 
-Known limits. A model may hold edges that lie off their surface by the ``surface_residual`` of its tolerance (1e-8 m by
-default). A face taken as enclosed is held by its edges alone, so its surface can be that much outside, twice that in the
+Known limits. A model may hold edges that lie off their surface by the effective surface residual of its tolerance (by
+default 1e-8 m, or 1e-12 of the size of the face where that is more). A face taken as enclosed is held by its edges alone, so its surface can be that much outside, twice that in the
 middle of a flat four-sided patch with sampled sides; that is not counted. A profile or rail that touches itself between
 its ends counts as open.
 """
@@ -42,7 +42,10 @@ _KEPT = 4096                                            # halves of cells kept f
 _EPS = 2.0 ** -52
 _AXES = ((1., 0., 0.), (0., 1., 0.), (0., 0., 1.))      # a tuple: the planning capture refuses arrays here
 _ARC_STEP = math.pi / 32
+_FINE = 64                                              # pieces of an edge for a finer hull
 _ROUNDS = 12
+_LEAST = 1e-140                                         # directions shorter than that are not used: their squares vanish
+_CORNER = 1000.                                         # tolerances round a common corner that count as the joint
 _CLOSEST = 64                                           # pairs of cells that no halving helps, looked at one by one
 _CHUNK = 256
 
@@ -52,12 +55,13 @@ class Body:
     of an exact corner in every coordinate; ``directions``, and per cell ``across``, are worth trying for a separating
     plane."""
 
-    def __init__(self, points, error=0., directions=(), across=None):
+    def __init__(self, points, error=0., directions=(), across=None, finer=None):
         self.across, self.beyond = across, None
+        self._finer = finer                                                     # makes the same with more pieces of the edges
         self.first = len(points)                                                # later cells are halves of these
         self.points, self.directions = np.asarray(points, dtype=float), tuple(directions)
         self.scale = float(np.max(np.abs(self.points)))
-        self.error = float(error) + 16 * _EPS * self.scale
+        self.error = float(error) + 16 * _EPS * self.scale + _LEAST ** 2
         self.usable = math.isfinite(self.scale) and math.isfinite(self.error)
 
     @property
@@ -77,6 +81,12 @@ class Body:
 
     def forget(self):
         """Drop the halves kept from earlier proofs when they have become many."""
+
+    def finer(self):
+        """The same body, held more tightly where that is possible."""
+        if callable(self._finer):
+            self._finer = self._finer()
+        return self._finer or self
 
 
 class _NurbsBody(Body):
@@ -192,7 +202,7 @@ def _bezier_spans(net, knots, degree, low, high):
 
 def _pieces(curve, count=1):
     """``(start, end, corners)`` of pieces of a curve: each piece lies in the hull of its corners, to within
-    :func:`_arc_error` and one rounding."""
+    :func:`_hull_error` and one rounding."""
     if isinstance(curve, LinePath):
         return [(curve.start, curve.end, (curve.start, curve.end))]
     if isinstance(curve, EllipticArc):
@@ -208,7 +218,9 @@ def _pieces(curve, count=1):
     count, found = max(count, 8), []
     for i in range(count):
         ends = i / count, (i + 1) / count
-        if isinstance(curve, NurbsCurve):
+        if isinstance(curve, BezierPath):
+            corners = curve.subcurve(*ends).controls
+        elif isinstance(curve, NurbsCurve):
             corners = [tuple(map(float, point)) for point in curve._active_controls(*ends)]
         else:
             low, high = curve.bounds(*ends)
@@ -310,7 +322,7 @@ def _odd_loops(loops, centre, frame, turns):
     odd = False
     for loop in loops:
         if _one_side(np.concatenate([corners for curve, _forward in loop for _a, _b, corners in _pieces(curve)])[None],
-                     centre, frame, max(float(np.max(np.abs(frame) @ _arc_moves(curve))) for curve, _forward in loop)):
+                     centre, frame, max(float(np.max(np.abs(frame) @ _corner_moves(curve))) for curve, _forward in loop)):
             continue
         total = 0.
         for curve, forward in loop:
@@ -340,7 +352,7 @@ def _turn(curve, origin, frame):
         starts, ends, corners = zip(*_pieces(curve, count))
         most = max(map(len, corners))
         corners = np.array([[*part, *[part[-1]] * (most - len(part))] for part in corners], dtype=float)
-        if _one_side(corners, origin, frame, float(np.max(np.abs(frame) @ _arc_moves(curve)))):
+        if _one_side(corners, origin, frame, float(np.max(np.abs(frame) @ _corner_moves(curve)))):
             a, b = ((np.asarray(points, dtype=float) - origin) @ frame.T for points in (starts, ends))
             return float(np.sum(np.arctan2(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0], np.sum(a * b, axis=1))))
     return None
@@ -363,7 +375,7 @@ def nurbs_body(support, loops):
     return _NurbsBody(support, tuple((float(a), float(b)) for a, b in zip(low, high)))
 
 
-def bulging_body(support, loops, tolerance, *, boxed=True):
+def bulging_body(support, loops, tolerance, *, boxed=True, fine=1):
     """The :class:`Body` of a face that its edges need not enclose; ``None`` for every other face. ``boxed``: see
     :func:`beyond_edges`; false for a caller who does not use the world box of the edges."""
     if isinstance(support, NurbsSurface):
@@ -374,14 +386,15 @@ def bulging_body(support, loops, tolerance, *, boxed=True):
     curves, apex = [*(curve for loop in loops for curve, _forward in loop), *found[0]], found[1]
     if apex is None:
         return curves_body(curves, support)
+    finer = None if fine > 1 else lambda: bulging_body(support, loops, tolerance, boxed=boxed, fine=4)
     # The straight line from the apex through a point of the face ends on an edge, or on an end of the stored cone.
     pieces = [piece for curve in curves
-              for piece in _pieces(curve, 64 if isinstance(curve, EllipticArc) else 16)]
+              for piece in _pieces(curve, fine * (64 if isinstance(curve, EllipticArc) else 16))]
     cells = [[tuple(apex), *map(tuple, corners)] for _start, _end, corners in pieces]
     most = max(map(len, cells))
     across = np.array([np.cross(np.subtract(end, start), np.subtract(apex, start)) for start, end, _corners in pieces])
-    return Body([cell + [cell[-1]] * (most - len(cell)) for cell in cells], _arc_error(curves),
-                (tuple(support.axis),), across)
+    return Body([cell + [cell[-1]] * (most - len(cell)) for cell in cells], _hull_error(curves),
+                (tuple(support.axis),), across, finer)
 
 
 def whole_box(support, loops, tolerance):
@@ -393,15 +406,17 @@ def whole_box(support, loops, tolerance):
 def clear(model, keys, distance):
     """Whether two entities ``(kind, id)`` that a caller has found disjoint can be left at that: they are proved apart as a
     whole, or neither is a face that :func:`beyond_edges` or :func:`ruled_body` holds by more than its edges."""
-    bodies, whole = [], False
+    bodies, whole, edges = [], False, []
     for kind, item in keys:
         face = model.faces[item] if kind == "face" else None
+        edges.append([item] if face is None else [use.edge for loop in (face.loop, *face.holes) for use in loop])
         loops = [[(freeze_edge(model, item), True)]] if face is None else model_loops(model, face)
         body = None if face is None else (
             ruled_body if isinstance(face.surface, RuledSurface) else bulging_body)(face.surface, loops, distance)
         whole = whole or body is not None and not isinstance(face.surface, NurbsSurface)
         bodies.append(body or curves_body([curve for loop in loops for curve, _forward in loop], face and face.surface))
-    return not whole or apart(*bodies, distance)
+    return not whole or apart(*bodies, distance) or apart_but_joined(
+        *bodies, distance, _joined(*edges, lambda edge: model.edges[edge], lambda edge: freeze_edge(model, edge)))
 
 
 def ruled_body(surface, loops, tolerance):
@@ -446,8 +461,9 @@ def ruled_body(surface, loops, tolerance):
     return Body(np.stack((first[:-1], first[1:], second[:-1], second[1:]), axis=1))
 
 
-def curves_body(curves, support=None):
-    """The hull of some curves: of the edges of a face on ``support``, or of one edge."""
+def curves_body(curves, support=None, fine=False):
+    """The hull of some curves: of the edges of a face on ``support``, or of one edge. ``fine``: of many pieces, where the
+    corners of a few pieces stand out too far for a proof."""
     directions = []
     if isinstance(support, Plane):
         normal = np.asarray(support.normal)
@@ -455,18 +471,21 @@ def curves_body(curves, support=None):
         directions = [tuple(normal), *(tuple(line) for line in lines[:16])]
     elif isinstance(support, (Cylinder, Cone)):
         directions = [tuple(support.axis)]
-    return Body([[tuple(point) for curve in curves for _a, _b, part in _pieces(curve) for point in part]],
-                _arc_error(curves), directions)
+    bent = not fine and any(not isinstance(curve, LinePath) for curve in curves)
+    return Body([[tuple(point) for curve in curves for _a, _b, part in _pieces(curve, _FINE if fine else 1) for point in part]],
+                _hull_error(curves), directions, finer=(lambda: curves_body(curves, support, True)) if bent else None)
 
 
-def _arc_error(curves):
-    """How far the corners of :func:`_pieces` of arcs can be off: by the rounding of the angles, and of sums in which the
-    centre and the radii can cancel."""
-    return max((float(np.max(_arc_moves(curve))) for curve in curves), default=0.)
+def _hull_error(curves):
+    """How far the corners of :func:`_pieces` can be off: of arcs by the rounding of the angles, and of sums in which the
+    centre and the radii can cancel; of parts of a Bezier curve by the two divisions that give them."""
+    return max((float(np.max(_corner_moves(curve))) for curve in curves), default=0.)
 
 
-def _arc_moves(curve):
+def _corner_moves(curve):
     """The same per coordinate."""
+    if isinstance(curve, BezierPath):
+        return 8 * _EPS * (len(curve.controls) * np.ptp(curve.controls, axis=0) + np.max(np.abs(curve.controls), axis=0))
     if not isinstance(curve, EllipticArc):
         return np.zeros(3)
     return (8 * _EPS * (abs(curve.start_angle) + abs(curve.sweep_angle) + 4) * (np.abs(curve.u_vector) + np.abs(curve.v_vector))
@@ -475,9 +494,57 @@ def _arc_moves(curve):
 
 def apart(first, second, distance, poll=lambda: None):
     """Whether two bodies are proved to be more than ``distance`` apart."""
+    if _apart(first, second, distance, poll):
+        return True
+    finer = first.finer(), second.finer()
+    return (finer[0] is not first or finer[1] is not second) and _apart(*finer, distance, poll)
+
+
+def _joined(edges, others, stored, curve):
+    """The places of the corners that two sets of edges have in common; ``stored(edge)`` has its ``start`` and ``end``."""
+    own, places = {vertex for edge in edges for vertex in (stored(edge).start, stored(edge).end)}, {}
+    for edge in others:
+        for vertex, at in ((stored(edge).start, 0.), (stored(edge).end, 1.)):
+            if vertex in own and vertex not in places:
+                places[vertex] = np.asarray(curve(edge).evaluate(at), dtype=float)
+    return list(places.values())
+
+
+def apart_but_joined(first, second, distance, corners, poll=lambda: None):
+    """The same for two bodies that are joined at ``corners``, for one that is a single hull: with each corner cut off, at
+    most ``_CORNER`` times ``distance`` away from it. What meets nearer than that to a common corner counts as the joint."""
+    if not 0 < len(corners) <= 4:
+        return False
+    hulls = [(body.points.shape[1], turned, body, other) for turned, (one, other) in enumerate(((first, second), (second, first)))
+             if len(one.points) == 1 and not one.divisible for body in dict.fromkeys((one, one.finer()))]
+    return any(_apart_beyond(corners, body, other, distance, poll) for *_order, body, other in sorted(
+        hulls, key=lambda item: item[:2]))                                      # the one with the fewest corners says most
+
+
+def _apart_beyond(corners, body, other, distance, poll):
+    if body.usable:
+        points, error = body.points[0], body.error
+        for corner in corners:
+            error += distance + body.error                                      # the points left out here lie as near as that
+            away = np.linalg.norm(points - corner, axis=1)
+            rest = points[away > distance + body.error]
+            if not len(rest):
+                return False
+            # The hull of all points is what the corner cuts off and the hull of the others with these.
+            points = np.concatenate((rest, corner + min(1., _CORNER * distance / np.max(away)) * (rest - corner)))
+        return apart(other, Body([points], error, body.directions), distance, poll)
+    return False
+
+
+def _apart(first, second, distance, poll):
     if not (first.usable and second.usable):
         return False
     first.forget(), second.forget()
+    with np.errstate(over="ignore"):                                            # a difference too large to hold is a large one
+        return _halved_apart(first, second, distance, poll)
+
+
+def _halved_apart(first, second, distance, poll):
     reach = distance * (1 + 1e-12) + first.error + second.error + 16 * _EPS * (first.scale + second.scale)
     (low, high), (from_, to) = (
         (body.points[:body.first].min(axis=1), body.points[:body.first].max(axis=1)) for body in (first, second))
@@ -564,10 +631,13 @@ def _not_beyond(body, other, cells, others, distance):
         ways, farthest = body.beyond
         size = np.abs(ways).sum(axis=1)
         needed = (distance * np.linalg.norm(ways, axis=1) * (1 + 1e-12)
-                  + size * (body.error + other.error + 16 * _EPS * (body.scale + other.scale)))
-        asked = np.unique(others)
-        clear = np.concatenate([np.any(((other.points[asked[i:i + 64]] @ ways.T).min(axis=1) - farthest > needed) & (size > 0), axis=1)
-                                for i in range(0, len(asked), 64)])
+                  + size * (body.error + other.error + 16 * _EPS * (body.scale + other.scale)) + _LEAST ** 2)
+        asked, clear = np.unique(others), []
+        for i in range(0, len(asked), 64):
+            along = other.points[asked[i:i + 64]] @ ways.T
+            clear.append(np.any((along.min(axis=1) - farthest > needed) & (size > _LEAST)
+                                & np.isfinite(along).all(axis=1) & np.isfinite(farthest), axis=1))
+        clear = np.concatenate(clear)
         keep = ~np.isin(others, asked[clear])
         return cells[keep], others[keep]
 
@@ -581,12 +651,14 @@ def _apart_as_they_are(first, second, one, two, distance):
 
 def _shortest_way(p, q):
     """From the hull of ``p`` to that of ``q``, as good as float64 gives it (Wolfe's method): the point nearest to the origin
-    in the hull of the differences, held by at most four of them."""
+    in the hull of the differences, held by at most four of them. Zero when a difference is not a number any more."""
     with np.errstate(all="ignore"):
         corners, shares = np.array([q[0] - p[0]]), np.ones(1)
         way = corners[0]
         for _ in range(_CLOSEST):
             new = q[np.argmin(q @ way)] - p[np.argmax(p @ way)]
+            if not np.all(np.isfinite((way, new))):
+                return np.zeros(3)
             if way @ way - way @ new <= 1e-14 * (way @ way) or np.any(np.all(corners == new, axis=1)):
                 break
             corners, shares = np.concatenate((corners, new[None])), np.append(shares, 0.)
@@ -615,11 +687,13 @@ def _separated(first, second, a, b, directions, distance):
     with np.errstate(all="ignore"):
         p = np.einsum("nki,ndi->ndk", first.points[a], directions)
         q = np.einsum("nki,ndi->ndk", second.points[b], directions)
-        gap = np.maximum(q.min(axis=2) - p.max(axis=2), p.min(axis=2) - q.max(axis=2))
+        ends = np.stack((p.min(axis=2), p.max(axis=2), q.min(axis=2), q.max(axis=2)))
+        gap = np.maximum(ends[2] - ends[1], ends[0] - ends[3])
         size = np.abs(directions).sum(axis=2)
         needed = (distance * np.linalg.norm(directions, axis=2) * (1 + 1e-12)
-                  + size * (first.error + second.error + 16 * _EPS * (first.scale + second.scale)))
-        return np.any((gap > needed) & (size > 0), axis=1)
+                  + size * (first.error + second.error + 16 * _EPS * (first.scale + second.scale)) + _LEAST ** 2)
+        # What vanishes in a product is below 1e-300; a sum that has overflowed once says nothing.
+        return np.any((gap > needed) & (size > _LEAST) & np.isfinite(ends).all(axis=0), axis=1)
 
 
 def _nearest_directions(first, second, a, b):
@@ -716,7 +790,7 @@ def _side_parts(curve):
         return [(curve.controls, np.linspace(0., 1., len(curve.controls)), 0.)]
     if isinstance(curve, EllipticArc):
         # Between two samples a curve is off its chord by at most h^2/8 of its second derivative.
-        slack = 2 * _arc_error([curve]) + (curve.sweep_angle / 64) ** 2 / 8 * float(
+        slack = 2 * _hull_error([curve]) + (curve.sweep_angle / 64) ** 2 / 8 * float(
             np.linalg.norm(curve.u_vector) + np.linalg.norm(curve.v_vector))
         return [(curve.evaluate(np.linspace(0., 1., 65)), np.linspace(0., 1., 65), slack)]
     parts = []
@@ -732,7 +806,7 @@ def _loops(domain):
 
 
 def unproved_contacts(domains, corners, boxes, axes, tolerance, *, faces=True, near=lambda: None,
-                      poll=lambda: None, nurbs=True, settled=()):
+                      poll=lambda: None, nurbs=True, settled=(), stored=None):
     """The contacts that a look at the edge boxes alone would miss and that no proof excludes, as operand pairs.
     A face that one rim does not enclose is proved apart from every neighbour and beam, also where the edge boxes meet:
     the caller's predicates can count its whole surface as outside.
@@ -743,7 +817,8 @@ def unproved_contacts(domains, corners, boxes, axes, tolerance, *, faces=True, n
     ``edge_clear_of_face`` decides from the whole face. ``near()`` is told of every pair that goes to a proof; a pair whose
     whole boxes are apart, or whose edge boxes meet, costs nothing: the caller has counted it. ``nurbs``: false for a
     caller who looks at those itself, then only their pairs with a face that one rim does not enclose are looked at.
-    ``settled``: groups of faces between which the caller has proved, and counted, every pair."""
+    ``settled``: groups of faces between which the caller has proved, and counted, every pair. ``stored(edge)``, for corners
+    in common: the edge of the model and its curve from start to end."""
     with np.errstate(over="ignore"):                    # infinite then, as with the caller
         length = {face: float(np.linalg.norm(high - low)) for face, (low, high) in boxes.items()}
     bulging = {}
@@ -790,6 +865,16 @@ def unproved_contacts(domains, corners, boxes, axes, tolerance, *, faces=True, n
                     [path.curve for loop in domain.boundaries for path in loop], domain.support)
         return hulls[face]
     rimmed = {face for face in bulging if not isinstance(domains[face].support, NurbsSurface)}
+
+    def edges_of(face):
+        return [path.source_edge for loop in domains[face].boundaries for path in loop if path.source_edge is not None]
+
+    def joined(face, others):
+        if stored is None or face not in rimmed:
+            return []
+        return _joined(edges_of(face), others,
+                       lambda edge: stored(edge)[0], lambda edge: stored(edge)[1])
+
     for face in sorted(bulging) if faces else ():
         low, high = whole[face]
         for place in np.flatnonzero(~(np.any(high < lows - widest, axis=1) | np.any(highs < low - widest, axis=1))).tolist():
@@ -805,7 +890,9 @@ def unproved_contacts(domains, corners, boxes, axes, tolerance, *, faces=True, n
                 continue
             if np.any(b < c - reach) or np.any(d < a - reach):      # else the caller has charged it
                 near()
-            if not apart(body(face), body(other), allowed, poll):
+            if not apart(body(face), body(other), allowed, poll) and not (other in domains and apart_but_joined(
+                    body(face), body(other), allowed, joined(
+                        face, edges_of(other)), poll)):
                 yield ("face", face), ("face", other)
     curves = axes() if rimmed else {}
     for face in sorted(rimmed):
@@ -819,7 +906,8 @@ def unproved_contacts(domains, corners, boxes, axes, tolerance, *, faces=True, n
                 continue
             if np.any(b < c - reach) or np.any(d < a - reach):
                 near()
-            if not apart(bulging[face], curves_body([curve]), allowed, poll):
+            if not apart(bulging[face], curves_body([curve]), allowed, poll) and not apart_but_joined(
+                    bulging[face], curves_body([curve]), allowed, joined(face, [edge]), poll):
                 yield ("face", face), ("edge", edge)
 
 
