@@ -4,6 +4,15 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Added:** `anygeometry.plate_fields`: the fields of the plates between the lines where other plates and members meet them, from an
+  intersection plan or survey. Each field has its cells, outline, openings, sides, shape and size, what ends inside it, and codes for
+  what is not known. Helper cuts and seams within one surface are removed. The module is imported by its own name;
+  `import anygeometry` and the planners do not load it, and their results are unchanged. See [Plate fields](docs/PLATE_FIELDS.md).
+- **Added:** `anygeometry.plate_openings`: flat rectangular plate fields with rectangular openings, sharp or rounded, are divided into the
+  rectangles between the edges of the openings, extended along the main direction. Each side of a part says which lines of the model
+  lie on it, or that it is open there, and each part has what of each plate is in it as polygons. Any other field with openings is
+  returned undivided, with a reason. The module is imported by its own name.
+  See [Plate fields](docs/PLATE_FIELDS.md#rectangles-round-openings).
 - **Fixed (wrong answer):** two flat plates in one plane that meet along a part of an edge are connected along all of it, also in
   models that are turned out of the axes and at slanted edges. Rounding of the points made the polygon overlay lose a part of
   the contact or all of it, so `plan_intersections` connected a part of the joint, or nothing, without a message, and
