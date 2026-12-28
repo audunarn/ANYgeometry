@@ -8,13 +8,11 @@ All notable user-visible changes to ANYgeometry are documented here.
   intersection plan or survey. Each field has its cells, outline, openings, sides, shape and size, what ends inside it, and codes for
   what is not known. Helper cuts and seams within one surface are removed. The module is imported by its own name;
   `import anygeometry` and the planners do not load it, and their results are unchanged. See [Plate fields](docs/PLATE_FIELDS.md).
-<<<<<<< HEAD
 - **Added:** `anygeometry.plate_openings`: flat rectangular plate fields with rectangular openings, sharp or rounded, are divided into the
   rectangles between the edges of the openings, extended along the main direction. Each side of a part says which lines of the model
   lie on it, or that it is open there, and each part has what of each plate is in it as polygons. Any other field with openings is
-  returned undivided, with a reason. The module is imported by
-  its own name. See [Plate fields](docs/PLATE_FIELDS.md#rectangles-round-openings).
-=======
+  returned undivided, with a reason. The module is imported by its own name.
+  See [Plate fields](docs/PLATE_FIELDS.md#rectangles-round-openings).
 - **Fixed (wrong answer):** two flat plates in one plane that meet along a part of an edge are connected along all of it, also in
   models that are turned out of the axes and at slanted edges. Rounding of the points made the polygon overlay lose a part of
   the contact or all of it, so `plan_intersections` connected a part of the joint, or nothing, without a message, and
@@ -24,7 +22,6 @@ All notable user-visible changes to ANYgeometry are documented here.
   than the tolerance (it is a point), or the chart of a face does not give its corners back within the tolerance. **Changed
   result:** a gap of at most that tolerance is a contact now; it was left open without a message. What cannot be decided is
   refused with `coplanar_contact_unresolved`. See [Flat plates in one plane](docs/coplanar-boundary-contact.md).
->>>>>>> claude/plate-fields-main-20261228
 - **Fixed:** faces that lie side by side on one NURBS surface can be planned and applied together with members, also
   when faces of other surfaces are among the operands (`plan_intersections`, `apply_intersections`), so a plate that is divided along its stiffeners can
   be prepared. Such a plan was refused with `analytic cylinder intersection needs two Cylinders`. The faces need what they
