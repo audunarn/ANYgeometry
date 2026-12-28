@@ -9,8 +9,8 @@ All notable user-visible changes to ANYgeometry are documented here.
   in its bulge, and a plate or beam that crosses a cone face with its apex above the rim, was left out without a word:
   the plan was made and applied, nothing was cut. Such a plan is now refused and the error names both faces. Neighbours
   that only come near are still planned, when they are proved apart: a flat plate down to 0.001 mm, two shells beside
-  each other down to about 3 mm (4 m shells) or 10 mm (12 m). A shell that reaches through an opening of a plate is
-  refused. `survey_intersections` named the pairs of NURBS faces already and now names those of cones too. The same goes for
+  each other down to about 3 mm (4 m shells) or 10 mm (12 m) when they rise by 20 % of their width, and 7 or 20 mm at
+  40 %. A shell that reaches through an opening of a plate, or into the end of a pipe without touching it, is refused. `survey_intersections` named the pairs of NURBS faces already and now names those of cones too. The same goes for
   a face on a cylinder, a cone or a closed extruded surface with one rim that goes round and no second one: it counts as
   the whole stored surface. Models of planes, pipes with two rims or a seam, cones without their apex, ruled and extruded
   surfaces are planned exactly as before. See

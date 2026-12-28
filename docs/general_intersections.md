@@ -222,9 +222,10 @@ what the proof leaves.
 
 The proof compares pieces of the curved face, halved up to a fixed amount of work, with the hull of the edges of the
 other face. For a flat plate or a member beside a shell of 4 or 12 m it holds down to 0.001 mm in the measured cases.
-Two curved shells that run beside each other need about 3 mm at 4 m and 10 mm at 12 m. A hole in a plate counts as
-material here: a dome that reaches through an opening of a deck without touching it is refused. A cone with its apex
-needs a distance of about 0.1 mm per metre of rim radius on its outer side.
+Two curved shells that run beside each other need about 3 mm at 4 m and 10 mm at 12 m when they rise by 20 % of their
+width, 7 and 20 mm at 40 %. A hole in a plate counts as material here, and a panel of a pipe as filled between its
+edges: a dome that reaches through an opening of a deck, or into the end of a pipe, without touching it is refused. A
+cone with its apex needs a distance of about 0.1 mm per metre of rim radius on its outer side.
 
 Known limit: a surface may lie off its edges by the accepted surface tolerance (at most 0.001 mm). A face that its edges
 enclose is held by those edges, so a contact within that strip only is not noticed.
