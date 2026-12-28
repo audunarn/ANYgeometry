@@ -15,20 +15,21 @@ was also wrong for plates along the axes, because it uses the axes of the first 
 
 ## The rule
 
-Each corner of one face is compared with each edge of the other, with the length tolerance that the faces already have
-(`TolerancePolicy.effective_length`: 1e-9 m for a plate up to 1000 m, 1e-12 of the size over that). If the plates differ, it is the
-smaller one, as for nearly coplanar plates: each face is divided with its own tolerance, so a line has to be on both. All is decided in whole numbers on the stored points as they
-are projected onto the plane of the first face, so rounding decides nothing.
+Each corner of one face is compared with each edge of the other, in space, with the length tolerance that the faces already have
+(`TolerancePolicy.effective_length`: 1e-9 m for a plate up to 1000 m, 1e-12 of the size over that). If the two differ, it is the
+smaller one, as for nearly coplanar plates: each face is divided with its own tolerance, so a line has to be on both. All is
+decided in whole numbers on the stored points, so rounding decides nothing.
 
 1. A corner **touches** an edge if it is at most the tolerance away.
-2. Two edges touch **along a line** if they are side by side for more than the tolerance, at least two of their four ends touch the
-   other edge, more than the tolerance from each other, and the two plates lie on opposite sides. The line goes from the first to
-   the last of these corners.
+2. Two edges touch **along a line** if they are side by side for more than the tolerance of the pair (the larger one), at least
+   two of their four ends touch the other edge, more than that from each other, and the two plates lie on opposite sides. The
+   line goes from the first to the last of these corners.
 3. A corner that touches and is on no such line is a **point** of contact. A plan makes no connection of it, as before.
 
 The overlay is still asked first. Its answer is kept, to the last bit, if every line and point of the rule is in it and all its
-lines are longer than the tolerance. Otherwise the answer is made of all lines and points of the rule, between the stored points
-themselves. A shorter line is then a point.
+lines are longer than the tolerance of the pair. Otherwise the answer is made of all lines and points of the rule, between the
+stored points themselves; a shorter line is then a point. The overlay is made in the chart of the first face. If that is so skewed that it
+does not give the stored corners back within the tolerance (by 1e-8, say), the overlay is not used.
 
 **Why no wrong connection follows.** The distance to a straight edge is a convex function along a line. Both ends of the line are
 within the tolerance of both edges, so every point between them is too. Nothing is connected over a larger distance, and plates
@@ -38,14 +39,15 @@ that lie over each other along the edge are not taken for neighbours.
 that touch in one corner and are more than the tolerance apart at their next corners are a point contact. If a side is
 made of several edges in a row, each edge is judged alone: edges that are within the tolerance at both ends are common,
 and the next ones are not. So a side that parts by 2e-9 m over 4 m is a point as one edge, and has 1 m in common if it has a corner
-there, where the distance is 0.5e-9 m.
+there, where the distance is 0.5e-9 m. Which of two points that are closer than the tolerance is kept in the model is decided
+when the plan is applied, as before.
 
-**Refused, with `coplanar_contact_unresolved`** (`UNCLASSIFIED` in a query), and only where the overlay does not have the contact as it is:
+**Refused, with `coplanar_contact_unresolved`** (`UNCLASSIFIED` in a query):
 
-- the overlay has something that is not at a contact of the rule;
-- two edges touch with both plates on the same side: the plates overlap in a strip, or one is thinner than the tolerance;
-- a corner is within the tolerance as seen in the plane, but not in space, because the planes are apart by nearly the tolerance;
-- the overlay has no area, but a line or a point where nothing touches (seen only with a chart that is skewed by 1e-8).
+- the overlay lacks a part of the contact, and has something that is not at a contact of the rule;
+- it lacks a part, and two edges touch with both plates on the same side: the plates overlap in a strip, or one is thinner than the
+  tolerance;
+- the overlay has no area, but a line or a point that is not at a contact of the rule.
 
 ## What is as it was
 
@@ -72,7 +74,5 @@ exact line of the two planes without a tolerance. In turned models the answer ca
 
 The overlay still compares areas and lengths in the units of the chart, so a chart that is scaled by 1e10 gives wrong kinds (see
 the open defects in [coplanar-edge-joined.md](coplanar-edge-joined.md)). `plan_imprint` lists the creation of an edge also for a pair
-that touches in a point only. Planes that are tilted by less than the angle tolerance count as the same, so an edge that the overlay has as
-common can part by more than the length tolerance in space (1e-9 of tilt over 100 m); the query gives the line, and the
-planner refuses it. With a chart that is skewed by 1e-8 the points of the answer are right, but its parameters in that
+that touches in a point only. With a chart that is skewed by 1e-8 the points of the answer are right, but its parameters in that
 chart are only as exact as the chart is.

@@ -300,40 +300,38 @@ def _integer_difference(a, b):
     return a[0] - b[0], a[1] - b[1], a[2] - b[2]
 
 
-def _squared_distance(point, start, end, normal, size):
-    """Exact ``(n, d)`` with ``n / d`` the squared distance of ``point`` from the segment, all projected along the
-    integer vector ``normal`` (``size`` its square) onto a plane; with ``normal`` zero and ``size`` 1 it is in space."""
+def _squared_distance(point, start, end):
+    """Exact ``(n, d)`` with ``n / d`` the squared distance of ``point`` from the segment."""
     offset, along = _integer_difference(point, start), _integer_difference(end, start)
-    rise, slope = _integer_dot(offset, normal), _integer_dot(along, normal)
-    station, length = size * _integer_dot(offset, along) - rise * slope, size * _integer_dot(along, along) - slope * slope
+    station, length = _integer_dot(offset, along), _integer_dot(along, along)
     if station > 0:
         if station < length:
-            return (size * _integer_dot(offset, offset) - rise * rise) * length - station * station, length * size
+            return _integer_dot(offset, offset) * length - station * station, length
         offset = _integer_difference(point, end)
-        rise = _integer_dot(offset, normal)
-    return size * _integer_dot(offset, offset) - rise * rise, size
+    return _integer_dot(offset, offset), 1
 
 
-def coplanar_contacts(first, second, plane, tolerance, known=(), overlaps=False):
+def coplanar_contacts(first, second, plane, tolerance, known=(), overlaps=False, shortest=None):
     """Where the boundaries of two straight-edged regions of ``plane`` touch, or ``None`` if ``known`` has it all.
 
     ``first`` and ``second`` are loops of stored points (the outer loop, then holes; closed, simple and of non-zero
-    area, as the caller has checked). They are compared as they are projected onto ``plane``, exactly.
+    area, as the caller has checked). All is decided exactly on these points; ``plane`` only says which side of an edge
+    a region is on.
 
-    * A corner touches an edge of the other region if it is within ``tolerance`` of it.
-    * Two edges touch along a line if they are side by side for more than ``tolerance``, at least two corners at their
-      ends touch the other edge, more than ``tolerance`` from each other, and the regions lie on opposite sides. The line
-      runs between the outermost of these corners. The distance from an edge is convex, so all of the line is within
-      ``tolerance`` of both edges, not only its ends.
+    * A corner touches an edge of the other region if it is within ``tolerance`` of it, in space.
+    * Two edges touch along a line if they are side by side for more than ``shortest`` (``tolerance`` if not given), at
+      least two corners at their ends touch the other edge, more than ``shortest`` from each other, and the regions lie
+      on opposite sides. The line runs between the outermost of these corners. The distance from an edge is convex, so
+      all of the line is within ``tolerance`` of both edges, not only its ends.
     * A corner that touches but is on no such line is a point of contact.
 
     ``known`` holds, for each part of an answer that the caller has, its points (a line goes from the first to the last).
-    It is complete if each contact is within ``tolerance`` of one part, a line of a part with several points, and no such
-    part is shorter than that. Otherwise the answer is ``(lines, points)`` of corners, a corner being ``(region, loop,
-    index)``. It is refused if a point of ``known`` is not explained by the contacts, if regions touch on the same side of
-    an edge (they overlap, or one is thinner than ``tolerance``), or if corners are within ``tolerance`` in the plane but
-    not in space. A complete answer with a point that is not explained is refused too, unless ``overlaps`` says that
-    ``known`` has some area, too small for the caller to call it an overlap: that is left to the caller.
+    It is complete if each contact is within ``tolerance`` of one part, a line of a part with several points, and all
+    such parts are longer than ``shortest``. Otherwise the answer is ``(lines, points)`` of corners, a corner being
+    ``(region, loop, index)``. It is refused if a point of ``known`` is not explained by the contacts, or if regions
+    touch on the same side of an edge (they overlap, or one is thinner than ``tolerance``). A complete answer with a
+    point that is not explained is refused too, unless ``overlaps`` says that ``known`` has some area, too small for the
+    caller to call it an overlap: that is left to the caller.
     """
     names, after, before, stored = ([], []), {}, {}, {}
     for side, region in enumerate((first, second)):
@@ -355,33 +353,32 @@ def coplanar_contacts(first, second, plane, tolerance, known=(), overlaps=False)
 
     rows = [ratios(point) for point in stored.values()]
     parts = [[ratios(point) for point in part] for part in known]
-    origin, *axes = (ratios(vector) for vector in (plane.origin, plane.u_vector, plane.v_vector))
-    scale = max(d for row in (*rows, origin, *(row for part in parts for row in part)) for _, d in row)
+    axes = [ratios(vector) for vector in (plane.u_vector, plane.v_vector)]
+    scale = max(d for row in (*rows, *(row for part in parts for row in part)) for _, d in row)
     corners = dict(zip(stored, integers(rows, scale)))
     u, v = integers(axes, max(d for row in axes for _, d in row))
     normal = u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]
-    shared = math.gcd(*normal)
-    if not shared:
+    if not any(normal):
         raise GeometryError("plane parameter vectors must be independent")
-    normal = tuple(value // shared for value in normal)
-    size = _integer_dot(normal, normal)
-    limit, unit = float(tolerance).as_integer_ratio()
-    limit, unit = (limit * scale) ** 2, unit ** 2
 
-    def within(point, start, end, *metric):
-        n, d = _squared_distance(point, start, end, *(metric or (normal, size)))
+    def squared(length):
+        n, d = float(length).as_integer_ratio()
+        return (n * scale) ** 2, d ** 2
+
+    limit, unit = squared(tolerance)
+    span, span_unit = squared(tolerance if shortest is None else shortest)
+
+    def within(point, start, end):
+        n, d = _squared_distance(point, start, end)
         return n * unit <= limit * d
 
-    # A corner is compared with the edges whose box it is near. The projection moves each point by its height over the
-    # plane, so in space the distance may be more by that much of both. A difference of two doubles is rounded
-    # monotonically, so nothing that touches is left out.
-    level = _integer_dot(integers([origin], scale)[0], normal)
-    height = max(abs(_integer_dot(point, normal) - level) for point in corners.values())
+    def short(point, other):
+        return _squared_distance(point, other, other)[0] * span_unit <= span
+
+    # A corner is compared with the edges whose box it is near. A difference of two doubles is rounded monotonically, so
+    # nothing that touches is left out. Points and edges are ordered along a direction that few edges are square to, so
+    # that few points have a place near that of a short edge. That sum is rounded by less than ``blur``.
     reach = float(tolerance)
-    if height:
-        reach = (reach + 2. * ((math.isqrt(height * height // size) + 1) / scale)) * (1. + 2. ** -40)
-    # Points and edges are ordered along a direction that no edge of an ordinary model is square to, so that few points
-    # have a place near that of a short edge. The sum is rounded by less than ``blur``.
     blur = 2. ** -48 * max(abs(value) for place in stored.values() for value in place)
 
     def place_of(place):
@@ -392,37 +389,35 @@ def coplanar_contacts(first, second, plane, tolerance, known=(), overlaps=False)
         points = sorted(((place_of(point[1]), point) for point in points), key=lambda item: item[0])
         return [place for place, _ in points], [point for _, point in points]
 
+    def near(place, extent):
+        for value, (low, high) in zip(place, extent):
+            if value - high > reach or low - value > reach:
+                return False
+        return True
+
     def those_on(points, ends, *exact_ends):
         """The names of the points that are within the tolerance of the line between two stored ends."""
         places, points = points
         low, high = sorted(map(place_of, ends))
         extent = [(a, b) if a < b else (b, a) for a, b in zip(*ends)]
-        found = []
         some = slice(bisect_left(places, low - 2. * reach - blur), bisect_right(places, high + 2. * reach + blur))
-        for name, place, point in points[some]:
-            if not any(v - b > reach or a - v > reach for v, (a, b) in zip(place, extent)) and within(point, *exact_ends):
-                found.append(name)
-        return found
+        return [name for name, place, point in points[some] if near(place, extent) and within(point, *exact_ends)]
 
     boxes = [[(min(values), max(values)) for values in zip(*(stored[name] for name in names[side]))] for side in (0, 1)]
     touching, meeting = {}, {}
     for side in (0, 1):
-        close = [name for name in names[side] if not any(value - b > reach or a - value > reach
-                                                         for value, (a, b) in zip(stored[name], boxes[1 - side]))]
+        close = [name for name in names[side] if near(stored[name], boxes[1 - side])]
         points = in_order((name, stored[name], corners[name]) for name in close)
         for edge in names[1 - side] if close else ():
             end = after[edge]
             for name in those_on(points, (stored[edge], stored[end]), corners[edge], corners[end]):
-                touching.setdefault(name, []).append(edge)
+                touching[name] = touching.get(name, 0) + 1
                 for own in (before[name], name):
                     meeting.setdefault((edge, own) if side else (own, edge), []).append(name)
     if not touching:
         if known and not overlaps:
             raise GeometryError("coplanar_contact_unresolved")
         return None
-
-    def product(a, b):
-        return size * _integer_dot(a, b) - _integer_dot(a, normal) * _integer_dot(b, normal)
 
     def along(edge):
         return _integer_difference(corners[after[edge]], corners[edge])
@@ -444,22 +439,22 @@ def coplanar_contacts(first, second, plane, tolerance, known=(), overlaps=False)
             continue
         # Measured along both edges, and the corners in order along the longer one, so that the regions may change places.
         ways, beside = {one: along(one), two: along(two)}, True
-        lengths = {edge: product(way, way) for edge, way in ways.items()}
+        lengths = {edge: _integer_dot(way, way) for edge, way in ways.items()}
 
         def station(name, edge):
-            return product(_integer_difference(corners[name], corners[edge]), ways[edge])
+            return _integer_dot(_integer_difference(corners[name], corners[edge]), ways[edge])
 
         for edge, other in ((one, two), (two, one)):
             low, high = sorted((station(other, edge), station(after[other], edge)))
             shared_length = min(lengths[edge], high) - max(0, low)
-            beside = beside and shared_length > 0 and shared_length ** 2 * unit > limit * size * lengths[edge]
+            beside = beside and shared_length > 0 and shared_length ** 2 * span_unit > span * lengths[edge]
         if not beside:
             continue
         longer = max((one, two), key=lambda edge: (lengths[edge], stored[edge], stored[after[edge]]))
         found = sorted(found, key=lambda name: (station(name, longer), stored[name]))
-        if within(corners[found[0]], corners[found[-1]], corners[found[-1]]):
+        if short(corners[found[0]], corners[found[-1]]):
             continue
-        if (on_left(one) != on_left(two)) == (product(*ways.values()) > 0):
+        if (on_left(one) != on_left(two)) == (_integer_dot(*ways.values()) > 0):
             lines.append((found[0], found[-1]))
         else:
             overlap = True
@@ -471,7 +466,7 @@ def coplanar_contacts(first, second, plane, tolerance, known=(), overlaps=False)
 
     on_line = {name for line in lines for name in corners_on(*line)}
     points = []
-    for name in sorted(touching, key=lambda name: (-len(touching[name]), stored[name], name)):  # first one with others near it
+    for name in sorted(touching, key=lambda name: (-touching[name], stored[name], name)):   # first one with others near it
         if name not in on_line:
             points.append(name)
             on_line.update(corners_on(name, name))
@@ -482,7 +477,7 @@ def coplanar_contacts(first, second, plane, tolerance, known=(), overlaps=False)
         part = integers((part[0], part[-1]), scale)
         if len(places) > 1:
             long.add(number)
-            whole = whole and not within(*part, part[1])
+            whole = whole and not short(*part)
         for name in those_on(touched, (places[0], places[-1]), *part):
             has.setdefault(name, set()).add(number)
     whole = (whole and all(has.get(p, set()) & has.get(q, set()) & long for p, q in lines)
@@ -497,7 +492,6 @@ def coplanar_contacts(first, second, plane, tolerance, known=(), overlaps=False)
     if len(explained) == len(left_over):
         if whole:
             return None
-        if not overlap and all(within(corners[name], corners[edge], corners[after[edge]], (0, 0, 0), 1)
-                               for name, edges in touching.items() for edge in edges):
+        if not overlap:
             return lines, points
     raise GeometryError("coplanar_contact_unresolved")

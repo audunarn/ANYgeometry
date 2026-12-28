@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 import math
+import operator
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Sequence
@@ -2467,22 +2468,31 @@ def _whole_boundary_contact(
         ]
         for handle in (first, second)
     ]
+    # A contact is within the tolerance of each face, since an arrangement has that of its own face, and a line is longer
+    # than the tolerance of the pair, which is at least the larger one.
+    extents = [canonical_extent(*([pick(values) for values in zip(*(point for loop in region for point in loop))]
+                                  for pick in (min, max))) for region in loops]
+    strict = min(geometry.tolerance.effective_length(extent) for extent in extents)
     corners = [[tuple(ring.coords) for ring in (polygon.exterior, *polygon.interiors)] for polygon in polygons]
-    # A skewed chart does not give a corner back within the tolerance. Then the stored point is the witness.
-    stored = {uv[:2]: point for region, rings in zip(loops, corners) for loop, ring in zip(region, rings)
-              for point, uv in zip(loop, ring)}
-    repaired = []
-    for part in components:
-        witnesses = [stored.get(uv, point) for uv, point in zip(part.first_parameter_path, part.witnesses)]
-        if any(math.dist(point, old) > tolerance for point, old in zip(witnesses, part.witnesses)):
-            part = replace(part, witnesses=tuple(tuple(map(float, point)) for point in witnesses))
-        repaired.append(part)
-    found = coplanar_contacts(*loops, first_plane, tolerance, [part.witnesses for part in repaired], overlaps)
-    if found is None:
-        if all(part is old for part, old in zip(repaired, components)):
+    axes = [tuple(map(float, vector)) for vector in (first_plane.origin, first_plane.u_vector, first_plane.v_vector)]
+    normal = first_plane.normal.tolist()
+
+    def moved(point, uv):
+        """How far along the plane the chart moves a stored point when it gives it back."""
+        off = [o + uv[0] * a + uv[1] * b - value for value, o, a, b in zip(point, *axes)]
+        height = sum(map(operator.mul, off, normal))
+        return math.hypot(*(value - height * n for value, n in zip(off, normal)))
+
+    if any(moved(point, uv) > strict for region, rings in zip(loops, corners)
+           for loop, ring in zip(region, rings) for point, uv in zip(loop, ring)):
+        # The chart is so skewed that the overlay is of other outlines than the stored ones: it is not used.
+        found = coplanar_contacts(*loops, first_plane, strict, shortest=tolerance) or ((), ())
+    else:
+        found = coplanar_contacts(
+            *loops, first_plane, strict, [component.witnesses for component in components], overlaps, tolerance
+        )
+        if found is None:
             return None
-        repaired.sort(key=lambda item: (item.witnesses[0], len(item.witnesses)))
-        return tuple(repaired), any(math.dist(part.witnesses[0], part.witnesses[-1]) > tolerance for part in repaired)
     lines, points = found
     made = []
     for names in (*lines, *((name,) for name in points)):
@@ -2504,8 +2514,10 @@ def _query_planar_faces(
     first_plane: Plane,
     second_plane: Plane,
 ) -> IntersectionResult:
-    scales = _face_length_scale(geometry, first.id), _face_length_scale(geometry, second.id)
-    scale = max(scales)
+    scale = max(
+        _face_length_scale(geometry, first.id),
+        _face_length_scale(geometry, second.id),
+    )
     tolerance = geometry.tolerance.effective_length(scale)
     supports = qualified_plane_plane(
         first_plane,
@@ -2574,8 +2586,7 @@ def _query_planar_faces(
             try:
                 whole = _whole_boundary_contact(
                     geometry, first, second, first_plane, second_plane, (first_polygon, second_polygon), components,
-                    # A contact is within the tolerance of each face: an arrangement has that of its own face.
-                    bool(overlap.area), min(geometry.tolerance.effective_length(length) for length in scales),
+                    bool(overlap.area), tolerance,
                 )
             except GeometryError as error:
                 return _qualified_result(

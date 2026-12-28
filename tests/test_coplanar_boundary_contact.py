@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 from anygeometry import (GeometryError, GeometryModel, IntersectionBatchPolicy, IntersectionDimension, IntersectionKind, OrientedEdge,
-                         Plane, apply_intersections, find_coplanar_overlaps, plan_intersections, query_intersection)
+                         Plane, TolerancePolicy, apply_intersections, find_coplanar_overlaps, plan_intersections, query_intersection)
 from anygeometry.intersection_survey import survey_intersections
 from anygeometry.planar_exact import coplanar_contacts
 
@@ -241,13 +241,14 @@ def test_an_overlap_is_refused_as_before(gap, place):
 
 
 @pytest.mark.parametrize('place', [turned(0, None), turned(1, 50.)])
-def test_edges_within_the_tolerance_in_the_plane_only_are_refused(place):
-    model = pair_with(.8*T, .8*T, place=place)                          # 1.13 T apart in space
-    for result in (queried(model), queried(model, 2, 1)):
-        assert result.kind is IntersectionKind.UNCLASSIFIED and result.diagnostics == ('coplanar_contact_unresolved',)
-    with pytest.raises(GeometryError, match='coplanar_contact_unresolved'):
-        planned(model)
-    assert len(planned(model, survey_intersections).refused) == 1
+@pytest.mark.parametrize('gap, lift, touches', [(.8, .8, False), (.6, .6, True)])
+def test_the_distance_is_measured_in_space(gap, lift, touches, place):
+    model = pair_with(gap*T, lift*T, place=place)                       # 1.13 T or .85 T apart
+    kind = IntersectionKind.OVERLAP_CURVE if touches else IntersectionKind.DISJOINT
+    assert queried(model).kind is queried(model, 2, 1).kind is kind
+    assert planned(model, survey_intersections).refused == ()
+    apply_intersections(model, planned(model), policy=IntersectionBatchPolicy())
+    assert len(shared_lines(model)) == touches
 
 
 # --------------------------------------------------------------------------------------------------- the function
@@ -294,13 +295,6 @@ def test_the_direction_of_the_loops_and_the_chart_of_the_plane_do_not_matter(tur
     first, second = ring(box(0, 4, 0, 2)), ring(box(4, 7, .5, 1))
     lines, points = coplanar_contacts([first[::-1] if turn else first], [second], plane, T)
     assert len(lines) == 1 and points == []
-
-
-def test_the_projection_reaches_edges_that_are_further_apart_in_space():
-    """Heights over the plane do not hide a contact in the plane: it is refused, not left out."""
-    first, second = [ring(box(0, 4, 0, 2))], [ring(box(4, 7, 0, 1), 1e-3)]
-    with pytest.raises(GeometryError, match='coplanar_contact_unresolved'):
-        coplanar_contacts(first, second, FLAT, T)
 
 
 def test_a_plane_without_a_normal_and_points_that_are_not_finite_are_refused():
@@ -354,10 +348,35 @@ def test_a_line_is_made_of_the_stored_points_also_with_a_skewed_chart(order):
 
 
 @pytest.mark.parametrize('order', [(1, 2), (2, 1)])
-def test_a_line_across_a_gap_is_refused(order):
+def test_a_line_across_a_gap_is_no_contact(order):
     """The chart is so skewed that the overlay sees no gap of 2 T."""
     model = two_plates(box(0, 1, .4, 1.1), box(1 + 2*T, 3, .4, 1.1), (1., 1e-8, 0.))
-    assert queried(model, *order).kind in (IntersectionKind.UNCLASSIFIED, IntersectionKind.DISJOINT)
+    assert queried(model, *order).kind is IntersectionKind.DISJOINT
+    assert planned(model).arrangements == ()
+
+
+@pytest.mark.parametrize('order', [(1, 2), (2, 1)])
+@pytest.mark.parametrize('skewed', [0, 1])
+def test_a_part_of_an_edge_is_common_whichever_plate_has_the_skewed_chart(order, skewed):
+    """The overlay in the skewed chart has a line that ends where nothing is; it is of other outlines than the stored ones."""
+    model = GeometryModel()
+    for k, outline in enumerate((box(0, 1, 0, 2), box(1, 3, .31, .89))):
+        points = model.add_points([(x, y, 0.) for x, y in outline])
+        model.add_face([model.add_line(a, b) for a, b in zip(points, points[1:] + points[:1])],
+                       surface=Plane((0., 0., 0.), (1., 0., 0.), (1., 1e-8, 0.) if k == skewed else (0., 1., 0.)))
+    result = queried(model, *order)
+    assert result.kind is IntersectionKind.OVERLAP_CURVE
+    assert {point for part in result.components for point in part.witnesses} == {(1., .31, 0.), (1., .89, 0.)}
+
+
+def test_a_gap_in_space_is_open_in_a_skewed_chart():
+    model = GeometryModel()
+    for outline, z in ((box(0, 1, .4, 1.1), 0.), (box(1 + .8*T, 3, .4, 1.1), .8*T)):
+        points = model.add_points([(x, y, z) for x, y in outline])
+        model.add_face([model.add_line(a, b) for a, b in zip(points, points[1:] + points[:1])],
+                       surface=Plane((0., 0., z), (1., 0., 0.), (1., 1e-8, 0.)))
+    assert queried(model).kind is queried(model, 2, 1).kind is IntersectionKind.DISJOINT
+    assert planned(model).arrangements == () and planned(model, survey_intersections).refused == ()
 
 
 def looks(first, second):
@@ -453,3 +472,26 @@ def test_a_whole_edge_is_common_whichever_plate_has_the_skewed_chart(order):
     assert {point for part in result.components for point in part.witnesses} == {(1., .4, 0.), (1., 1.1, 0.)}
     apply_intersections(model, planned(model), policy=IntersectionBatchPolicy())
     assert len(shared_lines(model)) == 1
+
+
+@pytest.mark.parametrize('order', [(1, 2), (2, 1)])
+@pytest.mark.parametrize('length, kind', [(2*T, IntersectionKind.TOUCH_POINT), (6*T, IntersectionKind.OVERLAP_CURVE)])
+def test_a_line_is_longer_than_the_tolerance_of_the_larger_plate(length, kind, order):
+    model = GeometryModel()                                             # the tolerance of the first plate is 4 T
+    for outline in (box(-4000, 0, -1, 0), box(.5*T, 1, -length, 1)):
+        model.add_plate(model.add_points([(x, y, 0.) for x, y in outline]))
+    assert queried(model, *order).kind is kind
+    found = {part.face_id: len(common_lines(part, 3 - part.face_id)) for part in planned(model).arrangements}
+    assert found == ({1: 1, 2: 1} if kind is IntersectionKind.OVERLAP_CURVE else {})
+
+
+@pytest.mark.parametrize('gap, touches', [(2e-7, True), (5e-7, False)])
+def test_a_plate_under_a_metre_has_the_tolerance_of_its_own_size(gap, touches):
+    """1e-6 of .54 m and .22 m; the query of a pair counts both as 1 m."""
+    model = GeometryModel(tolerance=TolerancePolicy(relative_length=1e-6))
+    for outline in (box(-.8, 0, -.2, .3), box(gap, .2, 0, .1)):
+        model.add_plate(model.add_points([(x, y, 0.) for x, y in outline]))
+    assert queried(model).kind is queried(model, 2, 1).kind is (
+        IntersectionKind.OVERLAP_CURVE if touches else IntersectionKind.DISJOINT)
+    apply_intersections(model, planned(model), policy=IntersectionBatchPolicy())
+    assert len(shared_lines(model)) == touches
