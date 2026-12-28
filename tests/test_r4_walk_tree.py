@@ -698,6 +698,29 @@ def _merge_length(model, face):
     model._tolerance = dataclasses.replace(model._tolerance, area=model._tolerance.area*2)
 
 
+def _no_tag_set(model, face):
+    model._tags[EntityRef("edge", model.faces[face].loop[0].edge)] = None
+
+
+def _loop_as_array(model, face):
+    record = model.faces[face]
+    made = np.empty(len(record.loop), dtype=object)
+    made[:] = record.loop
+    object.__setattr__(record, "loop", made)
+
+
+def _holes_as_iterator(model, face):
+    object.__setattr__(model.faces[face], "holes", iter(model.faces[face].holes))
+
+
+def _deep_policy(model, face):
+    value = ()
+    for _ in range(1200):
+        value = value,
+    model._tolerance = copy.copy(model._tolerance)
+    object.__setattr__(model._tolerance, "merge_length", value)
+
+
 def _policy_as_array(model, face):
     model._tolerance = copy.copy(model._tolerance)
     object.__setattr__(model._tolerance, "merge_length", np.array([1., 2.]))
@@ -739,7 +762,7 @@ def _notch(cut):
 
 NOTCHED = [_start_as_float, _end_as_numpy, _edge_as_float, _direction_as_number, _direction_as_array, _other_record_id, _spline_controls,
            _via_as_float, _extra_on_the_support, _merge_length, _policy_as_array,
-           _tag_that_is_no_text, _stamp_as_array, _flipped, _circle, _lost_vertex, _lost_edge, _no_position]
+           _tag_that_is_no_text, _no_tag_set, _loop_as_array, _holes_as_iterator, _deep_policy, _stamp_as_array, _flipped, _circle, _lost_vertex, _lost_edge, _no_position]
 
 
 @pytest.mark.parametrize("damage", NOTCHED)
@@ -835,6 +858,85 @@ def test_edits_and_rolled_back_edits_leave_no_pieces():
     assert len(walks) == 1
 
 
+def _whole(model):
+    """Whether every entry of the private cache is one that its owner writes in one step: nothing half made is left there."""
+    for key, entry in model._material_domain_cache.items():
+        if type(key) is int:
+            assert type(entry) is tuple and len(entry) == (4 if key == -1 else 3)
+            assert key == -1 or entry[1] is model._faces[key] and entry[2].support is entry[1].surface
+        elif key[0] == "tree":
+            assert len(entry) == 4 and entry[2] is model._faces[key[1]]
+            assert entry[1] is False or wt._same(entry[0], wt.content(model, entry[2]))
+        else:
+            assert key[0] == "cover" and len(entry) == 2        # no token of a build that has ended
+    return True
+
+
+@pytest.mark.parametrize("make", ["cut", "level", "full"])
+def test_the_library_leaves_its_private_cache_whole(monkeypatch, make):
+    """Edits, a rollback, a change hook and a walk that fail halfway, copies, restores and save/load: the cache holds nothing
+    after them that was damaged or half made, and the answers are those of the route without pieces."""
+    quick_edges(monkeypatch)
+    model, face, *_ = panel() if make == "full" else arc_notch() if make == "cut" else level_notch()
+    surface = model.faces[face].surface
+    points = scatter(model, face, np.random.default_rng(12), 12)
+
+    def ask(model, count=3):
+        for _ in range(count):
+            found = [outcome(model, face, point) for point in points]
+        return found
+    before = ask(model)
+    assert _whole(model) and model._material_domain_cache
+    twin = model.clone(preserve_identity=True)
+    assert not twin._material_domain_cache and ask(twin) == before and _whole(twin)
+    loaded = from_dict(json.loads(json.dumps(to_dict(model))))
+    assert not loaded._material_domain_cache and ask(loaded) == walked(monkeypatch, loaded, face, points) and _whole(loaded)
+    snapshot = model.topology_snapshot()
+
+    def failing(*_args, **_kwargs):
+        ask(model, 1)
+        raise RuntimeError("halfway")
+    # An edit that is rolled back, also after queries inside it.
+    with pytest.raises(RuntimeError):
+        with model.transaction():
+            model.add_point(9., 9., 9.)
+            failing()
+    assert _whole(model) and ask(model) == before
+    # A hook that asks and then fails.
+    model._change_hooks.append(failing)
+    try:
+        model.add_point(8., 8., 8.)
+    except Exception:
+        pass
+    model._change_hooks.remove(failing)
+    assert _whole(model) and ask(model) == before
+    # A walk, a build and a refinement that are interrupted.
+    for owner, name in ((al.AngularLoop, "_classify"), (al.AngularLoop, "bind"), (al, "_local_patch")):
+        model._material_domain_cache.clear()
+        for asked in range(3):
+            with monkeypatch.context() as patch:
+                def interrupted(*_args, **_kwargs):
+                    raise KeyboardInterrupt
+                patch.setattr(owner, name, interrupted)
+                try:
+                    model.project_to_face(face, points[asked])
+                except KeyboardInterrupt:
+                    pass
+            assert _whole(model)
+            assert [outcome(model, face, point) for point in points[:asked+1]] == before[:asked+1]
+    model.restore_topology(snapshot)
+    assert model.faces[face].surface is not None and ask(model) == before and _whole(model)
+    assert surface is not None
+
+
+def test_only_the_owners_write_to_the_private_cache():
+    """No other module names it but the planner, which gives its own view of a model an empty one."""
+    source = Path(wt.__file__).resolve().parent
+    named = {path.relative_to(source).as_posix() for path in source.rglob("*.py")
+             if "_material_domain_cache" in path.read_text(encoding="utf-8")}
+    assert named == {"model.py", "r4_loop_cover.py", "r4_walk_tree.py", "_planning_model_state.py", "_planning_stages.py"}
+
+
 def test_copies_are_their_own_and_nothing_keeps_a_model_alive(monkeypatch):
     model, face, world = sector()
     points = [world(a, z) for a in (.6, .9, 1.6) for z in (.6, 1., 1.5)]
@@ -926,6 +1028,205 @@ def test_threads_count_only_the_pieces_that_are_kept(monkeypatch):
     def held(piece):
         return 1+sum(map(held, piece.halves or ()))
     assert tree.count == sum(map(held, tree.loops[0]))
+
+
+class _Foreign:
+    """Any use of it is recorded: the reading of the key must not run code of an unknown object."""
+    used = []
+
+    def __getattr__(self, name):
+        self.used.append(name)
+        raise AttributeError(name)
+
+    def _use(self, *_args):
+        self.used.append("called")
+        raise RuntimeError("foreign code")
+    __eq__ = __lt__ = __iter__ = __len__ = __bool__ = __float__ = __index__ = __hash__ = __getitem__ = _use
+
+
+def _subclassed(old):
+    """An equal object of a subclass."""
+    kind = type("Other", (type(old),), {})
+    if isinstance(old, np.ndarray):
+        return old.view(kind)
+    if dataclasses.is_dataclass(old):
+        made = object.__new__(kind)
+        for name in (field.name for field in dataclasses.fields(old)):
+            object.__setattr__(made, name, getattr(old, name))
+        for name in vars(old) if hasattr(old, "__dict__") else ():
+            object.__setattr__(made, name, vars(old)[name])
+        return made
+    return kind(old)
+
+
+def _nested(old):
+    value = ()
+    for _ in range(1200):
+        value = value,
+    return value
+
+
+# What is put in the place of a stored value. None of them: the value has no such twin.
+WRONG = {
+    "None": lambda old: None if old is not None else 0,
+    "list": lambda old: list(old) if isinstance(old, (tuple, set, dict, np.ndarray)) else [old],
+    "array": lambda old: np.array(old, dtype=object),
+    "iterator": lambda old: iter(old) if isinstance(old, (tuple, set, dict, np.ndarray)) else iter((old,)),
+    "text": str,
+    "float": lambda old: float(old) if isinstance(old, (int, float)) else 1.5,
+    "numpy number": lambda old: (np.int64 if type(old) is int else np.float64)(old) if type(old) in (int, float) else np.float64(1),
+    "bool": lambda old: bool(old),
+    "whole": lambda old: int(old) if isinstance(old, (int, float)) and math.isfinite(old) else 1,
+    "nan": lambda old: (math.nan,)*3 if isinstance(old, (tuple, np.ndarray)) else math.nan,
+    "minus zero": lambda old: -0. if isinstance(old, float) else (-0.,)*3,
+    "subclass": lambda old: _subclassed(old) if type(old) is not bool and old is not None else 1,
+    "nested": _nested,
+    "foreign": lambda old: _Foreign(),
+}
+
+
+def _put(holder, name, value):
+    if type(holder) is dict:
+        holder[name] = value
+    else:
+        object.__setattr__(holder, name, value)
+
+
+def _rows(model, face):
+    """``{"class.attribute": (holder, attribute)}`` of everything a key on the face reads."""
+    record, rows = model.faces[face], {}
+
+    def add(holder, names, title=None):
+        for name in names:
+            rows.setdefault(f"{title or type(holder).__name__}.{name}", (holder, name))
+    add(model, ("_tolerance", "_edges", "_vertices", "_tags", "_arc_cache"))
+    add(record, ("surface", "parameterization", "loop", "holes"))
+    for holder in (model._tolerance, record.surface):
+        add(holder, [name for name in vars(holder)] if hasattr(holder, "__dict__") else
+            [field.name for field in dataclasses.fields(holder)])
+    for use in record.loop:
+        edge = model.edges[use.edge]
+        curve = edge.curve
+        add(use, ("edge", "forward"))
+        add(edge, ("id", "start", "end", "curve"))
+        add(model._vertices[edge.start], ("id", "position"))
+        for holder in (curve, getattr(curve, "first", None), getattr(curve, "second", None)):
+            if holder is not None:
+                add(holder, [field.name for field in dataclasses.fields(holder)])
+        if type(curve) is Arc and edge.id in model._arc_cache:
+            add(model._arc_cache, (edge.id,), "circles")
+            add(model._arc_cache[edge.id][1], ("radius", "sweep", "center", "e1", "e2", "normal"))
+        reference = EntityRef("edge", use.edge)
+        if reference in model._tags:
+            rows.setdefault("tags.edge", (model._tags, reference))
+    return rows
+
+
+def _faces_of_every_kind(documents):
+    model, face, points = _notch(True)
+    model._tags[EntityRef("edge", model.faces[face].loop[2].edge)] = {"some tag"}
+    yield model, face, points[:1]
+    for name in ("cylinder and cylinder", "cone and cylinder"):
+        model = from_dict(documents[name])
+        kinds = CylinderIntersectionCurve, QuadricIntersectionCurve
+        face = next(f for f in cut_faces(model) if type(model.faces[f].surface) is (Cone if name[:4] == "cone" else Cylinder) and any(
+            type(model.edges[use.edge].curve) in kinds for use in model.faces[f].loop))
+        yield model, face, [model.faces[face].surface.evaluate(.5, .5)]
+
+
+def test_every_attribute_that_is_read_has_a_row(documents):
+    """The rows of the table below are what the source reads: an attribute added there without a row fails here."""
+    import ast
+    import inspect
+    import textwrap
+    rows = {key for model, face, _ in _faces_of_every_kind(documents) for key in (
+        outcome(model, face, model.faces[face].surface.evaluate(.5, .5)) and _rows(model, face))}
+    tables = {Cylinder: wt._CYLINDER, Cone: wt._CONE, EllipticArc: wt._ELLIPSE, CylinderIntersectionCurve: wt._CROSSING,
+              wt._CylinderSupport: wt._CROSSED, QuadricIntersectionCurve: wt._QUADRIC, wt.RuledSupport: wt._RULED,
+              wt.QuadricSupport: wt._CONIC, wt.TolerancePolicy: wt._POLICY}
+    apart = {"first", "second", "reversal_of"}          # read one by one in ``_Content.curve``
+    for kind, table in tables.items():
+        names = {name for name, _ in table} | (set(wt._VECTORS) if kind in (Cylinder, Cone) else set())
+        stored = {field.name for field in dataclasses.fields(kind)} | ({"_circumferential"} if kind in (Cylinder, Cone) else set())
+        assert names == stored-apart, kind
+        assert {f"{kind.__name__}.{name}" for name in stored} <= rows, kind
+    read = set()
+    for function in (wt._content, wt._circle, wt._Content.curve):
+        tree = ast.parse(textwrap.dedent(inspect.getsource(function)))
+        read |= {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
+        read |= {node.args[1].value for node in ast.walk(tree) if isinstance(node, ast.Call)
+                 and getattr(node.func, "id", "") == "getattr" and isinstance(node.args[1], ast.Constant)}
+    own = {"take", "read", "curve", "circles", "bits", "append", "get", "cut", "pack"}
+    assert read-own <= {key.split(".")[1] for key in rows}, read-own-{key.split(".")[1] for key in rows}
+    assert wt._LONGEST == 4 and wt._REVERSALS == 4
+
+
+@pytest.mark.parametrize("wrong", WRONG)
+def test_a_value_of_another_type_or_only_equal_goes_to_the_walks_own_route(monkeypatch, documents, wrong):
+    """Every stored value a key reads, replaced: the kept pieces are not used, no code of the new value runs, and the answer
+    or the error, type and text, is that of the route without pieces."""
+    import re
+    quick_edges(monkeypatch)
+    count = 0
+    for model, face, points in _faces_of_every_kind(documents):
+        def ask():
+            try:
+                return [outcome(model, face, point) for point in points]
+            except Exception as error:
+                return type(error).__name__, re.sub("0x[0-9A-Fa-f]+", "", str(error))
+        whole = [ask(), ask()][0]
+        held = tree_of(model, face)
+        assert type(held) is wt.WalkTree
+        for key, (holder, name) in _rows(model, face).items():
+            old = holder[name] if type(holder) is dict else getattr(holder, name)
+            circles, entry = dict(model._arc_cache), dict(model._material_domain_cache)
+            try:
+                if WRONG[wrong](old) is old:            # nothing would be replaced
+                    continue
+            except (TypeError, ValueError):
+                continue
+            found = []
+            for kept in (True, False):
+                _put(holder, name, WRONG[wrong](old))
+                del _Foreign.used[:]
+                key_now = wt.content(model, model._faces[face])
+                assert not _Foreign.used and not wt._same(key_now, model._material_domain_cache["tree", face][0]), key
+                with monkeypatch.context() as patch:
+                    if not kept:
+                        patch.setattr(wt.TreeUse, "of", classmethod(lambda cls, model, face_id: None))
+                    found.append(ask())
+                _put(holder, name, old)
+                for store, saved in ((model._arc_cache, circles), (model._material_domain_cache, entry)):
+                    store.clear()
+                    store.update(saved)
+                count += 1
+            assert found[0] == found[1], key
+        assert ask() == whole and tree_of(model, face) is held
+    assert count > (20 if wrong in ("text", "float", "bool", "whole") else 100)
+
+
+def test_a_hole_list_that_can_be_read_once_is_left_to_the_walk(monkeypatch):
+    quick_edges(monkeypatch)
+    for many in (False, True):
+        found = []
+        for kept in (True, False):
+            model, face, world = sector(sweep=2., start=0.)
+            with_hole(model, face)
+            with monkeypatch.context() as patch:
+                if not kept:
+                    patch.setattr(wt.TreeUse, "of", classmethod(lambda cls, model, face_id: None))
+                outcome(model, face, world(.55, .85))
+                outcome(model, face, world(.55, .85))
+                _holes_as_iterator(model, face)
+                try:
+                    if many:
+                        found.append([part.tobytes() for part in model.project_to_face_many(
+                            face, [world(.85, 1.), world(.55, .85)])])
+                    else:
+                        found.append(outcome(model, face, world(.85, 1.)))
+                except Exception as error:
+                    found.append((type(error).__name__, str(error)))
+        assert found[0] == found[1]
 
 
 def test_a_kept_stamp_that_can_change_in_place_is_no_key(monkeypatch):

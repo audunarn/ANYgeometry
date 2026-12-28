@@ -1331,7 +1331,7 @@ HARMLESS = names("""
     r4_cone_interior.replay_cone_graph_child r4_cylinder_tangent_point._plate_region r4_loop_cover.face_content
     r4_orthogonal_trim.certificate_for_loops r4_periodic_chart.validate_authored_angular_face
     r4_periodic_chart.validate_periodic_face r4_rational_child.certificate_if_applicable r4_skew_incidence._boundary_vertices
-    r4_trim_membership.certificate_for r4_walk_tree.content section_faces.has_section_edges
+    r4_trim_membership.certificate_for r4_walk_tree._content section_faces.has_section_edges
     section_faces.validate_plane_section_face
     shell_volume._holes_with_outer shell_detail._boundary_polylines
     source_tensor_chart._require_tensor_runtime source_tensor_chart.source_tensor_chart volume_cut._face_edges

@@ -26,14 +26,20 @@ point, and lies in the boxes of two neighbouring clear pieces, whose ``b`` holds
 from its patch point as well, so it is not on the boundary. The same holds for the ends of the spans; the connectors are
 tested here as the walk tests them. The closure of a loop does not depend on the query and is certified before its first
 answer (``AngularLoop.require_closed``). The sine and cosine of the query's own angle always exist (``section_sincos`` halves an
-angle on a quadrant cut). Each enclosure takes at most an eighth of the operations of an engine, and the walk takes a new one
-when half are used. So the walk neither refuses nor answers Boundary.
+angle on a quadrant cut). So the walk neither refuses nor answers Boundary.
+
+The operations of an engine: the walk takes a new one, at every step, when half its limit is used. A step is one span of the seam
+lift, one connector of the closure, the two ends of a span or one visit: fewer than eight enclosures of spans and a fixed few
+patch points and squared distances of some hundred operations each. An enclosure formed here, with the patch point of a
+station, took at most a 32nd of the limit (``_spent``; the largest one met is a 100th), so a step stays within the other half.
 
 It counts the crossings of the ray from the query with the polygon through the middles of its stations. That polygon and
 the one of the pieces here run, piece by piece, through convex boxes that hold the exact curve between two stations and not
 the query. Both can be moved onto the curve without meeting the query, so they wind equally about it. A piece whose box is
 apart in height, or left of the query, does not meet the ray; one right of it does exactly when its two end heights lie on
-different sides. The heights are rounded once per station and lie in both boxes beside it.
+different sides. The heights are rounded once per station and lie in both boxes beside it. Where the two halves of a
+``both_sine`` curve do not meet exactly (their stored anchors differ by rounding), the box of the piece that starts at 1/2 or
+runs across it holds both ends (``_cylinder_fold``), and so the segment between them: the curve above is meant with it.
 
 Chart copies. On a full turn the query is counted in every copy the loop can reach, and exactly one may hold it, as in the
 walk. On a partial turn only the chart itself is counted; a piece that comes near ``0 <= u <= 1`` from another copy gets no
@@ -42,14 +48,15 @@ bounds in angle, and the sector is less than a full turn by a margin, so no quer
 from __future__ import annotations
 
 import math
-from dataclasses import fields, replace
+import struct
+from dataclasses import replace
 from fractions import Fraction
 from operator import is_
 
 import numpy as np
 
 from . import r4_angular_loop as _loop
-from .curves import Arc, Straight
+from .curves import Arc, ArcFrame, Straight
 from .entities import Edge, EntityRef, Face, OrientedEdge, Vertex
 from .exact_curves import CylinderIntersectionCurve, EllipticArc, _CylinderSupport
 from .exact_predicates import Canonical, _BudgetExhausted, exact
@@ -73,76 +80,142 @@ _COPIES = (0, -2, -1, 1, 2)
 _NONE = -math.inf, math.inf
 
 
-def _names(cls):
-    """The stored fields of a class but those that are read on their own."""
-    return tuple(item.name for item in fields(cls) if item.name not in ("first", "second", "reversal_of"))
+# The key. ``(attribute, kind)`` of every stored value that the domain and the walk of a served face read, by holder. A
+# value is taken as it is stored: never converted, compared by a method of its own, iterated or entered before its type is
+# known. Plain tuples: the parallel planner admits no other stored state of a module.
+_POLICY = tuple((name, "number") for name in (
+    "length", "merge_length", "coincidence", "healing", "angular", "parameter", "area", "surface_residual",
+    "curve_fit_residual", "aabb_padding", "relative_length", "relative_area"))
+_CYLINDER = ("radius", "number"), ("height", "number"), ("start_angle", "number"), ("sweep_angle", "number")
+_CONE = ("radius_start", "number"), ("radius_end", "number"), *_CYLINDER[1:]
+_AXES = ("origin", "numbers"), ("axis", "numbers"), ("radial_direction", "numbers")
+_RANGE = ("start_angle", "number"), ("sweep_angle", "number")
+_ELLIPSE = ("center", "numbers"), ("u_vector", "numbers"), ("v_vector", "numbers"), *_RANGE
+_CROSSING = *_RANGE, ("branch", "whole"), ("parameterization", "text"), ("transform", "rows")
+_QUADRIC = _CROSSING
+_CROSSED = *_AXES, *_CYLINDER
+_RULED = *_AXES, ("radius", "number"), ("slope", "number")
+_CONIC = (("kind", "text"), *_AXES[:2], ("radius", "number"), ("slope", "number"), ("matrix", "rows"), ("linear", "numbers"),
+          ("constant", "number"), ("u_vector", "numbers"), ("v_vector", "numbers"))
+#: Stored vectors of a support, its second direction of the chart included.
+_VECTORS = "origin", "axis", "radial_direction", "_circumferential"
+#: Longest stored tuple of numbers or of rows, and how often a curve may be the reverse of another.
+_LONGEST, _REVERSALS = 4, 4
 
 
-# Plain names in tuples: the parallel planner admits no other stored state of a module.
-_ELLIPSE, _CROSSING, _CROSSED = _names(EllipticArc), _names(CylinderIntersectionCurve), _names(_CylinderSupport)
-_QUADRIC, _RULED, _CONIC = _names(QuadricIntersectionCurve), _names(RuledSupport), _names(QuadricSupport)
-_CYLINDER = "radius", "height", "start_angle", "sweep_angle"
-_CONE = "radius_start", "radius_end", "height", "start_angle", "sweep_angle"
-_POLICY = _names(TolerancePolicy)
+class _NotStored(Exception):
+    """Something read is not of the type a model stores: the face goes to the walk's own route."""
 
 
-def _read(holder, names):
-    return [type(holder), *[getattr(holder, name) for name in names]]
-
-
-def _stored(curve):
-    """Every stored number of a curve, with the classes that hold them; None: its faces are not served."""
-    kind = type(curve)
-    if kind is Straight:
-        return [kind]
-    if kind is Arc:
-        # The range check reads the name of spline controls on any curve: an ``Arc`` with another attribute is not served.
-        return [kind, curve.via_vertex] if type(curve.via_vertex) is int and len(vars(curve)) == 1 else None
-    if kind is EllipticArc:
-        found = _read(curve, _ELLIPSE)
-    elif kind is CylinderIntersectionCurve:
-        found = _read(curve, _CROSSING)+_read(curve.first, _CROSSED)+_read(curve.second, _CROSSED)
-    elif kind is QuadricIntersectionCurve:
-        return _read(curve, _QUADRIC)+_read(curve.first, _RULED)+_read(curve.second, _CONIC)
-    else:
-        return None
-    if curve.reversal_of is None:
-        return found
-    authored = _stored(curve.reversal_of) if type(curve.reversal_of) is kind else None
-    return None if authored is None else found+authored
-
-
-def _frozen(value):
-    """Whether the value cannot change in place: a plain number, text, class or None, or a plain tuple of such."""
-    return (type(value) in (float, int, str, bool, bytes, type(None), np.float64) or type(value) is type
-            or type(value) is tuple and all(map(_frozen, value)))
+def _exact(value, kind):
+    """The value, when its type is exactly ``kind`` (no subclass)."""
+    if type(value) is not kind:
+        raise _NotStored
+    return value
 
 
 def _row(array):
-    """The bits of a stored vector of three binary64 numbers, or None."""
-    return array.tobytes() if type(array) is np.ndarray and array.dtype == np.float64 and array.shape == (3,) else None
+    """The bits of a stored vector of three binary64 numbers."""
+    if type(array) is not np.ndarray or array.dtype != np.float64 or array.shape != (3,):
+        raise _NotStored
+    return array.tobytes()
 
 
-def _circle(model, edge):
-    """The bits of the arc's circle that the model keeps, which the domain reads and whose arrays are public, or None: the
+def _is_number(value):
+    return (type(value) is float or type(value) is np.float64) and math.isfinite(value)
+
+
+def _is_numbers(value):
+    return type(value) is tuple and len(value) <= _LONGEST and all(map(_is_number, value))
+
+
+def _is_stored(value, kind):
+    """Whether the value cannot change in place and is what a model stores under ``kind``. Enters nothing but exact tuples of
+    at most ``_LONGEST`` members, two deep."""
+    if kind == "number":
+        return _is_number(value)
+    if kind == "numbers":
+        return _is_numbers(value)
+    if kind == "rows":
+        return type(value) is tuple and len(value) <= _LONGEST and all(map(_is_numbers, value))
+    return type(value) is (int if kind == "whole" else str)
+
+
+class _Content:
+    """What a served face's domain and walk read. ``objects``: records, containers and values, compared by identity, so that
+    values that only compare equal (1, 1.0 and True; 0.0 and -0.0) are never taken for one another; ``kinds``: of each, None
+    where the type was checked at reading. ``bits``: arrays, tags (``str``). ``circles``: per arc, see ``_circle``. ``cut``:
+    whether an edge is neither an arc nor straight."""
+    __slots__ = ("objects", "kinds", "bits", "circles", "cut")
+
+    def __init__(self):
+        self.objects, self.kinds, self.bits, self.circles, self.cut = [], [], [], [], False
+
+    def take(self, *checked):
+        self.objects += checked
+        self.kinds += [None]*len(checked)
+
+    def read(self, holder, names):
+        self.take(holder, type(holder))
+        for name, kind in names:
+            self.objects.append(getattr(holder, name))
+            self.kinds.append(kind)
+
+    def curve(self, curve):
+        """Every stored value of a curve and of the curves it reads backwards."""
+        kind = type(curve)
+        if kind is Straight:
+            return self.take(curve)
+        if kind is Arc:
+            # The range check reads the name of spline controls on any curve: no other attribute may be there.
+            if len(vars(curve)) != 1:
+                raise _NotStored
+            return self.take(curve, _exact(curve.via_vertex, int))
+        self.cut = True
+        if kind is QuadricIntersectionCurve:
+            self.read(curve, _QUADRIC)
+            self.read(_exact(curve.first, RuledSupport), _RULED)
+            return self.read(_exact(curve.second, QuadricSupport), _CONIC)
+        if kind is not EllipticArc and kind is not CylinderIntersectionCurve:
+            raise _NotStored
+        for _ in range(_REVERSALS):
+            if kind is EllipticArc:
+                self.read(curve, _ELLIPSE)
+            else:
+                self.read(curve, _CROSSING)
+                self.read(_exact(curve.first, _CylinderSupport), _CROSSED)
+                self.read(_exact(curve.second, _CylinderSupport), _CROSSED)
+            curve = curve.reversal_of
+            if curve is None:
+                return None
+            _exact(curve, kind)
+        raise _NotStored
+
+    def immutable(self):
+        """Whether nothing in it can change in place and every number is finite. Asked before a tree is kept under it;
+        what is identical to a content that passed needs no second look."""
+        return (all(kind is None or _is_stored(value, kind) for value, kind in zip(self.objects, self.kinds))
+                and all(math.isfinite(number) for part in (self.bits, *(found or () for found in self.circles))
+                        for bits in part if type(bits) is bytes for number in struct.unpack("<%dd" % (len(bits)//8), bits)))
+
+
+def _circle(kept):
+    """The bits of the circle that the model keeps for an arc, which the domain reads and whose arrays are public, or None: the
     model has none yet. Only read: a circle resolved here would let ``_material_domain`` keep a domain a call earlier."""
-    kept = model._arc_cache.get(edge.id)
     if kept is None:
         return None
-    frame = kept[1]
-    found = kept[0], _row(frame.center), _row(frame.e1), _row(frame.e2), float.hex(frame.radius), float.hex(frame.sweep)
-    if None in found or type(found[0]) is not int:
-        raise TypeError("a circle that is not a stamp, three vectors and two numbers")
-    return found
+    if len(_exact(kept, tuple)) != 2:
+        raise _NotStored
+    frame = _exact(kept[1], ArcFrame)
+    if type(frame.radius) is not float or type(frame.sweep) is not float:
+        raise _NotStored
+    return (_exact(kept[0], int), struct.pack("<2d", frame.radius, frame.sweep), _row(frame.center), _row(frame.e1),
+            _row(frame.e2), _row(frame.normal))
 
 
 def content(model, face):
-    """``(objects, values, circles, cut)`` that a served face's domain and walk read, or None when the face is not served or its
-    data cannot be read or are not of the types a model stores (the walk's own route meets that and reports it).
-
-    ``objects`` are immutable (``_frozen``, shown when a tree is kept) and compared by identity, ``values`` by value: ids (of
-    type ``int``), directions (``bool``), tags (``str``) and the bits of every array. ``circles``: per arc, see ``_circle``.
-    ``cut``: whether an edge is neither an arc nor straight."""
+    """The ``_Content`` that a served face's domain and walk read, or None when the face is not served or something read is not
+    of exactly the type a model stores (the walk's own route meets that and reports it). Reads only; never raises."""
     try:
         return _content(model, face)
     except Exception:
@@ -150,56 +223,58 @@ def content(model, face):
 
 
 def _content(model, face):
-    surface, policy = face.surface, model._tolerance
+    surface = _exact(face, Face).surface
     scalars = _CYLINDER if type(surface) is Cylinder else _CONE if type(surface) is Cone else None
-    if (scalars is None or type(face) is not Face or type(policy) is not TolerancePolicy
-            or (face.parameterization is not None and face.parameterization is not surface)
-            or len(vars(surface)) != len(scalars)+4):
-        return None
-    objects = [*_read(policy, _POLICY), *_read(surface, scalars)]
-    values = [_row(surface.origin), _row(surface.axis), _row(surface.radial_direction),
-              _row(surface.circumferential_direction)]                  # stored as well
-    edges, vertices, tags, circles, cut = model._edges, model._vertices, model._tags, [], False
+    if (scalars is None or face.parameterization is not None and face.parameterization is not surface
+            or len(vars(surface)) != len(scalars)+len(_VECTORS)):
+        raise _NotStored
+    edges, vertices = _exact(model._edges, dict), _exact(model._vertices, dict)
+    tags, arcs = _exact(model._tags, dict), _exact(model._arc_cache, dict)
+    found = _Content()
+    found.read(_exact(model._tolerance, TolerancePolicy), _POLICY)
+    found.read(surface, scalars)
+    found.bits += [_row(getattr(surface, name)) for name in _VECTORS]
 
     def point(vertex):
-        """The id of a vertex and the bits of its position; None in it: not of the stored types."""
-        record = vertices[vertex]
-        known = type(vertex) is int and type(record) is Vertex and type(record.id) is int and record.id == vertex
-        return (vertex, _row(record.position)) if known else (None,)
-    for loop in (face.loop, *face.holes):
-        values.append(len(loop))
+        record = _exact(vertices[_exact(vertex, int)], Vertex)
+        if _exact(record.id, int) != vertex:
+            raise _NotStored
+        found.take(vertex, record)
+        found.bits.append(_row(record.position))
+    loops = _exact(face.loop, tuple), *_exact(face.holes, tuple)
+    found.take(face, face.parameterization, face.holes)
+    for loop in loops:
+        found.take(_exact(loop, tuple))
         for use in loop:
-            edge = edges[use.edge]
-            curve = edge.curve
-            stored = _stored(curve)
-            if (stored is None or type(use) is not OrientedEdge or type(use.edge) is not int or type(use.forward) is not bool
-                    or type(edge) is not Edge or type(edge.id) is not int or edge.id != use.edge):
-                return None
-            objects += stored
-            values += (use.edge, use.forward, *point(edge.start), *point(edge.end))
-            if type(curve) is Arc:
-                values += point(curve.via_vertex)
-                circles.append(_circle(model, edge))
-            elif type(curve) is not Straight:
-                cut = True
-            held = tags.get(EntityRef("edge", use.edge))
-            if held:
-                if any(type(tag) is not str for tag in held):
-                    return None
-                values.append(tuple(sorted(held)))
-    return None if None in values else (objects, values, circles, cut)
+            edge = _exact(edges[_exact(_exact(use, OrientedEdge).edge, int)], Edge)
+            if _exact(edge.id, int) != use.edge:
+                raise _NotStored
+            found.take(use, use.edge, _exact(use.forward, bool), edge)
+            found.curve(edge.curve)
+            point(edge.start)
+            point(edge.end)
+            if type(edge.curve) is Arc:
+                point(edge.curve.via_vertex)
+                found.circles.append(_circle(arcs.get(edge.id)))
+            reference = EntityRef("edge", use.edge)
+            held = _exact(tags[reference], set) if reference in tags else ()
+            found.bits.append(tuple(sorted(_exact(tag, str) for tag in held)))
+    return found
 
 
 def _same(first, second):
-    return (first is not None and second is not None and len(first[0]) == len(second[0])
-            and all(map(is_, first[0], second[0])) and first[1:] == second[1:])
+    return (first is not None and second is not None and len(first.objects) == len(second.objects)
+            and all(map(is_, first.objects, second.objects)) and first.bits == second.bits
+            and first.circles == second.circles)
 
 
 def _resolved(first, second):
     """Whether the contents are the same but for circles that ``first`` had not: the build in between resolves them from the
     vertices, which are the same."""
-    return (first is not None and second is not None and len(first[2]) == len(second[2])
-            and _same((*first[:2], [old and new for old, new in zip(first[2], second[2])], first[3]), second))
+    return (first is not None and second is not None and len(first.objects) == len(second.objects)
+            and all(map(is_, first.objects, second.objects)) and first.bits == second.bits
+            and len(first.circles) == len(second.circles)
+            and all(old is None or old == new for old, new in zip(first.circles, second.circles)))
 
 
 class _Station:
@@ -385,7 +460,7 @@ class WalkTree:
     @staticmethod
     def _spent(engine, span):
         """Refuse an enclosure that could bring the walk's engine to its limit; drop what the span remembers."""
-        if engine.operations > _loop._RENEW_OPERATIONS//4:
+        if engine.operations > _loop._RENEW_OPERATIONS//16:
             raise _BudgetExhausted()
         span._memo.clear()
         if span.alias_span is not None:
@@ -455,7 +530,7 @@ class TreeUse:
         if found is None:
             return None
         domain = None
-        if not found[3]:
+        if not found.cut:
             domain = model._material_domain(face_id)
             before, found = found, content(model, face)
             if not _resolved(before, found):
@@ -486,7 +561,7 @@ class TreeUse:
         except Exception:                           # a loop that is not bound: its answers come from another route
             tree = None
         found = content(model, self.face)
-        if (_resolved(self.content, found) and _frozen(tuple(map(tuple, found[:3]))) and model._transaction_journal is None
+        if (_resolved(self.content, found) and found.immutable() and model._transaction_journal is None
                 and model._faces.get(self.key[1]) is self.face):
             self.content, self.tree = found, tree or False
             model._material_domain_cache[self.key] = found if tree else None, self.tree, self.face, self.domain
