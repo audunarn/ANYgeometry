@@ -128,10 +128,12 @@ both faces: nothing in both is proof of no crossing, otherwise the refusal stand
 same comparison for every chart whose rounding is felt along the ruling (a 64th of the tolerance): a part that both
 faces hold and the clipped charts do not is replaced by the certified lines, or refused.
 
-**Touching.** A plane whose distance to both rims is within the tolerance touches the cone along the ruling between
-the two nearest points, and that ruling is the answer whichever side rounding put the plane on (`tangent_ruling`). A
-rim touched from outside gives a point (`rim_touches`). Two faces that are tangent along the straight edge they both
-end on share that edge and nothing else (`_beside_edges`): no line is added, as before.
+**Touching.** A plane that comes within the tolerance of both rims, and cuts them by no more than the rounding of the
+coordinates, touches the cone along the ruling between the two nearest points, and that ruling is the answer whichever
+side rounding put the plane on (`tangent_ruling`). A deeper plane has two arms of its own beside that ruling. A rim
+touched from outside gives a point (`rim_touches`), and so does a corner of a face that touches the section. Two faces
+that are tangent along the straight edge they both end on, and stay within the tolerance of each other from there to the
+section, share that edge and nothing else (`_beside_edges`): no line is added, as before.
 
 **Points on a steep chart.** `QuadricIntersectionCurve.parameters_of` places a point by its angle about the axis. A few
 ulp of world coordinates 300 m from the origin moved it by more than the tolerance along a steep chart, and the
@@ -145,8 +147,9 @@ has no centre.
 **A member that ends on a pipe or cone.** Its contacts were the roots of the exact support equation between its two
 ends. A stored end is one rounding short of the pipe as often as not (1e-13 at 1000 m), and then there is no root.
 `_with_touching_ends` adds an end that is proved, from the stored numbers, to lie within the pair tolerance of the
-support and in the face, unless the whole stretch to the next contact is proved to stay within the tolerance too.
-Straight members against plates have always had this rule. The route with the R4 contexts is unchanged.
+support and in the face, unless the whole stretch to the next contact is proved to stay within the tolerance too; where
+neither is proved the plan is refused. Straight members against plates have always had this rule, arcs against plates
+get it here. The route with the R4 contexts is unchanged.
 
 No tolerance, limit or default is new. Not covered: cone/cone, cone/cylinder and elliptic pairs that nearly share a
 ruling still go through `charts_support` alone.

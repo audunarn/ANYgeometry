@@ -138,3 +138,36 @@ def test_the_r4_route_is_unchanged():
         except Exception:                                       # a refusal of that route is its own business
             return
     assert not contacts
+
+
+# ---- review round 2
+
+def test_the_band_of_a_cone_has_a_lower_bound_right_beside_the_apex():
+    """R2-9: on the axis the point is 2.1e-9 m from the cone."""
+    from anygeometry.material_arrangement import segment_on_support
+    cone = Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1e-9, 1., 1.)
+    assert not segment_on_support(cone, (-2e-9, 0., 0.), (1., 0., 1.), 1e-9)
+    assert segment_on_support(cone, (1e-9, 0., 0.), (1., 0., 1.), 1e-9)
+
+
+@pytest.mark.parametrize("gap, count", [(6e-10, 1), (1e-3, 1)])
+def test_an_arc_that_runs_along_the_wall_has_one_contact(gap, count):
+    """R2-10: the arc stays within 6e-10 m of the cone from its end to the crossing. An arc clear of it only crosses."""
+    model = GeometryModel()
+    _patch(model, 2., 1.5, np.zeros(3))
+    shift = 1e-8 if gap < 1e-6 else 1e-2
+    radius = 1.75 - shift * math.cos(.2) + gap
+    model.add_member([model.add_arc(*model.add_points(
+        [(shift + radius * math.cos(a), radius * math.sin(a), .5) for a in (.2, .75, 1.3)]))])
+    assert len(_plan(model).contacts) == count
+
+
+def test_a_long_arc_is_decided_by_its_distance_and_not_by_its_length():
+    """R2-10: a full quarter of the wall, 4e-10 m outside it, then an arc that bulges out by 3e-9 m between two ends."""
+    from anygeometry.member_arrangements import _stays_on_support
+    from anygeometry.curves import EllipticArc
+    pipe = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2., 1., 0., math.pi / 2)
+    arc = lambda x, r, a, b: EllipticArc((x, 0., .5), (r, 0., 0.), (0., r, 0.), a, b - a)
+    assert _stays_on_support(arc(0., 2 + 4e-10, .1, 1.4), 0., 1., pipe, 1e-9)
+    bulge = 3e-9 / (1 - math.cos(.6))
+    assert not _stays_on_support(arc(bulge, 2 - bulge * math.cos(.6), -.6, .6), 0., 1., pipe, 1e-9)

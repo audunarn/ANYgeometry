@@ -13,6 +13,7 @@ from .exact_curves import EllipticArc, CylinderIntersectionCurve
 from .branch_curves import BezierQuadricCurve
 from .quadric_curves import QuadricIntersectionCurve
 from .errors import GeometryError
+from .exact_predicates import exact_vector
 from .nurbs import NurbsSurface
 from .material_arrangement import ArrangementPath, ArrangementPoint, _clip, segment_on_support
 from .r4_trim_membership import trim_membership_enabled
@@ -348,24 +349,70 @@ def _near_support(support, point, tolerance):
 
 
 def _stays_on_support(curve, start, end, support, tolerance):
-    """Whether ``curve`` is proved to stay within ``tolerance`` of ``support`` between two parameters."""
+    """Whether ``curve`` stays within ``tolerance`` of ``support`` between two parameters: proved, or a refusal."""
     if type(curve) is LinePath:
-        bend = 0.
-    elif type(curve) is EllipticArc:
-        bend = curve.sweep_angle ** 2 * (math.hypot(*curve.u_vector) + math.hypot(*curve.v_vector))
-    elif type(curve) is BezierPath:
-        second = np.diff(np.asarray(curve.controls, dtype=float), n=2, axis=0)
-        degree = len(curve.controls) - 1
-        bend = degree * (degree - 1) * max(map(float, np.linalg.norm(second, axis=1)), default=0.)
+        return segment_on_support(support, curve.evaluate(start), curve.evaluate(end), tolerance)
+    if type(curve) is EllipticArc:
+        answer = _arc_stays_on_support(curve, start, end, support, tolerance)
     else:
-        return False
-    # Between two of ``count + 1`` stations the curve leaves its chord by at most an eighth of the tolerance.
-    count = 1 if not bend else math.ceil(abs(end - start) * math.sqrt(bend / tolerance))
-    if count > 256:
-        return False
-    left = tolerance * (7 / 8 if bend else 1.)
-    points = [curve.evaluate(start + k * (end - start) / count) for k in range(count + 1)]
-    return all(segment_on_support(support, a, b, left) for a, b in zip(points, points[1:]))
+        answer = None
+        if type(curve) is BezierPath:
+            second = np.diff(np.asarray(curve.controls, dtype=float), n=2, axis=0)
+            degree = len(curve.controls) - 1
+            bend = degree * (degree - 1) * max(map(float, np.linalg.norm(second, axis=1)), default=0.)
+            # Between two of ``count + 1`` stations the curve leaves its chord by at most an eighth of the tolerance.
+            count = min(256, max(1, math.ceil(abs(end - start) * math.sqrt(bend / tolerance))))
+            left = tolerance - bend * ((end - start) / count) ** 2 / 8
+            points = [curve.evaluate(start + k * (end - start) / count) for k in range(count + 1)]
+            if left > 0 and all(segment_on_support(support, a, b, left) for a, b in zip(points, points[1:])):
+                answer = True
+            elif not all(segment_on_support(support, point, point, tolerance) for point in points):
+                answer = False
+    if answer is None:
+        raise GeometryError("whether a member end and the crossing next to it are one contact is not certified")
+    return answer
+
+
+def _arc_stays_on_support(arc, start, end, support, tolerance):
+    """As :func:`_stays_on_support` for an arc; None where neither is proved.
+
+    The bounds are trigonometric polynomials of degree 2 in the angle. Samples and the size of their coefficients
+    decide them: an arc that runs along the support has small ones, however long it is."""
+    offset = np.array([float(a - b) for a, b in zip(exact_vector(arc.center), exact_vector(support.origin))])
+    u, v = np.asarray(arc.u_vector, dtype=float), np.asarray(arc.v_vector, dtype=float)
+    # each bound as x^T m x + 2 l.x + c >= 0 with x the point from the origin of the support
+    if type(support) is Plane:
+        normal = np.asarray(support.normal, dtype=float) / math.hypot(*support.normal)
+        zero = np.zeros((3, 3))
+        forms = [(zero, sign * normal / 2, tolerance) for sign in (1., -1.)]
+    else:
+        first, last = ((support.radius, support.radius) if type(support) is Cylinder
+                       else (support.radius_start, support.radius_end))
+        slope = (float(last) - float(first)) / float(support.height)
+        band, axis = tolerance * math.hypot(1., slope), np.asarray(support.axis, dtype=float)
+        square = np.eye(3) - np.outer(axis, axis)
+        heights = [float(offset @ axis) + sign * math.hypot(float(u @ axis), float(v @ axis)) for sign in (1, -1)]
+        if min(float(first) + slope * height for height in heights) <= band:
+            return None                                      # an arc round the apex
+        forms = [(sign * (slope ** 2 * np.outer(axis, axis) - square), sign * (float(first) + sign * band) * slope * axis,
+                  sign * (float(first) + sign * band) ** 2) for sign in (1., -1.)]
+    low, high = (arc.start_angle + t * arc.sweep_angle for t in (start, end))
+    answer = True
+    for m, l, c in forms:
+        linear = m @ offset + l
+        terms = (float(offset @ m @ offset + 2 * l @ offset) + c + float(u @ m @ u + v @ m @ v) / 2,
+                 2 * float(linear @ u), 2 * float(linear @ v), float(u @ m @ u - v @ m @ v) / 2, float(u @ m @ v))
+        size = float(offset @ offset + u @ u + v @ v) + abs(c)
+        error = 64 * np.finfo(float).eps * size
+        bend = abs(terms[1]) + abs(terms[2]) + 4 * (abs(terms[3]) + abs(terms[4]))
+        angles = np.linspace(low, high, 4097)
+        values = (terms[0] + terms[1] * np.cos(angles) + terms[2] * np.sin(angles)
+                  + terms[3] * np.cos(2 * angles) + terms[4] * np.sin(2 * angles))
+        if values.min() < -error:
+            return False
+        if values.min() - error < bend * ((high - low) / 4096) ** 2 / 8:
+            answer = None
+    return answer
 
 
 def _axis_face_step(curve, domain, tolerance, check, arc_vertices):

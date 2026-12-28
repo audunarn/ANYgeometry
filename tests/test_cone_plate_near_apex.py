@@ -146,7 +146,21 @@ def test_a_plate_parallel_to_a_ruling_cuts_a_parabola(angle, depth):
     cone, plate = (model.faces[i].surface for i in (1, 2))
     curves = _shared(_plan(model))
     assert len(curves) == 2                                      # the two arms of the parabola
-    assert max(_off_both(model, curve, cone, plate) for curve in curves) < 1e-8
+    assert max(_off_both(model, curve, cone, plate) for curve in curves) < 1e-9
+    # Each arm runs from rim to rim (or to the seam of the quarter): its ends solve the equation of the section there.
+    unit = np.cross(side, ruling) / np.linalg.norm(ruling)
+    for sign, curve in zip((-1., 1.), sorted(curves, key=lambda c: float(c.evaluate(.5) @ side))):
+        points = curve.evaluate(np.linspace(0., 1., 65))
+        order = points[:, 2].argsort()
+        for z, end in ((0., points[order[0]]), (2., points[order[-1]])):
+            r = 2. - z / 4
+            along = (2 * (unit @ out) - depth - z * unit[2]) / (unit @ out)
+            expected = along * out + sign * math.sqrt(r * r - along * along) * side + (0., 0., z)
+            if min(expected[0], expected[1]) >= 0:
+                assert np.allclose(end, expected, rtol=0, atol=2e-9)
+            else:
+                assert min(end[0], end[1]) == pytest.approx(0., abs=2e-9)
+        assert (np.diff(points[order, 2]) < .2).all()
 
 
 @pytest.mark.parametrize("seed", range(6))
@@ -222,6 +236,11 @@ def test_the_chords_follow_the_whole_section(offset):
                         / np.maximum(((b - a) ** 2).sum(axis=1), 1e-300), 0., 1.)
         gaps = np.linalg.norm(points[:, None] - a - along[..., None] * (b - a), axis=2).min(axis=1)
         assert gaps.max() <= tolerance
+    # and back: every point of a chord lies near the section, so there is no stray chord
+    points = (chords[:, None, 0] + np.linspace(0., 1., 33)[None, :, None] * (chords[:, None, 1] - chords[:, None, 0])).reshape(-1, 3)
+    assert np.abs(points[:, 1] - offset).max() <= tolerance
+    assert np.abs(np.hypot(points[:, 0], points[:, 1]) - 2. + points[:, 2]).max() / math.sqrt(2.) <= tolerance
+    assert -tolerance <= points[:, 2].min() and points[:, 2].max() <= 1. + tolerance
 
 
 # ---- review round 1
@@ -348,3 +367,146 @@ def test_a_point_is_found_on_a_steep_chart_despite_its_rounding():
                     count += 1
                     assert curve.parameters_of(point + nudge, tolerance=1e-9)
     assert count > 100
+
+
+# ---- review round 2
+
+def test_a_chart_that_holds_is_kept_far_from_the_origin():
+    """R2-1: the rounding of the coordinates only counts where a line is needed."""
+    model, far = GeometryModel(), np.array((0., 0., 150000.))
+    _cone(model, 2., 1., 1., move=lambda p: p + far)
+    _radial(model, 0., ACROSS, offset=1e-4, move=lambda p: p + far)
+    curve, = _shared(_plan(model))
+    assert np.linalg.norm(np.subtract(curve.evaluate(1.), curve.evaluate(0.))) == pytest.approx(math.sqrt(2.), abs=1e-6)
+
+
+def _dipped(depth, start, sweep, low, high):
+    """A plate in ``x = r(z) - depth``, nearly tangent to the cone along its ruling at y = 0."""
+    model = GeometryModel()
+    _cone(model, 2., 1.5, 2., start=start, sweep=sweep)
+    x = lambda z: 2. - z / 4 - depth
+    model.add_plate(model.add_points([(x(-.2), low, -.2), (x(-.2), high, -.2), (x(2.2), high, 2.2), (x(2.2), low, 2.2)]))
+    return model
+
+
+def test_two_arms_beside_a_ruling_are_not_replaced_by_it():
+    """R2-2: 3e-10 m deep the plane has two arms 3e-5 m beside the ruling. Only rounding makes it tangent."""
+    with pytest.raises(GeometryError, match=REFUSAL):
+        _plan(_dipped(3e-10, -.5, 1., -.4, .4))
+
+
+def test_two_edges_that_coincide_by_the_tolerance_stay_edges():
+    """R2-2, first half: up to the arm both faces stay within 3e-10 m of each other. That is the common edge."""
+    plan = _plan(_dipped(3e-10, 0., math.pi / 2, 0., 1.))
+    assert not _shared(plan) and not plan.face_contacts
+
+
+@pytest.mark.parametrize("depth", [3e-9, 1e-3, .1])
+def test_a_corner_that_touches_the_section_is_a_contact(depth):
+    """R2-3: near a tangent plane as well as far from it."""
+    model = GeometryModel()
+    _cone(model, 2., 1.5, 2.)
+    x = lambda z: 2. - z / 4 - depth
+    y = math.sqrt(depth * (3.5 - depth))
+    model.add_plate(model.add_points([(x(1.), y, 1.), (x(.7), y + .1, .7), (x(1.3), y + .1, 1.3)]))
+    contact, = _plan(model).face_contacts
+    assert np.allclose(contact.position, (x(1.), y, 1.), rtol=0, atol=2e-9)
+
+
+def test_a_shortened_arm_is_completed():
+    """R2-4: what the curves hold of an arm is compared from end to end."""
+    from types import SimpleNamespace
+    from anygeometry import batch_intersections as bi
+    model = GeometryModel()
+    _cone(model, 2., 1., 1.)
+    _radial(model, 0., ACROSS, offset=1e-6)
+    seen = []
+    original = bi._checked_steep_section
+    try:
+        bi._checked_steep_section = lambda *a: seen.append(a) or original(*a)
+        _plan(model)
+    finally:
+        bi._checked_steep_section = original
+    first, second, _curves, tolerance, check = seen[0]
+    plane, cone = sorted((first.support, second.support), key=lambda s: isinstance(s, Cone))
+    chart, = [c for c in qs.charts_support(cone, plane, tolerance=1e-9).curves if c.evaluate(.5)[0] > 0]
+    for pieces in ([chart.subcurve(.3, .7)], [chart.subcurve(0., .4), chart.subcurve(.6, 1.)], []):
+        whole = original(first, second, tuple(pieces), tolerance, check)
+        z = sorted((float(c.evaluate(0.)[2]), float(c.evaluate(1.)[2])) for c in whole)
+        assert min(map(min, z)) < 1e-6 and max(map(max, z)) > 1 - 1e-6 and len(z) == 1
+
+
+def test_an_empty_ellipse_on_a_patch_that_ends_in_the_apex_is_not_believed():
+    """R2-5"""
+    cone = Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 0., 2., 1., -2.3, .21)
+    slope = 2.000000000000002
+    plane = Plane((-1.362628114414886, 0., 0.), (0., 1., 0.), tuple(np.array((slope, 0., 1.)) / math.hypot(slope, 1.)))
+    curve, = qs.cone_support(plane, cone, tolerance=1e-9).curves
+    points = curve.evaluate(np.linspace(0., 1., 101))
+    assert np.linalg.norm(points - (-.5026281144, -.6978287602, .43), axis=1).min() < 1e-2
+
+
+def test_an_ellipse_is_held_to_the_tolerance_of_the_pair():
+    """R2-6: its arc lay 9.8e-9 m off the cone."""
+    cone = Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2., 1.5, 1., 1.3, .21)
+    plane = Plane((.5095924576491739, 0., 0.), (0., 1., 0.), (-.500000005, 0., 1.))
+    curve, = qs.cone_support(plane, cone, tolerance=1e-9).curves
+    points = curve.evaluate(np.linspace(0., 1., 65))
+    assert np.abs(np.hypot(points[:, 0], points[:, 1]) - 2. + points[:, 2] / 2).max() < 1e-9
+
+
+@pytest.mark.parametrize("turn", [1., -1.])
+def test_a_line_replaces_every_fragment_of_its_arm(turn):
+    """R2-7: at the seam of a full turn a piece of the arm was left beside the line."""
+    cone = Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2., 1., 1., .99e-6, turn * 2 * math.pi)
+    support = qs.plane_cone_support(Plane((0., 1e-6, 0.), (1., 0., 0.), (0., 0., 1.)), cone, tolerance=1e-9)
+    ends = [segment for segment in support.segments] + [(c.evaluate(0.), c.evaluate(1.)) for c in support.curves]
+    for sign in (-1., 1.):
+        spans = sorted(sorted((float(p[2]), float(q[2]))) for p, q in ends if sign * (p[0] + q[0]) > 0)
+        assert spans[0][0] == pytest.approx(0., abs=1e-8) and spans[-1][1] == pytest.approx(1., abs=1e-8)
+        assert all(b[0] == pytest.approx(a[1], abs=1e-8) for a, b in zip(spans, spans[1:]))
+
+
+def test_the_r4_route_keeps_its_own_ruling():
+    """R2-8: the later check of rounded sections must not judge what that route has certified."""
+    from anygeometry import batch_intersections as bi
+    from anygeometry.r4_angular_patch import experimental_angular_patch
+    from anygeometry.r4_trim_membership import experimental_trim_membership
+    model = GeometryModel()
+    p = model.add_points([(10., 0., 0.), (0., 10., 0.), (0., 5., 3.), (5., 0., 3.), (6., 8., 0.), (3., 4., 3.)])
+    surface = Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 10., 5., 3., 0., math.pi / 2)
+    model.add_face_from_loop([
+        OrientedEdge(model.add_arc(p[0], p[4], p[1]), True), OrientedEdge(model.add_line(p[1], p[2]), True),
+        OrientedEdge(model.add_arc(p[3], p[5], p[2]), False), OrientedEdge(model.add_line(p[0], p[3]), False)],
+        surface=surface)
+    model.add_plate(model.add_points([(10., 0., 0.), (10., 1., 0.), (5., 1., 3.), (5., 0., 3.)]))
+    kept, original = [], bi._checked_steep_section
+    try:
+        bi._checked_steep_section = lambda f, s, curves, *a: kept.append((tuple(curves), original(f, s, curves, *a))) or kept[-1][1]
+        with experimental_angular_patch(), experimental_trim_membership():
+            try:
+                _plan(model)
+            except GeometryError:
+                pass                                             # its refusal of the faces afterwards is not new
+    finally:
+        bi._checked_steep_section = original
+    assert kept and all(before == after for before, after in kept) and any(before for before, _after in kept)
+
+
+def test_chords_ask_whether_to_stop_before_they_work():
+    """R2-11"""
+    cone = Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2., 1., 1., 0., math.pi / 2)
+    asked = []
+    chords = qs.section_chords(Plane((0., -1.2, 0.), (1., 0., 0.), (0., 0., 1.)), cone, 1e-6,
+                               lambda: asked.append(1) or False)
+    next(iter(chords))
+    assert asked
+
+
+def test_ordinary_pairs_leave_before_the_exact_checks(monkeypatch):
+    """R2-13"""
+    cone = Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2., 1.5, 1., 0., math.pi / 2)
+    plane = Plane((0., .3, 0.), (1., 0., 0.), (0., 0., 1.))
+    monkeypatch.setattr(qs, "_ApexSection", None)
+    assert not qs.rounded_steep_section(plane, cone, 1e-9)
+    assert len(qs.cone_support(plane, cone, tolerance=1e-9).curves) == 1

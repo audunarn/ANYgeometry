@@ -5209,7 +5209,8 @@ def segment_on_support(support, start, end, tolerance):
 
     Decided from the stored numbers in rational arithmetic. With the radial distance ``rho``, the radius ``r`` at the
     same height and the band ``w = tolerance / cos(half angle)``, both ``(r + w)^2 - rho^2`` and ``rho^2 - (r - w)^2``
-    are quadratic along the segment: their ends and their lowest point decide. Next to the apex it may say no.
+    are quadratic along the segment: their ends and their lowest point decide. The second one only counts where
+    ``r > w``; nearer to the apex every point below the first bound is close enough.
     """
     points = [exact_vector(tuple(map(float, point))) for point in (start, end)]
     origin, band = exact_vector(support.origin), Fraction(tolerance)
@@ -5237,11 +5238,17 @@ def segment_on_support(support, start, end, tolerance):
     cross = exact_dot(offsets[0], delta) - heights[0] * rise * norm
     grow = exact_dot(delta, delta) - rise ** 2 * norm
     for sign in (1, -1):
-        edge = radii[0] + sign * band
-        if sign < 0 and min(edge, edge + growth) <= 0:
-            continue                                                # nothing is that close to the axis from below
+        edge, low, high = radii[0] + sign * band, Fraction(0), Fraction(1)
+        if sign < 0 and min(edge, edge + growth) < 0:
+            if max(edge, edge + growth) <= 0:
+                continue
+            if growth > 0:
+                low = -edge / growth
+            else:
+                high = -edge / growth
         a, b, c = (sign * (growth ** 2 - grow), sign * (edge * growth - cross), sign * (edge ** 2 - square))
-        if c < 0 or a + 2 * b + c < 0 or (a > 0 and 0 < -b < a and c * a < b * b):
+        stops = [low, high] + ([-b / a] if a > 0 and low < -b / a < high else [])
+        if any((a * t + 2 * b) * t + c < 0 for t in stops):
             return False
     return True
 
