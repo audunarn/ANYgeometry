@@ -219,6 +219,27 @@ def test_two_openings_in_one_field(openings, wanted):
 
 
 # ---------------------------------------------------------------------- fields that are not divided
+@pytest.mark.parametrize("radius, reason", [(3., None), (5., None), (5.01, "other_opening"), (8., "other_opening")])
+@pytest.mark.parametrize("seam", [False, True])
+def test_large_corners_across_from_each_other(radius, reason, seam):
+    """A leaf of 10 x 10 m. When its two round corners are in one place, the plate beside them is in no rectangle of one part."""
+    model = GeometryModel(); low, high = 5., 15.; r, k = radius, radius * (1 - .5 ** .5)
+    top = 17 if seam else 22; low_, right, joint, left = edges(model, [(a, b) for a, b in zip(
+        ((0, 0, 0), (30, 0, 0), (30, top, 0), (0, top, 0)), ((30, 0, 0), (30, top, 0), (0, top, 0), (0, 0, 0)))])
+    face = model.add_face_from_loop([ag.OrientedEdge(edge, True) for edge in (low_, right, joint, left)], surface=FLAT)
+    if seam:
+        rest = edges(model, [((30, 17, 0), (30, 22, 0)), ((30, 22, 0), (0, 22, 0)), ((0, 22, 0), (0, 17, 0))])
+        model.add_face_from_loop([ag.OrientedEdge(joint, False), *(ag.OrientedEdge(edge, True) for edge in rest)], surface=FLAT)
+    rim = edges(model, [[(*at, 0) for at in step] for step in (
+        ((low, high), (low, low + r)), ((low, low + r), (low + k, low + k), (low + r, low)), ((low + r, low), (high, low)),
+        ((high, low), (high, high - r)), ((high, high - r), (high - k, high - k), (high - r, high)), ((high - r, high), (low, high)))])
+    ag.trim_face(model, face, [[ag.OrientedEdge(edge, True) for edge in rim]])
+    beam(model, (12.8, 12.8, 0), (12.8, 12.8, 3)); _whole, found = divided(model, face)
+    assert found.reason == reason and len(found.parts) == (0 if reason else 4)
+    if not reason:
+        assert sum(area(part.outline) for part in found.parts) == pytest.approx(30 * 22 - 100 + 2 * (1 - math.pi / 4) * r * r, rel=1e-3)
+
+
 def with_an_end(*ends):
     def made(model, face):
         cut(model, face, (1, .5, 1.5, .8, .25)); beam(model, *ends)

@@ -66,9 +66,9 @@ for division in round_openings(found):        # one for each field with more tha
   of the longer side. `least_angle` says from which angle on a plate counts for this.
 - **Which openings.** Rectangles along the sides of the field, with sharp or rounded corners. An edge can be a curve of any kind that
   is certain to be straight to within the tolerance. A rounded corner is a curve in the triangle
-  between its two ends and the corner of the rectangle. That is decided with the bounds of the curve, not with points on it. What lines of
-  the field enclose is an opening also when a plate fills it. A plate that fills one with nothing but a seam round it continues the
-  field, so that there is no opening.
+  between its two ends and the corner of the rectangle; two of them do not overlap. That is decided with the bounds of
+  the curve, not with points on it. What lines of the field enclose is an opening also when a plate fills it. A plate that fills one
+  with nothing but a seam round it continues the field, so that there is no opening.
 - **Sides.** The whole side of an opening counts as its edge, rounded corners included. Where no line of the model lies on a side, the
   side is open there: the plate goes on in the next part. A line is on the plate that borders it from within the part. A member that
   ends inside the field and lies along a side is on that side, not inside the part.

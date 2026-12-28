@@ -12,9 +12,9 @@ the parts are good for is for the caller to say. The contract of the fields hold
   box round its two ends, when that box is no wider than the tolerance and longer. That is certain, or the curve is no straight line.
 * **Openings.** Every opening of the field is a rectangle along its sides: straight lines on all four sides, which meet in sharp
   corners or are joined by curved lines. Such a curve, of any kind, lies in the triangle between the two ends of the corner and the
-  corner of the rectangle. That is decided with the bounds of the curve, never with points on it. What lines of the field enclose is
-  an opening also when another plate fills it. A seam within one surface is no line of the field: where only that is round a
-  plate, the field goes on over it, and there is no opening.
+  corner of the rectangle, and the rectangles round two corners do not overlap. That is decided with the bounds of the curve,
+  never with points on it. What lines of the field enclose is an opening also when another plate fills it. A seam within one
+  surface is no line of the field: where only that is round a plate, the field goes on over it, and there is no opening.
 * **Tolerance.** Places are equal within ``DIRECTION_TOLERANCE`` times the length of the field, by which the sides of a rectangle can
   be out of line, or the smallest place tolerance of its plates if that is more; never the larger one of a plate beside another. A
   piece of a line within this is left out. Openings this close to each other or to the outline touch: each two are compared by
@@ -345,7 +345,7 @@ class _Division:
                 abs(point[1 - axis] - box[1 - axis][end]) <= near for point in (a, b))), "oblique"))
         if "oblique" in on or len({*on} - {None}) < 4:
             raise other_opening
-        held, corner = {side: [] for side in on if side}, []
+        held, corner, corners = {side: [] for side in on if side}, [], []
         first = next(index for index, side in enumerate(on) if side)
         before = on[first]
         for index in (*range(first, len(loop)), *range(first + 1)):
@@ -356,6 +356,7 @@ class _Division:
                 begin, end, lines = flat[corner[0]][0], flat[corner[-1]][1], tuple(loop[item] for item in corner)
                 if before[0] == on[index][0] or not all(self._rounds(line, before, on[index], box, begin, end) for line in lines):
                     raise other_opening
+                corners.append((begin, end))
                 for side, (_axis, end_there), mine, far in ((before, on[index], begin, end), (on[index], before, end, begin)):
                     axis = side[0]
                     held[side].append((*sorted((mine[axis], box[axis][end_there])), lines, far[1 - axis]))
@@ -365,6 +366,9 @@ class _Division:
                 held[before].append((*sorted(point[before[0]] for point in flat[index]), (loop[index],), None))
         if not all(_tiles(items, *box[axis], near) for (axis, _end), items in held.items()):
             raise other_opening
+        for (a, b), (c, d) in combinations(corners, 2):                             # two large ones, across from each other
+            if all(min(max(a[axis], b[axis]), max(c[axis], d[axis])) - max(min(a[axis], b[axis]), min(c[axis], d[axis])) > near for axis in (0, 1)):
+                raise other_opening
         return box, held
 
     def _rounds(self, line, one, two, box, begin, end):
