@@ -38,8 +38,10 @@ What the fields mean, for strength or for a mesh, is for the caller to say. Cont
 * **Curves.** A straight line has two points, any other ``CURVE_POINTS`` at equal steps of its parameter. However it is stored, a line
   is straight when it is certain to be nowhere further than the tolerance from the straight line between its ends, but for the
   rounding of its coordinates; that is the tolerance of its own plate, or a smaller one of a plate that meets it there, so that the
-  plates agree. Each line is judged for itself. One with both ends in one place is not straight. ``straight_side`` says where it
-  cannot be decided. That a line is straight decides only how it is given here, and the shape, sides and lengths: places, contacts
+  plates agree. Each line is judged for itself, and one with both ends in one place is not straight. A curve stays one where another line
+  of a cell is so near that the two could touch, or a narrow opening vanish, if it were given as a straight line; from a common corner
+  that counts beyond half of its length. ``straight_side`` says so, and also where it cannot be decided whether a line is straight.
+  That a line is straight decides only how it is given here, and the shape, sides and lengths: places, contacts
   and the relation of two plates, which is judged at the middle of their line, are those of the line as it is stored.
   Lengths are those of the polylines.
   On which side of a curved line a contact lies is judged with the bounds of the curve itself; if they do not decide it, the
@@ -68,7 +70,7 @@ Codes of :class:`FieldDoubt`, with the operands that they concern:
 ``not_one_plane``          plates of the field continue each other two by two, but not all of them
 ``seam_mismatch``          the lines of a seam differ between its two plates, so that they could not be joined
 ``contact_field``          a contact on a curved plate with several fields, of which it is not known which one it is in
-``straight_side``          a line round the field looks straight, but that is not certain; it is given as a curve
+``straight_side``          a line round the field looks straight, but that is not certain, or another line is near; it is given as a curve
 ``short_line``             a line of the field, or of a plate that continues it there, is not certain to be larger than a place
 ``open_outline``           the lines round the field do not close, or meet each other in a place, or it is not certain which of them
                            are the outline; it then has no loops, sides or shape
@@ -335,6 +337,7 @@ def plate_fields(model, source) -> PlateFields:
     surfaces = {face: _Surface(divided[face][2] if face in divided else item.surface) for face, item in model.faces.items()}
     plates, middles, coarse, numbers, straight = _divisions(model, divided, surfaces)
     curves = {face: [path.curve for path in item[0]] for face, item in divided.items()}
+    straight |= dict.fromkeys(_crowded(plates, curves, straight))
     cells, joined, unmatched = _joined(plates, middles, coarse, curves)
     short = _at_short_lines(plates, cells, curves)
     borders = [_border(item, plates, middles, joined, curves, coarse, numbers) for item in cells]
@@ -431,6 +434,71 @@ def _straight(curve, points, tolerance):
             return None
         left += [(lower, middle), (middle, upper)]
     return True
+
+
+def _crowded(plates, curves, straight):
+    """The curves that are straight for themselves, but with another line of a cell near them."""
+    crowded = []
+    for face, plate in plates.items():
+        bent = {line.number for line in plate.lines if len(line.points) > 2 and straight[face, line.number]}
+        if not bent:
+            continue
+        beside = defaultdict(set)
+        for loops in plate.cells:
+            around = {index for loop in loops for index, _ahead in loop}
+            for index in bent & around:
+                beside[index] |= around - {index}
+        crowded += [(face, index) for index, others in beside.items() if any(
+            _near(plate.lines[index], plate.lines[other], None if straight[face, other] else curves[face][other], plate.tolerance)
+            for other in sorted(others))]
+    return crowded
+
+
+def _near(line, other, curve, tolerance):
+    """Whether two lines could touch if the first, and the other without ``curve``, become the straight lines between their ends.
+
+    Neither moves by more than the tolerance. Where the straight lines are further apart than both can move, the lines never touch on
+    the way there. Lines with a common corner go apart from there; it is enough that they have done so after half of the first one.
+    """
+    start, end = (np.array(line.points[index]) for index in (0, -1))
+    long = math.dist(start, end)
+    if not long:
+        return True
+    along = (end - start) / long
+    aside = np.array(_unit(_cross(along, np.eye(3)[np.argmin(np.abs(along))])))
+    axes = np.array((along, aside, _cross(along, aside)))
+    first, last = (long / 2 if place in other.ends else 0. for place in line.ends)
+    last = long - last
+    if curve is None:
+        if len(other.points) > 2:
+            tolerance *= 2                          # it moves too
+        one, two = ((np.array(point) - start) @ axes.T for point in (other.points[0], other.points[-1]))
+        at = lambda part: one + part * (two - one)
+        box = lambda lower, upper: (np.minimum(at(lower), at(upper)), np.maximum(at(lower), at(upper)))
+    else:
+        view = np.eye(4)
+        view[:3, :3], view[:3, 3] = axes, -axes @ start
+        try:
+            seen = curve.transformed(view)
+        except (GeometryError, AttributeError):
+            return True
+        at, box = lambda part: np.asarray(seen.evaluate(part), dtype=float).reshape(3), seen.bounds
+
+    def away(low, high):
+        """The least distance of a box from the line."""
+        return math.hypot(max(0., low[0] - last, first - high[0]), *(max(0., low[axis], -high[axis]) for axis in (1, 2)))
+
+    left, steps = deque([(0., 1.)]), 0
+    while left:
+        lower, upper = left.popleft()
+        if away(*box(lower, upper)) > tolerance:
+            continue
+        middle, steps = (lower + upper) / 2, steps + 1
+        point = at(middle)
+        if steps > 200 or away(point, point) <= tolerance:
+            return True
+        left += [(lower, middle), (middle, upper)]
+    return False
 
 
 def _seen(curve, axes):

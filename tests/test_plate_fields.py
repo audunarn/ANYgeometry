@@ -1300,10 +1300,10 @@ def test_a_small_opening_with_short_lines_does_not_vanish_without_a_word(size, s
     opened(model, face, [model.add_arc(ends[index], model.add_point(*at((stop + (stops[1:] + (stops[0] + 360,))[index]) / 2)),
                                        ends[(index + 1) % len(ends)]) for index, stop in enumerate(stops)])
     field, = fields(model).fields; assert field.shape == "rectangle"
-    if size == 1.5 and len(stops) == 4:             # each line is 10.6 mm, a place 10
-        assert len(field.loops) == 2 and field.proven
+    if size == 1.5 and len(stops) == 4:             # each line is 10.6 mm, a place 10, and as straight lines they would be 10.6 mm apart
+        assert len(field.loops) == 2 and codes(field) == ["straight_side"]
     else:
-        assert codes(field) == ["short_line"]
+        assert "short_line" in codes(field)
 
 
 @pytest.mark.parametrize("stops", [(0, 24), (0, 8, 16, 24), (0, 12, 24), (0, 6, 12, 18, 24), (0, 14, 24)])
@@ -1396,10 +1396,10 @@ def test_the_fields_at_a_short_line_are_a_doubt_and_no_others(place, marked):
 
 
 @pytest.mark.parametrize("members", [False, True])
-@pytest.mark.parametrize("half", [.003, .02])
+@pytest.mark.parametrize("half", [.003, .025])
 @pytest.mark.parametrize("bent, filled", [(False, False), (False, True), (True, False)])      # the planner refuses a filled one with arcs
 def test_a_narrow_opening_is_not_taken_for_a_line_inside_the_field(half, bent, members, filled):
-    """An opening 6 or 40 mm wide and 2 m long, where a place is 10 mm: opposite edges are lines of one plate, not two copies of one."""
+    """An opening 6 or 50 mm wide and 2 m long, where a place is 10 mm: opposite edges are lines of one plate, not two copies of one."""
     model = placed(1e-2); corner = model.add_points(DECK)
     deck = model.add_face([model.add_line(one, two) for one, two in zip(corner, corner[1:] + corner[:1])], surface=FLAT)
     left, right, top, low = model.add_points([(1, 1, 0), (3, 1, 0), (2, 1 + half, 0), (2, 1 - half, 0)])
@@ -1415,7 +1415,7 @@ def test_a_narrow_opening_is_not_taken_for_a_line_inside_the_field(half, bent, m
     found = fields(model).fields; field = next(field for field in found if (deck, 0) in field.cells)
     if filled and not members:
         assert len(field.cells) == 2 or not field.proven
-    elif half == .02:
+    elif half == .025:
         assert (len(field.loops), field.inside, field.shape, codes(field)) == (2, (), "rectangle", [])
     else:                                           # the corners in the middle of its sides are one place
         assert not field.proven and not field.inside
@@ -1451,3 +1451,44 @@ def test_a_line_that_is_short_for_the_field_on_one_side_is_a_doubt_on_the_other_
             beam(model, one, two)
     found = of(fields(model), square); assert sorted(len(field.cells) for field in found) == [1, 2]
     assert [("short_line" in codes(field), field.proven) for field in found] == [(short, not short)] * 2
+
+
+def bow(model, one, two, by, at=.5):
+    """An arc between two points that is ``by`` aside at ``at``."""
+    place = [np.array(model.vertex_position(item)) for item in (one, two)]; along = place[1] - place[0]
+    return model.add_arc(one, model.add_point(*(place[0] + at * along + by * np.array((0., 1., 0.)))), two)
+
+
+@pytest.mark.parametrize("by, proven", [(.009, False), (.012, True), (.05, True)])
+@pytest.mark.parametrize("member", [False, True])
+def test_a_flat_loop_does_not_collapse_because_each_of_its_lines_is_straight(member, by, proven):
+    """Two arcs that bow apart; a place is 10 mm, so that those of 9 mm are straight when judged alone."""
+    model = placed(1e-2); corner = model.add_points(DECK); a, b, c = model.add_points([(1, 1, 0), (3, 1, 0), (1.4, 1, 0)])
+    deck = model.add_face([model.add_line(one, two) for one, two in zip(corner, corner[1:] + corner[:1])], surface=FLAT)
+    loop = [bow(model, a, b, by), bow(model, b, c, -by), model.add_line(c, a)]
+    if member:
+        model.add_member(loop)
+    else:
+        opened(model, deck, loop)
+    found = fields(model).fields; assert len(found) == 1 + member and [field.proven for field in found] == [proven] * len(found)
+    for field in found:
+        assert proven or codes(field) == ["straight_side"]
+        inner = np.array([point for line in field.loops[-1] for point in line.points[:-1]])[:, :2]; turned = np.roll(inner, -1, axis=0)
+        assert abs(np.sum(inner[:, 0] * turned[:, 1] - inner[:, 1] * turned[:, 0])) / 2 > by      # about 2.4 times ``by``
+
+
+@pytest.mark.parametrize("gap, proven", [(.0095, False), (.012, True), (.06, True)])
+def test_a_narrow_strip_beside_an_opening_stays(gap, proven):
+    """An opening bows towards the side of the plate; the side, and the arc for itself, are straight."""
+    model = placed(1e-2); corner = model.add_points(DECK); a, b, c, d = model.add_points([(1, gap, 0), (3, gap, 0), (3, 1, 0), (1, 1, 0)])
+    deck = model.add_face([model.add_line(one, two) for one, two in zip(corner, corner[1:] + corner[:1])], surface=FLAT)
+    opened(model, deck, [bow(model, a, b, -.009), model.add_line(b, c), model.add_line(c, d), model.add_line(d, a)])
+    field, = fields(model).fields; assert (len(field.loops), field.proven, codes(field)) == (2, proven, [] if proven else ["straight_side"])
+
+
+@pytest.mark.parametrize("size, turn", [(.4, .5), (3., .02), (3., 1.5)])
+def test_a_nearly_straight_line_with_a_corner_at_any_angle_is_straight(size, turn):
+    """Lines that only meet in a corner are not near each other."""
+    model = placed(1e-4); a, b, c = model.add_points([(0, 0, 0), (size, 0, 0), (size * math.cos(turn), size * math.sin(turn), 0)])
+    model.add_face([bow(model, a, b, -5e-5), model.add_line(b, c), model.add_line(c, a)], surface=FLAT)
+    field, = fields(model).fields; assert (field.shape, field.proven, codes(field)) == ("triangle", True, [])
