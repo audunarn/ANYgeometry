@@ -106,10 +106,10 @@ own support is bounded on the arc's angular range rather than over the full circ
 
 An empty answer means "proved apart". Four places answered "nothing" without that proof (2026-12-28).
 
-**Which route answers.** `section_by_angle` is the route by ellipse or angular charts that always was. It goes first. Where
-the routes below differ from it, its curves are the answer all the same, unchanged, if they pass the completeness check
-of "What two faces hold of it": they hold every part that both faces hold, reach the rims to the tolerance, and lie inside
-both faces and on the cone. The new routes answer only where that proof fails.
+**Which route answers.** `section_by_angle` is the route by ellipse or angular charts that always was. It goes first. Its
+curves and contacts are the answer, unchanged, if they pass the completeness check of "What two faces hold of it": they
+hold every part that both faces hold, reach the rims to the tolerance, and lie inside both faces and on the cone. The new
+routes run only where that proof fails.
 
 **A plane that nearly holds the apex.** The corners of a radial plate are rounded, so its plane misses the apex by
 `c` = 1e-16 or so. The section is then a hyperbola whose arms follow the rulings: the angle hardly moves while the
@@ -137,7 +137,12 @@ be held, from end to end and up to the rims, by the clipped curves of the answer
 certified lines. When none does, curves that miss a rim by no more than the rounding of a chart point there are kept, and
 otherwise the pair is refused. The same check decides when the supports themselves were refused:
 nothing in both faces is proof of no crossing. A part too short for a curve is a point contact, and where an edge touches
-the section all that both faces hold around the touch is one contact.
+the section all that both faces hold around the touch is one contact. A contact beside a curve or beside a contact that the
+first route gave is not a new one.
+
+**A section that turns round on an edge.** The clipping keeps an interval when its middle is in the face. A section that
+only touches an edge with its turning point has that middle on the edge and both sides outside, and passed whole, up to
+1 m beyond the face. Where the middle lies on a boundary the quarter points are asked too (`_within_both`).
 
 **Touching.** A plane that comes within the tolerance of both rims, and cuts them by no more than a few ulp of the
 coordinates, touches the cone along the ruling between the two nearest points. The last digit of a stored corner decides

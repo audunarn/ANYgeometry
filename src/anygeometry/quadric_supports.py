@@ -469,14 +469,19 @@ def section_by_angle(plane, cone, *, tolerance=1e-10, cancellation_check=None):
 
     Near the apex and next to a ruling this route may miss a part, so its answer needs a proof there. It goes first,
     because where it is complete it is the answer that was always given."""
-    if angular_patch_enabled() or _resolved_by_angle(plane, cone, tolerance):
+    if angular_patch_enabled():
         return None
-    plan = get_plan(RuledSupport.from_surface(cone), plane)
-    if plan.hp[2].is_zero():
+    first, resolved = RuledSupport.from_surface(cone), _resolved_by_angle(plane, cone, tolerance)
+    if resolved and not _nearly_parabolic(plane, first):
         return None
-    if plan.pole_roots():
+    plan = get_plan(first, plane)
+    closed = not plan.pole_roots()
+    if plan.hp[2].is_zero() or resolved and not closed:
+        return None
+    if not closed:
         return charts_support(cone, plane, tolerance=tolerance, cancellation_check=cancellation_check)
-    return _plane_cone_ellipse(plane, cone, plan, tolerance, cancellation_check)
+    ellipse = _plane_cone_ellipse(plane, cone, plan, tolerance, cancellation_check)
+    return None if resolved and _ellipse_holds(ellipse, plane, cone, plan, tolerance, resolved) else ellipse
 
 
 NEAR_APEX_REFUSAL = ("a plane that passes close to the apex of a cone meets it in a curve that is not certified at "
@@ -846,6 +851,14 @@ def tangent_ruling(first_surface, second_surface, plan, tolerance):
     return tuple(tuple(map(float, _point_at(first, plan.floats(), low, z))) for z, _s in ends)
 
 
+def _nearly_parabolic(plane, first):
+    """Whether a plane that cuts an ellipse is close to parallel to a ruling."""
+    normal, axis = np.asarray(plane.normal), np.asarray(first.axis)
+    along = float(normal @ axis) ** 2
+    across = float(first.slope) ** 2 * max(0.0, float(normal @ normal) - along)
+    return along - across <= 1e-2 * along                    # also true of a hyperbola
+
+
 def _ellipse_holds(ellipse, plane, cone, plan, tolerance, resolved=False):
     """Whether the ellipse route kept the section: its arcs lie on the cone and end where the section leaves the patch.
 
@@ -855,10 +868,7 @@ def _ellipse_holds(ellipse, plane, cone, plan, tolerance, resolved=False):
     if ellipse is None:
         return False
     first = plan.first
-    normal, axis = np.asarray(plane.normal), np.asarray(first.axis)
-    along = float(normal @ axis)
-    across = float(first.slope) ** 2 * max(0.0, float(normal @ normal) - along * along)
-    if resolved and along * along - across > 1e-2 * along * along:
+    if resolved and not _nearly_parabolic(plane, first):
         return True                                          # clearly an ellipse, and no rim is touched
     section = _ApexSection(plane, plan)
     stations = [first.exact_station(z) for z in _axial_range(cone)]

@@ -963,3 +963,62 @@ def test_a_junction_on_a_short_slender_cone_is_not_recovered():
     chart = qs.charts_support(cone, plane, tolerance=1e-9).curves[0]
     start = np.asarray(chart.evaluate(.5)) + (8e-10, 0., 0.)
     assert curve_junctions(chart, LinePath(tuple(start), tuple(start + (0., .001, .0001))), tolerance=1e-9) == ()
+
+
+def _leaning(slope, height, lean, turn, low, high, left=-.4, depth=0.):
+    """A cone patch and a plate that is nearly parallel to its middle ruling; the section turns round at ``turn``."""
+    model = GeometryModel()
+    at = lambda a, z: ((2. + slope * z) * math.cos(a), (2. + slope * z) * math.sin(a), z)
+    p = model.add_points([at(-.5, 0.), at(.5, 0.), at(.5, height), at(-.5, height), at(0., 0.), at(0., height)])
+    model.add_face_from_loop([
+        OrientedEdge(model.add_arc(p[0], p[4], p[1]), True), OrientedEdge(model.add_line(p[1], p[2]), True),
+        OrientedEdge(model.add_arc(p[3], p[5], p[2]), False), OrientedEdge(model.add_line(p[0], p[3]), False)],
+        surface=Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2., 2. + slope * height, height, -.5, 1.))
+    x = lambda z: 2. + slope * turn + (slope + lean) * (z - turn) - depth
+    model.add_plate(model.add_points([(x(z), y, z) for y, z in ((left, low), (.4, low), (.4, high), (left, high))]))
+    return model
+
+
+@pytest.mark.parametrize("case, contacts, curves", [
+    ((.3, 1., 1.3e-8, .5, 0., .5, 0., -1.28e-11), 0, 1), ((.3, 1., 2.8e-8, 1., .7, 1.3, 0., 0.), 0, 1),
+    ((.3, 1., 2.8e-8, 1., 1., 1.5, -.4, 0.), 2, 0), ((-.25, 1., .007, 1., 1., 1.5, -.4, 0.), 1, 0)])
+def test_a_turning_point_beside_a_known_curve_or_contact_is_no_contact_of_its_own(case, contacts, curves):
+    """Found by comparison: main's answer, to which the turn of the section was added, or which was refused."""
+    plan = _plan(_leaning(*case))
+    assert len(plan.face_contacts) == contacts and len(_shared(plan)) == curves
+
+
+@pytest.mark.parametrize("slope, lean, left", [(-.25, 8.47e-9, 0.), (-.7, -7.32e-7, -.4)])
+def test_a_section_that_only_touches_an_edge_with_its_turn_is_one_contact(slope, lean, left):
+    """Found by comparison: the pieces beside the turn, on the edge by the tolerance, were asked for as a curve."""
+    plan = _plan(_leaning(slope, 2., lean, 2., 2., 2.5, left))
+    contact, = plan.face_contacts
+    assert not _shared(plan) and np.allclose(contact.position, (2. + 2 * slope, 0., 2.), rtol=0, atol=1e-7)
+
+
+@pytest.mark.parametrize("case", [(-.7, 2., -.08, .5, 0., .5, -.4, -1.28e-11), (-.7, 1., -.08, 1., .7, 1.3, -.4, -1.28e-11)])
+def test_nothing_is_published_beyond_an_edge_that_the_section_only_touches(case):
+    """Found by comparison: main publishes 0.3 m to 1 m of the section outside the cone (as in R7-1)."""
+    plan = _plan(_leaning(*case))
+    assert not _shared(plan) and len(plan.face_contacts) == 1
+
+
+@pytest.mark.parametrize("corners, sides", [
+    ([(1., 1e-3, 0.), (3., 1e-3, 0.), (3., 1e-3, 1.), (1., 1e-3, 1.)], 4),
+    ([(1., 1e-3, 0.), (3., 1e-3, 0.), (3., 1e-3, 1.), (2., 1e-3, 1.), (2., 1e-3, 2.), (1., 1e-3, 2.)], 4)])
+def test_the_outer_sides_of_a_plate_hold_all_of_it(corners, sides):
+    """A stretch of the section beyond one of them is beyond the plate; an inner corner has no outer side."""
+    from anygeometry import batch_intersections as bi
+    model = GeometryModel()
+    model.add_plate(model.add_points(corners))
+    seen, original = [], bi._outer_sides
+    try:
+        bi._outer_sides = lambda plate: seen.append(original(plate)) or seen[-1]
+        _cone(model, 2., 1., 1.)
+        _plan(model)
+        found = seen[0]
+    finally:
+        bi._outer_sides = original
+    assert len(found) == sides
+    assert all(max(float(side @ corner) for corner in corners) <= level <= max(float(side @ c) for c in corners) + 1e-9
+               for side, level in found)
