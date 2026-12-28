@@ -934,6 +934,22 @@ def test_a_box_just_above_a_warped_plate_with_straight_sides_is_kept(at):
     assert plan_volume_cut(model, volume).operand_faces == (flat,)
 
 
+def test_a_face_trimmed_by_intersection_curves_beside_a_wall_with_one_rim_is_undecided_not_an_error():
+    from test_nurbs_curve_face_callers import Case
+    from anygeometry._whole_face_reach import model_loops
+    case = Case(True)
+    model, _values = case.arguments()
+    with pytest.raises(GeometryError, match="not available yet"):
+        model_loops(model, model.faces[case.face])
+    model.add_face(arcs(model, 1., .05), surface=ROUND["cylinder"][0]())
+    assert not strict_audit(model).clean
+    with pytest.raises(GeometryError):
+        plan_intersections(model, operands(model), policy=POLICY)
+    assert any(("face", case.face) in item.operands for item in survey_intersections(model, operands(model), policy=POLICY).refused)
+    with pytest.raises(VolumeCutError, match="intersection curves"):
+        plan_volume_cut(model, BoxVolume((-9., -9., -9.), (9., 9., 9.)))
+
+
 # ---------------------------------------------------------------------- the budget of the caller
 def test_a_pair_whose_edge_boxes_meet_is_charged_once():
     model = GeometryModel()

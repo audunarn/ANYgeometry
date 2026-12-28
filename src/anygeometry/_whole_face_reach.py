@@ -558,7 +558,10 @@ def _nearest_directions(first, second, a, b):
 
 
 def model_loops(model, face):
-    """The loops of a model face, as ``(curve, forward)``."""
+    """The loops of a model face, as ``(curve, forward)``; refused for a face trimmed by surface intersection curves,
+    which the callers refuse, or leave undecided, before."""
+    from .nurbs_intersection_faces import require_not_curve_trimmed
+    require_not_curve_trimmed(model, face, "a hull of the face")
     return [[(freeze_edge(model, use.edge), use.forward) for use in loop] for loop in (face.loop, *face.holes)]
 
 
