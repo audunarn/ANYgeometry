@@ -1113,3 +1113,51 @@ def test_a_notched_radial_plate_beside_the_axis_keeps_both_lines(lower, upper, h
     model.add_plate(model.add_points([(r * c - off * s, r * s + off * c, height * part) for r, part in edge]))
     assert sum(math.dist(line.start, line.end) for line in _shared(_plan(model))) == pytest.approx(
         (z[1] - z[0] + z[3] - z[2]) * math.hypot(height, lower - upper), rel=1e-6)
+
+
+@pytest.mark.parametrize("off, gap", [(1e-3, 1e-6), (1e-5, 1e-7), (1e-6, 1e-8), (1e-9, 1e-8)])
+@pytest.mark.parametrize("side", [1, -1])
+def test_a_plate_that_stops_just_short_of_the_wall_gets_no_line_and_no_refusal(off, gap, side):
+    model, radius = GeometryModel(), lambda z: 2.2 - .4 * z
+    _cone(model, 2.2, 1.4, 2., -.7, 1.5)
+    model.add_plate(model.add_points([(math.sqrt(radius(z) ** 2 - off * off) + side * gap, off, z) for z in (.2, 1.8)]
+                                     + [(4.4 if side > 0 else .2, off, z) for z in (1.8, .2)]))
+    plan = _plan(model)
+    assert not _shared(plan) and not plan.face_contacts
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_the_strip_near_the_plane_stays_within_its_bound(seed):
+    """``SteepSection.strip`` against points of the cone within the tolerance of the plane, in cells of all sizes."""
+    from anygeometry.quadric_supports import SteepSection
+    rng, met = np.random.default_rng(seed), 0
+    for _ in range(300):
+        lower, height = rng.uniform(.3, 4.), rng.uniform(.3, 5.)
+        cone = Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), lower, lower * rng.choice([.2, .8, 1.3]), height, -.7, 1.5)
+        off, tilt = 10. ** rng.uniform(-9, -.5) * lower, 10. ** rng.uniform(-9, -.3) * rng.choice([1, -1])
+        plane = Plane((0., off, 0.), (0., math.cos(tilt), math.sin(tilt)), (1., 0., 0.))
+        section, wide = SteepSection(plane, cone, 1e-9), 10. ** rng.uniform(-6, 0)
+        s0, s1 = map(float, section.ends)
+        cut = np.sort(rng.uniform(0, 1, 2)) * (10. ** rng.uniform(-4, 0))
+        s0, s1 = s0 + cut[0] * (s1 - s0), s0 + cut[1] * (s1 - s0)
+        middle = section.phi + (1 if s0 > 0 else -1) * section._tau((s0 + s1) / 2)
+        begin = middle - rng.uniform(0, 1) * wide
+        strip = section.strip(begin, begin + wide, s0, s1)
+        if strip is None:
+            continue
+        p, u, normal = np.asarray(strip[0]), np.subtract(strip[1], strip[0]), np.asarray(plane.normal)
+        for s in np.linspace(s0, s1, 23):
+            for side in (1, -1):
+                angle = section.phi + side * section._tau(s)
+                angle += 2 * math.pi * round((begin + wide / 2 - angle) / (2 * math.pi))
+                slope = abs(float(section.slope) * s * math.sqrt(float(section.a2)) / float(section.slope)
+                            * math.sin(angle - section.phi))
+                for part in (-.99, -.5, 0., .5, .99):
+                    turn = angle + part * 1e-9 / slope if slope else angle
+                    point = np.asarray(section._on_cone(turn, s))
+                    if not begin <= turn <= begin + wide or abs((point - plane.origin) @ normal) > 1e-9:
+                        continue
+                    met += 1
+                    foot = p + u * min(max(float((point - p) @ u) / float(u @ u), 0.), 1.)
+                    assert np.linalg.norm(point - foot) <= strip[3] + 1e-13
+    assert met > 1000

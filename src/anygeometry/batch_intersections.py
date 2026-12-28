@@ -3025,8 +3025,9 @@ def _apart(section, plane, cone, known, tolerance, check):
     along the wall, more for one that is nearly square to the axis).
 
     The patch is halved, in angle or along its rulings, until each cell is clear: all of it is further than the tolerance
-    from the plane, or it is off one of the two faces, because no edge of that face comes near and one point is off it. A
-    cell that both faces hold ends it, and so does a cell that stays open."""
+    from the plane, or it is off one of the two faces, because no edge of that face comes near and one point is off it. For
+    a slanted cell it is enough that the strip of it near the plane is off (:meth:`SteepSection.strip`). A cell that both
+    faces hold ends it, and so does a cell that stays open."""
     support, rim = cone.support, abs(float(section.slope))
     steep = 1 / section.lean if section.level() else math.sqrt(float(section.a2)) / rim
     beside = 2 * math.sqrt(2 * tolerance * rim * max(abs(float(s)) for s in section.ends) / steep)
@@ -3039,6 +3040,27 @@ def _apart(section, plane, cone, known, tolerance, check):
     halves = [np.array([math.dist(curve.start, curve.end) / 2 if type(curve) is LinePath else math.inf for curve in own])
               for own in curves]
     edges = [np.arange(len(own)) for own in curves]
+
+    def close(i, chord, reach, own):
+        """The edges among ``own`` that may be as near to a chord as ``reach``."""
+        centre, half = np.asarray(chord.evaluate(.5)), math.dist(chord.start, chord.end) / 2
+        far = reach * (1 + 1e-9) + half + 1e-12 * float(np.abs(centre).max() + half)
+        return [k for k in np.asarray(own)[np.linalg.norm(middles[i][own] - centre, axis=1) - halves[i][own] <= far]
+                if not _clear_of(chord, curves[i][k], reach)]
+
+    def clear(chord, point, bound):
+        """Whether the points of the cone within ``bound`` of a chord and within the tolerance of the plane are all off one
+        of the faces, as ``point`` is. On the way from it to them no foot on the plane passes an edge that is further from
+        the chord than ``bound`` and the height of that way."""
+        height = float((point - origin) @ normal)
+        for i, face, foot, reach in ((0, plane, point - height * normal, bound + max(abs(height), tolerance)),
+                                     (1, cone, point, bound)):
+            if edges[i] is not None and not close(i, chord, reach + 2 * section.rounding, everything[i]) and not (
+                    face.contains(LinePath(tuple(foot), tuple(foot)), 0., tolerance)):
+                return True
+        return False
+
+    everything = edges
     todo = [(support.start_angle, support.start_angle + support.sweep_angle, *section.ends, edges)]
     for _ in range(1024):
         if not todo:
@@ -3070,17 +3092,16 @@ def _apart(section, plane, cone, known, tolerance, check):
             chord = LinePath(section._on_cone(begin, station), section._on_cone(end, station))
             bound = radius * wide * wide / 8 + length / 2
         # an edge that is twice as far as the cell reaches is no matter for its halves either
-        reach, centre = 2 * bound + margin, np.asarray(chord.evaluate(.5))
-        far = reach * (1 + 1e-9) + math.dist(chord.start, chord.end) / 2 + 1e-12 * float(np.abs(centre).max() + length)
-        edges = [own if own is None else [
-            k for k in np.asarray(own)[np.linalg.norm(middles[i][own] - centre, axis=1) - halves[i][own] <= far]
-            if not _clear_of(chord, curves[i][k], reach)] for i, own in enumerate(edges)]
+        reach = 2 * bound + margin
+        edges = [own if own is None else close(i, chord, reach, own) for i, own in enumerate(edges)]
         height, off = float((middle - origin) @ normal), False
         for i, (face, point) in enumerate(((plane, middle - height * normal), (cone, middle))):
             if not off and edges[i] == [] and (face is cone or abs(height) <= bound + margin):
                 edges[i] = None                              # held, and so are its halves
                 off = not face.contains(LinePath(tuple(point), tuple(point)), 0., tolerance)
-        if off:
+        strip = None if off or not any(edges) else section.strip(begin, end, s0, s1)
+        if off or strip is not None and clear(LinePath(*strip[:2]), np.asarray(strip[2]), strip[3]) or (
+                bound <= tolerance and any(edges) and clear(chord, middle, bound)):
             continue
         if edges == [None, None] and max(turning, along) <= tolerance:
             return False
@@ -3092,8 +3113,8 @@ def _apart(section, plane, cone, known, tolerance, check):
         across = lambda: any(_clear_of(part, curves[i][k], reach) for i in (0, 1) for k in edges[i] or () for part in outer)
         if split is not None:
             pass
-        elif radius * wide <= min(beside / 4, length) and known and across():
-            split = False
+        elif radius * wide <= min(beside / 4, length) and known and across() or strip is not None and not known:
+            split = False                                    # the strip gets shorter
         elif (least < -tolerance or most > tolerance) and not turning / 2 <= along <= 2 * turning:
             split = turning > along
         else:
@@ -3227,9 +3248,14 @@ def _clear_of(chord, edge, reach):
     if det > 0 and 0 <= b * e - c * d <= det and 0 <= a * e - b * d <= det:
         pairs.append(((b * e - c * d) / det, (a * e - b * d) / det))
     across = min((w + s * u - t * v for s, t in pairs), key=np.linalg.norm)
-    size, length = max(map(abs, (*chord.start, *chord.end, *edge.start, *edge.end))), float(np.linalg.norm(across))
-    return length > 0 and min(float(across @ gap) for gap in (w, w + u, w - v, w + u - v)) / length > (
-        reach * (1 + 1e-9) + 1e-12 * size)
+    need = reach * (1 + 1e-9) + 1e-12 * max(map(abs, (*chord.start, *chord.end, *edge.start, *edge.end)))
+    gaps = (w, w + u, w - v, w + u - v)
+    # The rounding of a short distance turns it too much for a long segment: so also square to the one or the other.
+    for square in (across, across - v * float(across @ v) / c, across - u * float(across @ u) / a):
+        length = float(np.linalg.norm(square))
+        if length > 0 and min(float(square @ gap) for gap in gaps) / length > need:
+            return True
+    return False
 
 
 def _pair_paths_exact(first, second, model, tolerance, check, *, point_contacts=None, face_tolerances=None,

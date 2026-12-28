@@ -561,6 +561,42 @@ class SteepSection:
         return (min(map(min, ends)), max(map(max, ends)), max(abs(a - b) for a, b in ends),
                 max(abs(a - b) for a, b in zip(*ends)))
 
+    def strip(self, begin, end, s0, s1):
+        """Where the cone between two angles and stations is within the tolerance of the plane: the ends of a chord, a
+        point of the cone beside its middle, and how far from the chord a point of that strip can be. None where the
+        strip is not followed by one angle at each station.
+
+        With ``u = t - phi`` the height ``h`` is met at ``cos(u) = -b0/A + (h - c)/(A s)``. So ``u`` is monotone in ``s``,
+        ``|u'| <= U = |h - c|/(A s^2 |sin(u)|)`` and ``|u''| <= U (2/s + U/|sin(u)|)``, which bounds its distance from the
+        line between its ends; and the point of the cone at an angle linear in ``s`` has a second derivative of at most
+        ``r' (2 |u'| + s u'^2)``."""
+        size, level, tolerance = math.sqrt(float(self.a2)), float(self.c), self.tolerance + self.rounding
+        branch = math.floor(min(begin - self.phi, end - self.phi) / math.pi)
+        turned = [min(max(angle - self.phi, branch * math.pi), (branch + 1) * math.pi) for angle in (begin, end)]
+        if max(begin - self.phi, end - self.phi) > (branch + 1) * math.pi or not size or s0 == s1:
+            return None
+        rows = [(float(self.b0) + size * math.cos(u)) for u in turned]     # the height is c + row s at an end of the cell
+        held = [s for s in map(float, (s0, s1)) if min(level + row * s for row in rows) <= tolerance
+                and max(level + row * s for row in rows) >= -tolerance]
+        held += [s for row in rows if row for h in (-tolerance, tolerance) for s in [(h - level) / row]
+                 if min(s0, s1) < s < max(s0, s1)]
+        if len(held) < 2 or max(held) == min(held) or min(held) * max(held) <= 0:
+            return None
+        a, b = min(held), max(held)
+        cosines = [[(h - level - float(self.b0) * s) / (size * s) for h in (-tolerance, tolerance)] for s in (a, b)]
+        if any(abs(value) >= 1 for row in cosines for value in row):
+            return None
+        turns = [[math.pi * branch + math.acos(value) if branch % 2 == 0 else math.pi * (branch + 1) - math.acos(value)
+                  for value in row] for row in cosines]
+        sine = min(math.sqrt((1 - value) * (1 + value)) for row in cosines for value in row)
+        near, wide, long = min(abs(a), abs(b)), max(abs(a), abs(b)), b - a
+        most = (abs(level) + tolerance) / (size * near * near * sine)
+        ends = [self.phi + sum(row) / 2 for row in turns]
+        off = max(abs(row[0] - row[1]) / 2 for row in turns) + most * (2 / near + most / sine) * long * long / 8
+        turn, rim = abs(ends[1] - ends[0]), abs(float(self.slope))
+        return (self._on_cone(ends[0], a), self._on_cone(ends[1], b), self._on_cone(sum(ends) / 2, (a + b) / 2),
+                rim * wide * off + rim * (2 * turn * long + wide * turn * turn) / 8)
+
     def lowest_ruling(self):
         """The ruling of the cone nearest to the plane."""
         wide = max(self.ends, key=abs)
