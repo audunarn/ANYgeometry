@@ -19,6 +19,7 @@ the parts are good for is for the caller to say. The contract of the fields hold
   be out of line, or the smallest place tolerance of its plates if that is more; never the larger one of a plate beside another. A
   piece of a line within this is left out. Openings this close to each other or to the outline touch: each two are compared by
   themselves. Edges of openings that do not touch, but are this close to one line, are extended as one, half-way between them.
+  What is said of lines this close to each other holds to within this distance: two members beside each other are on one side.
 * **Sides.** What lies on a side of a part is a line of the model, cut off at the ends of the side, or nothing: an open line, along
   which the plate goes on in the part beside it. A line that ends inside the field can lie along a side as well. The whole side of
   an opening counts as its edge, rounded corners included: the curves of a corner are on both sides that meet there, whole and
@@ -391,23 +392,38 @@ class _Division:
         self.boxes = [tuple(self.level(axis, box[axis]) for axis in (0, 1)) for box in boxes]
         self.ends = [self.level(axis, (0., self.size[axis])) for axis in (0, 1)]
         self.held = defaultdict(list)           # (axis, place on the other axis) -> what lies there
+
+        def lay(axis, place, items):
+            """Pieces that lie end to end; when one of two ends that meet is moved to a level, the other one goes with it."""
+            made, before = [], None
+            for low, high, *what in sorted(items, key=lambda item: item[:2]):
+                start, end = self.level(axis, (low, high))
+                if made and (start != low or before != made[-1][1]):
+                    start = made[-1][1]
+                made.append((start, end, *what))
+                before = high
+            self.held[axis, place] += made
+
+        rim = defaultdict(list)
         for line in loops[0]:
             a, b = self.at(line.points[0]), self.at(line.points[-1])
             axis = int(abs(b[1] - a[1]) > abs(b[0] - a[0]))
             place, other = self.level(1 - axis, (a[1 - axis], b[1 - axis]))
             if place != other:
                 raise _Undivided("not_a_rectangle", (0,))
-            self.held[axis, place].append((*self.level(axis, sorted((a[axis], b[axis]))), (line,), None))
-        if len(self.held) != 4 or not all(_tiles(self.held.get((axis, place), ()), *self.ends[axis], near)
-                                          for axis in (0, 1) for place in self.ends[1 - axis]):
+            rim[axis, place].append((*sorted((a[axis], b[axis])), (line,), None))
+        if len(rim) != 4 or not all(_tiles(rim.get((axis, place), ()), *self.ends[axis], near)
+                                    for axis in (0, 1) for place in self.ends[1 - axis]):
             raise _Undivided("not_a_rectangle", (0,))
-        reached = tuple(number for number, box in enumerate(self.boxes, 1)
+        for side, items in rim.items():
+            lay(*side, items)
+        reached = tuple(number for number, box in enumerate(boxes, 1)               # its own box: another opening decides nothing
                         if any(self.reaches(line, (box,), near) for line in self.field.inside))
         if reached:
             raise _Undivided("line_at_opening", reached)
         for box, (_box, held) in zip(self.boxes, openings):
             for (axis, end), items in held.items():
-                self.held[axis, box[1 - axis][end]] += [(*self.level(axis, item[:2]), *item[2:]) for item in items]
+                lay(axis, box[1 - axis][end], items)
         for items in self.held.values():
             items.sort(key=lambda item: item[:2])
 
@@ -506,8 +522,8 @@ class _Division:
             for start, end in zip(spots, [*spots[1:], last]):
                 lines = [line for a, b, line in there if a <= (start + end) / 2 <= b]
                 mine = min(lines, key=lambda line: (line.face != face, line.face not in own, line.face, line.number), default=None)
-                others = {line.face: line for line in lines if line.face in own and line.face != mine.face}
-                more += [(start, end, other, line) for other, line in sorted(others.items())]
+                others = {(line.face, line.number): line for line in lines if line.face in own}         # a line can be in two cells
+                more += [(start, end, key[0], line) for key, line in sorted(others.items()) if key != (mine.face, mine.number)]
                 item = start, end, face if mine is None else mine.face, mine
                 if made and made[-1][2] == item[2] and (made[-1][3] is mine or None not in (mine, made[-1][3]) and made[-1][3].number == mine.number):
                     item = made.pop()[0], *item[1:]
@@ -579,7 +595,7 @@ class _Division:
         return tuple(found)
 
     def parts(self):
-        field, near, made, along = self.field, self.near, [], set()
+        field, near, made, on = self.field, self.near, [], []
         for box in self._rectangles():
             boxes = self._boxes(box)
             inner = [self.inner(item) for item in boxes]
@@ -592,9 +608,10 @@ class _Division:
             if thin:                                # of a plate that has no more here than this line
                 cells = tuple(cell for cell in field.cells if cell in cells or any(
                     (line.face, line.number) in thin for loop in self.borders[cell] for line in loop))
-            along |= {(line.line.face, line.line.number) for side in sides for line in side.lines if line.line}
+            on.append({(line.line.face, line.line.number) for side in sides for line in side.lines if line.line})
             made.append((box, boxes, inner, cells, sides, outline))
 
+        along = set().union(*on)
         inside, contacts, found = [[] for _box in made], [[] for _box in made], []
         for items, kept in ((field.inside, inside), (field.contacts, contacts)):
             for item in items:
@@ -604,7 +621,8 @@ class _Division:
                     place = item if line else item.position
                     there = [index for index, (_box, boxes, *_rest) in enumerate(made) if self.reaches(place, boxes, near)] or range(len(made))
                 for index in there:
-                    kept[index].append(item)
+                    if not (line and (item.face, item.number) in on[index]):
+                        kept[index].append(item)
         for index, (box, boxes, _inner, cells, sides, outline) in enumerate(made):
             size = [high - low for low, high in box]
             found.append(FieldPart(cells, sides, max(size), min(size), outline, tuple(inside[index]), tuple(contacts[index]),

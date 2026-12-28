@@ -399,7 +399,8 @@ def _divisions(model, divided, surfaces):
 def same_places(points, tolerance, groups=None):
     """Numbers for points, equal only for points within ``tolerance`` of one of them in every coordinate.
 
-    Points of different ``groups`` are different places. ``tolerance`` may be a list, with one value per point.
+    Points of different ``groups`` are different places. ``tolerance`` may be a list, with one value per point: of two the smaller
+    one counts.
     """
     points = np.asarray(points, dtype=float).reshape(-1, 3)
     tolerance = np.broadcast_to(np.asarray(tolerance, dtype=float), len(points))
@@ -407,7 +408,9 @@ def same_places(points, tolerance, groups=None):
     while len(points):
         for axis in range(3):                       # again until nothing changes: only points of one place may link two others
             order = np.lexsort((points[:, axis], numbers))
-            steps = ((np.diff(points[order, axis], prepend=points[order[:1], axis]) > tolerance[order])
+            wide = tolerance[order]
+            wide[1:] = np.minimum(wide[1:], wide[:-1])
+            steps = ((np.diff(points[order, axis], prepend=points[order[:1], axis]) > wide)
                      | (np.diff(numbers[order], prepend=numbers[order[:1]]) > 0))
             numbers[order] = np.cumsum(steps)
         found = int(numbers.max()) + 1
@@ -420,12 +423,12 @@ def same_places(points, tolerance, groups=None):
     long = np.zeros(len(starts), dtype=bool)
     if len(starts):
         long = np.any(np.maximum.reduceat(points[order], starts) - np.minimum.reduceat(points[order], starts)
-                      > tolerance[order[starts], None], axis=1)
+                      > np.minimum.reduceat(tolerance[order], starts)[:, None], axis=1)
     for group in np.flatnonzero(long).tolist():
         left = np.flatnonzero(numbers == group)
         left = left[np.lexsort(points[left].T)]     # so that the order of the points decides nothing
         while len(left):
-            near = np.all(np.abs(points[left] - points[left[0]]) <= tolerance[left[0]], axis=1)
+            near = np.all(np.abs(points[left] - points[left[0]]) <= np.minimum(tolerance[left], tolerance[left[0]])[:, None], axis=1)
             numbers[left[near]] = count
             left, count = left[~near], count + 1
     return numbers.tolist()

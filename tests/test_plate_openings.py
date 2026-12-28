@@ -10,7 +10,7 @@ import pytest
 import anygeometry as ag
 from anygeometry import GeometryError, GeometryModel, plan_intersections, survey_intersections
 from anygeometry.nurbs import NurbsCurve
-from anygeometry.plate_fields import plate_fields
+from anygeometry.plate_fields import plate_fields, same_places
 from anygeometry.plate_openings import _clear, _undecided, round_openings
 from test_intersection_survey import POLICY, beam, operands, plate, ring
 from test_plate_fields import codes, fields, opened, outline, tip
@@ -465,6 +465,51 @@ def test_a_large_plate_beside_it_does_not_make_the_places_of_a_small_one_coarser
     assert sorted(round(part.width, 6) for part in found.parts).count(.002) == 2    # between the edges of the two
 
 
+# ---------------------------------------------------------------------- closer together than one place
+def coarse(*openings, beams=(), order=1):
+    """A 12 x 8 m plate, where a place is 1.44 mm wide."""
+    model = GeometryModel(tolerance=ag.TolerancePolicy(relative_length=1e-5)); face = field(model, length=12., width=8., held=(None,) * 4)
+    cut(model, face, *openings); made = {}
+    for start, end in beams[::order]:
+        made[start, end] = beam(model, (*start, 0), (*end, 0))
+    whole, found = divided(model, face); assert whole.shape == "rectangle"
+    return found, made
+
+
+def along(part, member):
+    return [line for side in part.sides for line in side.lines if line.line and member in line.line.members]
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_two_members_at_one_place_are_both_on_the_side(order):
+    found, made = coarse((1, 2, 4, 2, 0.), beams=(((6, 4), (9, 4)), ((6, 4.0011), (9, 4.0011))), order=order)
+    beside = [part for part in found.parts if any(along(part, member) for member in made.values())]
+    assert len(beside) == 2 and not any(part.inside for part in found.parts)
+    assert all(len(along(part, member)) == 1 for part in beside for member in made.values())
+
+
+def test_a_member_on_the_side_of_a_narrow_part_is_not_inside_it():
+    found, made = coarse((1, 2, 4, 2, 0.), (1, 4.003, 4, 2, 0.), beams=(((6, 4.0011), (9, 4.0011)),)); member, = made.values()
+    strip, = (part for part in found.parts if part.width == pytest.approx(.003))
+    assert along(strip, member) and not any(part.inside for part in found.parts)
+
+
+def test_a_little_line_beside_an_edge_leaves_no_gap_in_the_outline():
+    model = GeometryModel(tolerance=ag.TolerancePolicy(relative_length=1e-5)); face = field(model, length=12., width=8., held=(None,) * 4)
+    cut(model, face, (1, 2, 4, 2, 0.)); beam(model, (7, 4.0003, 0), (7, 4.0015, 0)); whole, found = divided(model, face)
+    assert whole.shape == "rectangle" and found.reason is None and len(found.parts) == 4
+    for part in found.parts:
+        for side in part.sides:
+            assert sum(math.dist(*line.points) for line in side.lines) == pytest.approx(side.length)
+
+
+@pytest.mark.parametrize("top", [4., 3.9988, 4.0012])
+@pytest.mark.parametrize("gap, reason", [(.0009, "line_at_opening"), (.002, None)])
+def test_an_opening_far_away_does_not_decide_whether_a_member_reaches_another_one(top, gap, reason):
+    found, _made = coarse((1, 2, 2, 2, 0.), (5, 2, 1, top - 2, 0.), beams=(((1.2, 4 + gap), (2.8, 4 + gap)),))
+    assert found.reason == reason
+
+
 def joined(model, *places):
     """Plates in one plane that share their points and edges."""
     return [outline(model, [(*place, 0) for place in ring_]) for ring_ in places]
@@ -656,6 +701,12 @@ def tip_at(model, at, x, y):
 
 
 # ---------------------------------------------------------------------- the function
+def test_the_order_of_points_with_different_tolerances_does_not_matter():
+    points, wide = [(0., 0., 0.), (0., .004, 0.), (0., .0045, 0.), (0., .006, 0.)], [.001, .01, .001, .01]
+    one, other = same_places(points, wide), same_places(points[::-1], wide[::-1])[::-1]
+    assert one[1] == one[2] and one[0] not in one[1:] and [a == b for a in one for b in one] == [a == b for a in other for b in other]
+
+
 def test_only_plate_fields_and_an_angle():
     model = GeometryModel(); face = field(model); found = fields(model); assert round_openings(found) == () and face
     for wrong in (None, (), found.fields, model):
