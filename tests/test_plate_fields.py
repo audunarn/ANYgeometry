@@ -640,9 +640,18 @@ def test_a_large_plate_beside_it_does_not_hide_an_opening_of_a_small_one(hole):
     assert len(field.cells) == 2 and codes(field) == ["open_outline"] and not field.proven and not field.loops
 
 
+def apart(model):
+    """Two plates in planes that are one within the tolerance of the larger plate only: the planner refuses them, and no field has both."""
+    with pytest.raises(GeometryError, match="coplanar_contact_unresolved"):
+        fields(model)
+    found = fields(model, survey_intersections).fields
+    return [(len(field.cells), codes(field)) for field in found] == [(1, ["refused_crossing"])] * 2
+
+
 def test_a_large_plate_is_not_one_surface_with_a_small_one_beside_its_plane():
-    model = coarse(); small = outline(model, UNIT); outline(model, tuple((x, y, 5e-4) for x, y, _z in LONG)); found = fields(model)
-    assert len(found.fields) == 2 and {item.relation for line in of(found, small)[0].loops[0] for item in line.plates} <= {"tangent"}
+    model = coarse(); outline(model, UNIT); outline(model, tuple((x, y, 5e-4) for x, y, _z in LONG)); assert apart(model)
+    planes = [_Surface(ag.Plane((0, 0, z), (1, 0, 0), (0, 1, 0))) for z in (0, 5e-4)]
+    assert [planes[0].at(7, planes[1], (1., .5, 0.), size).relation for size in (1.4e-4, 1e-2)] == ["tangent", "continues"]
     one, near = ag.Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 2., 1., 1.), ag.Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 2.0001, 1.0001, 1.)
     assert [_Surface(one).at(7, _Surface(near), (1.5, 0., .5), size).relation for size in (1.4e-5, 1.4e-3)] == ["tangent", "continues"]
 
@@ -661,7 +670,12 @@ def test_a_small_warped_plate_does_not_touch_because_a_large_one_does():
 def test_a_gap_between_two_planes_counts_the_same_far_away(far, gap, joined):
     model = GeometryModel(); at = lambda ring, z: tuple((far + x, y, z) for x, y, _z in ring)
     small = outline(model, at(UNIT, 0.)); outline(model, at(((1, 0, 0), (100001, 0, 0), (100001, 1, 0), (1, 1, 0)), gap))
-    assert len(of(fields(model), small)[0].cells) == 1 + joined
+    if joined:
+        assert len(of(fields(model), small)[0].cells) == 2
+    else:
+        assert apart(model)
+    planes = [_Surface(ag.Plane((far, 0, z), (1, 0, 0), (0, 1, 0))) for z in (0, gap)]
+    assert (planes[0].at(7, planes[1], (far + 1., .5, 0.), 1.5e-8).relation == "continues") == joined
 
 
 def test_a_seam_in_parts_is_judged_part_by_part():
@@ -842,7 +856,8 @@ def test_an_opening_smaller_than_a_place_of_a_plate_of_the_field_is_not_known():
 @pytest.mark.parametrize("height", [0., 8e6])
 def test_a_tiny_rounding_of_a_corner_is_no_loop_wherever_the_plate_is(height):
     model = placed(1e-8); r = 8e-9; at = lambda x, y: model.add_point(x, y, height)
-    a, b, c, d, e = at(0, 0), at(1 - r, 0), at(1, r), at(1, 1), at(0, 1); middle = at(1 - r + r * math.sin(math.pi / 4), r - r * math.cos(math.pi / 4))
+    a, b, c, d, e = at(0, 0), at(1 - r, 0), at(1, r), at(1, 1), at(0, 1)
+    middle = at(1 - r + r * math.sin(math.pi / 4), r - r * math.cos(math.pi / 4))
     model.add_face([model.add_line(a, b), model.add_arc(b, middle, c), model.add_line(c, d), model.add_line(d, e), model.add_line(e, a)],
                    surface=ag.Plane((0, 0, height), (1, 0, 0), (0, 1, 0)))
     field, = fields(model).fields; assert (codes(field), len(field.loops), field.proven) == ([], 1, True)
