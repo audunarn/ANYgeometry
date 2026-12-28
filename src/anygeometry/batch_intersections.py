@@ -62,7 +62,8 @@ from .identity import EntityHandle
 from . import r3_source_stations
 from .material_arrangement import (ArrangementPath, ArrangementPoint, ArrangementCell, MaterialDomain,
                                    MaterialArrangement, arrange_material, on_face, plan_trace_seams, segment_on_support,
-                                   _beside, _chord_bound, _clear_of, _clip, _clip_intervals, _closest, _foot, _nearest_on)
+                                   _beside, _chord_bound, _clear_of, _clip, _clip_intervals, _closest, _foot,
+                                   _inside_edges, _nearest_on)
 from .member_arrangements import (MemberAxisArrangement, MemberPointContact,
                                   plan_member_arrangements)
 from .predicates import IntersectionDimension, IntersectionKind, qualified_plane_plane
@@ -3057,13 +3058,17 @@ def _held_throughout(face, curve, tolerance, check):
             chord = LinePath(tuple(a), tuple(b))
             close = [edge for edge in edges if not _clear_of(chord, edge, off + 2 * slack)]
             if not close:                                    # all of it is inside, or all of it outside beside an edge
-                foot = tuple(_foot(support, point))
-                if face.contains(LinePath(foot, foot), 0., slack):
+                if _inside_edges(face, _foot(support, point), tolerance):
                     continue
                 close = edges
-        room = tolerance - half - 2 * off
-        if any(_beside(curve, lower, upper, edge, tolerance) for edge in close) or room > 0 and on_face(face, point, room):
+        if any(_beside(curve, lower, upper, edge, tolerance) for edge in close):
             continue
+        room = tolerance - half - 2 * off
+        try:
+            if room > 0 and on_face(face, point, room):
+                continue
+        except GeometryError:                                # a band under the rounding of the face decides nothing
+            pass
         if half + off <= tolerance / 256 or not lower < middle < upper or not on_face(face, point, tolerance):
             return False
         todo += [(lower, middle), (middle, upper)]

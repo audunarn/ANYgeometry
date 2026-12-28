@@ -1410,3 +1410,18 @@ def test_an_edge_of_any_kind_is_not_forgotten_between_its_samples():
     below = float(section._beyond([curve])[2])
     assert lowest < -.01
     assert -lowest - 1e-12 <= below <= -lowest + 1e-3
+
+
+@pytest.mark.parametrize("seed", [0, 5, 11])
+def test_a_plate_far_from_the_origin_keeps_its_line(seed):
+    """A band under the rounding of the coordinates proves nothing: the face was asked with a 64th of the tolerance."""
+    from anygeometry.batch_intersections import _steep_curves
+    from anygeometry.material_arrangement import MaterialDomain, _clip
+    turn = _rotation(seed)
+    shift = turn[0] * 700.
+    model = GeometryModel()
+    _cone(model, 3., 1., 3., sweep=1., move=lambda p: turn @ p + shift, turn=lambda d: turn @ d)
+    _radial(model, .7, [(.2, .3), (6., .3), (6., 2.4), (.2, 2.4)], move=lambda p: turn @ p + shift)
+    faces = [MaterialDomain.from_model(model, face) for face in model.faces]
+    curve, = _steep_curves(*faces, lambda domain, curve: _clip(domain, curve, 1e-9, lambda: None), [], 1e-9, lambda: None)
+    assert math.dist(curve.evaluate(0.), curve.evaluate(1.)) == pytest.approx(2.1 * math.hypot(1., 2 / 3), abs=2e-9)

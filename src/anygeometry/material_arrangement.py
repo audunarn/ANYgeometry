@@ -5280,8 +5280,12 @@ def on_face(domain, point, tolerance):
         return True
     if not segment_on_support(support, point, point, tolerance):
         return False
-    foot = _foot(support, point)
-    away = min(_closest(curve, foot)[1] for curve in curves)                               # proved, not only seen
+    return _inside_edges(domain, _foot(support, point), tolerance)
+
+
+def _inside_edges(domain, foot, tolerance):
+    """Whether a point of the support is inside the edges of a trimmed face, and not on one."""
+    away = min(_closest(path.curve, foot)[1] for loop in domain.boundaries for path in loop)   # proved, not only seen
     if away <= 1e-14 * float(np.abs(foot).max()) + tolerance / 1024:                       # then an edge is as near as the foot
         return False
     return domain.contains(LinePath(tuple(foot), tuple(foot)), 0., min(tolerance, away / 4))
