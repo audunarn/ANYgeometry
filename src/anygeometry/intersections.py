@@ -2457,7 +2457,7 @@ def _overlay_components(
 
 def _whole_boundary_contact(
     geometry: GeometryModel, first: EntityHandle, second: EntityHandle, first_plane: Plane, second_plane: Plane,
-    polygons, components: tuple[IntersectionComponent, ...], tolerance: float,
+    polygons, components: tuple[IntersectionComponent, ...], area: float, tolerance: float,
 ) -> tuple[tuple[IntersectionComponent, ...], bool] | None:
     """All of the contact of two coplanar faces and whether that has a line, or None if ``components`` has it already."""
     loops = [
@@ -2470,13 +2470,24 @@ def _whole_boundary_contact(
     found = coplanar_contacts(*loops, first_plane, tolerance, [component.witnesses for component in components])
     if found is None:
         return None
-    from shapely.geometry import GeometryCollection, LineString, Point
-
-    corners = [[tuple(ring.coords) for ring in (polygon.exterior, *polygon.interiors)] for polygon in polygons]
     lines, points = found
-    parts = [LineString([corners[side][loop][index] for side, loop, index in line]) for line in lines]
-    parts.extend(Point(corners[side][loop][index]) for side, loop, index in points)
-    return _overlay_components(GeometryCollection(parts), first_plane, second_plane, first, second), bool(lines)
+    if not lines and not points:
+        if area:
+            return None  # an overlap under the area tolerance, away from all contacts
+        raise GeometryError("coplanar_contact_unresolved")  # a line or point across a gap
+    corners = [[tuple(ring.coords) for ring in (polygon.exterior, *polygon.interiors)] for polygon in polygons]
+    made = []
+    for names in (*lines, *((name,) for name in points)):
+        # The stored points themselves: a skewed chart does not give them back within the tolerance.
+        witnesses = tuple(tuple(map(float, loops[side][loop][index])) for side, loop, index in names)
+        path = tuple(tuple(map(float, corners[side][loop][index][:2])) for side, loop, index in names)
+        other = tuple(tuple(map(float, second_plane.local_uv(np.asarray(point)))) for point in witnesses)
+        made.append(IntersectionComponent(
+            witnesses, IntersectionQuality.VERIFIED_APPROXIMATE, first_parameter=path[0], second_parameter=other[0],
+            first_parameter_path=path, second_parameter_path=other, first_subparent=first, second_subparent=second,
+        ))
+    made.sort(key=lambda item: (item.witnesses[0], len(item.witnesses)))
+    return tuple(made), bool(lines)
 
 
 def _query_planar_faces(
@@ -2557,7 +2568,8 @@ def _query_planar_faces(
             # tolerance, so it can have a part of the contact only, or nothing (docs/coplanar-boundary-contact.md).
             try:
                 whole = _whole_boundary_contact(
-                    geometry, first, second, first_plane, second_plane, (first_polygon, second_polygon), components, tolerance
+                    geometry, first, second, first_plane, second_plane, (first_polygon, second_polygon), components,
+                    float(overlap.area), tolerance,
                 )
             except GeometryError as error:
                 return _qualified_result(

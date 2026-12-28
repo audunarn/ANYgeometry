@@ -16,27 +16,30 @@ was also wrong for plates along the axes, because it uses the axes of the first 
 ## The rule
 
 Each corner of one face is compared with each edge of the other, with the length tolerance that the pair already has
-(`TolerancePolicy.effective_length`, 1e-9 m for plates up to 1000 m). All is decided in whole numbers on the stored points as they
+(`TolerancePolicy.effective_length`: 1e-9 m for plates up to 1000 m, 1e-12 of the size over that). All is decided in whole numbers on the stored points as they
 are projected onto the plane of the first face, so rounding decides nothing.
 
 1. A corner **touches** an edge if it is at most the tolerance away.
-2. Two edges touch **along a line** if at least two of their four ends touch the other edge, more than the tolerance from each
-   other, and the two plates lie on opposite sides. The line goes from the first to the last of these corners.
+2. Two edges touch **along a line** if they are side by side for more than the tolerance, at least two of their four ends touch the
+   other edge, more than the tolerance from each other, and the two plates lie on opposite sides. The line goes from the first to
+   the last of these corners.
 3. A corner that touches and is on no such line is a **point** of contact. A plan makes no connection of it, as before.
 
-The overlay is still asked first. Its answer is kept, to the last bit, if every line and point of the rule is in it. If one is not,
-the answer is made of all lines and points of the rule.
+The overlay is still asked first. Its answer is kept, to the last bit, if every line and point of the rule is in it and none of its
+lines is shorter than the tolerance. Otherwise the answer is made of all lines and points of the rule, between the stored points
+themselves. A line shorter than the tolerance is then a point.
 
 **Why no wrong connection follows.** The distance to a straight edge is a convex function along a line. Both ends of the line are
 within the tolerance of both edges, so every point between them is too. Nothing is connected over a larger distance, and plates
 that lie over each other along the edge are not taken for neighbours. Edges that touch in one corner and part by more than the
 tolerance at the other are a point contact, also if they part slowly.
 
-**Refused, with `coplanar_contact_unresolved`** (`UNCLASSIFIED` in a query), and only where the overlay lacks a part of the contact:
+**Refused, with `coplanar_contact_unresolved`** (`UNCLASSIFIED` in a query), and only where the overlay does not have the contact as it is:
 
 - the overlay has something that is not at a contact of the rule;
-- two edges touch with both plates on the same side, so the plates overlap in a strip;
-- a corner is within the tolerance as seen in the plane, but not in space, because the planes are apart by nearly the tolerance.
+- two edges touch with both plates on the same side: the plates overlap in a strip, or one is thinner than the tolerance;
+- a corner is within the tolerance as seen in the plane, but not in space, because the planes are apart by nearly the tolerance;
+- the overlay has a line or a point where nothing touches (seen only with a chart that is skewed by 1e-8).
 
 ## What is as it was
 
@@ -60,3 +63,7 @@ at most the tolerance, which are contacts now. Pair queries are corrected as des
 exact line of the two planes without a tolerance. In turned models the answer can be a part of the edge, or `DISJOINT`.
 `strict_audit` clips in the same way and can leave out `face_face_crossing` there; it still names the edges and corners.
 `plan_intersections` clips with the tolerance and is right.
+
+The overlay still compares areas and lengths in the units of the chart, so a chart that is scaled by 1e10 gives wrong kinds (see
+the open defects in [coplanar-edge-joined.md](coplanar-edge-joined.md)). `plan_imprint` lists the creation of an edge also for a pair
+that touches in a point only.

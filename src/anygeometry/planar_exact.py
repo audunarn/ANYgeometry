@@ -321,16 +321,18 @@ def coplanar_contacts(first, second, plane, tolerance, known=()):
     area, as the caller has checked). They are compared as they are projected onto ``plane``, exactly.
 
     * A corner touches an edge of the other region if it is within ``tolerance`` of it.
-    * Two edges touch along a line if at least two corners at their ends touch the other edge, more than ``tolerance``
-      from each other, and the regions lie on opposite sides. The line runs between the outermost of these corners. The
-      distance from an edge is convex, so all of the line is within ``tolerance`` of both edges, not only its ends.
+    * Two edges touch along a line if they are side by side for more than ``tolerance``, at least two corners at their
+      ends touch the other edge, more than ``tolerance`` from each other, and the regions lie on opposite sides. The line
+      runs between the outermost of these corners. The distance from an edge is convex, so all of the line is within
+      ``tolerance`` of both edges, not only its ends.
     * A corner that touches but is on no such line is a point of contact.
 
     ``known`` holds, for each part of an answer that the caller has, its points (a line goes from the first to the last).
-    It is complete if each contact is within ``tolerance`` of one part and no part of several points is shorter than that.
-    Otherwise the answer is ``(lines, points)`` of corners, a corner being ``(region, loop, index)``. It is refused if a
-    point of ``known`` is not explained by the contacts, if regions touch on the same side of an edge (they overlap),
-    or if corners are within ``tolerance`` in the plane but not in space.
+    It is complete if each contact is within ``tolerance`` of one part, a line of a part with several points, and no such
+    part is shorter than that. Otherwise the answer is ``(lines, points)`` of corners, a corner being ``(region, loop,
+    index)``; it is empty if ``known`` has something and nothing touches. It is refused if a point of ``known`` is not
+    explained by the contacts, if regions touch on the same side of an edge (they overlap, or one is thinner than
+    ``tolerance``), or if corners are within ``tolerance`` in the plane but not in space.
     """
     names, after, before, stored = ([], []), {}, {}, {}
     for side, region in enumerate((first, second)):
@@ -377,8 +379,13 @@ def coplanar_contacts(first, second, plane, tolerance, known=()):
     reach = float(tolerance)
     if height:
         reach = (reach + 2. * ((math.isqrt(height * height // size) + 1) / scale)) * (1. + 2. ** -40)
-    spread = [max(values) - min(values) for values in zip(*stored.values())]
-    axis = spread.index(max(spread))
+    boxes = [[(min(values), max(values)) for values in zip(*(stored[name] for name in names[side]))] for side in (0, 1)]
+    close = [[name for name in names[side] if not any(value - b > reach or a - value > reach
+                                                      for value, (a, b) in zip(stored[name], boxes[1 - side]))] for side in (0, 1)]
+    if not any(close):
+        return ([], []) if known else None
+    spread = [max(values) - min(values) for values in zip(*(stored[name] for side in (0, 1) for name in close[side]))]
+    axis = spread.index(max(spread))                    # the longest way of what may touch, so few are near one edge
 
     def in_order(points):
         """The ``(name, stored, integers)`` in the order of ``axis``, for :func:`those_on`."""
@@ -398,15 +405,15 @@ def coplanar_contacts(first, second, plane, tolerance, known=()):
 
     touching, meeting = {}, {}
     for side in (0, 1):
-        points = in_order((name, stored[name], corners[name]) for name in names[side])
-        for edge in names[1 - side]:
+        points = in_order((name, stored[name], corners[name]) for name in close[side])
+        for edge in names[1 - side] if points else ():
             end = after[edge]
             for name in those_on(points, (stored[edge], stored[end]), corners[edge], corners[end]):
                 touching.setdefault(name, []).append(edge)
                 for own in (before[name], name):
                     meeting.setdefault((edge, own) if side else (own, edge), []).append(name)
     if not touching:
-        return None
+        return ([], []) if known else None
 
     def product(a, b):
         return size * _integer_dot(a, b) - _integer_dot(a, normal) * _integer_dot(b, normal)
@@ -430,8 +437,15 @@ def coplanar_contacts(first, second, plane, tolerance, known=()):
         if len(found) < 2:
             continue
         way = along(one)
-        found = sorted(found, key=lambda name: product(_integer_difference(corners[name], corners[one]), way))
-        if within(corners[found[0]], corners[found[-1]], corners[found[-1]]):
+
+        def station(name):
+            return product(_integer_difference(corners[name], corners[one]), way)
+
+        found = sorted(found, key=station)
+        full, (low, high) = product(way, way), sorted((station(two), station(after[two])))
+        beside = min(full, high) - max(0, low)
+        if (beside <= 0 or beside * beside * unit <= limit * size * full
+                or within(corners[found[0]], corners[found[-1]], corners[found[-1]])):
             continue
         if (on_left(one) != on_left(two)) == (product(way, along(two)) > 0):
             lines.append((found[0], found[-1]))
@@ -445,19 +459,21 @@ def coplanar_contacts(first, second, plane, tolerance, known=()):
 
     on_line = {name for line in lines for name in corners_on(*line)}
     points = []
-    for name in sorted(touching):
+    for name in sorted(touching, key=lambda name: (-len(touching[name]), name)):    # first a corner that has the others near it
         if name not in on_line:
             points.append(name)
             on_line.update(corners_on(name, name))
 
     # Which part of the known answer has which corner; a line has to be on one part.
-    has, whole = {}, True
+    has, long, whole = {}, set(), True
     for number, (part, places) in enumerate(zip(parts, known)):
         part = integers((part[0], part[-1]), scale)
-        whole = whole and (len(places) == 1 or not within(*part, part[1]))
+        if len(places) > 1:
+            long.add(number)
+            whole = whole and not within(*part, part[1])
         for name in those_on(touched, (places[0], places[-1]), *part):
             has.setdefault(name, set()).add(number)
-    if whole and all(has.get(p, set()) & has.get(q, set()) for p, q in lines) and all(name in has for name in points):
+    if whole and all(has.get(p, set()) & has.get(q, set()) & long for p, q in lines) and all(name in has for name in points):
         return None
     left_over = in_order(((number, k), place, *integers([point], scale)) for number, (part, places) in enumerate(zip(parts, known))
                          for k, (point, place) in enumerate(zip(part, places)))

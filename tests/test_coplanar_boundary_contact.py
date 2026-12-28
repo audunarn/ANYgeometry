@@ -6,6 +6,7 @@ edge, or nothing, without a word. The expected lines and points are written here
 """
 from dataclasses import replace
 import math
+import sys
 
 import numpy as np
 import pytest
@@ -310,3 +311,70 @@ def test_a_plane_without_a_normal_and_points_that_are_not_finite_are_refused():
         coplanar_contacts(square, square, Flat, T)
     with pytest.raises(GeometryError, match='non-finite'):
         coplanar_contacts(square, [[(0., 0., 0.), (1., 0., 0.), (math.nan, 1., 0.)]], FLAT, T)
+
+
+@pytest.mark.parametrize('flip', [False, True])
+def test_a_line_is_not_complete_as_a_point(flip):
+    pair = [ring(box(-2, .75*T, -1, 0))], [ring(box(-.75*T, 2, 0, 1))]
+    lines, points = coplanar_contacts(*(pair[::-1] if flip else pair), FLAT, T, [((0., 0., 0.),)])
+    assert len(lines) == 1 and points == []                             # 1.5 T long
+
+
+def test_edges_that_only_follow_each_other_are_one_point():
+    """The next corners are within the tolerance of the other's edge too, but the edges are side by side in one point only."""
+    first = [ring([(-2, -1), (0, -1), (0, 0), (-.75*T, 0), (-2, 0)])]
+    second = [ring([(0, 0), (.75*T, 0), (2, 0), (2, 1), (0, 1)])]
+    lines, points = coplanar_contacts(first, second, FLAT, T)
+    assert lines == [] and [(first, second)[side][loop][k] for side, loop, k in points] == [(0., 0., 0.)]
+    assert coplanar_contacts(first, second, FLAT, T, [((0., 0., 0.),)]) is None
+
+
+def test_a_plate_thinner_than_the_tolerance_is_refused():
+    first, second = [ring(box(0, 2, -.75*T, 0))], [ring(box(.4, 4, .05*T, 1))]
+    with pytest.raises(GeometryError, match='coplanar_contact_unresolved'):
+        coplanar_contacts(first, second, FLAT, T)
+
+
+def two_plates(first, second, v):
+    model = GeometryModel()
+    for outline in (first, second):
+        points = model.add_points([(x, y, 0.) for x, y in outline])
+        model.add_face([model.add_line(a, b) for a, b in zip(points, points[1:] + points[:1])], surface=Plane((0., 0., 0.), (1., 0., 0.), v))
+    return model
+
+
+@pytest.mark.parametrize('order', [(1, 2), (2, 1)])
+def test_a_line_is_made_of_the_stored_points_also_with_a_skewed_chart(order):
+    model = two_plates(box(0, 1, -1, 2), box(1 + .75*T, 3, .4, 1.1), (1., 1e-8, 0.))
+    result = queried(model, *order)
+    assert result.kind is IntersectionKind.OVERLAP_CURVE
+    assert {point for part in result.components for point in part.witnesses} == {(1 + .75*T, .4, 0.), (1 + .75*T, 1.1, 0.)}
+    apply_intersections(model, planned(model), policy=IntersectionBatchPolicy())
+    assert all(max(abs(p[0] - 1), abs(q[0] - 1)) <= T for p, q in shared_lines(model)) and len(shared_lines(model)) == 1
+
+
+@pytest.mark.parametrize('order', [(1, 2), (2, 1)])
+def test_a_line_across_a_gap_is_refused(order):
+    """The chart is so skewed that the overlay sees no gap of 2 T."""
+    model = two_plates(box(0, 1, .4, 1.1), box(1 + 2*T, 3, .4, 1.1), (1., 1e-8, 0.))
+    assert queried(model, *order).kind in (IntersectionKind.UNCLASSIFIED, IntersectionKind.DISJOINT)
+
+
+def test_the_search_is_not_quadratic_in_points_along_one_side():
+    """Only points that may touch are looked at, whatever axis the outlines are longest along."""
+    def calls(count):
+        left = lambda y0: [(0, y0 + 1 - k/count) for k in range(count)]
+        first, second = ([ring([(0, y), (10, y), (10, y + 1)] + left(y))] for y in (0, 1 + .5*T))
+        made = [0]
+
+        def seen(frame, event, argument):
+            made[0] += event == 'call'
+        before = sys.getprofile()
+        sys.setprofile(seen)
+        try:
+            lines, _ = coplanar_contacts(first, second, FLAT, T)
+        finally:
+            sys.setprofile(before)
+        assert len(lines) == 1
+        return made[0]
+    assert calls(400) < 5*calls(100)
