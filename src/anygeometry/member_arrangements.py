@@ -351,7 +351,7 @@ def _stays_on_face(curve, start, end, domain, tolerance):
 
 
 def _passes_an_edge(curve, start, end, domain, tolerance):
-    """Whether a curve that stays on the support leaves the face for more than 1e-6 m, or may do so.
+    """Whether a curve that stays on the support leaves the face for more than 4 times the tolerance, or may do so.
 
     It is halved until no edge comes near a piece, whose middle then decides for all of it, or a piece runs along an edge.
     A line that is not a line, an arc or a Bezier curve has been judged by its 31 points alone."""
@@ -382,7 +382,7 @@ def _passes_an_edge(curve, start, end, domain, tolerance):
             type(edge) is LinePath and long and _clear_of(LinePath(tuple(a), tuple(b)), edge, sag + 2 * tolerance))]
         along = lambda edge: ((type(edge) is type(curve) is LinePath or abs(last - first) * 32 <= abs(end - start))
                               and all(away(edge, point) <= tolerance for point in (a, m, b)))
-        if near and long + sag > 1e-6 and not any(map(along, near)):
+        if near and long + sag > 4 * tolerance and not any(map(along, near)):
             todo += [(first, middle), (middle, last)]
     return True
 

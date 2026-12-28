@@ -175,7 +175,7 @@ from end to end crosses it nowhere and has no contact, on the wall and beside it
 exact numbers for lines and Bezier curves (Bernstein coefficients of the distance conditions), and for arcs from
 trigonometric polynomials with exact coefficients, to the last digits of their evaluation. For other curves, and round an
 apex, an end is a contact of its own where one of 257 points in between is proved to leave the tolerance. It also is one
-where the member leaves the edges of the face in between, over a notch say, for 1e-6 m or more (`_passes_an_edge`). The crossings found are never put in doubt. Members that end on a flat plate, and plans with
+where the member leaves the edges of the face in between, over a notch say, also one of 1e-8 m (`_passes_an_edge`). The crossings found are never put in doubt. Members that end on a flat plate, and plans with
 either of the R4 contexts, are as before.
 
 No tolerance, limit or default is new. Not covered: answers of the ordinary route that hold a part of the section only; a

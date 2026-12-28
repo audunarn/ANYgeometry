@@ -470,7 +470,7 @@ def test_a_member_that_leaves_the_rim_between_its_ends(dip, contacts):
     assert len(_contacts(model)) == contacts
 
 
-@pytest.mark.parametrize("notch, contacts", [(.01, 2), (.0004, 2), (None, 0)])
+@pytest.mark.parametrize("notch, contacts", [(.01, 2), (.0004, 2), (2e-7, 2), (1e-8, 2), (None, 0)])
 def test_a_member_along_the_wall_across_a_notch_ends_on_both_sides(notch, contacts):
     """R12-4: the notch, 1 cm or less, lay between two of the 31 points that decided whether the member stays."""
     model, at = GeometryModel(), lambda a, z, r=2.: (r * math.cos(a), r * math.sin(a), z)
