@@ -522,7 +522,8 @@ def test_a_member_that_ends_as_good_as_in_a_corner_leaves_the_outline_closed(off
     model = GeometryModel(); deck = outline(model, DECK); walls(model); each = off / 2 ** .5
     beam(model, (each, each, 0), (each, each, 1))
     field, = of(fields(model), deck)
-    assert (field.shape, len(field.loops), len(field.sides), codes(field), field.contacts, field.proven) == ("rectangle", 1, 4, [], (), True)
+    short = [] if off < 1e-8 else ["short_line"]    # the cut from the member to the corner
+    assert (field.shape, len(field.loops), len(field.sides), codes(field), field.contacts, field.proven) == ("rectangle", 1, 4, short, (), not short)
     assert (field.length, field.width) == pytest.approx((4., 2.), abs=2e-8)
 
 
@@ -640,7 +641,7 @@ def test_a_large_plate_beside_it_does_not_hide_an_opening_of_a_small_one(hole):
     opened(model, small, [model.add_line(one, two) for one, two in zip(corner, corner[1:] + corner[:1])])
     alone, = of(fields(model), small); outline(model, LONG); field, = of(fields(model), small)
     assert len(alone.loops) == 2 or "open_outline" in codes(alone)
-    assert len(field.cells) == 2 and codes(field) == ["open_outline"] and not field.proven and not field.loops
+    assert len(field.cells) == 2 and codes(field) == ["open_outline", "short_line"] and not field.proven and not field.loops
 
 
 def apart(model):
@@ -853,7 +854,8 @@ def test_a_large_plate_beside_a_small_one_leaves_its_other_fields(member):
 
 def test_an_opening_smaller_than_a_place_of_a_plate_of_the_field_is_not_known():
     model = coarse(); small = outline(model, UNIT); opening(model, small, [(.3, .5), (.305, .5), (.305, .505), (.3, .505)])
-    outline(model, LONG); field, = fields(model).fields; assert codes(field) == ["open_outline"] and len({face for face, _cell in field.cells}) == 2
+    outline(model, LONG); field, = fields(model).fields
+    assert codes(field) == ["open_outline", "short_line"] and len({face for face, _cell in field.cells}) == 2
 
 
 @pytest.mark.parametrize("height", [0., 8e6])
@@ -863,7 +865,7 @@ def test_a_tiny_rounding_of_a_corner_is_no_loop_wherever_the_plate_is(height):
     middle = at(1 - r + r * math.sin(math.pi / 4), r - r * math.cos(math.pi / 4))
     model.add_face([model.add_line(a, b), model.add_arc(b, middle, c), model.add_line(c, d), model.add_line(d, e), model.add_line(e, a)],
                    surface=ag.Plane((0, 0, height), (1, 0, 0), (0, 1, 0)))
-    field, = fields(model).fields; assert (codes(field), len(field.loops), field.proven) == ([], 1, True)
+    field, = fields(model).fields; assert (codes(field), len(field.loops), field.proven) == (["short_line"], 1, False)
 
 
 def test_points_of_one_place_are_near_each_other():
@@ -1176,10 +1178,11 @@ def test_a_short_part_of_a_seam_between_a_small_and_a_large_plate(turns):
         model.add_face([*seam, model.add_line(corner[-1], ends[-1]), *edge, model.add_line(ends[0], corner[0])],
                        surface=ag.Cylinder((0, 0, min(z, 0.)), (0, 0, 1), (1, 0, 0), 2., abs(z), 0., .5))
     field, = fields(model).fields; assert len(field.cells) == 2 and field.radius == 2.
+    short = {"short_line"} if len(turns) > 2 else set()                 # 8, .8 and .08 mm
     if turns[-2] == .2454:                          # .8 mm: two places on the small plate and one on the large one, which has not this part
-        assert codes(field) == ["open_outline"]
+        assert set(codes(field)) == {"open_outline"} | short
     else:
-        assert len(field.loops) == 1 and codes(field) == []
+        assert len(field.loops) == 1 and set(codes(field)) == short
 
 
 @pytest.mark.parametrize("off", [0., 8e-7, -8e-7])
@@ -1228,14 +1231,16 @@ def test_whether_a_curve_is_within_a_place_does_not_depend_on_its_control_points
     edges = [model.add_line(*ends) for ends in zip(corner, corner[1:])]
     edges.append(model.add_spline(corner[-1], model.add_points([tuple(row) for row in rows[1:-1]]), corner[0]))
     model.add_face(edges, surface=ag.Plane((0, 0, 0), tuple(along), tuple(across)))
-    field, = fields(model).fields; assert (field.shape, field.proven) == (("rectangle", True) if small else ("unknown", False))
+    field, = fields(model).fields; assert (field.shape, field.proven) == ("rectangle" if small else "unknown", False)
+    assert ("short_line" in codes(field)) == small
 
 
 @pytest.mark.parametrize("overlap, one", [(0., False), (.0005, False), (.0009, False), (.002, True), (.5, True)])
 def test_plates_that_meet_in_one_place_only_are_two_fields(overlap, one):
     model = placed(1e-3); outline(model, ((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)))
     outline(model, ((1, 1 - overlap, 0), (2, 1 - overlap, 0), (2, 2 - overlap, 0), (1, 2 - overlap, 0)))
-    found = fields(model).fields; assert len(found) == (1 if one else 2) and all(field.proven for field in found)
+    found = fields(model).fields; assert len(found) == (1 if one else 2)
+    assert all(codes(field) == (["short_line"] if 0 < overlap < 1e-3 else []) for field in found)
     assert {field.shape for field in found} == ({"polygon"} if one else {"rectangle"})
 
 
@@ -1255,36 +1260,38 @@ def test_a_corner_that_is_cut_within_a_place_changes_no_dimension(corners, cut):
     for index, place in enumerate(places):
         to = [(places[index + step - 4] - place) / np.linalg.norm(places[index + step - 4] - place) for step in (3, 1)]
         ring += [tuple(place + cut * item) for item in to] if index in corners and cut else [tuple(place)]
-    outline(model, ring); field, = fields(model).fields; assert (field.shape, codes(field), field.proven) == ("rectangle", [], True)
+    outline(model, ring); field, = fields(model).fields; assert (field.shape, codes(field)) == ("rectangle", ["short_line"] if cut else [])
     assert field.length == pytest.approx(2., abs=1e-12) and field.width == pytest.approx(1., abs=1e-12)
 
 
 @pytest.mark.parametrize("more", [(), (.0014,), (.0016,), (.0019,), (.0016, .0024, .0032)])
 def test_a_corner_between_short_lines_is_a_doubt_or_the_same_shape(more):
     model = placed(1e-3); outline(model, ((.0008, 0, 0), *((x, 0, 0) for x in more), (2, 0, 0), (2, 1, 0), (0, 1, 0), (0, .0008, 0)))
-    field, = fields(model).fields; assert (field.shape, field.proven) == ("rectangle", True) or codes(field) == ["short_line"] and field.loops
+    field, = fields(model).fields; assert codes(field) == ["short_line"] and field.loops
 
 
 @pytest.mark.parametrize("stops", [(0, 32), (0, 8, 16, 24, 32), (0, 4, 8, 12, 32), tuple(range(0, 33, 4)), (0, 9), (0, 3, 6, 9), (0, 5, 11)])
-def test_a_seam_joins_two_plates_by_its_whole_length(stops):
+def test_a_seam_joins_two_plates_unless_all_its_lines_are_short(stops):
     """A place is 10 mm; the plates have ``stops``, in mm, on their common line."""
     model = placed(1e-2); rows = [4. - stops[-1] / 1000 + stop / 1000 for stop in stops]
     outline(model, [(0, 0, 0), (1, 0, 0), *((1, row, 0) for row in rows[:-1]), (1, 4, 0), (0, 4, 0)])
     outline(model, [(1, rows[0], 0), (2, rows[0], 0), (2, 8, 0), (1, 8, 0), (1, 4, 0), *((1, row, 0) for row in rows[1:-1][::-1])])
-    found = fields(model).fields; assert len(found) == (1 if stops[-1] > 10 else 2) and all(field.loops and not field.inside for field in found)
-    assert all(field.proven or codes(field) == ["short_line"] for field in found)
+    found = fields(model).fields; sizes = [high - low for low, high in zip(stops, stops[1:])]
+    assert len(found) == (1 if max(sizes) > 10 else 2) and all(field.loops and not field.inside for field in found)
+    assert all(set(codes(field)) == ({"short_line"} if min(sizes) < 10 else set()) for field in found)
 
 
 @pytest.mark.parametrize("stops", [(0., 1.), (0., .5, 1.), (0., .3, .3008, 1.), (0., .3, .3008, .3016, 1.), (0., .3, .3004, .3012, .302, 1.)])
 def test_a_seam_with_short_edges_is_no_line_inside_a_field(stops):
     model = placed(1e-3); outline(model, [(0, 0, 0), *((1, stop, 0) for stop in stops), (0, 1, 0)])
     outline(model, [(2, 1, 0), *((1, stop, 0) for stop in stops[::-1]), (2, 0, 0)])
-    field, = fields(model).fields; assert (field.shape, field.length, field.inside, codes(field)) == ("rectangle", 2., (), [])
+    field, = fields(model).fields; assert (field.shape, field.length, field.inside) == ("rectangle", 2., ())
+    assert set(codes(field)) == ({"short_line"} if len(stops) > 3 else set())
 
 
 @pytest.mark.parametrize("size, stops", [(1.02, (45, 135, 225, 315)), (1.02, (0, 90, 180, 270)), (1.11, (45, 135, 225, 315)), (1.11, (67, 113, 270)),
                                          (1.5, (45, 135, 225, 315)), (1.5, (67, 113, 270)), (1.5, (0, 40, 80, 120, 160, 200, 240, 280, 320))])
-def test_a_small_opening_does_not_vanish_because_its_lines_are_short(size, stops):
+def test_a_small_opening_with_short_lines_does_not_vanish_without_a_word(size, stops):
     """The size is that of the opening in places; the model refuses those within a place."""
     model = placed(1e-2); corner = model.add_points(DECK); radius = size * 5e-3
     face = model.add_face([model.add_line(one, two) for one, two in zip(corner, corner[1:] + corner[:1])], surface=FLAT)
@@ -1293,16 +1300,19 @@ def test_a_small_opening_does_not_vanish_because_its_lines_are_short(size, stops
     opened(model, face, [model.add_arc(ends[index], model.add_point(*at((stop + (stops[1:] + (stops[0] + 360,))[index]) / 2)),
                                        ends[(index + 1) % len(ends)]) for index, stop in enumerate(stops)])
     field, = fields(model).fields; assert field.shape == "rectangle"
-    assert len(field.loops) == 2 or codes(field) == ["short_line"]
+    if size == 1.5 and len(stops) == 4:             # each line is 10.6 mm, a place 10
+        assert len(field.loops) == 2 and field.proven
+    else:
+        assert codes(field) == ["short_line"]
 
 
 @pytest.mark.parametrize("stops", [(0, 24), (0, 8, 16, 24), (0, 12, 24), (0, 6, 12, 18, 24), (0, 14, 24)])
-def test_a_seam_of_a_small_and_a_large_plate_is_the_same_however_it_is_divided(stops):
+def test_a_seam_that_is_short_for_a_large_plate_is_a_doubt_however_it_is_divided(stops):
     """A place is 10 mm on the small plate and 26 mm on the large one, so that the ends of the seam are one place there."""
     model = GeometryModel(tolerance=ag.TolerancePolicy(length=1e-3, relative_length=3e-4)); rows = [.976 + stop / 1000 for stop in stops[:-1]] + [1.]
     outline(model, [(0, 0, 0), (1, 0, 0), *((1, row, 0) for row in rows), (0, 1, 0)])
     outline(model, [(1, rows[0], 0), (2, rows[0], 0), (2, 9.5, 0), (1, 9.5, 0), *((1, row, 0) for row in rows[1:][::-1])])
-    field, = fields(model).fields; assert len(field.cells) == 2 and not field.proven and "open_outline" in codes(field)
+    found = fields(model).fields; assert sum(len(field.cells) for field in found) == 2 and all("short_line" in codes(field) for field in found)
 
 
 @pytest.mark.parametrize("stops, pipe", [(stops, pipe) for stops in [(0, 40), (0, 8, 40), (0, 4, 8, 12, 40)] for pipe in (False, True)]
@@ -1327,13 +1337,14 @@ def test_two_parts_of_a_seam_on_both_sides_of_a_notch(stops, pipe):
         surface = ag.Cylinder((0, 0, 0), (0, 0, 1), start, 3., 1., 0., 1 / 3) if pipe else FLAT
         model.add_face([line((x, 0.), (1., 0.)), *seam[:end], *inner, *seam[end + 1:], line((1., 1.), (x, 1.)), line((x, 1.), (x, 0.))],
                        surface=surface)
-    field, = fields(model).fields; assert len(field.cells) == 2 and field.inside == ()
-    assert (len(field.loops), codes(field)) == (2, []) if stops[-1] == 40 else not field.proven
+    found = fields(model).fields; assert sum(len(field.cells) for field in found) == 2 and not any(field.inside for field in found)
+    assert all(set(codes(field)) == ({"short_line"} if len(stops) > 2 or stops[-1] < 40 else set()) for field in found if field.loops)
+    assert (len(found), len(found[0].loops)) == (1, 2) if stops[-1] == 40 else not any(field.proven for field in found)
 
 
 @pytest.mark.parametrize("members", [(), (.2,), (1.8,), (.2, 1.8), (.2, .35, 1.8)])
 @pytest.mark.parametrize("stops", [(0, 7), (0, 3.5, 7), (0, 40), (0, 8, 40)])
-def test_a_seam_in_two_parts_is_judged_as_a_whole_across_the_cuts_at_members(stops, members):
+def test_a_seam_in_two_short_parts_is_a_doubt_also_with_cuts_at_members(stops, members):
     """A member that ends on a plate cuts it into cells that are still one plate; each part of the seam is at another cell. A place is 10 mm."""
     model = placed(1e-2); rows = [stop / 1000 for stop in stops]; end = rows[-1]; known = {}
     at = lambda x, y: known[x, y] if (x, y) in known else known.setdefault((x, y), model.add_point(x, y, 0.))
@@ -1343,13 +1354,14 @@ def test_a_seam_in_two_parts_is_judged_as_a_whole_across_the_cuts_at_members(sto
         model.add_face([model.add_line(at(*one), at(*two)) for one, two in zip(ring, ring[1:] + ring[:1])], surface=FLAT)
     for x in members:
         model.add_member([model.add_line(model.add_point(x, .42, -.3), model.add_point(x, .42, 0.))])
-    field, = fields(model).fields
-    assert (len(field.loops), field.inside, codes(field)) == (2, (), []) if end == .04 else not field.proven
+    found = fields(model).fields; assert all("short_line" in codes(field) for field in found) == (stops != (0, 40))
+    if end == .04:
+        field, = found; assert (len(field.loops), field.inside, field.proven) == (2, (), stops == (0, 40))
 
 
 @pytest.mark.parametrize("divided", [(), (0,), (1,), (0, 1)])
 @pytest.mark.parametrize("stops", [(0, 7), (0, 3.5, 7), (0, 40), (0, 8, 40)])
-def test_a_seam_in_two_parts_is_judged_as_a_whole_also_when_a_side_is_drawn_as_two_plates(stops, divided):
+def test_a_seam_in_two_short_parts_is_a_doubt_also_when_a_side_is_drawn_as_two_plates(stops, divided):
     """As above, but instead of a member a joint of two plates in the middle divides one side or both."""
     model = placed(1e-2); rows = [stop / 1000 for stop in stops]; end = rows[-1]; known = {}
     at = lambda x, y: known[x, y] if (x, y) in known else known.setdefault((x, y), model.add_point(x, y, 0.))
@@ -1364,6 +1376,20 @@ def test_a_seam_in_two_parts_is_judged_as_a_whole_also_when_a_side_is_drawn_as_t
             plate(lower + upper)
     found = fields(model).fields
     if end == .04:
-        field, = found; assert (len(field.loops), field.inside, codes(field)) == (2, (), []) and len(field.cells) == 2 + len(divided)
-    else:
-        assert not any(field.proven for field in found)
+        field, = found; assert (len(field.loops), field.inside, field.proven) == (2, (), stops == (0, 40)) and len(field.cells) == 2 + len(divided)
+    assert all("short_line" in codes(field) for field in found) == (stops != (0, 40))
+
+
+@pytest.mark.parametrize("place, marked", [((.5, .008), {"below"}), ((.5, .012), set()), ((1.2, .5), set()),
+                                           ((1.992, .5), {"below", "above", "wall"})])
+def test_the_fields_at_a_short_line_are_a_doubt_and_no_others(place, marked):
+    """Two plates in one surface with a wall across both, and a member that runs to a side from ``place``; a place is 10 mm.
+
+    The planner continues the end of the member with cuts to the next lines, so that at the short side they divide the wall too."""
+    model = placed(1e-2); x, y = place; end = (x, 0., 0.) if y < .1 else (0. if x < 1 else 2., y, 0.)
+    plates = [outline(model, [(left, 0, 0), (left + 1, 0, 0), (left + 1, 1, 0), (left, 1, 0)]) for left in (0, 1)]
+    wall = outline(model, [(0, .7, 0), (2, .7, 0), (2, .7, 1), (0, .7, 1)]); beam(model, (x, y, 0.), end)
+    names = lambda field: "wall" if field.cells[0][0] == wall else "above" if max(
+        point[1] for line in field.loops[0] for point in line.points) > .8 else "below"
+    found = fields(model).fields; assert len(found) == 3 and len(plates) == 2
+    assert {names(field) for field in found if "short_line" in codes(field)} == marked == {names(field) for field in found if not field.proven}
