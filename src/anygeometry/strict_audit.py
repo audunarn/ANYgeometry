@@ -894,6 +894,8 @@ class _StrictAuditState:
             if beyond is not None:
                 self._edges_only[face_id] = bounds
                 bounds = bounds.union(AABB.from_points(beyond))
+                # The rim that holds it may lie that much off the surface.
+                bounds = bounds.expanded(self.tolerance.effective_surface_residual(float(np.linalg.norm(np.subtract(*beyond)))))
         elif isinstance(surface, ExtrudedSurface):
             lower, upper = surface.bounds()
             bounds = bounds.union(AABB.from_points(np.vstack((lower, upper))))
@@ -3299,8 +3301,8 @@ class _StrictAuditState:
 
     def _proved_apart(self, first_key: SpatialKey, second_key: SpatialKey) -> bool:
         from ._whole_face_reach import clear
-        distance = self.tolerance.effective_length(max(
-            float(np.linalg.norm(np.subtract(box.maximum, box.minimum))) for box in map(self.bounds, (first_key, second_key))))
+        extent = max(float(np.linalg.norm(np.subtract(box.maximum, box.minimum))) for box in map(self.bounds, (first_key, second_key)))
+        distance = max(self.tolerance.effective_length(extent), self.tolerance.effective_surface_residual(extent))
         return clear(self.model, (first_key, second_key), distance)
 
     def _disjoint(self, first_key: SpatialKey, second_key: SpatialKey) -> _PairClassification:

@@ -1,12 +1,13 @@
 """A curved face can reach past its edges: contacts there are proved absent or refused, never left out without a word."""
 import math
+from dataclasses import replace
 
 import numpy as np
 import pytest
 
-from anygeometry import (ConnectionIntent, GeometryModel, IntersectionBatchPolicy, apply_intersections, plan_intersections,
-                         survey_intersections)
-from anygeometry._whole_face_reach import WORK_LIMIT, Body, apart, coons_extent, curves_body, nurbs_body
+from anygeometry import (ConnectionIntent, GeometryModel, IntersectionBatchPolicy, OrientedEdge, apply_intersections,
+                         plan_intersections, survey_intersections)
+from anygeometry._whole_face_reach import WORK_LIMIT, Body, apart, clear, coons_extent, curves_body, flat_body, nurbs_body
 from anygeometry.arrangement_geometry import BezierPath, LinePath, freeze_edge
 from anygeometry.component_partition import _certified_face_bound
 from anygeometry.errors import GeometryError
@@ -910,7 +911,6 @@ def test_a_very_low_ruled_wall_with_a_single_rim_is_not_taken_for_flat(at, acros
 
 
 def test_a_shell_that_hangs_into_a_wall_with_a_single_rim_is_seen_by_all():
-    from anygeometry._whole_face_reach import clear
     model = GeometryModel()
     wall_face = one_rim(model, "cylinder", arcs(model, 1., 0.))
     hanging = patch(model, shell(size=1., height=-2., up=3., corner=(.5, -.5)))
@@ -1263,3 +1263,201 @@ def test_a_deck_cut_to_a_hull_counts_with_its_edge_not_with_boxes(cut, low, kept
     else:
         with pytest.raises(GeometryError, match=INTERIOR):
             plan_intersections(model, operands(model), policy=POLICY)
+
+
+# Flat plates count with their material, not with the hull of their outline.
+
+def notched(shape, low, high, z, wide=1.):
+    """Outlines of a level plate that goes round the square from ``low`` to ``high`` (both in x and y)."""
+    a, b, out, off = low, high, low - wide, high + wide
+    return {
+        "L": [[(out, out), (off, out), (off, a), (a, a), (a, off), (out, off)]],
+        "U": [[(out, out), (off, out), (off, off), (b, off), (b, a), (a, a), (a, off), (out, off)]],
+        "comb": [[(out, out), (off + 2 * wide, out), (off + 2 * wide, off), (off + wide, off), (off + wide, a), (off, a), (off, off),
+                  (b, off), (b, a), (a, a), (a, off), (out, off)]],
+        "opening": [[(out, out), (off, out), (off, off), (out, off)], [(a, a), (b, a), (b, b), (a, b)]],
+        "round opening": [[(out, out), (off, out), (off, off), (out, off)], ((a + b) / 2, (b - a) / 2)],
+    }[shape]
+
+
+def level_plate(model, outlines, z):
+    loops = []
+    for outline in outlines:
+        if isinstance(outline, tuple):
+            middle, radius = outline
+            place = lambda angle: (middle + radius * math.cos(angle), middle + radius * math.sin(angle), z)
+            ends = model.add_points([place(.3 + i * math.tau / 3) for i in range(3)])
+            between = model.add_points([place(.3 + (i + .5) * math.tau / 3) for i in range(3)])
+            loops.append(tuple(OrientedEdge(model.add_arc(ends[i], between[i], ends[(i + 1) % 3]), True) for i in range(3)))
+        else:
+            corner = model.add_points([(x, y, z) for x, y in outline])
+            loops.append(tuple(OrientedEdge(model.add_line(corner[i - 1], corner[i]), True) for i in range(len(corner))))
+    face = model.add_face_from_loop(loops[0], surface=Plane((0, 0, z), (1, 0, 0), (0, 1, 0)))
+    if loops[1:]:
+        with model.transaction():
+            model._put_entity("face", replace(model.faces[face], holes=tuple(loops[1:])))
+    return face
+
+
+PIPE = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 2.)
+BODIES = {"dome": (lambda model: patch(model, shell()), 0., 4., .5), "pipe": (lambda model: rim_at(model, (.1, 1.7, 3.3, 4.9), PIPE), -1., 1., 1.),
+          "cone": (lambda model: tip_of_cone(model), -1., 1., .01), "ellipse": (lambda model: ellipse_wall(model), -1., 1., 1.)}
+
+
+@pytest.mark.parametrize("shape", ["L", "U", "comb", "opening", "round opening"])
+@pytest.mark.parametrize("kind", list(BODIES))
+def test_a_plate_that_goes_round_a_curved_face_is_planned(kind, shape):
+    make, low, high, z = BODIES[kind]
+    for gap in (.25, .01):
+        model = GeometryModel()
+        make(model)
+        reach = (high - low) / 2 * (math.sqrt(2) - 1) if kind == "dome" and shape == "round opening" else 0.
+        level_plate(model, notched(shape, low - gap - reach, high + gap + reach, z), z)
+        far_beam(model)
+        assert plan_intersections(model, operands(model), policy=POLICY).arrangements == ()
+        if kind != "dome":
+            assert survey_intersections(model, operands(model), policy=POLICY).refused == ()
+            assert strict_audit(model).clean
+
+
+@pytest.mark.parametrize("shape", ["L", "U", "comb", "opening", "round opening"])
+@pytest.mark.parametrize("kind", list(BODIES))
+def test_a_plate_whose_material_reaches_into_a_curved_face_is_refused(kind, shape):
+    """The same plates with a notch or opening that is too small on every side, the outline still clear of the edges."""
+    make, low, high, z = BODIES[kind]
+    model, inner = GeometryModel(), .6 if kind == "dome" else .1
+    make(model)
+    level_plate(model, notched(shape, low + inner, high - inner, z), z)
+    far_beam(model)
+    with pytest.raises(GeometryError):
+        plan_intersections(model, operands(model), policy=POLICY)
+    if kind != "dome":
+        assert not strict_audit(model).clean
+
+
+def lines(points, forward=True):
+    points = [tuple(map(float, point)) for point in points]
+    around = [(LinePath(a, b), True) for a, b in zip(points, points[1:] + points[:1])]
+    return around if forward else [(LinePath(line.end, line.start), False) for line, _ in around]
+
+
+def held(body, places):
+    """Which of the places (n, 2) lie in a cell, by the convex position of the corners seen from above."""
+    found = np.zeros(len(places), dtype=bool)
+    for cell in body.points[:, :, :2]:
+        off = cell[None] - places[:, None]
+        angle = np.sort(np.arctan2(off[..., 1], off[..., 0]), axis=1)
+        gap = np.diff(np.concatenate((angle, angle[:, :1] + math.tau), axis=1), axis=1).max(axis=1)
+        found |= (gap <= math.pi + 1e-7) | (np.abs(off).max(axis=2).min(axis=1) < 1e-9)
+    return found
+
+
+@pytest.mark.parametrize("seed", range(6))
+@pytest.mark.parametrize("forward", [True, False])
+def test_the_cells_of_a_plate_hold_its_material(seed, forward):
+    """Outlines with random notches, an opening, and a notch or tongue as thin as rounding allows."""
+    rng = np.random.default_rng(seed)
+    angle = np.linspace(0, math.tau, 24, endpoint=False) + rng.uniform(0, .2, 24)
+    outline = np.column_stack((np.cos(angle), np.sin(angle), 0 * angle)) * rng.uniform(1.2, 3., 24)[:, None]
+    opening = np.column_stack((np.cos(angle), np.sin(angle), 0 * angle))[::3] * rng.uniform(.3, 1., 8)[:, None]
+    thin = 10. ** -rng.integers(6, 16)
+    outline = np.insert(outline, 1, outline[0] * 1.5 + (0, thin, 0), axis=0)                    # a tongue
+    body = flat_body(Plane((0, 0, 0), (1, 0, 0), (0, 1, 0)), [lines(outline, forward), lines(opening)]).parts()
+    assert len(body.points) > 1
+    places = rng.uniform(-3, 3, size=(600, 2))
+
+    def inside(loop):
+        a, b = loop[:, :2], np.roll(loop[:, :2], -1, axis=0)
+        above = (a[:, 1] > places[:, 1:]) != (b[:, 1] > places[:, 1:])
+        with np.errstate(all="ignore"):
+            at = a[:, 0] + (places[:, 1:] - a[:, 1]) / (b[:, 1] - a[:, 1]) * (b[:, 0] - a[:, 0])
+        return np.sum(above & (places[:, :1] < at), axis=1) % 2 == 1
+    material = inside(outline) & ~inside(opening)
+    assert np.array_equal(held(body, places), material)
+    assert held(body, (outline[:2, :2].mean(axis=0) + outline[1, :2])[None] / 2).all()          # in the tongue
+
+
+def test_the_material_of_a_plate_is_not_guessed():
+    """A loop that crosses itself, or does not close: the hull stays."""
+    support = Plane((0, 0, 0), (1, 0, 0), (0, 1, 0))
+    for loop in (lines([(0, 0, 0), (2, 2, 0), (2, 0, 0), (0, 2, 0), (-1, 1, 0)]), lines([(0, 0, 0), (2, 0, 0), (1, 1, 0), (2, 2, 0), (0, 2, 0)])[:-1]):
+        body = flat_body(support, [loop])
+        assert body.parts() is body
+
+
+# A neighbour that starts at a corner of a single rim, wherever that corner lies.
+
+def rim_at(model, angles, support, radius=1.):
+    place = lambda angle: (radius * math.cos(angle), radius * math.sin(angle), 0.)
+    corner = model.add_points([place(angle) for angle in angles])
+    after = [*angles[1:], angles[0] + math.tau]
+    edges = [model.add_arc(corner[i], model.add_points([place((angles[i] + after[i]) / 2)])[0], corner[(i + 1) % len(angles)])
+             for i in range(len(angles))]
+    return model.add_face(edges, surface=support), corner
+
+
+@pytest.mark.parametrize("support", [
+    ExtrudedSurface(EllipseDirectrix((0, 0, 0), (1, 0, 0), (0, 1, 0), 0., math.tau), (0, 0, 2.)),
+    PIPE, Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., .5, 2.)], ids=["ellipse", "pipe", "band"])
+@pytest.mark.parametrize("angles", [(math.pi / 256, 2., 4.), (.1, 1.7, 3.3, 4.9), (.7, 1.1, 1.3, 3.9, 5.)])
+def test_a_beam_from_any_corner_of_a_rim_is_clear_of_the_wall(support, angles):
+    for i, angle in enumerate(angles):
+        for reach, clean in ((2., True), (-2., False)):
+            model = GeometryModel()
+            _face, corner = rim_at(model, angles, support)
+            model.add_member([model.add_line(corner[i], *model.add_points([(reach * math.cos(angle), reach * math.sin(angle), 1.)]))])
+            assert clear(model, (("edge", max(model.edges)), ("face", 1)), 1e-8) == clean
+            if clean and isinstance(support, ExtrudedSurface):          # no other routine compares the others there
+                assert strict_audit(model).clean
+
+
+@pytest.mark.parametrize("kind", ["pipe", "ellipse", "cone"])
+@pytest.mark.parametrize("radius, kept", [(1.01, True), (.98, False)])
+def test_a_bent_beam_round_a_wall_counts_with_its_pieces(kind, radius, kept):
+    """An arch of 240 degrees: its hull holds the wall. The smaller one stands with one leg in it."""
+    make, _low, _high, z = BODIES[kind]
+    model, shift = GeometryModel(), 0. if kept else .1
+    make(model)
+    place = lambda angle: (shift + radius * math.cos(angle), radius * math.sin(angle), z)
+    model.add_member([model.add_arc(*model.add_points([place(0.), place(math.tau / 3), place(2 * math.tau / 3)]))])
+    assert clear(model, (("face", 1), ("edge", max(model.edges))), 1e-8) == kept
+    if kept and kind != "pipe":
+        assert plan_intersections(model, operands(model), policy=POLICY).arrangements == ()
+
+
+@pytest.mark.parametrize("at", [.21, .5])
+def test_a_beam_from_any_corner_of_a_spline_rim_is_clear_of_the_wall(at):
+    model, path = GeometryModel(), BezierPath(CLOSED)
+    marks = (0., at, .8, 1.)
+    parts = [path.subcurve(a, b).controls for a, b in zip(marks, marks[1:])]
+    ends = model.add_points([part[0] for part in parts])
+    model.add_face([model.add_spline(ends[i], model.add_points(part[1:-1]), ends[(i + 1) % 3]) for i, part in enumerate(parts)],
+                   surface=ExtrudedSurface(BezierDirectrix(CLOSED), (0, 0, 2.)))
+    along = path.evaluate(at + 1e-4) - path.evaluate(at - 1e-4)
+    out = np.array((along[1], -along[0], 0.)) / np.linalg.norm(along)
+    model.add_member([model.add_line(ends[1], *model.add_points([tuple(path.evaluate(at) + out + (0, 0, 1.))]))])
+    assert strict_audit(model).clean
+
+
+# What the strict audit takes for the whole of a face.
+
+@pytest.mark.parametrize("inset", [0., 8e-9])
+def test_the_audit_allows_for_a_rim_off_its_cone(inset):
+    model = GeometryModel()
+    rim_at(model, [i * math.pi / 2 for i in range(4)], Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 0., 2.), 1. - inset)
+    beam(model, (.9375 - 5e-10, 0, .125), (1.9375, 0, .125))
+    assert not strict_audit(model).clean
+
+
+@pytest.mark.parametrize("up, clean", [(0., False), (.4, True)])
+def test_the_audit_holds_a_patch_between_four_curves_by_more_than_its_edges(up, clean):
+    """The middle of the patch lies at z = .4, twice as high as the highest edge; the wall starts at ``.35 + up``."""
+    model = GeometryModel()
+    corner = model.add_points([(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)])
+    middle = model.add_points([(.5, 0, .2), (1, .5, .2), (.5, 1, .2), (0, .5, .2)])
+    model.add_face([model.add_arc(corner[i], middle[i], corner[(i + 1) % 4]) for i in range(4)], surface=CoonsSurface())
+    ends = model.add_points([(-.5 + math.cos(i * math.pi / 2), .5 + math.sin(i * math.pi / 2), .6 + up) for i in range(4)])
+    between = model.add_points([(-.5 + math.cos((i + .5) * math.pi / 2), .5 + math.sin((i + .5) * math.pi / 2), .6 + up) for i in range(4)])
+    model.add_face([model.add_arc(ends[i], between[i], ends[(i + 1) % 4]) for i in range(4)],
+                   surface=Cylinder((-.5, .5, .35 + up), (0, 0, 1), (1, 0, 0), 1., .25))
+    assert strict_audit(model).clean == clean
