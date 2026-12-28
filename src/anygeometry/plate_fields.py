@@ -35,13 +35,16 @@ What the fields mean, for strength or for a mesh, is for the caller to say. Cont
 * **Curves.** A straight line has two points, any other ``CURVE_POINTS`` at equal steps of its parameter. However it is stored, a line
   is straight when it is certain to be nowhere further than the tolerance from the straight line between its ends, but for the
   rounding of its coordinates; that is the tolerance of its own plate, or a smaller one of a plate that meets it there, so that the
-  plates agree. One that has not two places as its ends is left as it is. ``straight_side`` says where it cannot be decided.
-  Lengths are those of the polyline. The relation of two plates along a line is judged at its middle.
+  plates agree. Each line is judged for itself. One with both ends in one place is not straight. ``straight_side`` says where it
+  cannot be decided. That a line is straight decides only how it is given here, and the shape, sides and lengths: places, contacts
+  and the relation of two plates, which is judged at the middle of their line, are those of the line as it is stored.
+  Lengths are those of the polyline.
   On which side of a curved line a contact lies is judged with the bounds of the curve itself; if they do not decide it, the
   contact is listed.
 * **Rectangles** have four right angles, and opposite sides that differ by at most 1e-4 of the shorter one. Length and width are those
   of the first two sides.
-* **Surfaces** are the same however they are stored: a cone of one radius, or a circle extruded square to its plane, is a cylinder.
+* **Surfaces.** A cone of one radius is a cylinder, and so is an extruded ellipse that is a circle seen along the extrusion. Other
+  extruded, ruled and free surfaces have no radius, and it is not known whether they continue each other, also if they happen to be flat.
 * **What is not known** is said, never guessed: ``undecided`` of a field, ``unknown`` as a relation, ``unexplained`` as the kind
   of a line. A field of a survey is never ``proven``, also when nothing speaks against it. ``proven`` is about the source and what
   is read from it here: a crossing that the planner missed without a word is missing here too.
@@ -62,7 +65,8 @@ Codes of :class:`FieldDoubt`, with the operands that they concern:
 ``seam_mismatch``          the lines of a seam differ between its two plates, so that they could not be joined
 ``contact_field``          a contact on a curved plate with several fields, of which it is not known which one it is in
 ``straight_side``          a line round the field looks straight, but that is not certain; it is given as a curve
-``open_outline``           the lines round the field do not close, or meet each other in a place; it then has no loops, sides or shape
+``open_outline``           the lines round the field do not close, or meet each other in a place, or it is not certain which of them
+                           are the outline; it then has no loops, sides or shape
 =========================  ==============================================================================================
 """
 from __future__ import annotations
@@ -158,15 +162,15 @@ class FieldDoubt:
 class PlateField:
     cells: tuple[tuple[int, int], ...]      # ``(face, cell number)``
     #: The outline first, then the openings; empty when the outline does not close. On a cylinder or cone the loops that go round
-    #: the axis come first: a band has two of them, and either can be the outline. On other curved surfaces they are in the order
-    #: of their size.
+    #: the axis come first: a band has two of them, and either can be the outline. On other curved surfaces what the planner has as
+    #: an outline is first. The rest are in the order of their size.
     loops: tuple[tuple[FieldLine, ...], ...]
     sides: tuple[FieldSide, ...]            # of the first loop, in order
     curved: bool                            # not on a plane, or on a surface of which that is not known
     shape: str                              # rectangle | triangle | quadrilateral | polygon | curved outline | curved | unknown
     length: float | None                    # of a rectangle, the longer side
     width: float | None
-    radius: float | None                    # of a field on a cylinder, also one that is stored as a cone or an extruded circle
+    radius: float | None                    # of a field on a cylinder, however it is stored; None if a part of it is a cone
     inside: tuple[FieldLine, ...]           # joints that end inside, once for each side of the line: the field is on both
     #: Inside the field. Of a flat one without loops, all of its plates: which field holds them is not known then.
     contacts: tuple[FieldContact, ...]
@@ -231,15 +235,16 @@ _ROUNDING = 8 * float(np.finfo(float).eps)
 
 
 def _plain(support):
-    """A cylinder that is stored as a cone, or as a circle that is extruded square to its plane."""
+    """A cylinder that is stored as a cone, or as an extruded ellipse that is a circle seen along the extrusion."""
     if isinstance(support, Cone) and support.radius_start == support.radius_end:
         return Cylinder(support.origin, support.axis, support.radial_direction, support.radius_start, support.height)
     if isinstance(support, ExtrudedSurface) and isinstance(support.directrix, EllipseDirectrix):
         one, two, along = (np.array(item, dtype=float) for item in (support.directrix.u_vector, support.directrix.v_vector, support.vector))
+        axis, near = along / np.linalg.norm(along), _ROUNDING * max(np.linalg.norm(one), np.linalg.norm(two))
+        one, two = one - (one @ axis) * axis, two - (two @ axis) * axis
         size, other = np.linalg.norm(one), np.linalg.norm(two)
-        if abs(size - other) <= _ROUNDING * size and max(_dot(_unit(one), _unit(two)), -_dot(_unit(one), _unit(two)),
-                                                         _sine(support.directrix.normal, _unit(along))) <= _ROUNDING:
-            return Cylinder(support.directrix.center, along, one, float(size), float(np.linalg.norm(along)))
+        if abs(size - other) <= near < size and abs(one @ two) <= near * size:
+            return Cylinder(support.directrix.center, tuple(along), tuple(one), float(size), float(np.linalg.norm(along)))
     return support
 
 
@@ -289,7 +294,7 @@ class _Surface:
 
     def continues(self, other, point, near):
         """Whether two surfaces with one normal at a common point are the same there, and of one radius and slope."""
-        if self.kind is not other.kind or self.kind is None:
+        if self.flat is not other.flat or None in (self.kind, other.kind):
             return False
         rounding = self._rounding(point), other._rounding(point)
         if self._away(point) > near + rounding[0] or other._away(point) > near + rounding[1]:
@@ -299,7 +304,7 @@ class _Surface:
         slope = math.copysign(other.slope, other.slope * _dot(self.axis, other.axis))             # along this axis
         one, two = (math.hypot(*item._radial(point)) for item in (self, other))
         return (abs(self.slope - slope) <= DIRECTION_TOLERANCE and abs(one - two) <= near + sum(rounding)
-                and (self.kind is Cone or abs(self.radius - other.radius) <= near)
+                and (None in (self.radius, other.radius) or abs(self.radius - other.radius) <= near)
                 and _sine(self.axis, other.axis) <= DIRECTION_TOLERANCE)
 
     def at(self, face, other, point, near):
@@ -324,17 +329,18 @@ def plate_fields(model, source) -> PlateFields:
         raise GeometryError("the intersection plan or survey is not of this model at its present revision")
     divided = _divided(model, source)
     surfaces = {face: _Surface(divided[face][2] if face in divided else item.surface) for face, item in model.faces.items()}
-    plates, middles, coarse, numbers, unsure = _divisions(model, divided, surfaces)
-    cells, joined, unmatched = _joined(plates, middles, coarse)
+    plates, middles, coarse, numbers, straight = _divisions(model, divided, surfaces)
     curves = {face: plate._curves for face, plate in plates.items()}
+    cells, joined, unmatched = _joined(plates, middles, coarse, curves)
     borders = [_border(item, plates, middles, joined, curves, coarse, numbers) for item in cells]
     touched, doubts = _touched(model, source, plates, surfaces, cells, borders, curves), _doubts(model, source, plates, surfaces)
     tied = _tied(plates, surfaces, touched, cells)
     proven = isinstance(source, IntersectionPlan)
     return PlateFields(source.model_id, source.revision, tuple(
-        _field(item, *border, plates, not unmatched.isdisjoint(item), surfaces, touched, tied, doubts, proven, curves, unsure)
+        _field(item, *border, plates, not unmatched.isdisjoint(item), surfaces, touched, tied, doubts, proven, curves, straight)
         for item, border in zip(cells, borders)),
-        tuple(plates.values()), tuple(sorted(face for face in model.faces if face not in plates or not plates[face].cells)))
+        tuple(_given(plate, straight) for plate in plates.values()),
+        tuple(sorted(face for face in model.faces if face not in plates or not plates[face].cells)))
 
 
 def _divided(model, source):
@@ -357,28 +363,43 @@ def _divided(model, source):
     return found
 
 
-def _points(curve, tolerance, place):
-    """``(points, whether it is certain that a curve is straight or is not)``."""
-    if isinstance(curve, LinePath):
-        return (tuple(map(float, curve.start)), tuple(map(float, curve.end))), True
-    points = np.asarray(curve.evaluate(_STATIONS), dtype=float)
-    straight = None if np.max(np.abs(points[-1] - points[0])) > place else False                # else its shape counts, not its ends
-    if straight is None:
-        straight = isinstance(curve, LineRange) or _straight(curve, points, tolerance)
-    return tuple(map(tuple, points[[0, -1] if straight else slice(None)].tolist())), straight is not None
+def _given(plate, straight):
+    """A plate with its lines as they are given: those that are straight with two points."""
+    if not any(straight.get((plate.face, line.number)) for line in plate.lines):
+        return plate
+    return replace(plate, lines=tuple(_short(line, straight) for line in plate.lines))
+
+
+def _short(line, straight):
+    if len(line.points) == 2 or line.ends[0] == line.ends[1] or not straight[line.face, line.number]:
+        return line
+    return replace(line, points=(line.points[0], line.points[-1]))
+
+
+def _points(curve):
+    if isinstance(curve, (LinePath, LineRange)):
+        points = (curve.start, curve.end) if isinstance(curve, LinePath) else np.asarray(curve.evaluate(_STATIONS[[0, -1]])).tolist()
+        return tuple(tuple(map(float, point)) for point in points)
+    return tuple(map(tuple, np.asarray(curve.evaluate(_STATIONS), dtype=float).tolist()))
 
 
 def _straight(curve, points, tolerance):
     """Whether a curve is nowhere further than the tolerance from the line between its ends; None when that is not decided."""
-    steps, size = points - points[0], np.max(np.abs(points), axis=0).sum()
-    tolerance, long = tolerance + _ROUNDING / 4 * size, math.hypot(*steps[-1])
+    if len(points) == 2:
+        return True
+    points = np.array(points)
+    steps, rounding = points - points[0], _ROUNDING / 4 * np.max(np.abs(points), axis=0)
+    long = math.hypot(*steps[-1])
+    if not long:
+        return False
     along = steps[-1] / long
     aside = np.array(_unit(_cross(along, np.eye(3)[np.argmin(np.abs(along))])))
     axes = np.array((along, aside, _cross(along, aside)))
+    rounding = np.abs(axes) @ rounding              # a large coordinate counts only in its own direction
 
     def away(low, high):
-        """The largest distance from the line that a box in these axes, at the start of the line, can have."""
-        return math.hypot(max(0., -low[0], high[0] - long), *np.maximum(-low, high)[1:])
+        """The largest distance from the line that a box in these axes, at the start of the line, is certain to have."""
+        return math.hypot(*np.maximum(0., np.maximum(-low, high - (long, 0., 0.)) - rounding))
 
     if any(away(step, step) > tolerance for step in steps @ axes.T):
         return False
@@ -420,8 +441,8 @@ def _seen(curve, axes):
 
 def _divisions(model, divided, surfaces):
     """The :class:`PlateDivision` of each plate, per plate the place numbers of the middles of its lines (None: straight), the
-    plates in one surface where the largest tolerance of them makes one place of two, numbers that are free, and the lines of which
-    it is not known whether they are straight."""
+    plates in one surface where the largest tolerance of them makes one place of two, numbers that are free, and for each line
+    whether it is straight (None: not known). The lines are not yet as they are given: they have the points of a curve."""
     own = {face: {use.edge for loop in (item.loop, *item.holes) for use in loop} for face, item in model.faces.items()}
     faces_of, members_of = defaultdict(set), defaultdict(set)
     for face, edges in own.items():
@@ -429,7 +450,7 @@ def _divisions(model, divided, surfaces):
             faces_of[edge].add(face)
     for use in model.member_edge_uses.values():
         members_of[use.edge_id].add(use.member_id)
-    flat, known, unsure, wide = {}, {}, set(), {face: PLACE_FACTOR * float(item[3]) for face, item in divided.items()}
+    flat, known, straight, wide = {}, {}, {}, {face: PLACE_FACTOR * float(item[3]) for face, item in divided.items()}
     for face, (paths, _cells, _surface, _tolerance) in divided.items():
         surface, known[face] = surfaces[face], []
         for path in paths:
@@ -439,9 +460,8 @@ def _divisions(model, divided, surfaces):
                 if edge in own[face]:
                     others |= faces_of[edge]
             others.discard(face)
-            points, sure = _points(path.curve, min(wide[other] for other in (face, *others) if other in wide), wide[face])
-            if not sure:
-                unsure.add((face, len(known[face])))
+            points = _points(path.curve)
+            straight[face, len(known[face])] = _straight(path.curve, points, min(wide[other] for other in (face, *others) if other in wide))
             if others:
                 middle = points[CURVE_POINTS // 2] if len(points) > 2 else tuple((a + b) / 2 for a, b in zip(*points))
             met = []
@@ -476,7 +496,7 @@ def _divisions(model, divided, surfaces):
         for number, (kind, points, edge, members, met) in enumerate(lines):
             made.append(FieldLine(face, number, kind, points, (next(numbers), next(numbers)), edge, members, met))
             middle = next(numbers)
-            middles[face].append(None if len(points) == 2 else middle)
+            middles[face].append(None if straight[face, number] else middle)
         plates[face] = PlateDivision(face, divided[face][2], wide[face], tuple(made), tuple(divided[face][1]), surfaces[face],
                                     tuple(path.curve for path in divided[face][0]))
     # Where the smallest tolerance of a group gives other places than the largest one.
@@ -487,7 +507,7 @@ def _divisions(model, divided, surfaces):
         for known_, item in zip(sizes[groups[index]], (found[index], number, (found[index], number))):
             known_.add(item)
     coarse = {number for number, (one, two, both) in sizes.items() if not len(one) == len(two) == len(both)}
-    return plates, middles, {face for face in known if group[face] in coarse}, count(max(found, default=0) + 1), unsure
+    return plates, middles, {face for face in known if group[face] in coarse}, count(max(found, default=0) + 1), straight
 
 
 def same_places(points, tolerance, groups=None):
@@ -544,15 +564,15 @@ def _root(parent, item):
     return item
 
 
-def _alike(one, two, tolerance):
+def _alike(one, two, middles, tolerance):
     """Whether two lines have the same ends and middle."""
-    middles = [line.points[CURVE_POINTS // 2] if len(line.points) > 2 else None for line in (one, two)]
+    middles = [None if middles[line.face][line.number] is None else line.points[len(line.points) // 2] for line in (one, two)]
     near = lambda a, b: all(abs(x - y) <= tolerance for x, y in zip(a, b))
     return (middles[0] is None) == (middles[1] is None) and (middles[0] is None or near(*middles)) and any(
         near(one.points[0], points[0]) and near(one.points[-1], points[-1]) for points in (two.points, two.points[::-1]))
 
 
-def _joined(plates, middles, coarse):
+def _joined(plates, middles, coarse, curves):
     """The cells of each field with their lines, the lines that are none of it, and the cells at a seam that has no partner."""
     users, seams, parent = defaultdict(list), defaultdict(list), {}
     for face, plate in plates.items():
@@ -573,13 +593,13 @@ def _joined(plates, middles, coarse):
             beyond = {item.face for item in line.plates}
             if face in coarse:                      # the places are too large here: with the tolerance of the two plates alone
                 others = [cell for other in beyond & plates.keys() for item in plates[other].lines if item.kind == "seam" and _alike(
-                    line, item, max(plates[face].tolerance, plates[other].tolerance)) for cell in users.get((other, item.number), ())]
+                    line, item, middles, max(plates[face].tolerance, plates[other].tolerance)) for cell in users.get((other, item.number), ())]
             else:
                 others = [cell for cell in seams[frozenset(line.ends), middles[face][index]] if cell[0] in beyond]
             if len(others) == 1 and len(cells) == 1:
                 parent[_root(parent, cells[0])] = _root(parent, others[0])
                 joined.add((face, index))
-            else:
+            elif not _in_one_place(line, plates, curves):        # a plate beside a larger one can have a line that the larger one has not
                 unmatched.update(cells)
         for cell in cells:
             lines[cell].append((face, index))
@@ -781,9 +801,13 @@ def _contact_faces(contact):
     return found or None
 
 
-def _within(curve, tolerance):
-    """Whether a curve is within one place as a whole."""
-    return any(item is not None and np.max(np.subtract(*item.bounds(0., 1.)[::-1])) <= tolerance for item in (curve, _seen(curve, np.eye(3))))
+def _in_one_place(line, plates, curves):
+    """Whether a line is within one place as a whole."""
+    if line.ends[0] != line.ends[1]:
+        return False
+    curve, tolerance = curves[line.face][line.number], plates[line.face].tolerance
+    return len(line.points) == 2 or any(item is not None and np.max(np.subtract(*item.bounds(0., 1.)[::-1])) <= tolerance
+                                        for item in (curve, _seen(curve, np.eye(3))))
 
 
 def _border(cells, plates, middles, joined, curves, coarse, numbers):
@@ -808,7 +832,7 @@ def _border(cells, plates, middles, joined, curves, coarse, numbers):
         for face, index in keys:
             if (face, index) not in joined:
                 line, middle = lines[face, index]
-                if line.ends[0] != line.ends[1] or len(line.points) > 2 and not _within(curves[face][index], plates[face].tolerance):
+                if not _in_one_place(line, plates, curves):
                     # Each of two plates in one surface has its own copy of a line on their seam.
                     shared = any(item.relation == "continues" for item in line.plates)
                     sides_of[(frozenset(line.ends), middle) if shared else (face, index)].append(line)
@@ -816,7 +840,7 @@ def _border(cells, plates, middles, joined, curves, coarse, numbers):
             tuple(line for lines in sides_of.values() if len(lines) > 1 for line in lines), merged)
 
 
-def _field(cells, border, inside, merged, plates, unmatched, surfaces, touched, tied, doubts, proven, curves, unsure):
+def _field(cells, border, inside, merged, plates, unmatched, surfaces, touched, tied, doubts, proven, curves, straight):
     faces = sorted({face for face, _number in cells})
     curved = not all(surfaces[face].flat for face in faces)
     undecided, whole = [doubt for face in faces for doubt in doubts[face]], tuple(("face", face) for face in faces)
@@ -832,13 +856,15 @@ def _field(cells, border, inside, merged, plates, unmatched, surfaces, touched, 
     if loops:
         if len(loops) > 1:
             around = {(face, index) for face, number in cells for index, _ahead in plates[face].cells[number][0]}
-            loops.sort(key=lambda loop: _rank(loop, surfaces[faces[0]], around))
+            loops = _ranked(loops, surfaces[faces[0]], around, curves)
+    if loops:
+        loops = [tuple(_short(line, straight) for line in loop) for loop in loops]
         sides = _sides(loops[0])
         shape, length, width = ("curved", None, None) if curved else _shape(sides)
     else:
         undecided.append(FieldDoubt("open_outline", None, whole))
     undecided += [FieldDoubt("straight_side", face, (("face", face),)) for face in sorted({
-        line.face for line in border if (line.face, line.number) in unsure})]
+        line.face for line in border if straight[line.face, line.number] is None})]
     undecided += [FieldDoubt("contact_field", face, (("face", face),)) for face in faces if not all(tied.get(face, {}).values())]
 
     def holds(face, position):                      # of this plate, not of the field: which of its plates is touched
@@ -848,9 +874,10 @@ def _field(cells, border, inside, merged, plates, unmatched, surfaces, touched, 
         return not loops or any(_holds(_outline(plates[face], number), at, normal, curves, plates[face].tolerance)
                                 for owner, number in cells if owner == face)
 
+    radius = None if any(surfaces[face].radius is None for face in faces) else surfaces[faces[0]].radius
     contacts = tuple(contact for face in faces for contact in touched.get(face, ()) if holds(face, contact.position))
-    return PlateField(tuple(cells), tuple(loops or ()), sides, curved, shape, length, width, surfaces[faces[0]].radius, inside, contacts,
-                      tuple(undecided), proven and not undecided)
+    return PlateField(tuple(cells), tuple(loops or ()), sides, curved, shape, length, width, radius,
+                      tuple(_short(line, straight) for line in inside), contacts, tuple(undecided), proven and not undecided)
 
 
 def _turned(line):
@@ -888,34 +915,59 @@ def _loops(lines):
     return loops
 
 
-def _rank(loop, surface, around):
-    """The order of a loop: those round the axis of a cylinder or cone, then what the planner has as an outline, then by size."""
-    turn, size = 0., 0.
-    if surface.kind in (Cylinder, Cone):            # the area on the surface is the sum of height, weighted by the radius, times angle
-        for line in loop:
-            radial = [surface._radial(point) for point in line.points]
-            height = [_dot(_step(surface.origin, point), surface.axis) for point in line.points]
-            angle = [0.]
-            for one, two in zip(radial, radial[1:]):
-                angle.append(angle[-1] + math.atan2(_dot(surface.axis, _cross(one, two)), _dot(one, two)))
-            level = [surface.start * at + surface.slope * at * at / 2 for at in height]
-            turn += angle[-1]
-            size += _summed(lambda step: sum((level[index] + level[index + step]) / 2 * (angle[index + step] - angle[index])
-                                             for index in range(0, len(angle) - 1, step)), len(angle) - 1)
-    if surface.kind in (Plane, None) or abs(turn) > math.pi:
-        origin = loop[0].points[0]
-        parts = [[_step(origin, point) for point in line.points] for line in loop]
-        size = math.hypot(*(sum(_summed(lambda step: sum(_cross(steps[index], steps[index + step])[axis] for index in range(
-            0, len(steps) - 1, step)), len(steps) - 1) for steps in parts) for axis in range(3)))
-    return abs(turn) <= math.pi, abs(turn) <= math.pi and not any((line.face, line.number) in around for line in loop), -abs(size)
+def _ranked(loops, surface, around, curves):
+    """The loops in their order: those round the axis of a cylinder or cone, then the outline, then the others by size.
+
+    The outline has only lines that are outlines of cells for the planner, and is the largest of the loops of which that is true. Of
+    curved lines the size is found with more and more points, until it is certain which one that is; None when it does not get so.
+    """
+    round_ = [surface.kind in (Cylinder, Cone) and abs(_turn(loop, surface)) > math.pi for loop in loops]
+    outer = [not turns and all((line.face, line.number) in around for line in loop) for loop, turns in zip(loops, round_)]
+    sizes = [_size(loop, None if turns else surface, curves, 4) for loop, turns in zip(loops, round_)]
+    if sum(outer) > 1 and surface.kind is not None and not any(round_):
+        for power in range(4, 13):
+            if power > 4:
+                sizes = [_size(loop, surface, curves, power) if first else size for loop, first, size in zip(loops, outer, sizes)]
+            (most, wrong), (next_, also), *_rest = sorted((size for size, first in zip(sizes, outer) if first), reverse=True)
+            if most - next_ > 8 * max(wrong + also, *(doubt for (_size_, doubt), first in zip(sizes, outer) if first)):
+                break
+        else:
+            return None
+    return [loops[index] for index in sorted(range(len(loops)), key=lambda index: (not round_[index], not outer[index], -sizes[index][0]))]
 
 
-def _summed(of, count):
-    """A sum over the steps of a line as it would be with ever smaller ones: ``of`` gives it for every point, every second one, ..."""
-    found = [of(2 ** power) for power in reversed(range(count.bit_length()))]
-    for order in range(1, len(found)):
-        found = [fine + (fine - rough) / (4 ** order - 1) for rough, fine in zip(found, found[1:])]
-    return found[0]
+def _turn(loop, surface):
+    """The angle of a loop round the axis."""
+    radial = [[surface._radial(point) for point in line.points] for line in loop]
+    return sum(math.atan2(_dot(surface.axis, _cross(one, two)), _dot(one, two)) for steps in radial for one, two in zip(steps, steps[1:]))
+
+
+def _size(loop, surface, curves, power):
+    """``(area, how far it may be wrong)`` of a loop on a surface, or as it is seen where it is largest: with 2 ** power steps in each
+    curved line, extrapolated to steps without end. The difference to what half as many steps give is more than the error."""
+    whole, wrong, start = 0., 0., np.array(loop[0].points[0])
+    for line in loop:
+        points = np.array(line.points)
+        if len(points) > 2 and power > 4:
+            more, step = np.asarray(curves[line.face][line.number].evaluate(np.linspace(0., 1., 2 ** power + 1)), dtype=float), 2 ** (power - 4)
+            points = more if math.dist(more[step], points[1]) <= math.dist(more[-1 - step], points[1]) else more[::-1]
+        if surface is None or surface.kind in (Plane, None):
+            steps = points - start
+            part = lambda step: np.cross(steps[:-1:step], steps[step::step]).sum(axis=0) / 2
+        else:                                       # the area on the surface is the sum of height, weighted by the radius, times angle
+            offset = points - surface.origin
+            height = offset @ surface.axis
+            radial, level = offset - np.outer(height, surface.axis), surface.start * height + surface.slope * height * height / 2
+            angle = np.concatenate(([0.], np.cumsum(np.arctan2(np.cross(radial[:-1], radial[1:]) @ surface.axis,
+                                                               np.einsum("ij,ij->i", radial[:-1], radial[1:])))))
+            part = lambda step: np.array([(level[:-1:step] + level[step::step]) @ np.diff(angle[::step]) / 2])
+        found, less = [part(2 ** order) for order in reversed(range((len(points) - 1).bit_length()))], None
+        for order in range(1, len(found)):          # in the end ``less`` is what is found without the smallest steps
+            less, found = found[0], [fine + (fine - rough) / (4 ** order - 1) for rough, fine in zip(found, found[1:])]
+        whole = whole + found[0]
+        wrong += 0. if less is None else float(np.linalg.norm(found[0] - less))
+        wrong += _ROUNDING * float(np.max(np.abs(points)) * np.abs(np.diff(points, axis=0)).sum())
+    return float(np.linalg.norm(whole)), wrong
 
 
 def _sides(loop):
