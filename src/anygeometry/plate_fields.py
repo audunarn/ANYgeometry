@@ -25,7 +25,7 @@ What the fields mean, for strength or for a mesh, is for the caller to say. Cont
   in whatever order they come. Where plates in one surface are joined to a field, the largest of them decides which ends of its
   lines are one place. If that makes one place of two that are apart on their own plate, the outline of this field counts as open.
   Two surfaces are the same at a line only within the smaller tolerance of the two plates. A line that is within one place as a
-  whole is no line of a field.
+  whole is no line of a field, and does not join two plates.
 * **Contacts** are points away from the lines of the fields: one within the tolerance of its own plate from a line of a field with
   that plate is on that line and is not listed. That is never the larger one of a plate beside it, which would hide contacts on a
   small plate. One on a seam within a field is listed for each of the two plates, once for each of them. What meets
@@ -38,11 +38,13 @@ What the fields mean, for strength or for a mesh, is for the caller to say. Cont
   plates agree. Each line is judged for itself. One with both ends in one place is not straight. ``straight_side`` says where it
   cannot be decided. That a line is straight decides only how it is given here, and the shape, sides and lengths: places, contacts
   and the relation of two plates, which is judged at the middle of their line, are those of the line as it is stored.
-  Lengths are those of the polyline.
+  Lengths are those of the polylines.
   On which side of a curved line a contact lies is judged with the bounds of the curve itself; if they do not decide it, the
   contact is listed.
-* **Rectangles** have four right angles, and opposite sides that differ by at most 1e-4 of the shorter one. Length and width are those
-  of the first two sides.
+* **Rectangles** have four right angles between their lines, and opposite sides that differ by at most 1e-4 of the shorter one. Length
+  and width are the distances between the ends of the first two sides. Plates may meet with little gaps or steps, within the tolerance
+  that the planner allows; the length of a side is that of its lines without them. Where a line at a corner is no line of the field
+  because it is within one place, the sides are measured as far as the sides beside them.
 * **Surfaces.** A cone of one radius is a cylinder, and so is an extruded ellipse that is a circle seen along the extrusion. Other
   extruded, ruled and free surfaces have no radius, and it is not known whether they continue each other, also if they happen to be flat.
 * **What is not known** is said, never guessed: ``undecided`` of a field, ``unknown`` as a relation, ``unexplained`` as the kind
@@ -87,7 +89,7 @@ from .extrusions import EllipseDirectrix
 from .intersection_survey import IntersectionSurvey
 from .line_ranges import LineRange
 from .material_arrangement import MaterialDomain
-from .nurbs import NurbsSurface
+from .nurbs import CurveOnSurface, NurbsCurve, NurbsSurface
 from .plane_ruled import PlaneRuledSupport
 from .serialization import to_dict
 from .surfaces import Cone, Cylinder, ExtrudedSurface, Plane
@@ -596,10 +598,11 @@ def _joined(plates, middles, coarse, curves):
                     line, item, middles, max(plates[face].tolerance, plates[other].tolerance)) for cell in users.get((other, item.number), ())]
             else:
                 others = [cell for cell in seams[frozenset(line.ends), middles[face][index]] if cell[0] in beyond]
-            if len(others) == 1 and len(cells) == 1:
+            least, most = (of([plates[item].tolerance for item in (face, *beyond) if item in plates]) for of in (min, max))
+            if len(others) == 1 and len(cells) == 1 and not _within(line, curves, least):
                 parent[_root(parent, cells[0])] = _root(parent, others[0])
                 joined.add((face, index))
-            elif not _in_one_place(line, plates, curves):        # a plate beside a larger one can have a line that the larger one has not
+            elif not _within(line, curves, most):   # a plate beside a larger one can have a little line that the larger one has not
                 unmatched.update(cells)
         for cell in cells:
             lines[cell].append((face, index))
@@ -801,13 +804,32 @@ def _contact_faces(contact):
     return found or None
 
 
-def _in_one_place(line, plates, curves):
+def _within(line, curves, tolerance):
     """Whether a line is within one place as a whole."""
-    if line.ends[0] != line.ends[1]:
+    if any(abs(a - b) > tolerance for a, b in zip(line.points[0], line.points[-1])):
         return False
-    curve, tolerance = curves[line.face][line.number], plates[line.face].tolerance
-    return len(line.points) == 2 or any(item is not None and np.max(np.subtract(*item.bounds(0., 1.)[::-1])) <= tolerance
-                                        for item in (curve, _seen(curve, np.eye(3))))
+    if len(line.points) == 2:
+        return True
+    curve, points = curves[line.face][line.number], np.array(line.points)
+    moved = _seen(curve, np.eye(3))
+    if moved is not None:
+        curve, points = moved, points - np.asarray(curve.evaluate(0.), dtype=float)
+    low, high = points.min(axis=0), points.max(axis=0)          # what it has at least
+    parts = [(0., 1., *curve.bounds(0., 1.))]
+    for _ in range(200):                            # the parts that make it widest are divided, until it is known
+        under, over = (of([part[index] for part in parts], axis=0) for of, index in ((np.min, 2), (np.max, 3)))
+        axis = int(np.argmax(over - under))
+        if over[axis] - under[axis] <= tolerance:
+            return True
+        for lower, upper, *_box in {min(parts, key=lambda part: part[2][axis])[:2], max(parts, key=lambda part: part[3][axis])[:2]}:
+            middle = (lower + upper) / 2
+            at = np.asarray(curve.evaluate(np.array((lower, middle, upper))), dtype=float)
+            low, high = np.minimum(low, at.min(axis=0)), np.maximum(high, at.max(axis=0))
+            if np.any(high - low > tolerance):
+                return False
+            parts = [part for part in parts if part[:2] != (lower, upper)]
+            parts += [(*ends, *curve.bounds(*ends)) for ends in ((lower, middle), (middle, upper))]
+    return False
 
 
 def _border(cells, plates, middles, joined, curves, coarse, numbers):
@@ -815,8 +837,9 @@ def _border(cells, plates, middles, joined, curves, coarse, numbers):
     lines = {(face, index): (plates[face].lines[index], middles[face][index])
              for keys in cells.values() for face, index in keys if (face, index) not in joined}
     faces, merged = {face for face, _number in cells}, False
+    size = max(plates[face].tolerance for face in faces)
     if not coarse.isdisjoint(faces) and lines:      # with the tolerance of the plates of this field alone
-        size, names = max(plates[face].tolerance for face in faces), defaultdict(lambda: next(numbers))
+        names = defaultdict(lambda: next(numbers))
         found = iter([names[number] for number in same_places([point for line, _middle in lines.values() for point in (
             line.points[0], line.points[-1], line.points[len(line.points) // 2])], size)])
         for key, (line, middle) in lines.items():
@@ -832,7 +855,7 @@ def _border(cells, plates, middles, joined, curves, coarse, numbers):
         for face, index in keys:
             if (face, index) not in joined:
                 line, middle = lines[face, index]
-                if not _in_one_place(line, plates, curves):
+                if line.ends[0] != line.ends[1] or not _within(line, curves, size):
                     # Each of two plates in one surface has its own copy of a line on their seam.
                     shared = any(item.relation == "continues" for item in line.plates)
                     sides_of[(frozenset(line.ends), middle) if shared else (face, index)].append(line)
@@ -856,7 +879,7 @@ def _field(cells, border, inside, merged, plates, unmatched, surfaces, touched, 
     if loops:
         if len(loops) > 1:
             around = {(face, index) for face, number in cells for index, _ahead in plates[face].cells[number][0]}
-            loops = _ranked(loops, surfaces[faces[0]], around, curves)
+            loops = _ranked(loops, surfaces[faces[0]], around, curves, max(plates[face].tolerance for face in faces))
     if loops:
         loops = [tuple(_short(line, straight) for line in loop) for loop in loops]
         sides = _sides(loops[0])
@@ -915,18 +938,28 @@ def _loops(lines):
     return loops
 
 
-def _ranked(loops, surface, around, curves):
+def _ranked(loops, surface, around, curves, tolerance):
     """The loops in their order: those round the axis of a cylinder or cone, then the outline, then the others by size.
 
-    The outline has only lines that are outlines of cells for the planner, and is the largest of the loops of which that is true. Of
-    curved lines the size is found with more and more points, until it is certain which one that is; None when it does not get so.
+    The outline has only lines that are outlines of cells for the planner. If that is true of several loops, it is on a flat field the
+    one that holds the others, and else the largest: the size is found with more and more points, until it is certain which one that
+    is. None when it does not get so.
     """
-    round_ = [surface.kind in (Cylinder, Cone) and abs(_turn(loop, surface)) > math.pi for loop in loops]
+    round_ = [surface.kind in (Cylinder, Cone) and abs(_turn(loop, surface, curves)) > math.pi for loop in loops]
     outer = [not turns and all((line.face, line.number) in around for line in loop) for loop, turns in zip(loops, round_)]
     if len(loops) == 2 and sum(outer) == 1 and not any(round_):
         return loops if outer[0] else loops[::-1]   # the sizes decide nothing
     sizes = [_size(loop, None if turns else surface, curves, 4) for loop, turns in zip(loops, round_)]
-    if sum(outer) > 1 and surface.kind is not None and not any(round_):
+    order = sorted(range(len(loops)), key=lambda index: (not round_[index], not outer[index], -sizes[index][0]))
+    if sum(outer) > 1 and surface.flat:
+        normal, able = surface.normal(None), [index for index in order if outer[index]]
+        first = next((index for index in able if all(any(_side([loops[index]], np.array(line.points[0]), normal, curves, tolerance)
+                                                         for line in loops[other]) for other in able if other != index)), None)
+        if first is None:
+            return None
+        order.remove(first)
+        order.insert(0, first)
+    elif sum(outer) > 1 and surface.kind is not None and not any(round_):
         for power in range(4, 13):
             if power > 4:
                 sizes = [_size(loop, surface, curves, power) if first else size for loop, first, size in zip(loops, outer, sizes)]
@@ -935,18 +968,39 @@ def _ranked(loops, surface, around, curves):
                 break
         else:
             return None
-    return [loops[index] for index in sorted(range(len(loops)), key=lambda index: (not round_[index], not outer[index], -sizes[index][0]))]
+        order.sort(key=lambda index: (not outer[index], -sizes[index][0]))
+    return [loops[index] for index in order]
 
 
-def _turn(loop, surface):
+def _traced(line, curves, power):
+    """Points of a line along its loop, in parts without a knot: 2 ** power steps in each of them. A straight line has one step."""
+    if len(line.points) == 2:
+        return [np.array(line.points)]
+    curve = curves[line.face][line.number]
+    spline = curve.pcurve if isinstance(curve, CurveOnSurface) else curve
+    stops = [0., 1.]
+    if isinstance(spline, NurbsCurve):
+        start, end = spline.domain
+        stops = sorted({0., 1., *((knot - start) / (end - start) for knot in spline.knots if min(start, end) < knot < max(start, end))})
+    if len(stops) == 2 and 2 ** power == CURVE_POINTS - 1:
+        return [np.array(line.points)]
+    steps = np.linspace(0., 1., 2 ** power + 1)
+    at = np.concatenate([low + (high - low) * steps for low, high in zip(stops, stops[1:])])
+    points, ends = np.asarray(curve.evaluate(at), dtype=float), np.asarray(curve.evaluate(_STATIONS[[1, -2]]), dtype=float)
+    if math.dist(ends[1], line.points[1]) < math.dist(ends[0], line.points[1]):
+        points = points[::-1]                       # in the loop the line runs the other way
+    return np.split(points, len(stops) - 1)
+
+
+def _turn(loop, surface, curves):
     """The angle of a loop round the axis."""
-    radial = [[surface._radial(point) for point in line.points] for line in loop]
+    radial = [[surface._radial(point) for point in part] for line in loop for part in _traced(line, curves, 4)]
     return sum(math.atan2(_dot(surface.axis, _cross(one, two)), _dot(one, two)) for steps in radial for one, two in zip(steps, steps[1:]))
 
 
 def _size(loop, surface, curves, power):
-    """``(area, how far it may be wrong)`` of a loop on a surface, or as it is seen where it is largest: with 2 ** power steps in each
-    curved line, extrapolated to steps without end. The difference to what half as many steps give is more than the error."""
+    """``(area, how far it may be wrong)`` of a loop on a surface, or as it is seen where it is largest: with 2 ** power steps between
+    the knots of its curves, extrapolated to steps without end. How far it may be wrong is the difference to half as many steps."""
     flat, start = surface is None or surface.kind in (Plane, None), loop[0].points[0]
     if flat and all(len(line.points) == 2 for line in loop):
         steps = [_step(start, line.points[0]) for line in loop]
@@ -954,11 +1008,7 @@ def _size(loop, surface, curves, power):
         reach, far = max(abs(value) for step in steps for value in step), max(abs(value) for line in loop for value in line.points[0])
         return math.hypot(*(sum(part[axis] for part in parts) / 2 for axis in range(3))), _ROUNDING * len(loop) * reach * (reach + far)
     whole, wrong, start = 0., 0., np.array(start)
-    for line in loop:
-        points = np.array(line.points)
-        if len(points) > 2 and power > 4:
-            more, step = np.asarray(curves[line.face][line.number].evaluate(np.linspace(0., 1., 2 ** power + 1)), dtype=float), 2 ** (power - 4)
-            points = more if math.dist(more[step], points[1]) <= math.dist(more[-1 - step], points[1]) else more[::-1]
+    for points in (part for line in loop for part in _traced(line, curves, power)):
         if flat:
             steps = points - start
             part = lambda step: np.cross(steps[:-1:step], steps[step::step]).sum(axis=0) / 2
@@ -1004,16 +1054,22 @@ def _shape(sides):
     if not all(side.straight for side in sides):
         return "curved outline", None, None
     if len(sides) == 4:
-        steps = [_step(side.start, side.end) for side in sides]
-        lengths = [math.sqrt(_dot(step, step)) for step in steps]
-        if all(abs(_dot(steps[i], steps[i - 1])) <= DIRECTION_TOLERANCE * lengths[i] * lengths[i - 1] for i in range(4)) and all(
-                abs(lengths[i] - lengths[i + 2]) <= 1e-4 * min(lengths[i], lengths[i + 2]) for i in range(2)):
-            return "rectangle", max(lengths[:2]), min(lengths[:2])
+        first, last = ([_unit(_step(*side.lines[index].points)) for side in sides] for index in (0, -1))
+        if all(abs(_dot(first[i], last[i - 1])) <= DIRECTION_TOLERANCE for i in range(4)):
+            for lengths in ([math.dist(side.start, side.end) for side in sides],
+                            [_dot(first[i], _step(sides[i - 1].end, sides[(i + 1) % 4].start)) for i in range(4)]):
+                if all(abs(lengths[i] - lengths[i + 2]) <= 1e-4 * min(lengths[i], lengths[i + 2]) for i in range(2)):
+                    return "rectangle", max(lengths[:2]), min(lengths[:2])
     return {3: "triangle", 4: "quadrilateral"}.get(len(sides), "polygon"), None, None
 
 
 def _holds(loops, point, normal, curves, tolerance):
     """Whether a flat outline with openings holds a point, or has it on a line; True when that cannot be decided."""
+    return _side(loops, point, normal, curves, tolerance) is not False
+
+
+def _side(loops, point, normal, curves, tolerance):
+    """Whether a flat outline with openings holds a point; None when that cannot be decided, or the point is on a line."""
     drop = max(range(3), key=lambda axis: abs(normal[axis]))
     x, y = (axis for axis in range(3) if axis != drop)
     inside = False
@@ -1022,7 +1078,7 @@ def _holds(loops, point, normal, curves, tolerance):
         for line in loop:
             on, there = _passes(line, curves, point, tolerance)
             if on or on is None:
-                return True
+                return None
             points += there or line.points
         for a, b in zip(points, points[1:] + points[:1]):       # closed, also where two lines meet with a little gap
             if (a[y] > point[y]) != (b[y] > point[y]) and point[x] < a[x] + (point[y] - a[y]) * (b[x] - a[x]) / (b[y] - a[y]):

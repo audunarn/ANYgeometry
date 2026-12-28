@@ -11,6 +11,7 @@ import pytest
 import anygeometry as ag
 from anygeometry import GeometryError, GeometryModel, from_dict, plan_intersections, survey_intersections, to_dict
 from anygeometry.batch_intersections import _InteriorContactPlan
+from anygeometry.arrangement_geometry import BezierPath
 from anygeometry.extrusions import EllipseDirectrix
 from anygeometry.nurbs import CurveOnSurface, NurbsCurve, NurbsSurface
 from anygeometry.plate_fields import CURVE_POINTS, PLACE_FACTOR, FieldDoubt, LinePlate, _Surface, plate_fields, same_places
@@ -1162,7 +1163,7 @@ def test_a_cylinder_and_a_cone_continue_each_other_like_two_cones(below, above, 
     assert {field.radius for field in found} == ({2.} if not below and not above else {None} if one or below else {2., None})
 
 
-@pytest.mark.parametrize("turns", [(0., .5), (0., .245, .249, .5), (0., .245, .24504, .5)])
+@pytest.mark.parametrize("turns", [(0., .5), (0., .245, .249, .5), (0., .245, .2454, .5), (0., .245, .24504, .5)])
 def test_a_short_part_of_a_seam_between_a_small_and_a_large_plate(turns):
     """A place is .14 mm on the small plate and 10 mm on the large one."""
     model = coarse(); at = lambda angle, z: model.add_point(2 * math.cos(angle), 2 * math.sin(angle), z)
@@ -1174,4 +1175,65 @@ def test_a_short_part_of_a_seam_between_a_small_and_a_large_plate(turns):
         ends, edge = rim((0., .5), z)
         model.add_face([*seam, model.add_line(corner[-1], ends[-1]), *edge, model.add_line(ends[0], corner[0])],
                        surface=ag.Cylinder((0, 0, min(z, 0.)), (0, 0, 1), (1, 0, 0), 2., abs(z), 0., .5))
-    field, = fields(model).fields; assert len(field.cells) == 2 and len(field.loops) == 1 and codes(field) == [] and field.radius == 2.
+    field, = fields(model).fields; assert len(field.cells) == 2 and field.radius == 2.
+    if turns[-2] == .2454:                          # .8 mm: two places on the small plate and one on the large one, which has not this part
+        assert codes(field) == ["open_outline"]
+    else:
+        assert len(field.loops) == 1 and codes(field) == []
+
+
+@pytest.mark.parametrize("off", [0., 8e-7, -8e-7])
+@pytest.mark.parametrize("gap", [0., 5e-7])
+@pytest.mark.parametrize("order", [(0, 1, 2), (2, 0, 1)])
+def test_plates_that_meet_within_the_tolerance_are_the_rectangle_of_their_sides(order, gap, off):
+    model = GeometryModel(tolerance=ag.TolerancePolicy(length=1e-6))
+    for index in order:
+        x, y = index * (1 + gap), index * off; outline(model, [(x + a, y + b, 0.) for a, b in ((0, 0), (1, 0), (1, 1), (0, 1))])
+    field, = fields(model).fields; assert (field.shape, codes(field), field.proven) == ("rectangle", [], True)
+    assert field.length == pytest.approx(3., abs=3e-6) and field.width == pytest.approx(1., abs=1e-12)
+
+
+@pytest.mark.parametrize("angle, shape", [(0., "rectangle"), (5e-8, "rectangle"), (5e-7, "quadrilateral")])
+def test_the_angles_of_a_rectangle_are_those_between_its_lines(angle, shape):
+    model = GeometryModel(); outline(model, ((0, 0, 0), (4, 0, 0), (4 + 2 * angle, 2, 0), (2 * angle, 2, 0)))
+    field, = fields(model).fields; assert (field.shape, field.proven) == (shape, True)
+
+
+@pytest.mark.parametrize("knots", [(.201, .22, .241), (.25, .5, .75), None])
+def test_the_openings_are_in_the_order_of_their_size_however_a_curve_is_divided(knots):
+    model = GeometryModel(); outer = model.add_points([(0, 0, 0), (10, 0, 0), (10, 5, 0), (0, 5, 0)])
+    face = model.add_face([model.add_line(*ends) for ends in zip(outer, outer[1:] + outer[:1])], surface=FLAT)
+    a, b, c, d = model.add_points([(1, 1, 0), (3, 1, 0), (3, 2, 0), (1, 2, 0)]); top = ((3, 2, 0), (1.8, 2, 0), (1.6, 3, 0), (1.4, 2, 0), (1, 2, 0))
+    if knots:
+        roof = [model.add_curve(c, d, NurbsCurve(1, (0, 0, *(1 - knot for knot in knots[::-1]), 1, 1), top))]
+    else:
+        corner = [c, *model.add_points(top[1:-1]), d]; roof = [model.add_line(one, two) for one, two in zip(corner, corner[1:])]
+    other = model.add_points([(6, 1, 0), (8.1, 1, 0), (8.1, 2, 0), (6, 2, 0)])
+    rest = [model.add_line(*ends) for ends in zip(other, other[1:] + other[:1])]
+    ag.trim_face(model, face, [[ag.OrientedEdge(edge, True) for edge in hole] for hole in (
+        [model.add_line(a, b), model.add_line(b, c), *roof, model.add_line(d, a)], rest)])
+    field, = fields(model).fields; assert [min(point[0] for line in loop for point in line.points) for loop in field.loops] == [0., 1., 6.]
+
+
+@pytest.mark.parametrize("degree", [3, 5, 8])
+@pytest.mark.parametrize("bow, small", [(1.98e-4, True), (2.05e-4, True), (3.5e-4, False)])
+def test_whether_a_curve_is_within_a_place_does_not_depend_on_its_control_points(bow, small, degree):
+    """The first two are smaller than a place, but the box round their control points is not when there are only a few of them."""
+    model = placed(1e-3); end, along, across = np.full(3, 9.7e-4), np.ones(3), np.array((-2., 1., 1.))
+    rows = np.array((0 * end, end / 3, 2 * end / 3 - bow * across, end))
+    for count in range(4, degree + 1):
+        rows = np.array([rows[0], *(k / count * rows[k - 1] + (1 - k / count) * rows[k] for k in range(1, count)), rows[-1]])
+    assert (np.max(np.ptp(BezierPath(tuple(map(tuple, rows))).evaluate(np.linspace(0, 1, 4001)), axis=0)) < 1e-3) == small
+    corner = model.add_points([tuple(place) for place in (end, 2 * along, 2 * along + across, across - along, -along, 0 * end)])
+    edges = [model.add_line(*ends) for ends in zip(corner, corner[1:])]
+    edges.append(model.add_spline(corner[-1], model.add_points([tuple(row) for row in rows[1:-1]]), corner[0]))
+    model.add_face(edges, surface=ag.Plane((0, 0, 0), tuple(along), tuple(across)))
+    field, = fields(model).fields; assert (field.shape, field.proven) == (("rectangle", True) if small else ("unknown", False))
+
+
+@pytest.mark.parametrize("overlap, one", [(0., False), (.0005, False), (.0009, False), (.002, True), (.5, True)])
+def test_plates_that_meet_in_one_place_only_are_two_fields(overlap, one):
+    model = placed(1e-3); outline(model, ((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)))
+    outline(model, ((1, 1 - overlap, 0), (2, 1 - overlap, 0), (2, 2 - overlap, 0), (1, 2 - overlap, 0)))
+    found = fields(model).fields; assert len(found) == (1 if one else 2) and all(field.proven for field in found)
+    assert {field.shape for field in found} == ({"polygon"} if one else {"rectangle"})
