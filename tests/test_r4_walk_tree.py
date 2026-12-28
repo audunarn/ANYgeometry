@@ -212,7 +212,7 @@ def test_a_hole_is_asked_after_the_outer_loop(monkeypatch, full):
     assert [tree.holds(*uv) for uv in feet(model, face, points[:4])] == [False, True, True, False]
     # A point outside the outer loop never asks the hole, whose own refusal the walk would not meet either.
     fresh = wt.WalkTree(tree.support, tree.bounds, tree.tolerance)
-    assert fresh.holds(*feet(model, face, [world(2., 1.)])[0]) is False and fresh.loops[1] is None
+    assert fresh.holds(*feet(model, face, [world(2., 1.)])[0]) is False and 1 not in fresh.loops
 
 
 @pytest.mark.parametrize("name", ["cylinder and cylinder", "cone and cylinder", "cone and plate"])
@@ -698,6 +698,26 @@ def _merge_length(model, face):
     model._tolerance = dataclasses.replace(model._tolerance, area=model._tolerance.area*2)
 
 
+def _policy_as_array(model, face):
+    model._tolerance = copy.copy(model._tolerance)
+    object.__setattr__(model._tolerance, "merge_length", np.array([1., 2.]))
+
+
+def _tag_that_is_no_text(model, face):
+    model._tags.setdefault(EntityRef("edge", model.faces[face].loop[0].edge), set()).add(7)
+
+
+def _stamp_as_array(model, face):
+    # The stamp of a kept circle, first as an array and then changed in it.
+    edge = next(model.edges[use.edge] for use in model.faces[face].loop if type(model.edges[use.edge].curve) is Arc)
+    if edge.id in model._arc_cache:
+        stamp, frame = model._arc_cache[edge.id]
+        if type(stamp) is np.ndarray:
+            stamp[0] = 5
+        else:
+            model._arc_cache[edge.id] = np.array([stamp], dtype=object), frame
+
+
 def _flipped(model, face):
     use = model.faces[face].loop[0]
     object.__setattr__(use, "forward", not use.forward)
@@ -718,7 +738,8 @@ def _notch(cut):
 
 
 NOTCHED = [_start_as_float, _end_as_numpy, _edge_as_float, _direction_as_number, _direction_as_array, _other_record_id, _spline_controls,
-           _via_as_float, _extra_on_the_support, _merge_length, _flipped, _circle, _lost_vertex, _lost_edge, _no_position]
+           _via_as_float, _extra_on_the_support, _merge_length, _policy_as_array,
+           _tag_that_is_no_text, _stamp_as_array, _flipped, _circle, _lost_vertex, _lost_edge, _no_position]
 
 
 @pytest.mark.parametrize("damage", NOTCHED)
@@ -744,7 +765,7 @@ def test_a_damage_after_any_number_of_calls_has_the_answers_of_the_route_without
             ask(before)
             damage(model, face)
             ask(4)
-            damage(model, face) if damage in (_flipped, _circle, _merge_length, _direction_as_array) else None
+            damage(model, face) if damage in (_flipped, _circle, _merge_length, _direction_as_array, _stamp_as_array) else None
             ask(3)
         return found
     for before in range(5):
@@ -884,7 +905,7 @@ def test_the_whole_pieces_of_many_loops_count_as_well(monkeypatch):
     assert all(outcome(model, face, world(.9, 1.)) for model, face, world in kept)
     model, face, _ = kept[0]
     tree = tree_of(model, face)
-    assert tree.count == 2*len(model.faces[face].loop) and tree.loops[0] is None
+    assert tree.count == 2*len(model.faces[face].loop) and not tree.loops
 
 
 def test_threads_count_only_the_pieces_that_are_kept(monkeypatch):
@@ -905,6 +926,45 @@ def test_threads_count_only_the_pieces_that_are_kept(monkeypatch):
     def held(piece):
         return 1+sum(map(held, piece.halves or ()))
     assert tree.count == sum(map(held, tree.loops[0]))
+
+
+def test_a_kept_stamp_that_can_change_in_place_is_no_key(monkeypatch):
+    quick_edges(monkeypatch)
+    found = []
+    for kept in (True, False):
+        model, face, points = _notch(True)
+        with monkeypatch.context() as patch:
+            if not kept:
+                patch.setattr(wt.TreeUse, "of", classmethod(lambda cls, model, face_id: None))
+            answers = []
+            model.arc_frame(next(use.edge for use in model.faces[face].loop if type(model.edges[use.edge].curve) is Arc))
+            for step in (lambda: _stamp_as_array(model, face), lambda: _stamp_as_array(model, face),
+                         lambda: _circle(model, face)):
+                step()
+                answers += [outcome(model, face, points[0]), outcome(model, face, points[0])]
+        found.append(answers)
+    assert found[0] == found[1] and "refused" in found[0][-1][1]
+
+
+def test_two_threads_that_form_the_same_roots_keep_one_set(monkeypatch):
+    from threading import Barrier
+    quick_edges(monkeypatch)
+    model, face, world = sector()
+    outcome(model, face, world(.9, 1.))
+    barrier, roots = Barrier(2, timeout=60), wt.WalkTree._roots
+
+    def together(self, bound):
+        made = roots(self, bound)
+        barrier.wait()
+        return made
+    monkeypatch.setattr(wt.WalkTree, "_roots", together)
+    with ThreadPoolExecutor(2) as pool:
+        assert len(set(pool.map(lambda _: outcome(model, face, world(.8, .66)), range(2)))) == 1
+    tree = tree_of(model, face)
+
+    def held(piece):
+        return 1+sum(map(held, piece.halves or ()))
+    assert tree.count == sum(map(held, tree.loops[0])) > tree.whole
 
 
 @pytest.mark.parametrize("name", list(base.SHAPES))

@@ -8528,16 +8528,16 @@ class GeometryModel:
             # The band alone cannot certify the foot's material side.
             inside_trim = np.empty(len(uv), dtype=bool)
             for index, candidate in enumerate(uv):
-                if known[index] is not None:
-                    inside_trim[index] = known[index]
-                    if known[index] and cover is not None:
-                        cover.walked(True, None, self.tolerance.length)     # as after the walk, in the order of the points
-                    continue
                 if cover is not None and cover.inside(float(candidate[0]), float(candidate[1])):
                     inside_trim[index] = True
                     continue
                 if cover is not None and cover.on_edge(float(candidate[0]), float(candidate[1])):
                     inside_trim[index] = False
+                    continue
+                if known[index] is not None:
+                    inside_trim[index] = known[index]
+                    if known[index] and cover is not None:
+                        cover.walked(True, None, self.tolerance.length)     # as after the walk, in the order of the points
                     continue
                 inside_trim[index] = domain.contains_uv(candidate, self.tolerance.length, boundary=False)
                 if cover is not None:
