@@ -27,7 +27,8 @@ What the fields mean, for strength or for a mesh, is for the caller to say. Cont
   line that is within one place as a whole is no line of a field.
 * **Contacts** are points away from the lines of the fields: one within the tolerance of its own plate from a line of a field with
   that plate is on that line and is not listed. That is never the larger one of a plate beside it, which would hide contacts on a
-  small plate. One on a seam within a field is listed for each of the two plates, and once for each of them.
+  small plate. One on a seam within a field is listed for each of the two plates, once for each of them. What meets
+  a plate in one place is one contact, with all of it.
 * **Plates at a line** are those that the planner names there. Of plates that continue each other along it, that can be one only.
 * **Curves.** A line that the planner has as straight has two points, any other ``CURVE_POINTS`` at equal steps of its parameter.
   Lengths and the order of loops by size are those of the polyline. The relation of two plates along a line is judged at its middle.
@@ -38,8 +39,8 @@ What the fields mean, for strength or for a mesh, is for the caller to say. Cont
 * **What is not known** is said, never guessed: ``undecided`` of a field, ``unknown`` as a relation, ``unexplained`` as the kind
   of a line. A field of a survey is never ``proven``, also when nothing speaks against it. ``proven`` is about the source and what
   is read from it here: a crossing that the planner missed without a word is missing here too.
-* **Outlines.** That of a plate without a division is checked for lines that touch or cross each other or themselves, other than at
-  a place that they share, to within a millionth of their length. The lines of a division are taken as the planner gives them.
+* **Outlines** are taken as they are: that of a plate without a division from the model, the lines of a division from the planner.
+  Whether an outline crosses itself or one of its openings is for the model to refuse; it is not checked here.
 
 Codes of :class:`FieldDoubt`, with the operands that they concern:
 
@@ -53,25 +54,23 @@ Codes of :class:`FieldDoubt`, with the operands that they concern:
 ``unknown_relation``       the angle to a plate at a line of the field is not known; the line says so too
 ``not_one_plane``          plates of the field continue each other two by two, but not all of them
 ``seam_mismatch``          the lines of a seam differ between its two plates, so that they could not be joined
-``open_outline``           the lines round the field do not close, or touch or cross each other; it then has no loops, sides or shape
+``open_outline``           the lines round the field do not close, or meet each other in a place; it then has no loops, sides or shape
 =========================  ==============================================================================================
 """
 from __future__ import annotations
 
 import math
 from collections import defaultdict, deque
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 
 import numpy as np
 
-from .arrangement_geometry import BezierPath, LinePath
+from .arrangement_geometry import LinePath
 from .batch_intersections import IntersectionPlan, _face_arrangement_tolerance
 from .errors import GeometryError
-from .exact_curves import EllipticArc
 from .intersection_survey import IntersectionSurvey
 from .material_arrangement import MaterialDomain
-from .nurbs import NurbsCurve, NurbsSurface
-from .nurbs_audit import _certify_pieces, certify_simple
+from .nurbs import NurbsSurface
 from .serialization import to_dict
 from .surfaces import Cone, Cylinder, Plane
 
@@ -242,32 +241,35 @@ class _Surface:
         radial = _unit(self._radial(point))
         return None if radial is None else _unit(tuple(a - self.slope * b for a, b in zip(radial, self.axis)))
 
-    def _away(self, point):
-        """Distance of a point from the surface, less what the rounding of coordinates of this size can make of it; from a cone
-        square to its axis."""
-        offset, size = _step(self.origin, point), [max(abs(a), abs(b)) for a, b in zip(self.origin, point)]
+    def _rounding(self, point):
+        """What the rounding of coordinates of this size can make of a distance from the surface."""
+        size = [max(abs(a), abs(b)) for a, b in zip(self.origin, point)]
         if self.flat:                               # a coordinate along the plane does not count, however large
-            return abs(_dot(offset, self._normal)) - _ROUNDING * sum(abs(a) * b for a, b in zip(self._normal, size))
+            return _ROUNDING * sum(abs(a) * b for a, b in zip(self._normal, size))
         across = [math.sqrt(max(0., 1. - a * a)) + abs(self.slope * a) for a in self.axis]
-        return (abs(math.hypot(*self._radial(point)) - self.start - self.slope * _dot(offset, self.axis))
-                - _ROUNDING * (self.start + sum(a * b for a, b in zip(across, size))))
+        return _ROUNDING * (self.start + sum(a * b for a, b in zip(across, size)))
+
+    def _away(self, point):
+        """Distance of a point from the surface; from a cone square to its axis."""
+        offset = _step(self.origin, point)
+        if self.flat:
+            return abs(_dot(offset, self._normal))
+        return abs(math.hypot(*self._radial(point)) - self.start - self.slope * _dot(offset, self.axis))
 
     def continues(self, other, point, near):
-        """Whether two surfaces with one normal at a common point are the same."""
+        """Whether two surfaces with one normal at a common point are the same there, and of one radius and slope."""
         if self.kind is not other.kind or self.kind is None:
             return False
-        if max(self._away(point), other._away(point)) > near:
+        rounding = self._rounding(point), other._rounding(point)
+        if self._away(point) > near + rounding[0] or other._away(point) > near + rounding[1]:
             return False
         if self.flat:
             return True
-        if self.kind is Cylinder:
-            same = abs(self.radius - other.radius) <= 1e-9 * max(1., self.radius)
-        else:
-            slope = math.copysign(other.slope, other.slope * _dot(self.axis, other.axis))         # along this axis
-            one, two = (math.hypot(*item._radial(point)) for item in (self, other))
-            same = (abs(self.slope - slope) <= 1e-9 * max(1., abs(self.slope))
-                    and abs(one - two) <= DIRECTION_TOLERANCE * max(one, two) + near)
-        return same and _sine(self.axis, other.axis) <= DIRECTION_TOLERANCE
+        slope = math.copysign(other.slope, other.slope * _dot(self.axis, other.axis))             # along this axis
+        one, two = (math.hypot(*item._radial(point)) for item in (self, other))
+        return (abs(self.slope - slope) <= DIRECTION_TOLERANCE and abs(one - two) <= near + sum(rounding)
+                and (self.kind is Cone or abs(self.radius - other.radius) <= near)
+                and _sine(self.axis, other.axis) <= DIRECTION_TOLERANCE)
 
     def at(self, face, other, point, near):
         """The plate ``face`` in the surface ``other`` as it leaves this one at ``point``."""
@@ -294,7 +296,6 @@ def plate_fields(model, source) -> PlateFields:
     plates, middles, blurred = _divisions(model, divided, surfaces)
     cells, joined, unmatched = _joined(plates, middles)
     curves = {face: plate._curves for face, plate in plates.items()}
-    blurred |= {face for face in plates.keys() - {item.face_id for item in source.arrangements} if _crossed(plates[face], curves)}
     borders = [_border(item, plates, middles, joined, curves) for item in cells]
     touched, doubts = _touched(model, source, plates, surfaces, cells, borders, curves), _doubts(model, source, plates, surfaces)
     proven = isinstance(source, IntersectionPlan)
@@ -481,7 +482,7 @@ def _touched(model, source, plates, surfaces, cells, borders, curves):
     for item, (border, inside) in zip(cells, borders):
         for face in {face for face, _number in item}:
             lines[face].update(((line.face, line.number), line) for line in (*border, *inside))
-    reached, touched, listed = {}, defaultdict(list), defaultdict(list)
+    reached, touched = {}, defaultdict(list)
     for position, faces, members in contacts:
         for face in faces:
             if face not in plates:
@@ -489,98 +490,17 @@ def _touched(model, source, plates, surfaces, cells, borders, curves):
             if face not in reached:
                 reached[face] = np.array([line.points[end] for line in lines[face].values() for end in (0, -1)], dtype=float).reshape(-1, 3)
             at, tolerance = _onto(plates[face], position), plates[face].tolerance
-            others = tuple(other for other in faces if other != face)
-            if not np.any(np.all(np.abs(reached[face] - at) <= tolerance, axis=1)) and not any(
-                    _passes(line, curves, at, tolerance)[0] for line in lines[face].values()) and not any(
-                    np.all(np.abs(at - known) <= tolerance) for known in listed[face, members, others]):
-                listed[face, members, others].append(at)
-                touched[face].append(FieldContact(face, position, members, others))
-    return touched
-
-
-def _crossed(plate, curves):
-    """Whether the lines of an outline that the planner did not divide touch or cross each other or themselves, away from the
-    places that they share. Decided with the bounds of the curves; True when these do not decide it."""
-    lines = [plate.lines[index] for loops in plate.cells for loop in loops for index, _ahead in loop]
-    shapes = [curves[line.face][line.number] for line in lines]
-    if not all(map(_simple, {id(shape): shape for shape in shapes}.values())):
-        return True
-    low, high = (np.array(ends) for ends in zip(*(shape.bounds(0., 1.) for shape in shapes)))
-    normal = plate.surface.normal if isinstance(plate.surface, Plane) else (0., 0., 1.)
-    for number, (one, first) in enumerate(zip(lines, shapes)):
-        near = np.all((low[number + 1:] <= high[number]) & (high[number + 1:] >= low[number]), axis=1)
-        for other in (number + 1 + np.flatnonzero(near)).tolist():
-            two, second = lines[other], shapes[other]
-            if one.edge is not None and one.edge == two.edge:                       # an edge used twice
+            if np.any(np.all(np.abs(reached[face] - at) <= tolerance, axis=1)) or any(
+                    _passes(line, curves, at, tolerance)[0] for line in lines[face].values()):
                 continue
-            shared = [end for end in (0, 1) if one.ends[end] in two.ends]
-            if shared and len(one.points) == len(two.points) == 2:
-                continue
-            places = [np.array(one.points[-end], dtype=float) for end in shared]
-            # Seen along the first line at the end that they share, or along the longer one.
-            for end in shared or [None]:
-                part = (0., 1.) if len(shared) < 2 else (end / 2, (end + 1) / 2)
-                line = max((one, two), key=lambda item: math.dist(item.points[0], item.points[-1]))
-                along = _step(line.points[0], line.points[-1]) if end is None else first.derivative(float(end))
-                near = max(plate.tolerance, 1e-6 * math.dist(line.points[0], line.points[-1]))      # less is rounding, if they leave as one
-                if _meet(first, second, (*part, 0., 1.), along, normal, places, near):
-                    return True
-    return False
-
-
-def _simple(curve):
-    """Whether a curve is certain not to cross itself; of kinds that are not listed only the planner makes any."""
-    if type(curve) is BezierPath:
-        degree = len(curve.controls) - 1
-        curve = NurbsCurve(degree, (0.,) * (degree + 1) + (1.,) * (degree + 1), curve.controls)
-    if type(curve) is EllipticArc:
-        return abs(curve.sweep_angle) <= math.tau
-    if type(curve) is not NurbsCurve or curve.dimension != 3 or curve.degree == 1 and len(curve.controls) == 2:
-        return True
-    for axes in ((0, 1), (0, 2), (1, 2)):           # simple in one view is simple
-        seen = [tuple(point[axis] for axis in axes) for point in curve.controls]
-        if len(set(seen)) < 2:
-            continue
-        flat = replace(curve, controls=tuple(seen))
-        if flat.exact_point(0.) != flat.exact_point(1.):
-            if certify_simple(flat):
-                return True
-        elif certify_simple(flat, 0., .5) and certify_simple(flat, .5, 1.) and _certify_pieces(
-                flat, (0., .5), flat, (.5, 1.), [(.5, .5), (0., 1.)], 4000):
-            return True
-    return False
-
-
-def _meet(first, second, whole, along, normal, places, tolerance):
-    """Whether parts of two curves meet away from ``places``; True when their bounds, seen along a direction, do not decide it."""
-    one = _unit(tuple(map(float, along)))
-    two = one and _unit(_cross(tuple(map(float, normal)), one))
-    if two:
-        turn = np.eye(4)
-        turn[:3, :3] = one, two, _cross(one, two)
-        turn[:3, 3] = -turn[:3, :3] @ (places[0] if places else np.asarray(first.evaluate(0.), dtype=float))
-        try:
-            first, second = (LinePath(*(tuple((turn[:3, :3] @ end + turn[:3, 3]).tolist()) for end in (curve.start, curve.end)))
-                             if type(curve) is LinePath else curve.transformed(turn) for curve in (first, second))
-            places = [turn[:3, :3] @ place + turn[:3, 3] for place in places]
-        except GeometryError:
-            pass                                    # a curve that cannot be turned is seen as it is
-    left, count = deque([whole]), 0
-    while left:
-        a, b, c, d = left.popleft()
-        (low, high), (below, above) = first.bounds(a, b), second.bounds(c, d)
-        under, over = np.maximum(low, below), np.minimum(high, above)
-        if np.any(under > over) or any(np.all(np.abs(under - place) <= tolerance) and np.all(np.abs(over - place) <= tolerance)
-                                       for place in places):
-            continue
-        count += 1
-        if count > 4000 or not (a < (a + b) / 2 < b and c < (c + d) / 2 < d):
-            return True
-        if np.max(high - low) >= np.max(above - below):
-            left += [(a, (a + b) / 2, c, d), ((a + b) / 2, b, c, d)]
-        else:
-            left += [(a, b, c, (c + d) / 2), (a, b, (c + d) / 2, d)]
-    return False
+            place = next((item for item in touched[face] if np.all(np.abs(item[0] - at) <= tolerance)), None)
+            if place is None:
+                place = at, position, set(), set()
+                touched[face].append(place)
+            place[2].update(members)
+            place[3].update(other for other in faces if other != face)
+    return {face: [FieldContact(face, position, tuple(sorted(members)), tuple(sorted(others))) for _at, position, members, others in found]
+            for face, found in touched.items()}
 
 
 def _onto(plate, point):

@@ -10,7 +10,8 @@ All notable user-visible changes to ANYgeometry are documented here.
   `import anygeometry` and the planners do not load it, and their results are unchanged. See [Plate fields](docs/PLATE_FIELDS.md).
 - **Added:** `anygeometry.plate_openings`: flat rectangular plate fields with rectangular openings, sharp or rounded, are divided into the
   rectangles between the edges of the openings, extended along the main direction. Each side of a part says which lines of the model
-  lie on it, or that it is open there. Any other field with openings is returned undivided, with a reason. The module is imported by
+  lie on it, or that it is open there, and each part has what of each plate is in it as polygons. Any other field with openings is
+  returned undivided, with a reason. The module is imported by
   its own name. See [Plate fields](docs/PLATE_FIELDS.md#rectangles-round-openings).
 - **Fixed:** faces that lie side by side on one NURBS surface can be planned and applied together with members, also
   when faces of other surfaces are among the operands (`plan_intersections`, `apply_intersections`), so a plate that is divided along its stiffeners can

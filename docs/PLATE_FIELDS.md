@@ -34,6 +34,11 @@ The docstring of the module is the contract, with the codes. In short:
   of the two, and where the larger one would make one place of two, the outline counts as open.
 - **Not known.** A field with a refused or approximate crossing, a seam that differs between its plates, or an outline that does not
   close says so. A field from a survey is never `proven`, even when `undecided` is empty.
+- **Limits of the plan that is read.** What the planner misses without a word is missing here too, also in a `proven` field. Known on
+  2026-12-28: coplanar plates that meet along a part of an edge can be missed when that edge is not along an axis of the model; a
+  flat plate in a plane through the axis of a cone; a member that ends on a cylinder hundreds of metres from the origin. A plate
+  through the seam of two cylinder patches can be named on one of them only; that gives `seam_mismatch`. An outline that crosses
+  itself or one of its openings is not noticed either: that is for the model to refuse.
 - **Not covered.** A plan for a part of the model, or with a kind of connection switched off, makes all its fields undecided (`not_compared`). A survey does not name its
   operands, so that is not noticed there: give it everything. Fields are not divided around openings here; see below.
 
@@ -67,4 +72,7 @@ for division in round_openings(found):        # one for each field with more tha
   side is open there: the plate goes on in the next part. A line is on the plate that borders it from within the part. A member that
   ends inside the field and lies along a side is on that side, not inside the part.
 - **Not divided.** Any other field with openings has no parts and a reason: `curved_field`, `undecided_field`, `not_a_rectangle`,
-  `other_opening`, `openings_touch`, `edges_too_close`, `line_at_opening` or `curved_seam`. So a member that stops at an opening leaves the field whole.
+  `other_opening`, `openings_touch`, `edges_too_close`, `line_at_opening` or `curved_seam`.
+  So a member that stops at an opening leaves the field whole.
+- **Limit.** The cells are those of the planner. With a coarse tolerance it can list an opening in the cell beside its own, when a line
+  passes within 32 times its tolerance of the opening. The parts and sides are then right, but a region can cover a rounded corner.
