@@ -351,8 +351,14 @@ def _near_support(support, point, tolerance):
 def _stays_on_support(curve, start, end, support, tolerance):
     """Whether ``curve`` stays within ``tolerance`` of ``support`` between two parameters: proved, or a refusal."""
     if type(curve) is LinePath:
-        return segment_on_support(support, curve.evaluate(start), curve.evaluate(end), tolerance)
-    if type(curve) is EllipticArc:
+        points = curve.evaluate(start), curve.evaluate(end)
+        answer = segment_on_support(support, *points, tolerance)
+        if not answer and type(support) is Cone and any(
+                float(support.radius_start) * float(support.height)
+                + (float(support.radius_end) - float(support.radius_start)) * float(np.subtract(p, support.origin) @ support.axis)
+                < 0 for p in points):
+            answer = None                                    # an end beyond the apex, that far the proof does not go
+    elif type(curve) is EllipticArc:
         answer = _arc_stays_on_support(curve, start, end, support, tolerance)
     else:
         answer = None
@@ -373,12 +379,19 @@ def _stays_on_support(curve, start, end, support, tolerance):
     return answer
 
 
+def _across(vector, axis):
+    """The part of an exact vector square to an exact axis."""
+    share = sum(a * b for a, b in zip(vector, axis)) / sum(a * a for a in axis)
+    return tuple(a - share * b for a, b in zip(vector, axis))
+
+
 def _arc_stays_on_support(arc, start, end, support, tolerance):
     """As :func:`_stays_on_support` for an arc; None where neither is proved.
 
     The bounds are trigonometric polynomials of degree 2 in the angle. Samples and the size of their coefficients
     decide them: an arc that runs along the support has small ones, however long it is."""
-    offset = np.array([float(a - b) for a, b in zip(exact_vector(arc.center), exact_vector(support.origin))])
+    exact = tuple(a - b for a, b in zip(exact_vector(arc.center), exact_vector(support.origin)))
+    offset = np.array([float(value) for value in exact])
     u, v = np.asarray(arc.u_vector, dtype=float), np.asarray(arc.v_vector, dtype=float)
     low, high = (arc.start_angle + t * arc.sweep_angle for t in (start, end))
     forms = []                                               # constant, cos, sin, cos 2, sin 2 and the size of the rounding
@@ -401,15 +414,17 @@ def _arc_stays_on_support(arc, start, end, support, tolerance):
         if min(float(first) + slope * height for height in heights) <= band:
             return None                                      # a stretch round the apex
         # The distance to the axis against the radius there: the height itself only counts through the slope.
-        o, p, q = (vector - float(vector @ axis) * axis for vector in (offset, u, v))
+        # Its large part, along the axis, is taken off before anything is rounded.
+        o, p, q = (np.array([float(value) for value in _across(vector, exact_vector(support.axis))])
+                   for vector in (exact, exact_vector(arc.u_vector), exact_vector(arc.v_vector)))
         for sign in (1., -1.):
             r, rp, rq = float(first) + sign * band + slope * float(offset @ axis), slope * rise[0], slope * rise[1]
             terms = (r * r - float(o @ o) + (rp * rp - float(p @ p) + rq * rq - float(q @ q)) / 2,
                      2 * (r * rp - float(o @ p)), 2 * (r * rq - float(o @ q)),
                      (rp * rp - float(p @ p) - rq * rq + float(q @ q)) / 2, rp * rq - float(p @ q))
             wide = abs(r) + abs(rp) + abs(rq) + sum(float(np.linalg.norm(vector)) for vector in (o, p, q))
-            long = float(np.linalg.norm(offset) + np.linalg.norm(u) + np.linalg.norm(v)) * (1 + abs(slope))
-            forms.append((tuple(sign * term for term in terms), wide * (wide + long)))
+            along = abs(slope) * (abs(float(offset @ axis)) + abs(rise[0]) + abs(rise[1]))
+            forms.append((tuple(sign * term for term in terms), wide * (wide + along)))
     answer = True
     for terms, size in forms:
         error = 16 * np.finfo(float).eps * size

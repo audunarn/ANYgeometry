@@ -198,3 +198,27 @@ def test_the_height_on_a_tall_pipe_does_not_blur_the_distance():
     model.add_member([model.add_arc(*model.add_points(
         [(shift + wide * math.cos(a), wide * math.sin(a), 50.) for a in (.2, .75, 1.3)]))])
     assert len(_plan(model).contacts) == 1
+
+
+def test_a_member_that_starts_at_the_apex_has_one_contact():
+    """R5-2: the whole stretch from the start to the crossing stays within 5e-10 m of the cone."""
+    model = GeometryModel()
+    p = model.add_points([(1., 0., 1.), (0., 1., 1.), (0., 0., 0.), (math.sqrt(.5), math.sqrt(.5), 1.)])
+    model.add_face_from_loop([OrientedEdge(model.add_arc(p[0], p[3], p[1]), True),
+                              OrientedEdge(model.add_line(p[1], p[2]), True),
+                              OrientedEdge(model.add_line(p[2], p[0]), True)],
+                             surface=Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 0., 1., 1., 0., math.pi / 2))
+    end = .5 + 5e-10 - 2.5e-8
+    model.add_member([model.add_line(*model.add_points([tuple(_polar(5e-10, .6, 0.)), tuple(_polar(end, .6, .5))]))])
+    assert len(_plan(model).contacts) == 1
+
+
+@pytest.mark.parametrize("gap", [5e-10, 9e-10, 9.999e-10])
+def test_an_arc_on_a_tall_pipe_up_to_the_tolerance(gap):
+    """R5-3"""
+    from anygeometry.exact_curves import EllipticArc
+    from anygeometry.member_arrangements import _stays_on_support
+    pipe = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), .02, 100., 0., math.pi / 2)
+    wide = .02 - 1e-8 * math.cos(.2) + gap
+    arc = EllipticArc((1e-8, 0., 50.), (wide, 0., 0.), (0., wide, 0.), .2, 1.1)
+    assert _stays_on_support(arc, 0., .3, pipe, 1e-9)

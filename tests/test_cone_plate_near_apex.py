@@ -650,21 +650,22 @@ def test_a_corner_that_dips_into_the_section_is_seen(z0, tip):
 
 def test_the_ellipse_stays_the_answer_where_it_holds_the_section():
     """Found by comparison with main: next to a tangent plane the arc is a better curve than the chart."""
-    q, lean, depth, dip, z0, side, turn = .2, 1e-7, 1.5e-9, 4e-5, 1.1659, .15, .8
+    from anygeometry.exact_curves import EllipticArc
+    frame = np.array([[0.18155260845351973, 0.9773022710635019, -0.10917381250943047],
+                      [0.9748287721560417, -0.19347109152134556, -0.11080524230506036],
+                      [-0.1294121916222234, -0.08630879282935403, -0.9878275542521946]])
+    move = lambda p: frame @ p
     model = GeometryModel()
-    _cone(model, 2., 2.4, 2.)
-    r = 2. + q * z0
-    x = lambda z: r + (q + lean) * (z - z0) - depth
-    y = math.sqrt(depth * (2 * r - depth))
-    c, s = math.cos(turn), math.sin(turn)
-    corners = [(x(z0), y - dip, z0), (x(z0 - side), y + .2, z0 - side), (x(z0 + side), y + .2, z0 + side)]
-    model.add_plate(model.add_points([(a * c - b * s, a * s + b * c, z) for a, b, z in corners]))
-    try:
-        curves = _shared(_plan(model))
-    except GeometryError as error:
-        assert REFUSAL in str(error)
-        return
-    assert curves and max(_off_both(model, curve, model.faces[1].surface, model.faces[2].surface) for curve in curves) < 1e-9
+    _cone(model, 2., 2.4, 2., move=move, turn=move)
+    model.add_plate(model.add_points([(1.7208366261883485, 1.0775464779240693, -1.4913608334086261),
+                                      (1.8248362194991143, 0.910994869034283, -1.37362990019648),
+                                      (1.8371402870832134, 0.910398920999956, -1.596008237314965)]))
+    cone, plate = model.faces[1].surface, model.faces[2].surface
+    curve, = _shared(_plan(model))
+    assert type(curve) is EllipticArc
+    assert _off_both(model, curve, cone, plate) < 1e-9
+    length = np.linalg.norm(np.subtract(curve.evaluate(1.), curve.evaluate(0.)))
+    assert length == pytest.approx(4.1634e-5, abs=1e-8)
 
 
 def test_a_section_followed_far_from_the_origin_stays_cheap(monkeypatch):
@@ -707,3 +708,72 @@ def test_both_seams_are_reduced_alike(turns, sweep):
     z = [float(p[2]) for segment in support.segments for p in segment]
     z += [float(curve.evaluate(t)[2]) for curve in support.curves for t in (0., 1.)]
     assert min(z) == pytest.approx(0., abs=1e-8) and max(z) == pytest.approx(1., abs=1e-8)
+
+
+# ---- review round 5
+
+def test_an_edge_that_crosses_the_section_at_a_tiny_angle_is_no_clear_edge():
+    """R5-1: the crossing point of two nearly parallel lines cancels; the stretch across the edge was taken as a whole."""
+    model = GeometryModel()
+    _cone(model, 2., 1., 8.)
+    model.add_plate(model.add_points([(0., .0003, -1.), (2.1249999339415933, .0003, -1.),
+                                      (.874999993941592, .0003, 9.), (0., .0003, 9.)]))
+    curve, = _shared(_plan(model))
+    z = sorted(float(curve.evaluate(t)[2]) for t in (0., 1.))
+    assert z[0] == pytest.approx(4.700000002, abs=1e-6) and z[1] == pytest.approx(8., abs=2e-9)
+
+
+def test_a_segment_is_clear_of_an_edge_only_by_proof():
+    """R5-1: lines that pass each other at a known distance, over all angles down to parallel."""
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.batch_intersections import _clear_of
+    rng = np.random.default_rng(5)
+    seen = 0
+    for _ in range(400):
+        angle, gap = 10. ** rng.uniform(-14, 0), 10. ** rng.uniform(-10, -2)
+        turn = _rotation(int(rng.integers(1 << 30)))
+        half, other = rng.uniform(.1, 5., 2)
+        crossing = rng.uniform(-.9, .9)
+        start, end = turn @ (-half, 0., 0.), turn @ (half, 0., 0.)
+        along = np.array((math.cos(angle), math.sin(angle), 0.))
+        base = np.array((crossing * half, 0., gap))
+        edge = LinePath(tuple(turn @ (base - other * along)), tuple(turn @ (base + other * along)))
+        # the two lines pass each other at the distance ``gap``, inside both segments
+        assert not _clear_of(LinePath(tuple(start), tuple(end)), edge, gap * 1.001 + 1e-13)
+        seen += _clear_of(LinePath(tuple(start), tuple(end)), edge, gap * .5)
+    assert seen > 100                                            # and it does say yes
+
+
+def test_the_arms_are_complete_at_the_rims_or_refused():
+    """R5-4: an arm began 4.6e-9 m above the rim."""
+    model = GeometryModel()
+    _cone(model, 2., 1.75, 1., start=.06, sweep=.5)
+    e, f = np.array((math.cos(.31), math.sin(.31), 0.)), np.array((-math.sin(.31), math.cos(.31), 0.))
+    rise = np.array((0., 0., 1.)) - e / 4
+    model.add_plate(model.add_points([tuple((2. - 1e-7) * e + y * f + z * rise)
+                                      for y, z in ((-.4, -.1), (.4, -.1), (.4, 1.1), (-.4, 1.1))]))
+    try:
+        curves = _shared(_plan(model))
+    except GeometryError as error:
+        assert REFUSAL in str(error)
+        return
+    z = [float(curve.evaluate(t)[2]) for curve in curves for t in (0., 1.)]
+    assert len(curves) == 2 and max(min(abs(v), abs(v - 1.)) for v in z) <= 2e-9
+
+
+@pytest.mark.parametrize("height", [0., 40000.])
+def test_a_patch_that_starts_after_some_turns_keeps_its_chart(height):
+    """R5-5"""
+    for start in (-.3, 5 * math.tau - .3):
+        cone = Cone((0., 0., height), (0., 0., 1.), (1., 0., 0.), 2., 1., 1., start, .6)
+        plane = Plane((0., .0003, height), (1., 0., 0.), (0., 0., 1.))
+        curve, = qs.cone_support(plane, cone, tolerance=1e-9).curves
+        z = sorted(float(curve.evaluate(t)[2]) - height for t in (0., 1.))
+        assert z == pytest.approx([0., 1.], abs=1e-6)
+
+
+def test_a_slender_cone_is_an_ordinary_cone():
+    """R5-6: the far apex of a small taper says nothing about rounding at the wall."""
+    cone = Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2., 1.9999, 1., 0., math.pi / 2)
+    assert not qs.rounded_steep_section(Plane((0., .3, 0.), (1., 0., 0.), (0., 0., 1.)), cone, 1e-9)
+    assert qs.rounded_steep_section(Plane((0., 1e-9, 0.), (1., 0., 0.), (0., 0., 1.)), cone, 1e-9)

@@ -128,7 +128,7 @@ the angle, of the sum or of a coordinate, moves its points along the ruling by `
 roundings exceed the tolerance, `_checked_steep_section` follows the *whole* section with chords proved to a quarter of
 the tolerance (`section_chords`) and clips them to both faces. A stretch that no face edge comes near, by the certified
 clearance tests, is judged as a whole, so only the surroundings of edges are refined. The parts that both faces hold must
-be held, from end to end, by the clipped curves of the answer: first the curves as they are, then the ellipse, then the
+be held, from end to end and up to the rims, by the clipped curves of the answer: first the curves as they are, then the ellipse, then the
 certified lines. When none does, the pair is refused. The same check decides when the supports themselves were refused:
 nothing in both faces is proof of no crossing.
 
@@ -141,7 +141,8 @@ that are tangent along the straight edge they both end on, and stay within the t
 section, share that edge and nothing else (`_beside_edges`): no line is added, as before. Both faces must hold the strip between.
 
 **Points on a steep chart.** `QuadricIntersectionCurve.parameters_of` places a point by its angle about the axis. By the
-same measure, where eight roundings exceed the tolerance, it now takes the nearest point of the chart instead.
+same measure, where eight roundings exceed the tolerance and a rounded angle explains the difference, it now takes the
+nearest point of the chart instead.
 
 **A plane parallel to a ruling.** It cuts a parabola; one rounding makes it an ellipse with a far away centre, and
 `_plane_cone_ellipse` found nothing, missed an end or left the cone. `_ellipse_holds` compares its arcs with the cone

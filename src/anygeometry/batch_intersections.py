@@ -3008,10 +3008,14 @@ def _clear_of(chord, edge, reach):
     det = a * c - b * b
     pairs = [(s, min(max((b * s + e) / c, 0.), 1.)) for s in (0., 1.)]
     pairs += [(min(max((b * t - d) / a, 0.), 1.), t) for t in (0., 1.)]
-    if det > 0 and 0 <= (b * e - c * d) / det <= 1 and 0 <= (a * e - b * d) / det <= 1:
+    slip = 0.
+    if det < 1e-6 * a * c:                                   # nearly parallel: a crossing inside is not computed, but
+        eps = np.finfo(float).eps                            # it is nearer than the sides by less than this
+        slip = math.sqrt(min(a, c) * (max(det, 0.) / (a * c) + 64 * eps))
+    elif 0 <= b * e - c * d <= det and 0 <= a * e - b * d <= det:
         pairs.append(((b * e - c * d) / det, (a * e - b * d) / det))
     size = max(map(abs, (*chord.start, *chord.end, *edge.start, *edge.end)))
-    return min(float(np.linalg.norm(w + s * u - t * v)) for s, t in pairs) > reach * (1 + 1e-9) + 1e-12 * size
+    return min(float(np.linalg.norm(w + s * u - t * v)) for s, t in pairs) > reach * (1 + 1e-9) + slip + 1e-12 * size
 
 
 def _is_edge_contact(first, second, part, tolerance, check, *, on_edge=True):
@@ -3084,6 +3088,11 @@ def _checked_steep_section(first, second, curves, tolerance, check, points=None,
             return True
         slack = 2 * (tolerance + max(map(rounding, map(float, stations))))
         low, high = float(stations.min()), float(stations.max())
+        # A rim is a height, and the height of the end of a curve is known to its last digits, whatever blurs the rest.
+        if any(abs(level - rim) <= tolerance and not any(
+                abs(end - rim) <= 2 * tolerance for ends in held[1 if sides[1] >= 0 else -1] for end in ends)
+               for level in (low, high) for rim in (0., float(cone.height))):
+            return False
         gaps = [(low, high)]
         for start, end in held[1 if sides[1] >= 0 else -1]:
             gaps = [piece for u, v in gaps for piece in ((u, min(v, start - slack)), (max(u, end + slack), v))
@@ -3099,16 +3108,17 @@ def _checked_steep_section(first, second, curves, tolerance, check, points=None,
         return crossings(part for curve in items for whole in _clip(first, curve, tolerance, check)
                          for part in _clip(second, whole, tolerance, check))
 
+    def lines():
+        found = None if refused else certified_steep_lines(a, b, tolerance)
+        return () if found is None else clipped(LinePath(start, end) for start, end in found)
+
     # The same proof for each description of the section: it must hold every part that both faces hold.
-    for items in (lambda: curves, lambda: clipped(ellipse_arcs(a, b, tolerance))):
+    for items in (lambda: curves, lambda: clipped(ellipse_arcs(a, b, tolerance)), lines):
         found = items()
         held = arms(found)
         if all(covered(part, held) for part in parts):
             return found
-    lines = None if refused else certified_steep_lines(a, b, tolerance)
-    if lines is None:
-        raise GeometryError(NEAR_APEX_REFUSAL)
-    return clipped(LinePath(start, end) for start, end in lines)
+    raise GeometryError(NEAR_APEX_REFUSAL)
 
 
 def _beside_edges(part, one, other, cone, tolerance, faces, check):

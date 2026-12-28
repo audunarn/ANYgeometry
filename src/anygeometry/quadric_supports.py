@@ -482,7 +482,7 @@ class _ApexSection:
         reach = exact(first.radius) / slope
         offset = tuple(o - reach * a - p for o, a, p in zip(exact_vector(first.origin), axis,
                                                             exact_vector(plane.origin), strict=True))
-        self.far = max(abs(float(value)) for value in first.origin)
+        self.far, self.reach = max(abs(float(value)) for value in first.origin), float(reach)
         self.slope, self.b0, self.c = slope, exact_dot(normal, axis), exact_dot(normal, offset)
         b1, b2 = slope * exact_dot(normal, radial), slope * exact_dot(normal, transverse)
         self.a2 = b1 * b1 + b2 * b2
@@ -522,10 +522,12 @@ class _ApexSection:
 
     def noise(self, s):
         """How far a chart point at the station ``s`` is moved along the ruling by one rounding of anything it is made
-        of. The chart takes ``B`` from a sum that cancels next to the pole, and ``s = -c/B``: an error of ``e`` metres
-        in the sum, or in a point compared with the chart, square to the plane, is ``e/|B| = e |s/c|`` along it."""
+        of. The chart takes the height ``z = -C/B`` over the first rim from two sums that cancel next to the pole: an
+        error of ``e`` metres in them, or in a point compared with the chart, square to the plane, is ``e/|B|`` along
+        the ruling, and ``B = -c/s``. The distance to the apex itself, far away on a slender cone, is not part of it."""
         s = abs(float(s))
-        size = self.far + (abs(float(self.b0)) + math.sqrt(float(self.a2)) + 1.0 + abs(float(self.slope))) * s
+        height, radius = abs(s - abs(self.reach)), abs(float(self.slope)) * s
+        size = self.far + radius + height * (1.0 + abs(float(self.b0)) + math.sqrt(float(self.a2)))
         return _EPS * size * s / abs(float(self.c))
 
     def point(self, plan, side, s, apex_z):
@@ -639,6 +641,7 @@ def _with_steep_arms(result, plane, cone, plan, tolerance):
         wrap = lambda angle: math.atan2(math.sin(angle), math.cos(angle))
         start, end = wrap(start), wrap(start + sweep)        # the two seams as the surface itself evaluates them
         sweep = end + round((start + sweep - end) / TWO_PI) * TWO_PI - start
+    turned = _angle_range(cone)[0] - start                   # the charts keep the turns of the patch
     lo, hi = sorted((start, start + sweep))
     tol = tolerance / max(1.0, _max_radius(cone))
     budget = tolerance - _coordinate_rounding(cone)
@@ -664,7 +667,8 @@ def _with_steep_arms(result, plane, cone, plan, tolerance):
     def held(y0, s0, y1, s1):
         """The curves of ``result`` on ``[y0, y1]``, whether they run exactly from one end to the other, and whether
         they also hold its two stations to the tolerance."""
-        rows = sorted((*sorted((c.start_angle, c.start_angle + c.sweep_angle)), i) for i, c in enumerate(curves)
+        rows = sorted((*sorted((c.start_angle - turned, c.start_angle - turned + c.sweep_angle)), i)
+                      for i, c in enumerate(curves)
                       if c is not None)
         rows = [row for row in rows if min(row[1], y1) - max(row[0], y0) > 0.0]
         joints = [(a[1], section.station(a[1]), b[0]) for a, b in zip(rows, rows[1:])]
@@ -898,7 +902,7 @@ def rounded_steep_section(first_surface, second_surface, tolerance):
         return False
     far = max(r0, r1) / abs(slope)                           # the largest station
     lean = float(normal @ (origin - np.asarray(plane.origin))) - r0 / slope * float(normal @ axis)      # c, to rounding
-    size = (1 + abs(slope)) * (float(np.abs(origin).max()) + 2 * (1 + abs(slope)) * far)
+    size = (1 + abs(slope)) * (float(np.abs(origin).max()) + max(r0, r1) + 2 * (1 + abs(slope)) * height)
     if abs(lean) * tolerance > 16 * _EPS * size * (far + tolerance):
         return False                                         # twice the bound below: ordinary pairs stop here
     plan = get_plan(RuledSupport.from_surface(cone), plane)

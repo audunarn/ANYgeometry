@@ -5229,7 +5229,7 @@ def segment_on_support(support, start, end, tolerance):
     norm = exact_dot(axis, axis)
     heights = [exact_dot(offset, axis) / norm for offset in offsets]
     radii = [Fraction(first) + slope * height for height in heights]
-    if min(radii) <= 0:
+    if min(radii) < 0:
         return False
     delta = tuple(b - a for a, b in zip(*offsets))
     rise, growth = heights[1] - heights[0], radii[1] - radii[0]
