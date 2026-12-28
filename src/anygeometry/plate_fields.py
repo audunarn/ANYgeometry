@@ -25,7 +25,8 @@ What the fields mean, for strength or for a mesh, is for the caller to say. Cont
   in whatever order they come. Where plates in one surface are joined to a field, the largest of them decides which ends of its
   lines are one place. If that makes one place of two that are apart on their own plate, the outline of this field counts as open.
   Two surfaces are the same at a line only within the smaller tolerance of the two plates. A line that is within one place as a
-  whole is no line of a field, and does not join two plates.
+  whole is no line of a field, and lines on the seam of two plates that are so all together do not join them. Of several such lines
+  after one another it depends on the others in which places their ends are; a field with one that is left says so (``short_line``).
 * **Contacts** are points away from the lines of the fields: one within the tolerance of its own plate from a line of a field with
   that plate is on that line and is not listed. That is never the larger one of a plate beside it, which would hide contacts on a
   small plate. One on a seam within a field is listed for each of the two plates, once for each of them. What meets
@@ -41,10 +42,9 @@ What the fields mean, for strength or for a mesh, is for the caller to say. Cont
   Lengths are those of the polylines.
   On which side of a curved line a contact lies is judged with the bounds of the curve itself; if they do not decide it, the
   contact is listed.
-* **Rectangles** have four right angles between their lines, and opposite sides that differ by at most 1e-4 of the shorter one. Length
-  and width are the distances between the ends of the first two sides. Plates may meet with little gaps or steps, within the tolerance
-  that the planner allows; the length of a side is that of its lines without them. Where a line at a corner is no line of the field
-  because it is within one place, the sides are measured as far as the sides beside them.
+* **Rectangles** have four right angles between their lines. Length and width are how far the first two sides reach between the sides
+  beside them, and differ by at most 1e-4 of the shorter one from the sides opposite. Plates may meet with little gaps or steps, within
+  the tolerance that the planner allows; the length of a side is that of its lines without them.
 * **Surfaces.** A cone of one radius is a cylinder, and so is an extruded ellipse that is a circle seen along the extrusion. Other
   extruded, ruled and free surfaces have no radius, and it is not known whether they continue each other, also if they happen to be flat.
 * **What is not known** is said, never guessed: ``undecided`` of a field, ``unknown`` as a relation, ``unexplained`` as the kind
@@ -67,6 +67,7 @@ Codes of :class:`FieldDoubt`, with the operands that they concern:
 ``seam_mismatch``          the lines of a seam differ between its two plates, so that they could not be joined
 ``contact_field``          a contact on a curved plate with several fields, of which it is not known which one it is in
 ``straight_side``          a line round the field looks straight, but that is not certain; it is given as a curve
+``short_line``             a line round the field is within one place, but its two ends are not taken as one, because of other points near
 ``open_outline``           the lines round the field do not close, or meet each other in a place, or it is not certain which of them
                            are the outline; it then has no loops, sides or shape
 =========================  ==============================================================================================
@@ -165,7 +166,7 @@ class PlateField:
     cells: tuple[tuple[int, int], ...]      # ``(face, cell number)``
     #: The outline first, then the openings; empty when the outline does not close. On a cylinder or cone the loops that go round
     #: the axis come first: a band has two of them, and either can be the outline. On other curved surfaces what the planner has as
-    #: an outline is first. The rest are in the order of their size.
+    #: an outline is first. The rest are about in the order of their size, on which nothing should depend.
     loops: tuple[tuple[FieldLine, ...], ...]
     sides: tuple[FieldSide, ...]            # of the first loop, in order
     curved: bool                            # not on a plane, or on a surface of which that is not known
@@ -585,7 +586,7 @@ def _joined(plates, middles, coarse, curves):
                     users[face, index].append((face, number))
                     if plate.lines[index].kind == "seam":
                         seams[frozenset(plate.lines[index].ends), middles[face][index]].append((face, number))
-    joined, unmatched, lines = set(), set(), defaultdict(list)
+    joined, unmatched, lines, pairs = set(), set(), defaultdict(list), defaultdict(list)
     for (face, index), cells in users.items():
         line = plates[face].lines[index]
         if line.kind == "helper" and len(cells) == 2:
@@ -598,14 +599,19 @@ def _joined(plates, middles, coarse, curves):
                     line, item, middles, max(plates[face].tolerance, plates[other].tolerance)) for cell in users.get((other, item.number), ())]
             else:
                 others = [cell for cell in seams[frozenset(line.ends), middles[face][index]] if cell[0] in beyond]
-            least, most = (of([plates[item].tolerance for item in (face, *beyond) if item in plates]) for of in (min, max))
-            if len(others) == 1 and len(cells) == 1 and not _within(line, curves, least):
-                parent[_root(parent, cells[0])] = _root(parent, others[0])
-                joined.add((face, index))
-            elif not _within(line, curves, most):   # a plate beside a larger one can have a little line that the larger one has not
+            if len(others) == 1 and len(cells) == 1:
+                pairs[frozenset((cells[0], others[0]))].append(line)
+            # A plate beside a larger one can have a little line that the larger one has not.
+            elif not _within(line, curves, max(plates[item].tolerance for item in (face, *beyond) if item in plates)):
                 unmatched.update(cells)
         for cell in cells:
             lines[cell].append((face, index))
+    for cells, seam in pairs.items():               # a seam that is within one place as a whole joins nothing
+        least, points = min(plates[face].tolerance for face, _number in cells), np.array([point for line in seam for point in line.points])
+        if np.any(np.ptp(points, axis=0) > least) or not all(_within(line, curves, least) for line in seam):
+            one, *other = cells
+            parent[_root(parent, one)] = _root(parent, other[0] if other else one)
+            joined.update((line.face, line.number) for line in seam)
     groups = defaultdict(dict)
     for cell in sorted(parent):
         groups[_root(parent, cell)][cell] = lines[cell]
@@ -860,7 +866,7 @@ def _border(cells, plates, middles, joined, curves, coarse, numbers):
                     shared = any(item.relation == "continues" for item in line.plates)
                     sides_of[(frozenset(line.ends), middle) if shared else (face, index)].append(line)
     return ([line for lines in sides_of.values() if len(lines) == 1 for line in lines],
-            tuple(line for lines in sides_of.values() if len(lines) > 1 for line in lines), merged)
+            tuple(line for lines in sides_of.values() if len(lines) > 1 for line in lines if line.kind != "seam"), merged)
 
 
 def _field(cells, border, inside, merged, plates, unmatched, surfaces, touched, tied, doubts, proven, curves, straight):
@@ -875,11 +881,12 @@ def _field(cells, border, inside, merged, plates, unmatched, surfaces, touched, 
         undecided.append(FieldDoubt("not_one_plane", None, whole))
     if unmatched:
         undecided.append(FieldDoubt("seam_mismatch", None, whole))
+    size = max(plates[face].tolerance for face in faces)
     loops, sides, shape, length, width = None if merged else _loops(border), (), "unknown", None, None
     if loops:
         if len(loops) > 1:
             around = {(face, index) for face, number in cells for index, _ahead in plates[face].cells[number][0]}
-            loops = _ranked(loops, surfaces[faces[0]], around, curves, max(plates[face].tolerance for face in faces))
+            loops = _ranked(loops, surfaces[faces[0]], around, curves, size)
     if loops:
         loops = [tuple(_short(line, straight) for line in loop) for loop in loops]
         sides = _sides(loops[0])
@@ -888,6 +895,8 @@ def _field(cells, border, inside, merged, plates, unmatched, surfaces, touched, 
         undecided.append(FieldDoubt("open_outline", None, whole))
     undecided += [FieldDoubt("straight_side", face, (("face", face),)) for face in sorted({
         line.face for line in border if straight[line.face, line.number] is None})]
+    undecided += [FieldDoubt("short_line", face, (("face", face),)) for face in sorted({
+        line.face for line in border if line.ends[0] != line.ends[1] and _within(line, curves, size)})]
     undecided += [FieldDoubt("contact_field", face, (("face", face),)) for face in faces if not all(tied.get(face, {}).values())]
 
     def holds(face, position):                      # of this plate, not of the field: which of its plates is touched
@@ -971,7 +980,8 @@ def _ranked(loops, surface, around, curves, tolerance):
         else:
             return None
         order.sort(key=lambda index: (not outer[index], -sizes[index][0]))
-    return [loops[index] for index in order]
+    kept = max(1, sum(round_))                      # the others are openings, however they are made
+    return [loops[index] for index in order[:kept] + sorted(order[kept:], key=lambda index: -sizes[index][0])]
 
 
 def _traced(line, curves, power):
@@ -1058,10 +1068,12 @@ def _shape(sides):
     if len(sides) == 4:
         first, last = ([_unit(_step(*side.lines[index].points)) for side in sides] for index in (0, -1))
         if all(abs(_dot(first[i], last[i - 1])) <= DIRECTION_TOLERANCE for i in range(4)):
-            for lengths in ([math.sqrt(_dot(step, step)) for step in (_step(side.start, side.end) for side in sides)],
-                            [_dot(first[i], _step(sides[i - 1].end, sides[(i + 1) % 4].start)) for i in range(4)]):
-                if all(abs(lengths[i] - lengths[i + 2]) <= 1e-4 * min(lengths[i], lengths[i + 2]) for i in range(2)):
-                    return "rectangle", max(lengths[:2]), min(lengths[:2])
+            lengths = [math.sqrt(_dot(step, step)) for step in (_step(side.start, side.end) for side in sides)]
+            reach = [_dot(first[i], _step(sides[i - 1].end, sides[(i + 1) % 4].start)) for i in range(4)]
+            if all(abs(reach[i] - reach[i + 2]) <= 1e-4 * min(reach[i], reach[i + 2]) for i in range(2)):
+                # What differs by rounding only is the distance between the ends of the side.
+                length, width = (one if abs(one - two) <= 1e-9 * two else two for one, two in zip(lengths[:2], reach))
+                return "rectangle", max(length, width), min(length, width)
     return {3: "triangle", 4: "quadrilateral"}.get(len(sides), "polygon"), None, None
 
 

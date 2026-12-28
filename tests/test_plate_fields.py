@@ -1237,3 +1237,46 @@ def test_plates_that_meet_in_one_place_only_are_two_fields(overlap, one):
     outline(model, ((1, 1 - overlap, 0), (2, 1 - overlap, 0), (2, 2 - overlap, 0), (1, 2 - overlap, 0)))
     found = fields(model).fields; assert len(found) == (1 if one else 2) and all(field.proven for field in found)
     assert {field.shape for field in found} == ({"polygon"} if one else {"rectangle"})
+
+
+@pytest.mark.parametrize("gap", [0., 4e-4, 8e-4])
+def test_length_and_width_are_how_far_a_side_reaches_between_the_others(gap):
+    """Two plates that meet in a gap that becomes wider."""
+    model = placed(1e-2); outline(model, ((0, 0, 0), (1 - gap, 0, 0), (1, 1, 0), (0, 1, 0)))
+    outline(model, ((1, 0, 0), (2, 0, 0), (2, 1, 0), (1, 1, 0)))
+    field, = fields(model).fields; assert (field.shape, field.proven) == ("rectangle", True)
+    assert field.length == pytest.approx(2., abs=1e-12) and field.width == pytest.approx(1., abs=1e-12)
+
+
+@pytest.mark.parametrize("cut", [0., 3.5e-4, 8e-4])
+@pytest.mark.parametrize("corners", [(0,), (0, 1), (0, 2), (0, 1, 2, 3)])
+def test_a_corner_that_is_cut_within_a_place_changes_no_dimension(corners, cut):
+    model = placed(1e-3); places = [np.array(place, dtype=float) for place in ((0, 0, 0), (2, 0, 0), (2, 1, 0), (0, 1, 0))]; ring = []
+    for index, place in enumerate(places):
+        to = [(places[index + step - 4] - place) / np.linalg.norm(places[index + step - 4] - place) for step in (3, 1)]
+        ring += [tuple(place + cut * item) for item in to] if index in corners and cut else [tuple(place)]
+    outline(model, ring); field, = fields(model).fields; assert (field.shape, codes(field), field.proven) == ("rectangle", [], True)
+    assert field.length == pytest.approx(2., abs=1e-12) and field.width == pytest.approx(1., abs=1e-12)
+
+
+@pytest.mark.parametrize("more", [(), (.0014,), (.0016,), (.0019,), (.0016, .0024, .0032)])
+def test_a_corner_between_short_lines_is_a_doubt_or_the_same_shape(more):
+    model = placed(1e-3); outline(model, ((.0008, 0, 0), *((x, 0, 0) for x in more), (2, 0, 0), (2, 1, 0), (0, 1, 0), (0, .0008, 0)))
+    field, = fields(model).fields; assert (field.shape, field.proven) == ("rectangle", True) or codes(field) == ["short_line"] and field.loops
+
+
+@pytest.mark.parametrize("stops", [(0, 32), (0, 8, 16, 24, 32), (0, 4, 8, 12, 32), tuple(range(0, 33, 4)), (0, 9), (0, 3, 6, 9), (0, 5, 11)])
+def test_a_seam_joins_two_plates_by_its_whole_length(stops):
+    """A place is 10 mm; the plates have ``stops``, in mm, on their common line."""
+    model = placed(1e-2); rows = [4. - stops[-1] / 1000 + stop / 1000 for stop in stops]
+    outline(model, [(0, 0, 0), (1, 0, 0), *((1, row, 0) for row in rows[:-1]), (1, 4, 0), (0, 4, 0)])
+    outline(model, [(1, rows[0], 0), (2, rows[0], 0), (2, 8, 0), (1, 8, 0), (1, 4, 0), *((1, row, 0) for row in rows[1:-1][::-1])])
+    found = fields(model).fields; assert len(found) == (1 if stops[-1] > 10 else 2) and all(field.loops and not field.inside for field in found)
+    assert all(field.proven or codes(field) == ["short_line"] for field in found)
+
+
+@pytest.mark.parametrize("stops", [(0., 1.), (0., .5, 1.), (0., .3, .3008, 1.), (0., .3, .3008, .3016, 1.), (0., .3, .3004, .3012, .302, 1.)])
+def test_a_seam_with_short_edges_is_no_line_inside_a_field(stops):
+    model = placed(1e-3); outline(model, [(0, 0, 0), *((1, stop, 0) for stop in stops), (0, 1, 0)])
+    outline(model, [(2, 1, 0), *((1, stop, 0) for stop in stops[::-1]), (2, 0, 0)])
+    field, = fields(model).fields; assert (field.shape, field.length, field.inside, codes(field)) == ("rectangle", 2., (), [])
