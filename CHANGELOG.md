@@ -30,10 +30,11 @@ All notable user-visible changes to ANYgeometry are documented here.
   crossing correctly in the pairs tried, before as now.) The same goes for a face on a cylinder, a cone or a closed
   extruded surface with one rim that goes round and no second one: it counts as the whole stored surface (a cone stored up
   to its apex as the part from the rim to the apex, another cone also on to the place of its apex).
-  Neighbours that only come near are still planned when they are proved apart: a flat plate down to 0.001 mm, two shells
+  Neighbours that only come near are still planned when they are proved apart: a flat plate down to 0.001 mm, also one that
+  goes round the curved face with a notch or an opening, two shells
   beside each other down to about 3 mm (4 m shells) or 10 mm (12 m) when they rise by 20 % of their width, and 7 or 20 mm
-  at 40 %. **Refused although nothing touches:** what comes nearer than that, a shell that reaches through an opening of a
-  plate or into the end of a pipe, anything inside the stored length of a pipe wall with one rim, on either side of it, and
+  at 40 %. **Refused although nothing touches:** what comes nearer than that, a shell that reaches into the end of a pipe,
+  anything inside the stored length of a pipe wall with one rim, on either side of it, and
   anything between a cone band with one rim and the place of its apex.
   A proof counts as one candidate pair and one predicate, if the policy limits them. `survey_intersections` named the
   pairs of NURBS faces already and now names those of the other faces too. Models of planes, pipes with two rims or a
@@ -44,7 +45,7 @@ All notable user-visible changes to ANYgeometry are documented here.
   curves, or a closed ruled surface beyond its trim, only comes near can be refused as well. A cylinder, cone or closed
   extruded face with a single rim was left out too.
 - **Fixed:** `strict_audit` called a model clean when a cone face was crossed between its rim and its apex, or a cylinder
-  or extruded surface with a single rim beyond that rim. The component partition called two parts independent then, for
+  or extruded surface with a single rim beyond that rim, also by a curved patch between four curves. The component partition called two parts independent then, for
   the cone and the cylinder (it refuses extruded surfaces, as before).
 - **Fixed:** faces that lie side by side on one NURBS surface can be planned and applied together with members, also
   when faces of other surfaces are among the operands (`plan_intersections`, `apply_intersections`), so a plate that is divided along its stiffeners can

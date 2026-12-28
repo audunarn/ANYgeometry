@@ -6,18 +6,18 @@ surface, which can bulge past its edges, nor for a cone face with the apex insid
 that goes round when its trim is a single rim that goes round too: the lines then end nowhere. This module knows those
 three (:func:`bulging_body` returns ``None`` for every other face) and proves, with a fixed work limit, that such a face
 keeps a distance from something else. Faces on a closed ruled surface or between four curves, which no plan accepts, are
-judged by :func:`ruled_body` and :func:`coons_extent`.
+judged by :func:`ruled_body` and :func:`coons_extent` (:func:`coons_body`).
 
 A face is held by convex cells: a NURBS face by the control nets of its Bezier pieces over the chart box of its trim
 (positive weights), halved where that is needed; a face with a single rim by its whole stored support, see
 :func:`beyond_edges`, on a cone by the hulls of the apex with one piece of an edge or an end each; everything else by the
-hull of its edges. Two cells are apart when all points of one lie beyond all points of the other along some direction. The
-search is float64 and only proposes directions; each decision counts an outward bound of every rounding error (of the knot
+hull of its edges, and a flat face or a bent edge also without what that hull adds, see :func:`_material`. Two cells are
+apart when all points of one lie beyond all points of the other along some direction. The search is float64 and only proposes directions; each decision counts an outward bound of every rounding error (of the knot
 insertion, the halving, the projection and the products). The only answers are "proved apart" and "not proved".
 
 Known limits. A model may hold edges that lie off their surface by the effective surface residual of its tolerance (by
-default 1e-8 m, or 1e-12 of the size of the face where that is more). A face taken as enclosed is held by its edges alone, so its surface can be that much outside, twice that in the
-middle of a flat four-sided patch with sampled sides; that is not counted. A profile or rail that touches itself between
+default 1e-8 m, or 1e-12 of the size of the face where that is more). A face taken as enclosed is held by its edges alone,
+so its surface can be that much outside, twice that in the middle of a flat four-sided patch with sampled sides; that is not counted. A profile or rail that touches itself between
 its ends counts as open.
 """
 from __future__ import annotations
@@ -47,6 +47,7 @@ _ROUNDS = 12
 _LEAST = 1e-140                                         # directions shorter than that are not used: their squares vanish
 _CORNER = 1000.                                         # tolerances round a common corner that count as the joint
 _QUICK = 512                                            # cell pairs for the hull of a flat face that has less material
+_FEW = 1024                                             # parts of a flat face that need no more work than its hull
 _STRIPS = 1 << 16                                       # parts of edges between two corners of a flat face
 _CLOSEST = 64                                           # pairs of cells that no halving helps, looked at one by one
 _CHUNK = 256
@@ -211,12 +212,12 @@ def _bezier_spans(net, knots, degree, low, high):
 
 
 def _pieces(curve, count=1):
-    """``(start, end, corners)`` of pieces of a curve: each piece lies in the hull of its corners, to within
+    """``(start, end, corners)`` of ``count`` pieces of a curve (of an arc: per quarter turn, 16 or more): each piece lies in the hull of its corners, to within
     :func:`_hull_error` and one rounding."""
     if isinstance(curve, LinePath):
         return [(curve.start, curve.end, (curve.start, curve.end))]
     if isinstance(curve, EllipticArc):
-        count = max(count * math.ceil(abs(curve.sweep_angle) / (math.pi / 2) - 1e-9), math.ceil(abs(curve.sweep_angle) / _ARC_STEP))
+        count = max(1, math.ceil(abs(curve.sweep_angle) * max(count / (math.pi / 2), 1 / _ARC_STEP) - 1e-9))
         half = curve.sweep_angle / count / 2
         center, u, v = (np.asarray(item, dtype=float) for item in (curve.center, curve.u_vector, curve.v_vector))
         at = curve.start_angle + half * np.arange(2 * count + 1)
@@ -338,7 +339,9 @@ def _quarters(centre, u, v, corners=(), line=None):
     for corner in corners:                                                      # only proposals: any division holds the ellipse
         off = np.asarray(corner) - centre
         off = off / (float(np.max(np.abs(off))) or 1.)
-        along, up, _off = np.linalg.lstsq(np.array(ways).T, off, rcond=None)[0] if np.all(np.isfinite((*ways, off))) else (1., 0., 0.)
+        if not np.all(np.isfinite((*ways, off))):
+            continue
+        along, up, _off = np.linalg.lstsq(np.array(ways).T, off, rcond=None)[0]
         marks.append(math.atan2(up / np.max(np.abs(v)), along / np.max(np.abs(u))) % math.tau)
     marks = [mark for mark, before in zip(sorted(marks), [-1., *sorted(marks)]) if mark - before > 1e-9] or [0.]
     arcs = []
@@ -726,10 +729,16 @@ def _corner_moves(curve):
 def apart(first, second, distance, poll=lambda: None):
     """Whether two bodies are proved to be more than ``distance`` apart."""
     if first.material is not None or second.material is not None:
-        if _apart(first, second, distance, poll, _QUICK) or _apart(*(
-                body.finer() if body.material is None else body.parts(other)
-                for body, other in ((first, second), (second, first))), distance, poll):
+        if _apart(first, second, distance, poll, _QUICK):
             return True
+        parts = first.parts(second), second.parts(first)
+        if parts[0] is not first or parts[1] is not second:
+            finer = tuple(one.finer() for one in parts)
+            if _apart(*parts, distance, poll) or (finer[0] is not parts[0] or finer[1] is not parts[1]) and _apart(
+                    *finer, distance, poll):
+                return True
+            if all(len(part.points) <= _FEW for part, one in zip(parts, (first, second)) if part is not one):
+                return False                                                    # the hulls hold more, and say no more
     if _apart(first, second, distance, poll):
         return True
     finer = first.finer(), second.finer()
@@ -893,23 +902,27 @@ def _not_beyond(body, other, cells, others, distance):
 def _near_all(body, other, cells, distance):
     """Those ``cells`` of ``body`` that are not proved apart from the one cell of ``other``; it stops at the first one that the
     shortest way does not prove apart."""
-    if len(body.points) == 1 or not len(cells):
+    if len(body.points) == 1 or not len(cells) or body.across is not None:      # those of a cone have few neighbours
         return cells
-    left = []
-    for start in range(0, len(cells), _CHUNK):
-        own = cells[start:start + _CHUNK]
-        all_ = np.zeros(len(own), dtype=int)
-        left.append(own[~_separated(body, other, own, all_, body.normals(own), distance)])
-    cells = np.concatenate(left)
+
+    corners = np.unique(other.points[0], axis=0).T
+
+    def open_along(cells, ways):                        # one way for all cells, or some for each
+        with np.errstate(all="ignore"):
+            p = np.einsum("nki,ndi->ndk", body.points[cells], np.broadcast_to(ways, (len(cells), *ways.shape[1:])))
+            q = ways @ corners
+            return cells[~_decided(body, other, ways, distance, np.stack(np.broadcast_arrays(
+                p.min(axis=2), p.max(axis=2), q.min(axis=2), q.max(axis=2))))]
+    cells = np.concatenate([open_along(part, body.normals(part)) for part in (
+        cells[i:i + _CHUNK] for i in range(0, len(cells), _CHUNK))])
     for _ in range(4 * _CLOSEST):
         if not len(cells):
             break
         middle = len(cells) // 2                        # its shortest way does for some of its neighbours too
-        way = _shortest_way(body.points[cells[middle]], other.points[0])
-        open_ = ~_separated(body, other, cells, np.zeros(len(cells), dtype=int), np.broadcast_to(way, (len(cells), 1, 3)), distance)
-        if open_[middle]:
+        left = open_along(cells, _shortest_way(body.points[cells[middle]], corners.T)[None, None])
+        if cells[middle] in left:
             break
-        cells = cells[open_]
+        cells = left
     return cells
 
 
@@ -958,7 +971,13 @@ def _separated(first, second, a, b, directions, distance):
     with np.errstate(all="ignore"):
         p = np.einsum("nki,ndi->ndk", first.points[a], directions)
         q = np.einsum("nki,ndi->ndk", second.points[b], directions)
-        ends = np.stack((p.min(axis=2), p.max(axis=2), q.min(axis=2), q.max(axis=2)))
+        return _decided(first, second, directions, distance, np.stack((
+            p.min(axis=2), p.max(axis=2), q.min(axis=2), q.max(axis=2))))
+
+
+def _decided(first, second, directions, distance, ends):
+    """The same, given how far the cells reach along the directions: ``(low, high)`` of the first, then of the second."""
+    with np.errstate(all="ignore"):
         gap = np.maximum(ends[2] - ends[1], ends[0] - ends[3])
         size = np.abs(directions).sum(axis=2)
         needed = (distance * np.linalg.norm(directions, axis=2) * (1 + 1e-12)

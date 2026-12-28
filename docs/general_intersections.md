@@ -228,14 +228,20 @@ without the proof, so a harmless neighbour can be named as well. The other faces
 what the proof leaves.
 
 The proof compares pieces of the curved face, halved up to a fixed amount of work, with the hull of the edges of the
-other face. For a flat plate or a member beside a shell of 4 or 12 m it holds down to 0.001 mm in the measured cases.
+other face. A flat plate whose hull is too near is compared by its real material: its outline without its openings, divided
+exactly into strips, with bent edges in the hulls of 64 pieces per edge (of an arc per quarter turn). So a plate may go round
+a curved face with a notch or an opening. An outline that crosses itself stays filled. An edge or beam that is bent is
+compared by such pieces too. For a flat plate or a member beside a shell of 4 or 12 m it holds down to 0.001 mm in the measured cases.
 Two curved shells that run beside each other need about 3 mm at 4 m and 10 mm at 12 m when they rise by 20 % of their
-width, 7 and 20 mm at 40 %. A hole in a plate counts as material here, and a panel of a pipe as filled between its
-edges: a dome that reaches through an opening of a deck, or into the end of a pipe, without touching it is refused. A
+width, 7 and 20 mm at 40 %. A panel of a pipe, and every other neighbour that is not flat and that its edges enclose, counts as filled
+between them: a dome that reaches into the end of a pipe without touching it is refused. A
 cone with its apex needs a distance of about 0.01 mm per metre of rim radius on its outer side, a pipe wall with one rim
 about 0.1 mm per metre of its radius, one on a closed spline about 0.2 mm per metre of its width; beyond that the proof holds for flat and other convex neighbours outside, however
-they are turned. A neighbour that starts at a corner of the single rim is proved apart from there on; what meets within a
-thousand tolerances of that corner (1e-6 to 1e-5 m by default) counts as the joint at the corner.
+they are turned. A round opening or notch that goes round such a wall needs as much again for its own radius. For a
+neighbour that starts at a corner of the single rim, what meets within a thousand tolerances of that corner (1e-6 to 1e-5 m
+by default) counts as the joint at the corner, and the rest is proved apart from the wall. That holds for a flat plate or a
+beam that leaves on the outside of a wall that is round outwards there, wherever on the rim the corner lies; at the inside
+of a bend it can stay undecided, and is refused then.
 An edge of the neighbour that is an intersection curve, or runs slantwise over a NURBS surface, is only known by boxes round
 its parts: it adds a few hundredths of its length to the distance needed, for a flat plate only within the plane of the plate.
 

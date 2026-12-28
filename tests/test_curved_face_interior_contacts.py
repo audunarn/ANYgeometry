@@ -1335,6 +1335,25 @@ def test_a_plate_whose_material_reaches_into_a_curved_face_is_refused(kind, shap
         assert not strict_audit(model).clean
 
 
+@pytest.mark.parametrize("off, kept", [(0., True), (.6, False)])
+def test_domes_through_many_openings_of_one_deck(off, kept):
+    """Each dome counts with the openings near it; one that stands ``off`` its opening goes through the plate."""
+    model, places = GeometryModel(), [(2. * i, 2. * j) for i in range(4) for j in range(4)]
+    outlines = [[(-1., -1.), (7.5, -1.), (7.5, 7.5), (-1., 7.5)]]
+    for number, (x, y) in enumerate(places):
+        a, b, c, d = x - .05, x + .55, y - .05, y + .55
+        outlines.append([(a, c), (b, c), (b, d), (a, d)] if number % 3 else [(a, c), (b, c), (b, d), ((a + b) / 2, d), (a, d)])
+    level_plate(model, outlines, .1)
+    for x, y in places[::5]:
+        patch(model, shell(.5, .4, corner=(x + (off if (x, y) == (4., 4.) else 0.), y)))
+    far_beam(model)
+    if kept:
+        assert plan_intersections(model, operands(model), policy=POLICY).arrangements == ()
+    else:
+        with pytest.raises(GeometryError, match=INTERIOR):
+            plan_intersections(model, operands(model), policy=POLICY)
+
+
 def lines(points, forward=True):
     points = [tuple(map(float, point)) for point in points]
     around = [(LinePath(a, b), True) for a, b in zip(points, points[1:] + points[:1])]
