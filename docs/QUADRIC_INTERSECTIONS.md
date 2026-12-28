@@ -134,7 +134,8 @@ roundings exceed the tolerance, `_checked_steep_section` follows the *whole* sec
 the tolerance (`section_chords`) and clips them to both faces. A stretch that no face edge comes near, by the certified
 clearance tests, is judged as a whole, so only the surroundings of edges are refined. The parts that both faces hold must
 be held, from end to end and up to the rims, by the clipped curves of the answer: first the curves as they are, then the ellipse, then the
-certified lines. When none does, the pair is refused. The same check decides when the supports themselves were refused:
+certified lines. When none does, curves that miss a rim by no more than the rounding of a chart point there are kept, and
+otherwise the pair is refused. The same check decides when the supports themselves were refused:
 nothing in both faces is proof of no crossing.
 
 **Touching.** A plane that comes within the tolerance of both rims, and cuts them by no more than a few ulp of the

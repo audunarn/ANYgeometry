@@ -857,3 +857,29 @@ def test_a_junction_is_recovered_only_where_the_pair_is_steep():
     start = np.asarray(chart.evaluate(.5)) + (8e-10, 0., 0.)
     line = LinePath(tuple(start), tuple(start + (0., .001, .0001)))
     assert curve_junctions(chart, line, tolerance=1e-9) == ()
+
+
+@pytest.mark.parametrize("offset", [0., 1e-13, -1e-11, 5e-10, -5e-10])
+@pytest.mark.parametrize("seam", [.4, .4 + math.pi / 2])
+def test_a_radial_plate_across_the_straight_edge_of_the_patch_is_found(seam, offset):
+    """Found by comparison: the line lies on the edge of the patch by the tolerance, and that excused a missing line."""
+    model = GeometryModel()
+    _cone(model, 4.7, 14.2, 4.25, start=.4)
+    _radial(model, seam, [(0., 1.2), (28., 1.2), (28., 3.), (0., 3.)], offset)
+    curve, = _shared(_plan(model))
+    assert np.linalg.norm(np.subtract(curve.evaluate(1.), curve.evaluate(0.))) == pytest.approx(
+        1.8 * math.hypot(1., 9.5 / 4.25), abs=1e-8)
+
+
+def test_a_chart_that_only_its_rounding_keeps_from_the_rim_stays_where_no_line_is_certified():
+    """Found by comparison (seed 5, model 306): the chart ends a little more than 1e-9 m from the rim, and the plan was refused."""
+    turn, shift, offset = _rotation(3), np.array((211.3, -300.7, 97.1)), 10 ** (-4.4 + 1.2 * 34 / 140)
+    model = GeometryModel()
+    _cone(model, 2.53, 7.6, 7.6, move=lambda p: shift + turn @ p, turn=lambda d: turn @ d)
+    c, s = math.cos(.8), math.sin(.8)
+    model.add_plate(model.add_points([tuple(shift + turn @ (r * c - offset * s, r * s + offset * c, z))
+                                      for r, z in ((0., -3.8), (15., -3.8), (15., 11.4), (0., 11.4))]))
+    curve, = _shared(_plan(model))
+    assert type(curve).__name__ == "QuadricIntersectionCurve"
+    assert np.linalg.norm(np.subtract(curve.evaluate(1.), curve.evaluate(0.))) == pytest.approx(
+        7.6 * math.hypot(1., 5.07 / 7.6), abs=1e-8)

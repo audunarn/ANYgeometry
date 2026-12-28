@@ -5274,8 +5274,8 @@ def _steep_trace_seam(cone, seam, point, paths, tolerance):
     ruling = ruling / np.linalg.norm(ruling)
     rounding = 64 * np.finfo(float).eps * max(1.0, float(np.abs(base).max()), float(np.abs(point).max()))
     for path in paths:
-        if path.decomposition or type(path.curve) is not LinePath:
-            continue
+        if path.decomposition or path.source_edge is not None or path.member_ids or type(path.curve) is not LinePath:
+            continue                                                # a member along the wall keeps the ruling
         ends = np.asarray(path.curve.start), np.asarray(path.curve.end)
         if not any(np.linalg.norm(end - point) <= tolerance for end in ends):
             continue

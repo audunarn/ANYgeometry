@@ -3095,7 +3095,7 @@ def _checked_steep_section(first, second, cut, tolerance, check, points=None, re
     reach = math.hypot(1., (float(cone.radius_end) - float(cone.radius_start)) / float(cone.height))
     fuzz = 16 * np.finfo(float).eps * (float(np.abs(cone.origin).max()) + max(cone.radius_start, cone.radius_end) + cone.height)
 
-    def covered(part, held):
+    def covered(part, held, blur=lambda rim: fuzz):
         stations, sides = place(part, (0., .5, 1.))
         rise = float(stations[2] - stations[0])
         if not rise:
@@ -3104,15 +3104,17 @@ def _checked_steep_section(first, second, cut, tolerance, check, points=None, re
         low, high = float(stations.min()), float(stations.max())
         # A rim is a height, and the height at the end of a curve is known to its last digits, whatever blurs the rest.
         if any(abs(level - rim) <= tolerance and not any(
-                abs(end - rim) * reach <= tolerance + fuzz for ends in held[1 if sides[1] >= 0 else -1] for end in ends)
+                abs(end - rim) * reach <= tolerance + blur(rim) for ends in held[1 if sides[1] >= 0 else -1] for end in ends)
                for level in (low, high) for rim in (0., float(cone.height))):
             return False
         gaps = [(low, high)]
         for start, end in held[1 if sides[1] >= 0 else -1]:
             gaps = [piece for u, v in gaps for piece in ((u, min(v, start - slack)), (max(u, end + slack), v))
                     if piece[1] > piece[0]]
-        # what is left may still lie on a boundary by the tolerance: there the two cuts can differ along the line
-        return all(v - u <= tolerance or any(
+        # What is left may still lie on a boundary by the tolerance: there the two cuts can differ along the line. That
+        # explains a shorter curve and not a missing one.
+        partly = required and gaps != [(low, high)]
+        return all(v - u <= tolerance or partly and any(
             all(point_parameters(edge, part.evaluate((s - float(stations[0])) / rise), tolerance=2 * tolerance)
                 for s in (u, (u + v) / 2, v)) for edge in edges) for u, v in gaps)
 
@@ -3147,7 +3149,7 @@ def _checked_steep_section(first, second, cut, tolerance, check, points=None, re
     descriptions = [lambda: crossings(cut())]
     if required:
         descriptions += [lambda: clipped(ellipse_arcs(a, b, tolerance)), lines]
-    problem = None
+    problem = rounded = None
     for items in descriptions:
         try:
             found = items()
@@ -3155,10 +3157,17 @@ def _checked_steep_section(first, second, cut, tolerance, check, points=None, re
             problem = problem or error
             continue
         held = arms(found)
-        if all(map(inside, found)) and all(covered(part, held) for part in parts_beside(held)):
+        if not all(map(inside, found)):
+            continue
+        if all(covered(part, held) for part in parts_beside(held)):
             return found
+        # complete but for the rounding of its own ends: the answer where no description is better
+        if required and rounded is None and all(covered(part, held, rounding) for part in parts_beside(held)):
+            rounded = found
     if not required:
         return None
+    if rounded is not None:
+        return rounded
     if problem is not None:
         raise problem
     raise GeometryError(NEAR_APEX_REFUSAL)

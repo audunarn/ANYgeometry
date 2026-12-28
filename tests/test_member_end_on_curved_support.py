@@ -275,3 +275,21 @@ def test_a_member_that_ends_beside_the_apex_from_beyond():
     assert _stays_on_support(LinePath((0., 0., 1. + 5e-10), (.6e-6, .8e-6, 1. - 1e-6)), 0., 1., cone, 1e-9)
     assert not _stays_on_support(LinePath((0., 0., 1. + 5e-10), (0., 0., .9)), 0., 1., cone, 1e-9)
     assert not _stays_on_support(LinePath((0., 0., 1. + 5e-9), (.6e-6, .8e-6, 1. - 1e-6)), 0., 1., cone, 1e-9)
+
+
+def test_a_member_along_a_cone_far_away_keeps_its_line_in_the_face():
+    """Found by comparison with main: the seam for steep plate traces was used for the member, and the plan refused."""
+    r0, r1, height, sweep = 0.33521363720750647, 0.25141022790562984, 0.6806208277367234, 1.994075845208458
+    shift = np.array((-765.4079029515407, -456.8631327169888, 453.24035573119926))
+    at = lambda a, z: tuple(shift + np.array(((r0 + (r1 - r0) * z) * math.cos(a), (r0 + (r1 - r0) * z) * math.sin(a), z * height)))
+    model = GeometryModel()
+    p = model.add_points([at(0., 0.), at(sweep, 0.), at(sweep, 1.), at(0., 1.), at(sweep / 2, 0.), at(sweep / 2, 1.)])
+    model.add_face_from_loop([
+        OrientedEdge(model.add_arc(p[0], p[4], p[1]), True), OrientedEdge(model.add_line(p[1], p[2]), True),
+        OrientedEdge(model.add_arc(p[3], p[5], p[2]), False), OrientedEdge(model.add_line(p[0], p[3]), False)],
+        surface=Cone(tuple(shift), (0., 0., 1.), (1., 0., 0.), r0, r1, height, 0., sweep))
+    model.add_member([model.add_line(*model.add_points([
+        tuple(shift + (0.2459200949993883, 0.21527496471052363, 0.06806208277367234)),
+        tuple(shift + (0.1954749444631777, 0.17111599974663239, 0.6125587449630511))]))])
+    plan = _plan(model)
+    assert not plan.contacts and len(plan.arrangements[0].paths) == 15
