@@ -869,3 +869,42 @@ def test_points_of_one_place_are_near_each_other():
         points = random.integers(0, 5, (12, 3)) * .375; numbers = np.array(same_places(points, 1.)); order = random.permutation(12)
         assert all(np.all(np.ptp(points[numbers == number], axis=0) <= 1.) for number in set(numbers.tolist()))
         again = np.array(same_places(points[order], 1.)); assert np.array_equal(numbers[order][:, None] == numbers[order], again[:, None] == again)
+
+
+@pytest.mark.parametrize("run", [plan_intersections, survey_intersections])
+@pytest.mark.parametrize("deck", [((-3, -3, 1), (3, -3, 1), (3, 3, 1), (-3, 3, 1)), ((-3, -3, .7), (3, -3, 1.3), (3, 3, 1.3), (-3, 3, .7))])
+def test_a_contact_on_a_pipe_is_in_the_field_that_it_touches(deck, run):
+    model = GeometryModel(); pipe = model.extrude(ring(model, 1., 0.), (0, 0, 2)); outline(model, deck); at = {}
+    for turn, height in ((45., .5), (45., 1.5), (130., .25), (0., 1.7), (.01, .3)):             # one of them on a seam of the pipe
+        x, y = math.cos(math.radians(turn)), math.sin(math.radians(turn)); at[beam(model, (x / 2, y / 2, height), (x, y, height))] = height
+    found = fields(model, run); bands = {id(field): field for face in pipe for field in of(found, face)}.values(); assert len(bands) == 2
+    seen = []
+    for field in bands:
+        top = max(point[2] for loop in field.loops for line in loop for point in line.points) == 2.
+        seen += [member for member in at if any(member in contact.members for contact in field.contacts)]
+        assert all((at[member] > 1) == top for contact in field.contacts for member in contact.members) and "contact_field" not in codes(field)
+    assert sorted(seen) == sorted(at)
+
+
+def test_a_contact_on_a_pipe_that_the_plan_ties_to_no_cell_is_a_doubt():
+    model = GeometryModel(); pipe = model.extrude(ring(model, 1., 0.), (0, 0, 2)); plate(model, (-3, -3, 1), (6, 0, 0), (0, 6, 0))
+    beam(model, (.3, .4, .5), (.6, .8, .5)); source = plan_intersections(model, operands(model), policy=POLICY); contact, = source.contacts
+    source = replace(source, contacts=(replace(contact, position=(.8, .6, .5)),)); found = plate_fields(model, source)
+    bands = {id(field): field for face in pipe for field in of(found, face)}.values()
+    assert [(codes(field), field.proven, len(field.contacts)) for field in bands] == [(["contact_field"], False, 1)] * 2
+
+
+@pytest.mark.parametrize("member", [True, False])
+def test_a_large_plate_does_not_make_one_place_of_two_small_plates_beside_it(member):
+    """Openings 4 mm apart, on both sides of a seam; places are .14 mm on their plates, and 10 mm on the large one."""
+    model = coarse(); box = lambda a, b, c, d: ((a, c, 0), (b, c, 0), (b, d, 0), (a, d, 0))
+    large, one, two = outline(model, box(-100, 0, 0, 1)), outline(model, box(0, 1, 0, 1)), outline(model, box(1, 2, 0, 1))
+    for face, (a, b) in ((one, (.95, .998)), (two, (1.002, 1.05))):
+        opening(model, face, [(a, .4), (b, .4), (b, .6), (a, .6)])
+    if member:
+        beam(model, (.7, 0, 0), (.7, 1, 0))
+    field, = of(fields(model), two)
+    if member:
+        assert (codes(field), field.proven, len(field.loops)) == ([], True, 3) and area(field) == pytest.approx(1.2808)
+    else:
+        assert {face for face, _cell in field.cells} == {large, one, two} and codes(field) == ["open_outline"]
