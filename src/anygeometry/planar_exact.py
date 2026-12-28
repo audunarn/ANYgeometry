@@ -15,13 +15,18 @@ Every decision here is made in exact rational arithmetic on stored doubles
   classified by exact point-in-region, closed intervals plus isolated touch
   points, as ``polygon.intersection(line)`` would report them for the exact
   inputs.
+* :func:`coplanar_contacts` finds where the boundaries of two straight-edged
+  regions of one plane touch within a length tolerance, decided exactly on the
+  stored points (docs/coplanar-boundary-contact.md).
 
 Floats leave this module only as coordinates (``to_float``).
 """
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from fractions import Fraction
+import math
 from typing import Sequence
 
 from .errors import GeometryError
@@ -32,6 +37,7 @@ __all__ = [
     "ExactPlane",
     "canonical_face_plane",
     "clip_line_to_region",
+    "coplanar_contacts",
     "plane_plane_line",
     "point_in_region",
     "region_is_simple",
@@ -284,3 +290,208 @@ def region_is_simple(loops: Sequence[Sequence]) -> bool:
             if other_index != index and any(point_in_polygon(vertex, other) is Outcome.ABOVE for vertex in hole):
                 return False
     return True
+
+
+def _integer_dot(a, b):
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def _integer_difference(a, b):
+    return a[0] - b[0], a[1] - b[1], a[2] - b[2]
+
+
+def _squared_distance(point, start, end):
+    """Exact ``(n, d)`` with ``n / d`` the squared distance of ``point`` from the segment."""
+    offset, along = _integer_difference(point, start), _integer_difference(end, start)
+    station, length = _integer_dot(offset, along), _integer_dot(along, along)
+    if station > 0:
+        if station < length:
+            return _integer_dot(offset, offset) * length - station * station, length
+        offset = _integer_difference(point, end)
+    return _integer_dot(offset, offset), 1
+
+
+def coplanar_contacts(first, second, plane, tolerance, known=(), overlaps=False, shortest=None):
+    """Where the boundaries of two straight-edged regions of ``plane`` touch, or ``None`` if ``known`` has it all.
+
+    ``first`` and ``second`` are loops of stored points (the outer loop, then holes; closed, simple and of non-zero
+    area, as the caller has checked). All is decided exactly on these points; ``plane`` only says which side of an edge
+    a region is on.
+
+    * A corner touches an edge of the other region if it is within ``tolerance`` of it, in space.
+    * Two edges touch along a line if they are side by side for more than ``shortest`` (``tolerance`` if not given), at
+      least two corners at their ends touch the other edge, more than ``shortest`` from each other, and the regions lie
+      on opposite sides. The line runs between the outermost of these corners. The distance from an edge is convex, so
+      all of the line is within ``tolerance`` of both edges, not only its ends.
+    * A corner that touches but is on no such line is a point of contact.
+
+    ``known`` holds, for each part of an answer that the caller has, its points (a line goes from the first to the last).
+    It is complete if each contact is within ``tolerance`` of one part, a line of a part with several points, and all
+    such parts are longer than ``shortest``. Otherwise the answer is ``(lines, points)`` of corners, a corner being
+    ``(region, loop, index)``. It is refused if a point of ``known`` is not explained by the contacts, or if regions
+    touch on the same side of an edge (they overlap, or one is thinner than ``tolerance``). A complete answer with a
+    point that is not explained is refused too, unless ``overlaps`` says that ``known`` has some area, too small for the
+    caller to call it an overlap: that is left to the caller.
+    """
+    names, after, before, stored = ([], []), {}, {}, {}
+    for side, region in enumerate((first, second)):
+        for loop, ring in enumerate(region):
+            made = [(side, loop, index) for index in range(len(ring))]
+            names[side].extend(made)
+            for name, other, point in zip(made, made[1:] + made[:1], ring):
+                after[name], before[other], stored[name] = other, name, tuple(map(float, point))
+
+    # Everything exact is done in integers: all numbers times one power of two (a stored double is n / 2**k).
+    def ratios(point):
+        try:
+            return [float(value).as_integer_ratio() for value in point]
+        except (OverflowError, ValueError) as error:
+            raise GeometryError("non-finite geometric quantity") from error
+
+    def integers(rows, scale):
+        return [tuple(n * (scale // d) for n, d in row) for row in rows]
+
+    rows = [ratios(point) for point in stored.values()]
+    parts = [[ratios(point) for point in part] for part in known]
+    axes = [ratios(vector) for vector in (plane.u_vector, plane.v_vector)]
+    scale = max(d for row in (*rows, *(row for part in parts for row in part)) for _, d in row)
+    corners = dict(zip(stored, integers(rows, scale)))
+    u, v = integers(axes, max(d for row in axes for _, d in row))
+    normal = u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]
+    if not any(normal):
+        raise GeometryError("plane parameter vectors must be independent")
+
+    def squared(length):
+        n, d = float(length).as_integer_ratio()
+        return (n * scale) ** 2, d ** 2
+
+    limit, unit = squared(tolerance)
+    span, span_unit = squared(tolerance if shortest is None else shortest)
+
+    def within(point, start, end):
+        n, d = _squared_distance(point, start, end)
+        return n * unit <= limit * d
+
+    def short(point, other):
+        return _squared_distance(point, other, other)[0] * span_unit <= span
+
+    # A corner is compared with the edges whose box it is near. A difference of two doubles is rounded monotonically, so
+    # nothing that touches is left out. Points and edges are ordered along a direction that few edges are square to, so
+    # that few points have a place near that of a short edge. That sum is rounded by less than ``blur``.
+    reach = float(tolerance)
+    blur = 2. ** -48 * max(abs(value) for place in stored.values() for value in place)
+
+    def place_of(place):
+        return .3671 * place[0] + .5243 * place[1] + .7683 * place[2]           # a vector no longer than 1
+
+    def in_order(points):
+        """The ``(name, stored, integers)`` with their places in the order of these, for :func:`those_on`."""
+        points = sorted(((place_of(point[1]), point) for point in points), key=lambda item: item[0])
+        return [place for place, _ in points], [point for _, point in points]
+
+    def near(place, extent):
+        for value, (low, high) in zip(place, extent):
+            if value - high > reach or low - value > reach:
+                return False
+        return True
+
+    def those_on(points, ends, *exact_ends):
+        """The names of the points that are within the tolerance of the line between two stored ends."""
+        places, points = points
+        low, high = sorted(map(place_of, ends))
+        extent = [(a, b) if a < b else (b, a) for a, b in zip(*ends)]
+        some = slice(bisect_left(places, low - 2. * reach - blur), bisect_right(places, high + 2. * reach + blur))
+        return [name for name, place, point in points[some] if near(place, extent) and within(point, *exact_ends)]
+
+    boxes = [[(min(values), max(values)) for values in zip(*(stored[name] for name in names[side]))] for side in (0, 1)]
+    touching, meeting = {}, {}
+    for side in (0, 1):
+        close = [name for name in names[side] if near(stored[name], boxes[1 - side])]
+        points = in_order((name, stored[name], corners[name]) for name in close)
+        for edge in names[1 - side] if close else ():
+            end = after[edge]
+            for name in those_on(points, (stored[edge], stored[end]), corners[edge], corners[end]):
+                touching[name] = touching.get(name, 0) + 1
+                for own in (before[name], name):
+                    meeting.setdefault((edge, own) if side else (own, edge), []).append(name)
+    if not touching:
+        if known and not overlaps:
+            raise GeometryError("coplanar_contact_unresolved")
+        return None
+
+    def along(edge):
+        return _integer_difference(corners[after[edge]], corners[edge])
+
+    def on_left(edge):
+        """Whether the region is to the left of its edge, seen against ``normal``."""
+        side, loop, _ = edge
+        if (side, loop) not in left:
+            ring, area = [corners[name] for name in names[side] if name[1] == loop], 0
+            for p, q in zip(ring, ring[1:]):
+                p, q = _integer_difference(p, ring[0]), _integer_difference(q, ring[0])
+                area += _integer_dot(normal, (p[1] * q[2] - p[2] * q[1], p[2] * q[0] - p[0] * q[2], p[0] * q[1] - p[1] * q[0]))
+            left[side, loop] = (area > 0) == (loop == 0)
+        return left[side, loop]
+
+    left, lines, overlap = {}, [], False
+    for (one, two), found in sorted(meeting.items()):
+        if len(found) < 2:
+            continue
+        # Measured along both edges, and the corners in order along the longer one, so that the regions may change places.
+        ways, beside = {one: along(one), two: along(two)}, True
+        lengths = {edge: _integer_dot(way, way) for edge, way in ways.items()}
+
+        def station(name, edge):
+            return _integer_dot(_integer_difference(corners[name], corners[edge]), ways[edge])
+
+        for edge, other in ((one, two), (two, one)):
+            low, high = sorted((station(other, edge), station(after[other], edge)))
+            shared_length = min(lengths[edge], high) - max(0, low)
+            beside = beside and shared_length > 0 and shared_length ** 2 * span_unit > span * lengths[edge]
+        if not beside:
+            continue
+        longer = max((one, two), key=lambda edge: (lengths[edge], stored[edge], stored[after[edge]]))
+        found = sorted(found, key=lambda name: (station(name, longer), stored[name]))
+        if short(corners[found[0]], corners[found[-1]]):
+            continue
+        if (on_left(one) != on_left(two)) == (_integer_dot(*ways.values()) > 0):
+            lines.append((found[0], found[-1]))
+        else:
+            overlap = True
+
+    touched = in_order((name, stored[name], corners[name]) for name in sorted(touching))
+
+    def corners_on(first, last):
+        return those_on(touched, (stored[first], stored[last]), corners[first], corners[last])
+
+    on_line = {name for line in lines for name in corners_on(*line)}
+    points = []
+    for name in sorted(touching, key=lambda name: (-touching[name], stored[name], name)):   # first one with others near it
+        if name not in on_line:
+            points.append(name)
+            on_line.update(corners_on(name, name))
+
+    # Which part of the known answer has which corner; a line has to be on one part.
+    has, long, whole = {}, set(), True
+    for number, (part, places) in enumerate(zip(parts, known)):
+        part = integers((part[0], part[-1]), scale)
+        if len(places) > 1:
+            long.add(number)
+            whole = whole and not short(*part)
+        for name in those_on(touched, (places[0], places[-1]), *part):
+            has.setdefault(name, set()).add(number)
+    whole = (whole and all(has.get(p, set()) & has.get(q, set()) & long for p, q in lines)
+             and all(name in has for name in points))
+    if whole and overlaps:
+        return None
+    left_over = [((number, k), place, *integers([point], scale)) for number, (part, places) in enumerate(zip(parts, known))
+                 for k, (point, place) in enumerate(zip(part, places))]
+    ordered = in_order(left_over)
+    explained = {name for line in (*lines, *((name, name) for name in touching))
+                 for name in those_on(ordered, [stored[end] for end in line], *(corners[end] for end in line))}
+    if len(explained) == len(left_over):
+        if whole:
+            return None
+        if not overlap:
+            return lines, points
+    raise GeometryError("coplanar_contact_unresolved")
