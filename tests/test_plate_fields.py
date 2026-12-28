@@ -1087,3 +1087,91 @@ def test_rounding_does_not_decide_which_points_are_one_place():
     for order in ((0, 1, 2, 3, 4), (3, 2, 1, 0, 4), (4, 0, 3, 1, 2)):
         numbers = dict(zip(order, same_places([points[index] for index in order], 1.)))
         assert numbers[0] == numbers[1] != numbers[2] == numbers[3] == numbers[4]
+
+
+@pytest.mark.parametrize("move", [(0., 0., 0.), (0., 0., 5e4)])
+@pytest.mark.parametrize("kind", ["cubic", "ellipse"])
+def test_a_large_height_does_not_make_a_bow_in_the_plane_of_the_plate_straight(kind, move):
+    up, places = 9e-12, [tuple(a + b for a, b in zip(place, move)) for place in DECK]
+    curve = (NurbsCurve(3, (0, 0, 0, 0, 1, 1, 1, 1), ((0., 2., move[2]), (2e-11, 1.5, move[2]), (2e-11, .5, move[2]), (0., 0., move[2])))
+             if kind == "cubic" else ag.EllipticArc((-up, 1., move[2]), (2 * up, 0., 0.), (0., 2 / 3 ** .5, 0.), math.pi / 3, -2 * math.pi / 3))
+    field = with_side(curve, places, tolerance=ag.TolerancePolicy(length=1e-13, relative_length=1e-15))
+    assert (field.shape, field.proven) == ("curved outline", True)
+
+
+@pytest.mark.parametrize("stops", [(0., 1.), (0., .5, 1.), (0., .1, 1.)])
+def test_two_parts_of_a_cone_are_one_field_however_flat_their_common_line_is(stops):
+    model = placed(.01); lean = .12; cut = ag.EllipticArc((.9375, 0, .9375 * lean), (1.5625, 0, 1.5625 * lean), (0, 1.25, 0), math.pi - .1, .2)
+    places = np.asarray(cut.evaluate(np.array(stops))); corner = model.add_points([tuple(place) for place in places])
+    seam = [model.add_curve(one, two, cut.subcurve(low, high)) for one, two, low, high in zip(corner, corner[1:], stops, stops[1:])]
+    ends = [math.atan2(y, x) % math.tau for x, y, _z in places[[0, -1]]]
+    cone = ag.Cone((0, 0, -.15), (0, 0, 1), (1, 0, 0), .25, 1.75, .3, ends[0], ends[1] - ends[0])
+    for z in (-.14, .14):
+        at = lambda angle: model.add_point((1 + 5 * z) * math.cos(angle), (1 + 5 * z) * math.sin(angle), z)
+        left, right = map(at, ends); rim = model.add_arc(left, at(math.pi), right)
+        model.add_face([*seam, model.add_line(corner[-1], right), rim, model.add_line(left, corner[0])], surface=cone)
+    field, = fields(model).fields; assert len(field.cells) == 2 and field.proven
+
+
+@pytest.mark.parametrize("stops", [(0., 1.), (0., .5, 1.)])
+@pytest.mark.parametrize("up, there", [(.00020, False), (.00055, True)])
+def test_a_contact_is_measured_from_the_line_itself_and_not_from_the_straight_one(stops, up, there):
+    """The side has a bow of .75 mm outwards, which is less than a place."""
+    model = placed(1e-3); bow = 7.5e-4; a, b, c, d = model.add_points(DECK); radius = (4 + bow ** 2) / (2 * bow); half = math.asin(2 / radius)
+    whole = ag.EllipticArc((2., radius - bow, 0.), (radius, 0., 0.), (0., radius, 0.), -math.pi / 2 - half, 2 * half)
+    corner = [a, *(model.add_point(*whole.evaluate(stop)) for stop in stops[1:-1]), b]
+    edges = [model.add_curve(one, two, whole.subcurve(low, high)) for one, two, low, high in zip(corner, corner[1:], stops, stops[1:])]
+    face = model.add_face([*edges, model.add_line(b, c), model.add_line(c, d), model.add_line(d, a)], surface=FLAT); tip(model, (2., up, 0.))
+    field, = of(fields(model), face); assert len(field.contacts) == there and field.proven
+
+
+@pytest.mark.parametrize("width", [1e-1, 1e-3, 2e-7])
+@pytest.mark.parametrize("stops", [(331,), (110, 220), (150, 300)])
+def test_the_outline_of_a_field_of_two_plates_is_first(stops, width):
+    model = GeometryModel(); at = lambda angle, radius=1.: (radius * math.cos(math.radians(angle)), radius * math.sin(math.radians(angle)), 0.)
+    ends = model.add_points([at(0), at(332)]); seam = model.add_line(*ends)
+    for first, last, turns in ((ends[0], ends[1], (0, *stops, 332)), (ends[1], ends[0], (332, 346, 360))):
+        corner = [first, *model.add_points([at(turn) for turn in turns[1:-1]]), last]
+        model.add_face([*(model.add_arc(one, model.add_point(*at((low + high) / 2)), two) for one, two, low, high in zip(
+            corner, corner[1:], turns, turns[1:])), seam], surface=FLAT)
+    model.add_member(circle(model, 0., 0., 1. - width))
+    field, = (field for field in fields(model).fields if len(field.loops) == 2)
+    assert len(field.cells) == 2 and field.proven and all(math.hypot(*line.points[0]) == pytest.approx(1., abs=1e-10) for line in field.loops[0])
+
+
+def test_an_oblique_section_of_a_pipe_that_is_extruded_is_a_cylinder():
+    model = GeometryModel(); u, v = (2., 0., 1.5), (0., 2., 0.); quarter = lambda z: ag.EllipticArc((0, 0, z), u, v, 0., math.pi / 2)
+    a, b, c, d = model.add_points([(2, 0, 1.5), (0, 2, 0), (0, 2, 3), (2, 0, 4.5)])
+    model.add_face([model.add_curve(a, b, quarter(0.)), model.add_line(b, c), model.add_curve(d, c, quarter(3.)), model.add_line(d, a)],
+                   surface=ag.ExtrudedSurface(EllipseDirectrix((0, 0, 0), u, v, 0., math.pi / 2), (0, 0, 3)))
+    field, = fields(model).fields; assert field.radius == pytest.approx(2., rel=1e-14) and field.proven
+
+
+@pytest.mark.parametrize("below", [0., 2e-8])
+@pytest.mark.parametrize("above, one", [(0., True), (5e-8, True), (2e-7, False)])
+def test_a_cylinder_and_a_cone_continue_each_other_like_two_cones(below, above, one):
+    model = GeometryModel(); frame = lambda z: ((0, 0, z), (0, 0, 1), (1, 0, 0))
+    first, middle, last = ([model.add_point(size * math.cos(angle), size * math.sin(angle), z) for angle in (0., math.pi / 4, math.pi / 2)]
+                           for size, z in ((2. - below, -1), (2., 0), (2. + above, 1)))
+    rims = [model.add_arc(*points) for points in (first, middle, last)]
+    model.add_face([rims[0], model.add_line(first[2], middle[2]), rims[1], model.add_line(middle[0], first[0])],
+                   surface=ag.Cone(*frame(-1), 2. - below, 2., 1., 0., math.pi / 2) if below else ag.Cylinder(*frame(-1), 2., 1., 0., math.pi / 2))
+    model.add_face([rims[1], model.add_line(middle[2], last[2]), rims[2], model.add_line(last[0], middle[0])],
+                   surface=ag.Cone(*frame(0), 2., 2. + above, 1., 0., math.pi / 2) if above else ag.Cylinder(*frame(0), 2., 1., 0., math.pi / 2))
+    found = fields(model).fields; assert len(found) == (1 if one else 2) and all(field.proven for field in found)
+    assert {field.radius for field in found} == ({2.} if not below and not above else {None} if one or below else {2., None})
+
+
+@pytest.mark.parametrize("turns", [(0., .5), (0., .245, .249, .5), (0., .245, .24504, .5)])
+def test_a_short_part_of_a_seam_between_a_small_and_a_large_plate(turns):
+    """A place is .14 mm on the small plate and 10 mm on the large one."""
+    model = coarse(); at = lambda angle, z: model.add_point(2 * math.cos(angle), 2 * math.sin(angle), z)
+    def rim(stops, z):
+        corner = [at(stop, z) for stop in stops]
+        return corner, [model.add_arc(one, at((low + high) / 2, z), two) for one, two, low, high in zip(corner, corner[1:], stops, stops[1:])]
+    corner, seam = rim(turns, 0.)
+    for z in (-1., 100.):
+        ends, edge = rim((0., .5), z)
+        model.add_face([*seam, model.add_line(corner[-1], ends[-1]), *edge, model.add_line(ends[0], corner[0])],
+                       surface=ag.Cylinder((0, 0, min(z, 0.)), (0, 0, 1), (1, 0, 0), 2., abs(z), 0., .5))
+    field, = fields(model).fields; assert len(field.cells) == 2 and len(field.loops) == 1 and codes(field) == [] and field.radius == 2.
