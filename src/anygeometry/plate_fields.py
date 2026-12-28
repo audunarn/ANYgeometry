@@ -32,7 +32,9 @@ What the fields mean, for strength or for a mesh, is for the caller to say. Cont
   a plate in one place is one contact, with all of it. On a curved plate the field of a contact is that of the cells that the
   planner tied it to; a contact that is tied to none is listed for all fields of the plate, with a doubt.
 * **Plates at a line** are those that the planner names there. Of plates that continue each other along it, that can be one only.
-* **Curves.** A line that the planner has as straight has two points, any other ``CURVE_POINTS`` at equal steps of its parameter.
+* **Curves.** A straight line has two points, any other ``CURVE_POINTS`` at equal steps of its parameter. However it is stored, a line
+  is straight when it is certain to be nowhere further than the tolerance from the straight line between its ends; that is the
+  tolerance of its own plate, or a smaller one of a plate that meets it there, so that the plates agree.
   Lengths and the order of loops by size are those of the polyline. The relation of two plates along a line is judged at its middle.
   On which side of a curved line a contact lies is judged with the bounds of the curve itself; if they do not decide it, the
   contact is listed.
@@ -331,10 +333,31 @@ def _divided(model, source):
     return found
 
 
-def _points(curve):
+def _points(curve, tolerance):
     if type(curve) is LinePath:
         return tuple(map(float, curve.start)), tuple(map(float, curve.end))
-    return tuple(map(tuple, np.asarray(curve.evaluate(_STATIONS), dtype=float).tolist()))
+    points = np.asarray(curve.evaluate(_STATIONS), dtype=float)
+    steps = points - points[0]
+    along = _unit(steps[-1])
+    if along is not None:
+        ahead = steps @ along
+        if np.max(np.abs(steps - np.outer(ahead, along))) <= tolerance:         # what these say is made certain with the bounds
+            aside = _unit(_cross(along, np.eye(3)[np.argmin(np.abs(along))]))
+            low, high = _seen(curve, np.array((along, aside, _cross(along, aside))))
+            if math.hypot(*np.maximum(-low, high)[1:]) <= tolerance and -low[0] <= tolerance and high[0] <= ahead[-1] + tolerance:
+                points = points[[0, -1]]
+    return tuple(map(tuple, points.tolist()))
+
+
+def _seen(curve, axes):
+    """The bounds of a curve in axes at its start: far from the origin those of the model are much wider than a small curve."""
+    view = np.eye(4)
+    view[:3, :3] = axes
+    view[:3, 3] = -axes @ np.asarray(curve.evaluate(0.), dtype=float)
+    try:
+        return curve.transformed(view).bounds(0., 1.)
+    except (GeometryError, AttributeError):         # a curve that cannot be moved
+        return np.full(3, -math.inf), np.full(3, math.inf)
 
 
 def _divisions(model, divided, surfaces):
@@ -351,12 +374,13 @@ def _divisions(model, divided, surfaces):
     for face, (paths, _cells, _surface, _tolerance) in divided.items():
         surface, known[face] = surfaces[face], []
         for path in paths:
-            points, edge, others, members = _points(path.curve), path.source_edge, set(path.owners), set(path.member_ids)
+            edge, others, members = path.source_edge, set(path.owners), set(path.member_ids)
             if edge is not None:                    # the planner does not repeat what already uses an edge of the plate
                 members |= members_of.get(edge, set())
                 if edge in own[face]:
                     others |= faces_of[edge]
             others.discard(face)
+            points = _points(path.curve, min(wide[other] for other in (face, *others) if other in wide))
             if others:
                 middle = points[CURVE_POINTS // 2] if len(points) > 2 else tuple((a + b) / 2 for a, b in zip(*points))
             met = []
@@ -692,15 +716,7 @@ def _contact_faces(contact):
 
 def _within(curve, tolerance):
     """Whether a curve is within one place as a whole."""
-    size = np.max(np.subtract(*curve.bounds(0., 1.)[::-1]))
-    if size > tolerance:                            # far from the origin the bounds are wider than a small curve: seen from its start
-        move = np.eye(4)
-        move[:3, 3] = -np.asarray(curve.evaluate(0.), dtype=float)
-        try:
-            size = np.max(np.subtract(*curve.transformed(move).bounds(0., 1.)[::-1]))
-        except (GeometryError, AttributeError):
-            pass                                    # a curve that cannot be moved is seen as it is
-    return size <= tolerance
+    return any(np.max(high - low) <= tolerance for low, high in (curve.bounds(0., 1.), _seen(curve, np.eye(3))))
 
 
 def _border(cells, plates, middles, joined, curves, coarse, numbers):
