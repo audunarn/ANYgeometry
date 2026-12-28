@@ -23,6 +23,7 @@ Floats leave this module only as coordinates (``to_float``).
 """
 from __future__ import annotations
 
+from bisect import bisect_left
 from dataclasses import dataclass
 from fractions import Fraction
 import math
@@ -295,16 +296,20 @@ def _integer_dot(a, b):
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 
 
+def _integer_difference(a, b):
+    return a[0] - b[0], a[1] - b[1], a[2] - b[2]
+
+
 def _squared_distance(point, start, end, normal, size):
     """Exact ``(n, d)`` with ``n / d`` the squared distance of ``point`` from the segment, all projected along the
     integer vector ``normal`` (``size`` its square) onto a plane; with ``normal`` zero and ``size`` 1 it is in space."""
-    offset, along = _sub(point, start), _sub(end, start)
+    offset, along = _integer_difference(point, start), _integer_difference(end, start)
     rise, slope = _integer_dot(offset, normal), _integer_dot(along, normal)
     station, length = size * _integer_dot(offset, along) - rise * slope, size * _integer_dot(along, along) - slope * slope
     if station > 0:
         if station < length:
             return (size * _integer_dot(offset, offset) - rise * rise) * length - station * station, length * size
-        offset = _sub(point, end)
+        offset = _integer_difference(point, end)
         rise = _integer_dot(offset, normal)
     return size * _integer_dot(offset, offset) - rise * rise, size
 
@@ -372,29 +377,34 @@ def coplanar_contacts(first, second, plane, tolerance, known=()):
     reach = float(tolerance)
     if height:
         reach = (reach + 2. * ((math.isqrt(height * height // size) + 1) / scale)) * (1. + 2. ** -40)
+    spread = [max(values) - min(values) for values in zip(*stored.values())]
+    axis = spread.index(max(spread))
 
-    def box(points):
-        return tuple((min(values), max(values)) for values in zip(*points))
+    def in_order(points):
+        """The ``(name, stored, integers)`` in the order of ``axis``, for :func:`those_on`."""
+        return sorted(points, key=lambda point: point[1][axis])
 
-    def near(one, other):
-        for (a, b), (c, d) in zip(one, other):
-            if c - b > reach or a - d > reach:
-                return False
-        return True
+    def those_on(points, ends, *exact_ends):
+        """The names of the points that are within the tolerance of the line between two stored ends."""
+        extent = [(a, b) if a < b else (b, a) for a, b in zip(*ends)]
+        low, high = extent[axis]
+        found = []
+        for name, place, point in points[bisect_left(points, low - 2. * reach, key=lambda item: item[1][axis]):]:
+            if place[axis] - high > reach:
+                break
+            if not any(value - b > reach or a - value > reach for value, (a, b) in zip(place, extent)) and within(point, *exact_ends):
+                found.append(name)
+        return found
 
-    whole = [box([stored[name] for name in names[side]]) for side in (0, 1)]
-    touching, meeting, lifted = {}, {}, False
+    touching, meeting = {}, {}
     for side in (0, 1):
-        points = [(name, tuple((value, value) for value in stored[name])) for name in names[side]]
-        points = [(name, spot) for name, spot in points if near(spot, whole[1 - side])]
-        for edge in names[1 - side] if points else ():
-            extent = box((stored[edge], stored[after[edge]]))
-            for name, spot in points:
-                if near(spot, extent) and within(corners[name], corners[edge], corners[after[edge]]):
-                    lifted = lifted or not within(corners[name], corners[edge], corners[after[edge]], (0, 0, 0), 1)
-                    touching[name] = None
-                    for own in (before[name], name):
-                        meeting.setdefault((edge, own) if side else (own, edge), []).append(name)
+        points = in_order((name, stored[name], corners[name]) for name in names[side])
+        for edge in names[1 - side]:
+            end = after[edge]
+            for name in those_on(points, (stored[edge], stored[end]), corners[edge], corners[end]):
+                touching.setdefault(name, []).append(edge)
+                for own in (before[name], name):
+                    meeting.setdefault((edge, own) if side else (own, edge), []).append(name)
     if not touching:
         return None
 
@@ -402,7 +412,7 @@ def coplanar_contacts(first, second, plane, tolerance, known=()):
         return size * _integer_dot(a, b) - _integer_dot(a, normal) * _integer_dot(b, normal)
 
     def along(edge):
-        return _sub(corners[after[edge]], corners[edge])
+        return _integer_difference(corners[after[edge]], corners[edge])
 
     def on_left(edge):
         """Whether the region is to the left of its edge, seen against ``normal``."""
@@ -410,7 +420,7 @@ def coplanar_contacts(first, second, plane, tolerance, known=()):
         if (side, loop) not in left:
             ring, area = [corners[name] for name in names[side] if name[1] == loop], 0
             for p, q in zip(ring, ring[1:]):
-                p, q = _sub(p, ring[0]), _sub(q, ring[0])
+                p, q = _integer_difference(p, ring[0]), _integer_difference(q, ring[0])
                 area += _integer_dot(normal, (p[1] * q[2] - p[2] * q[1], p[2] * q[0] - p[0] * q[2], p[0] * q[1] - p[1] * q[0]))
             left[side, loop] = (area > 0) == (loop == 0)
         return left[side, loop]
@@ -420,7 +430,7 @@ def coplanar_contacts(first, second, plane, tolerance, known=()):
         if len(found) < 2:
             continue
         way = along(one)
-        found = sorted(found, key=lambda name: product(_sub(corners[name], corners[one]), way))
+        found = sorted(found, key=lambda name: product(_integer_difference(corners[name], corners[one]), way))
         if within(corners[found[0]], corners[found[-1]], corners[found[-1]]):
             continue
         if (on_left(one) != on_left(two)) == (product(way, along(two)) > 0):
@@ -428,27 +438,33 @@ def coplanar_contacts(first, second, plane, tolerance, known=()):
         else:
             overlap = True
 
-    # A part is its points in integers and their box. A point is a pair of the same.
-    def spot(name):
-        return corners[name], tuple((value, value) for value in stored[name])
+    touched = in_order((name, stored[name], corners[name]) for name in sorted(touching))
 
-    def on(point, part):
-        return near(point[1], part[1]) and within(point[0], part[0][0], part[0][-1])
+    def corners_on(first, last):
+        return those_on(touched, (stored[first], stored[last]), corners[first], corners[last])
 
-    chords = [([corners[name] for name in line], box([stored[name] for name in line])) for line in lines]
-    ends = {name for line in lines for name in line}
+    on_line = {name for line in lines for name in corners_on(*line)}
     points = []
-    for name in touching:
-        if name not in ends and not any(on(spot(name), part) for part in (*chords, *(([p], q) for p, q in map(spot, points)))):
+    for name in sorted(touching):
+        if name not in on_line:
             points.append(name)
-    parts = [(integers(part, scale), box(points_of)) for part, points_of in zip(parts, known)]
-    if (all(any(on(spot(p), part) and on(spot(q), part) for part in parts) for p, q in lines)
-            and all(any(on(spot(name), part) for part in parts) for name in points)
-            and not any(len(part) > 1 and within(part[0], part[-1], part[-1]) for part, _ in parts)):
+            on_line.update(corners_on(name, name))
+
+    # Which part of the known answer has which corner; a line has to be on one part.
+    has, whole = {}, True
+    for number, (part, places) in enumerate(zip(parts, known)):
+        part = integers((part[0], part[-1]), scale)
+        whole = whole and (len(places) == 1 or not within(*part, part[1]))
+        for name in those_on(touched, (places[0], places[-1]), *part):
+            has.setdefault(name, set()).add(number)
+    if whole and all(has.get(p, set()) & has.get(q, set()) for p, q in lines) and all(name in has for name in points):
         return None
-    chords.extend(([p], q) for p, q in map(spot, touching))
-    if overlap or lifted or not all(
-            any(on((point, tuple((value, value) for value in place)), chord) for chord in chords)
-            for (part, _), places in zip(parts, known) for point, place in zip(part, places)):
+    left_over = in_order(((number, k), place, *integers([point], scale)) for number, (part, places) in enumerate(zip(parts, known))
+                         for k, (point, place) in enumerate(zip(part, places)))
+    explained = {name for line in (*lines, *((name, name) for name in touching))
+                 for name in those_on(left_over, [stored[end] for end in line], *(corners[end] for end in line))}
+    in_space = all(within(corners[name], corners[edge], corners[after[edge]], (0, 0, 0), 1)
+                   for name, edges in touching.items() for edge in edges)
+    if overlap or not in_space or len(explained) < len(left_over):
         raise GeometryError("coplanar_contact_unresolved")
     return lines, points
