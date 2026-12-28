@@ -335,7 +335,8 @@ def plate_fields(model, source) -> PlateFields:
     surfaces = {face: _Surface(divided[face][2] if face in divided else item.surface) for face, item in model.faces.items()}
     plates, middles, coarse, numbers, straight = _divisions(model, divided, surfaces)
     curves = {face: [path.curve for path in item[0]] for face, item in divided.items()}
-    cells, joined, unmatched, short = _joined(plates, middles, coarse, curves)
+    cells, joined, unmatched = _joined(plates, middles, coarse, curves)
+    short = _at_short_lines(plates, cells, curves)
     borders = [_border(item, plates, middles, joined, curves, coarse, numbers) for item in cells]
     touched, doubts = _touched(model, source, plates, surfaces, cells, borders, curves), _doubts(model, source, plates, surfaces)
     tied = _tied(plates, surfaces, touched, cells)
@@ -576,8 +577,7 @@ def _alike(one, two, middles, tolerance):
 
 
 def _joined(plates, middles, coarse, curves):
-    """The cells of each field with their lines, the lines that are none of it, the cells at a seam that has no partner, and those at a
-    short line."""
+    """The cells of each field with their lines, the lines that are none of it, and the cells at a seam that has no partner."""
     users, seams, parent = defaultdict(list), defaultdict(list), {}
     for face, plate in plates.items():
         for number, loops in enumerate(plate.cells):
@@ -587,29 +587,24 @@ def _joined(plates, middles, coarse, curves):
                     users[face, index].append((face, number))
                     if plate.lines[index].kind == "seam":
                         seams[frozenset(plate.lines[index].ends), middles[face][index]].append((face, number))
-    joined, unmatched, short, lines, little = set(), set(), set(), defaultdict(list), []
+    joined, unmatched, lines, little = set(), set(), defaultdict(list), []
     for (face, index), cells in users.items():
         line = plates[face].lines[index]
-        beyond = {item.face for item in line.plates if item.relation == "continues" and item.face in plates}
-        least, most = (of([plates[item].tolerance for item in (face, *beyond)]) for of in (min, max))
-        small = _within(line, curves, most)
-        if small:
-            short.update(cells)
-            for other in beyond:                    # a larger plate may not have this line
-                short.update(_beside(plates[other], line, curves))
         if line.kind == "helper" and len(cells) == 2:
             parent[_root(parent, cells[0])] = _root(parent, cells[1])
             joined.add((face, index))
         elif line.kind == "seam":
+            beyond = _continued(line, plates)
             if face in coarse:                      # the places are too large here: with the tolerance of the two plates alone
                 others = [cell for other in beyond for item in plates[other].lines if item.kind == "seam" and _alike(
                     line, item, middles, max(plates[face].tolerance, plates[other].tolerance)) for cell in users.get((other, item.number), ())]
             else:
                 others = [cell for cell in seams[frozenset(line.ends), middles[face][index]] if cell[0] in beyond]
+            least, most = (of([plates[item].tolerance for item in (face, *beyond)]) for of in (min, max))
             if len(others) != 1 or len(cells) != 1:
-                if not small:
+                if not _within(line, curves, most):
                     unmatched.update(cells)
-            elif small and _within(line, curves, least):
+            elif _within(line, curves, least):
                 little.append(((face, index), cells[0], others[0]))
             else:
                 parent[_root(parent, cells[0])] = _root(parent, others[0])
@@ -620,7 +615,27 @@ def _joined(plates, middles, coarse, curves):
     groups = defaultdict(dict)
     for cell in sorted(parent):
         groups[_root(parent, cell)][cell] = lines[cell]
-    return list(groups.values()), joined, unmatched, short
+    return list(groups.values()), joined, unmatched
+
+
+def _continued(line, plates):
+    """The plates that go on in the same surface at a line."""
+    return {item.face for item in line.plates if item.relation == "continues" and item.face in plates}
+
+
+def _at_short_lines(plates, cells, curves):
+    """The cells with a line that is too short for a plate of their field or one that continues it, and those of the plates beside it."""
+    short = set()
+    for keys in cells:
+        size = max(plates[face].tolerance for face, _number in keys)
+        for cell, used in keys.items():
+            for face, index in used:
+                line = plates[face].lines[index]; beyond = _continued(line, plates)
+                if _within(line, curves, max([size, *(plates[other].tolerance for other in beyond)])):
+                    short.add(cell)
+                    for other in beyond:            # a larger plate may not have this line
+                        short.update(_beside(plates[other], line, curves))
+    return short
 
 
 def _beside(plate, line, curves):
@@ -852,8 +867,7 @@ def _within(line, curves, tolerance):
 
 
 def _border(cells, plates, middles, joined, curves, coarse, numbers):
-    """The lines round a field, those inside it, whether its largest plate makes one place of two on another, and the plates with a line
-    that is short for the largest."""
+    """The lines round a field, those inside it, and whether the places are too large to tell its lines apart."""
     lines = {(face, index): (plates[face].lines[index], middles[face][index])
              for keys in cells.values() for face, index in keys if (face, index) not in joined}
     faces, merged = {face for face, _number in cells}, False
@@ -870,23 +884,34 @@ def _border(cells, plates, middles, joined, curves, coarse, numbers):
                 own = [line for line, _middle in lines.values() if line.face == face]
                 merged |= len(set(same_places([line.points[end] for line in own for end in (0, -1)], plates[face].tolerance))) > len(
                     {end for line in own for end in line.ends})
-    sides_of, short = defaultdict(list), set()
+    sides_of, border, inside = defaultdict(list), [], []
     for keys in cells.values():
         for face, index in keys:
-            small = _within(plates[face].lines[index], curves, size)
-            if small:
-                short.add(face)
             if (face, index) not in joined:
                 line, middle = lines[face, index]
-                if line.ends[0] != line.ends[1] or not small:
+                if line.ends[0] != line.ends[1] or not _within(plates[face].lines[index], curves, size):
                     # Each of two plates in one surface has its own copy of a line on their seam.
                     shared = any(item.relation == "continues" for item in line.plates)
                     sides_of[(frozenset(line.ends), middle) if shared else (face, index)].append(line)
-    return ([line for lines in sides_of.values() if len(lines) == 1 for line in lines],
-            tuple(line for lines in sides_of.values() if len(lines) > 1 for line in lines if line.kind != "seam"), merged, short)
+    for near in sides_of.values():
+        for index, line in enumerate(near):         # the other side of a line is in the field too, or not
+            copies = sum(_one_line(line, other) for number, other in enumerate(near) if number != index)
+            merged |= copies > 1
+            if not copies:
+                border.append(line)
+            elif line.kind != "seam":
+                inside.append(line)
+    return border, tuple(inside), merged
 
 
-def _field(cells, border, inside, merged, little, plates, unmatched, short, surfaces, touched, tied, doubts, proven, curves, straight):
+def _one_line(one, two):
+    """Whether two lines with the same places are the two sides of one: the same line, or those of two plates that name each other."""
+    if one.face == two.face:
+        return one.number == two.number
+    return all(any(item.face == other.face and item.relation == "continues" for item in line.plates) for line, other in ((one, two), (two, one)))
+
+
+def _field(cells, border, inside, merged, plates, unmatched, short, surfaces, touched, tied, doubts, proven, curves, straight):
     faces = sorted({face for face, _number in cells})
     curved = not all(surfaces[face].flat for face in faces)
     undecided, whole = [doubt for face in faces for doubt in doubts[face]], tuple(("face", face) for face in faces)
@@ -912,8 +937,7 @@ def _field(cells, border, inside, merged, little, plates, unmatched, short, surf
         undecided.append(FieldDoubt("open_outline", None, whole))
     undecided += [FieldDoubt("straight_side", face, (("face", face),)) for face in sorted({
         line.face for line in border if straight[line.face, line.number] is None})]
-    undecided += [FieldDoubt("short_line", face, (("face", face),)) for face in sorted(
-        little | {cell[0] for cell in short.intersection(cells)})]
+    undecided += [FieldDoubt("short_line", face, (("face", face),)) for face in sorted({cell[0] for cell in short.intersection(cells)})]
     undecided += [FieldDoubt("contact_field", face, (("face", face),)) for face in faces if not all(tied.get(face, {}).values())]
 
     def holds(face, position):                      # of this plate, not of the field: which of its plates is touched

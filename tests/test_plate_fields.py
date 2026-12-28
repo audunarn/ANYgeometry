@@ -1393,3 +1393,45 @@ def test_the_fields_at_a_short_line_are_a_doubt_and_no_others(place, marked):
         point[1] for line in field.loops[0] for point in line.points) > .8 else "below"
     found = fields(model).fields; assert len(found) == 3 and len(plates) == 2
     assert {names(field) for field in found if "short_line" in codes(field)} == marked == {names(field) for field in found if not field.proven}
+
+
+@pytest.mark.parametrize("members", [False, True])
+@pytest.mark.parametrize("half", [.003, .02])
+@pytest.mark.parametrize("bent, filled", [(False, False), (False, True), (True, False)])      # the planner refuses a filled one with arcs
+def test_a_narrow_opening_is_not_taken_for_a_line_inside_the_field(half, bent, members, filled):
+    """An opening 6 or 40 mm wide and 2 m long, where a place is 10 mm: opposite edges are lines of one plate, not two copies of one."""
+    model = placed(1e-2); corner = model.add_points(DECK)
+    deck = model.add_face([model.add_line(one, two) for one, two in zip(corner, corner[1:] + corner[:1])], surface=FLAT)
+    left, right, top, low = model.add_points([(1, 1, 0), (3, 1, 0), (2, 1 + half, 0), (2, 1 - half, 0)])
+    round_ = (1 + half ** 2) / (2 * half)           # the radius of the arcs
+    aside = lambda x, side: model.add_point(x, 1 + side * (half - round_ + math.sqrt(round_ ** 2 - (x - 2) ** 2)), 0)
+    hole = [model.add_arc(one, aside(x, side), two) if bent else model.add_line(one, two) for one, two, x, side in (
+        (left, top, 1.5, 1), (top, right, 2.5, 1), (right, low, 2.5, -1), (low, left, 1.5, -1))]
+    opened(model, deck, hole)
+    if filled:
+        model.add_face(hole, surface=FLAT)
+    for edge in hole if members else ():
+        model.add_member([edge])
+    found = fields(model).fields; field = next(field for field in found if (deck, 0) in field.cells)
+    if filled and not members:
+        assert len(field.cells) == 2 or not field.proven
+    elif half == .02:
+        assert (len(field.loops), field.inside, field.shape, codes(field)) == (2, (), "rectangle", [])
+    else:                                           # the corners in the middle of its sides are one place
+        assert not field.proven and not field.inside
+
+
+@pytest.mark.parametrize("members", [False, True])
+@pytest.mark.parametrize("part, short", [(.02, True), (.03, False)])
+def test_a_line_that_is_short_for_a_plate_of_the_next_field_is_a_doubt_here_too(part, short, members):
+    """Two squares with places of 10 mm; the first is one field with a large plate, of which a place is 27 mm."""
+    model = GeometryModel(tolerance=ag.TolerancePolicy(length=1e-3, relative_length=3e-4)); rows = [0., .48, .48 + part, 1.]
+    seam = model.add_points([(1, row, 0) for row in rows]); edges = [model.add_line(one, two) for one, two in zip(seam, seam[1:])]
+    for x in (0, 2):
+        low, high = model.add_points([(x, 0, 0), (x, 1, 0)])
+        model.add_face([model.add_line(low, seam[0]), *edges, model.add_line(seam[-1], high), model.add_line(high, low)], surface=FLAT)
+    outline(model, [(-9, 0, 0), (0, 0, 0), (0, 1, 0), (-9, 1, 0)])
+    for edge in edges if members else ():
+        model.add_member([edge])
+    found = fields(model).fields; assert len(found) == (2 if members else 1)
+    assert [field.proven for field in found] == [not short] * len(found) and all(("short_line" in codes(field)) == short for field in found)
