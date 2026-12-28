@@ -1280,3 +1280,17 @@ def test_a_seam_with_short_edges_is_no_line_inside_a_field(stops):
     model = placed(1e-3); outline(model, [(0, 0, 0), *((1, stop, 0) for stop in stops), (0, 1, 0)])
     outline(model, [(2, 1, 0), *((1, stop, 0) for stop in stops[::-1]), (2, 0, 0)])
     field, = fields(model).fields; assert (field.shape, field.length, field.inside, codes(field)) == ("rectangle", 2., (), [])
+
+
+@pytest.mark.parametrize("size, stops", [(1.02, (45, 135, 225, 315)), (1.02, (0, 90, 180, 270)), (1.11, (45, 135, 225, 315)), (1.11, (67, 113, 270)),
+                                         (1.5, (45, 135, 225, 315)), (1.5, (67, 113, 270)), (1.5, (0, 40, 80, 120, 160, 200, 240, 280, 320))])
+def test_a_small_opening_does_not_vanish_because_its_lines_are_short(size, stops):
+    """The size is that of the opening in places; the model refuses those within a place."""
+    model = placed(1e-2); corner = model.add_points(DECK); radius = size * 5e-3
+    face = model.add_face([model.add_line(one, two) for one, two in zip(corner, corner[1:] + corner[:1])], surface=FLAT)
+    at = lambda turn: (2. + radius * math.cos(math.radians(turn)), 1. + radius * math.sin(math.radians(turn)), 0.)
+    ends = model.add_points([at(stop) for stop in stops])
+    opened(model, face, [model.add_arc(ends[index], model.add_point(*at((stop + (stops[1:] + (stops[0] + 360,))[index]) / 2)),
+                                       ends[(index + 1) % len(ends)]) for index, stop in enumerate(stops)])
+    field, = fields(model).fields; assert field.shape == "rectangle"
+    assert len(field.loops) == 2 or codes(field) == ["short_line"]
