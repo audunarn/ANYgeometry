@@ -72,12 +72,12 @@ for division in round_openings(found):        # one for each field with more tha
 - **Sides.** The whole side of an opening counts as its edge, rounded corners included. Where no line of the model lies on a side, the
   side is open there: the plate goes on in the next part. A line is on the plate that borders it from within the part. A member that
   ends inside the field and lies along a side is on that side, not inside the part.
-- **How exact.** Every answer holds to within three tolerances: `3e-7` times the length of the field, or three times the smallest place
-  tolerance of its plates if that is more. By default that is 4 micrometres for 12 m. Lines that are closer together than that without
+- **How exact.** Every answer is right for places and lines moved by up to three tolerances: `3e-7` times the length of the
+  field, or three times the smallest place tolerance of its plates if that is more. By default that is 4 micrometres for 12 m. Lines that are closer together than that without
   being at one place can be taken as one, or be on either side of each other.
 - **Not divided.** Any other field with openings has no parts and a reason: `curved_field`, `undecided_field`, `not_a_rectangle`,
   `other_opening`, `openings_touch`, `edges_too_close`, `line_at_opening` or `curved_seam`.
-  So a member that stops at an opening leaves the field whole.
+  So a member that stops at an opening leaves the field whole, but one that goes on from its edge, in the main direction, does not.
 - **Known fault of the planner.** The cells are those of the planner. It can list an opening with curved edges in the cell beside its
   own when a line passes within 32 times its tolerance of the opening. The field that has the opening then seems to have none, also
   when it is `proven`. With the default tolerance that is less than a thousandth of a millimetre for structures up to 30 km.

@@ -511,6 +511,35 @@ def test_an_opening_far_away_does_not_decide_whether_a_member_reaches_another_on
     assert found.reason == reason
 
 
+@pytest.mark.parametrize("way", WAYS)
+@pytest.mark.parametrize("held", [(None,) * 4, ("wall", "member", "wall", "member")])                   # divided along x, or along y
+@pytest.mark.parametrize("corner, beyond", [((1, .5), -1), ((2.5, .5), 1), ((2.5, 1.3), 1), ((1, 1.3), -1)])
+def test_a_member_along_the_edge_of_an_opening_can_go_on_beyond_it(way, held, corner, beyond):
+    """In the direction in which the edge is extended it is on the sides of the parts; in the other one it stops at the opening."""
+    at = on(way)
+    for along_x in (True, False):
+        model = GeometryModel(); face = field(model, at, held=held); (x, y) = corner
+        end = (x + .3 * beyond, y) if along_x else (x, y + (.3 if y > 1 else -.3))
+        cut(model, face, (1, .5, 1.5, .8, 0.), at=at); member = beam(model, at(x, y), at(*end)); _whole, found = divided(model, face)
+        if along_x != (held[1] is None):
+            assert found.reason == "line_at_opening"
+            continue
+        lines = [line for part in found.parts for line in along(part, member)]
+        assert found.reason is None and len(found.parts) == 4 and [math.dist(*line.points) for line in lines] == pytest.approx([.3, .3])
+        assert not any(part.inside for part in found.parts)
+
+
+@pytest.mark.parametrize("pieces", [1, 2, 15, 40])
+def test_many_little_pieces_of_a_member_leave_no_open_line(pieces):
+    model = GeometryModel(); face = field(model, length=120., width=80., held=(None,) * 4)
+    points = model.add_points([(x, 0, 0) for x in (0., *(40 + k * 1e-5 for k in range(pieces + 1)), 120.)])
+    model.add_member([model.add_line(*pair) for pair in zip(points, points[1:])])
+    cut(model, face, (20, 20, 20, 20, 0.)); _whole, found = divided(model, face)
+    below = next(part for part in found.parts if part.length == pytest.approx(120.))
+    side = next(side for side in below.sides if side.start[1] == side.end[1] == 0.)
+    assert all(line.line for line in side.lines) and sum(math.dist(*line.points) for line in side.lines) == pytest.approx(120., abs=1.21e-5)
+
+
 @pytest.mark.parametrize("relative", [1e-12, 1e-5])                             # the first is the default
 @pytest.mark.parametrize("apart", [3.1, -3.1, 5., -5., 40., -40.])
 def test_beyond_three_tolerances_every_answer_is_exact(relative, apart):
@@ -737,12 +766,13 @@ def test_the_order_of_points_with_different_tolerances_does_not_matter():
     points, wide = [(0., 0., 0.), (0., .004, 0.), (0., .0045, 0.), (0., .006, 0.)], [.001, .01, .001, .01]
     one, other = same_places(points, wide), same_places(points[::-1], wide[::-1])[::-1]
     assert one[1] == one[2] and one[0] not in one[1:] and [a == b for a in one for b in one] == [a == b for a in other for b in other]
-    points, wide = [(.0002, 0., .0012), (0., 0., 0.), (0., .004, 0.)], [.001442, .010072, .010071]          # with equal coordinates
-    alike = set()
-    for order in permutations(range(3)):
-        there = dict(zip(order, same_places([points[number] for number in order], [wide[number] for number in order])))
-        alike.add(tuple(there[a] == there[b] for a, b in ((0, 1), (0, 2), (1, 2))))
-    assert len(alike) == 1
+    for points, wide in (([(.0002, 0., .0012), (0., 0., 0.), (0., .004, 0.)], [.001442, .010072, .010071]),     # with equal coordinates
+                         ([(0., 0., 0.), (0., 0., 0.), (0., .004, .004)], [.001442, .010072, .010072])):
+        alike = set()
+        for order in permutations(range(3)):
+            there = dict(zip(order, same_places([points[number] for number in order], [wide[number] for number in order])))
+            alike.add(tuple(there[a] == there[b] for a, b in ((0, 1), (0, 2), (1, 2))))
+        assert len(alike) == 1
 
 
 def test_only_plate_fields_and_an_angle():

@@ -19,9 +19,10 @@ the parts are good for is for the caller to say. The contract of the fields hold
   be out of line, or the smallest place tolerance of its plates if that is more; never the larger one of a plate beside another. A
   piece of a line within this is left out. Openings this close to each other or to the outline touch: each two are compared by
   themselves. Edges of openings that do not touch, but are this close to one line, are extended as one, half-way between them.
-* **How exact.** Every answer holds to within three times this tolerance; by default that is 4 micrometres for a field of 12 m. Of what is
-  closer together than that, but not at one place, a line can be on a side or inside, on two sides, of the plate beyond a seam, or
-  left out when it is this short. Whatever is further apart is told apart.
+* **How exact.** Every answer is right for places and lines that are moved by up to three times this tolerance, which by default is 4
+  micrometres for a field of 12 m. Of what is closer together than that, but not at one place, a line can be on a side or inside, on
+  two sides, of the plate beyond a seam, or left out when it is this short. So where a seam crosses an open line at a very small
+  angle, the plate can change as far along it as the two are this close. Whatever is further apart is told apart.
 * **Sides.** What lies on a side of a part is a line of the model, cut off at the ends of the side, or nothing: an open line, along
   which the plate goes on in the part beside it. A line that ends inside the field can lie along a side as well. The whole side of
   an opening counts as its edge, rounded corners included: the curves of a corner are on both sides that meet there, whole and
@@ -49,7 +50,8 @@ A field that is not divided has no parts, and a reason. ``loops`` are the number
 ``other_opening``     an opening is no rectangle along the sides of the field, or that is not certain
 ``openings_touch``    the rectangle of an opening touches or overlaps the outline (loop 0) or that of another opening
 ``edges_too_close``   edges of openings are within the tolerance of each other one by one, but not all of them
-``line_at_opening``   a line that ends inside the field reaches the rectangle of an opening, or that is not certain
+``line_at_opening``   a line that ends inside the field reaches the rectangle of an opening, or that is not certain; not one that goes on
+                      from an edge that is extended, in line with it
 ``curved_seam``       plates of the field meet along a curve, and which of them borders an open line is not certain
 ====================  ===================================================================================================
 """
@@ -420,7 +422,7 @@ class _Division:
         for side, items in rim.items():
             lay(*side, items)
         reached = tuple(number for number, box in enumerate(boxes, 1)               # its own box: another opening decides nothing
-                        if any(self.reaches(line, (box,), near) for line in self.field.inside))
+                        if any(self.reaches(line, (box,), near) and not self._beside(line, box) for line in self.field.inside))
         if reached:
             raise _Undivided("line_at_opening", reached)
         for box, (_box, held) in zip(self.boxes, openings):
@@ -428,6 +430,12 @@ class _Division:
                 lay(axis, box[1 - axis][end], items)
         for items in self.held.values():
             items.sort(key=lambda item: item[:2])
+
+    def _beside(self, line, box):
+        """Whether a line lies along an edge of an opening that is extended, and begins where that edge ends."""
+        (a, p), (b, q) = self.at(line.points[0]), self.at(line.points[-1])
+        return (min(a, b) >= box[0][1] - self.near or max(a, b) <= box[0][0] + self.near) and any(
+            max(abs(p - edge), abs(q - edge)) <= self.near for edge in box[1]) and self.straight(line)
 
     def _rectangles(self):
         """From one line across the field to the next, the free lengths between openings; one that stays the same goes on."""
@@ -551,9 +559,17 @@ class _Division:
                 return self.place(*((place, run) if axis else (run, place)))                        # noqa: B023 - used in this round only
 
             ahead = place == box[1 - axis][0]
-            lines, drawn, cursor = [], [], low
+            lines, drawn, cursor, short = [], [], low, []
             there = [(max(start, low), min(end, high), *what) for start, end, *what in self.held.get((axis, place), ())]
-            for start, end, what, far in (*(item for item in there if item[1] - item[0] > near), (high, high, (), None)):
+            for start, end, what, far in (*(item for item in there if item[1] > item[0]), (high, high, (), None)):
+                if start - cursor <= near and end - start <= near and far is None and what:
+                    short += [PartLine(line.face, line, (spot(start), spot(end))) for line in what]     # is left out, but not very many
+                    if end - cursor > near:
+                        lines, drawn, cursor, short = lines + short, drawn + short, end, []
+                    continue
+                short = []
+                if end - start <= near and what:
+                    continue
                 if start - cursor > near:
                     made, more = self.between(axis, place, cursor, start, ahead, own)
                     lines += made + more
