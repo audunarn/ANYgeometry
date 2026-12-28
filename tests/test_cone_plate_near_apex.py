@@ -1188,3 +1188,54 @@ def test_a_rim_that_was_drawn_beyond_the_end_of_its_cone_is_not_forgotten(below,
     model.add_plate(model.add_points([(x, y, -below - deck) for x, y in ((-1., -1.), (3., -1.), (3., 3.), (-1., 3.))]))
     with pytest.raises(GeometryError):
         _plan(model)
+
+
+@pytest.mark.parametrize("above", [1e-5, 1.4e-5, 2.5e-5])
+def test_a_slanted_edge_that_dips_below_the_cone_between_its_samples_is_not_forgotten(above):
+    """R13: the lowest point of the elliptic edge, 2e-5 m below the nominal cone, was between the points looked at."""
+    from anygeometry.exact_curves import EllipticArc
+    model, lowest = GeometryModel(), -4 / 3
+    edge = EllipticArc((8 / 15, 0., -4 / 15), (32 / 15, 0., -16 / 15), (0., 8 / math.sqrt(15), 0.), -.24, 1.)
+    first, last = edge.evaluate(0.), edge.evaluate(1.)
+    begin, end = (math.atan2(point[1], point[0]) for point in (first, last))
+    p = model.add_points([first, last, *((2 * math.cos(a), 2 * math.sin(a), 0.) for a in (end, begin, (begin + end) / 2))])
+    low = lowest + 2e-5
+    model.add_face_from_loop([
+        OrientedEdge(model.add_curve(p[0], p[1], edge), True), OrientedEdge(model.add_line(p[1], p[2]), True),
+        OrientedEdge(model.add_arc(p[3], p[4], p[2]), False), OrientedEdge(model.add_line(p[0], p[3]), False)],
+        surface=Cone((0., 0., low), (0., 0., 1.), (1., 0., 0.), 2. - low / 2, 2., -low, begin, end - begin))
+    top = lowest + above                                     # the plate y = 0 meets the wall over 6e-6 m, or down to the edge
+    model.add_plate(model.add_points([(x, 1e-16, z) for x, z in ((2.5, top - 6e-6), (2.8, top - 6e-6), (2.8, top), (2.5, top))]))
+    line, = _shared(_plan(model))
+    assert math.dist(line.evaluate(0.), line.evaluate(1.)) == pytest.approx(min(above, 6e-6) * math.hypot(1., .5), abs=2e-9)
+
+
+@pytest.mark.parametrize("angle", [-.2, .1, .5])
+def test_a_radial_plate_across_a_slanted_edge_of_the_cone_is_found(angle):
+    """The gap to a curved edge was judged by boxes, and right lines that end on a slanted ellipse were refused."""
+    from anygeometry.exact_curves import EllipticArc
+    model = GeometryModel()
+    edge = EllipticArc((8 / 15, 0., -4 / 15), (32 / 15, 0., -16 / 15), (0., 8 / math.sqrt(15), 0.), -.6, 1.4)
+    first, last = edge.evaluate(0.), edge.evaluate(1.)
+    begin, end = (math.atan2(point[1], point[0]) for point in (first, last))
+    p = model.add_points([first, last, *((2 * math.cos(a), 2 * math.sin(a), 0.) for a in (end, begin, (begin + end) / 2))])
+    model.add_face_from_loop([
+        OrientedEdge(model.add_curve(p[0], p[1], edge), True), OrientedEdge(model.add_line(p[1], p[2]), True),
+        OrientedEdge(model.add_arc(p[3], p[4], p[2]), False), OrientedEdge(model.add_line(p[0], p[3]), False)],
+        surface=Cone((0., 0., -4 / 3), (0., 0., 1.), (1., 0., 0.), 2. + 2 / 3, 2., 4 / 3, begin, end - begin))
+    _radial(model, angle, [(1.5, -1.5), (3., -1.5), (3., -.5), (1.5, -.5)])
+    line, = _shared(_plan(model))
+    lowest = -4 * math.cos(angle) / (4 - math.cos(angle))    # where the ruling leaves through the edge, on z = -x/2
+    assert math.dist(line.evaluate(0.), line.evaluate(1.)) == pytest.approx((-.5 - lowest) * math.hypot(1., .5), abs=2e-9)
+
+
+def test_the_point_of_a_thin_ellipse_nearest_to_another():
+    """Both sides of a hairpin lie between two samples of it, and the nearer one was not seen."""
+    from anygeometry.exact_curves import EllipticArc
+    from anygeometry.material_arrangement import _nearest_on
+    rng = np.random.default_rng(1)
+    for _ in range(200):
+        curve = EllipticArc((0., 0., 0.), (1., 0., 0.), (0., 10 ** rng.uniform(-4, -.3), 0.), rng.uniform(0, 6), rng.uniform(1, 6.28))
+        point = np.asarray(curve.evaluate(rng.uniform())) + rng.normal(size=3) * 10 ** rng.uniform(-9, -1)
+        sampled = np.linalg.norm(np.asarray(curve.evaluate(np.linspace(0., 1., 5001))) - point, axis=1).min()
+        assert np.linalg.norm(_nearest_on(curve, point) - point) <= sampled + 1e-14

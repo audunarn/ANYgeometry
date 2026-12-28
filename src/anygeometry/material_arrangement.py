@@ -5304,6 +5304,14 @@ def _foot(support, point):
     return point - gap * (out / radial - slope * axis)
 
 
+def _slope_step(u, v, offset, angle):
+    """Newton's step to where the distance from ``offset`` to an ellipse is least; none where that is not a minimum."""
+    c, s = math.cos(angle), math.sin(angle)
+    away, along = u * c + v * s - offset, v * c - u * s
+    bend = float(along @ along - away @ (u * c + v * s))
+    return min(.1, max(-.1, float(away @ along) / bend)) if bend > 0 else 0.
+
+
 def _nearest_on(curve, point):
     """The point of a boundary curve nearest to ``point``: a point of the curve always, the nearest to rounding."""
     if type(curve) is LinePath:
@@ -5312,25 +5320,35 @@ def _nearest_on(curve, point):
     if type(curve) is EllipticArc:
         u, v = np.asarray(curve.u_vector), np.asarray(curve.v_vector)
         size = float(u @ u)
+        offset = point - np.asarray(curve.center)
         if abs(float(v @ v) - size) <= 1e-13 * size and abs(float(u @ v)) <= 1e-13 * size:          # a circle
-            offset = point - np.asarray(curve.center)
-            turn = (math.atan2(float(offset @ v), float(offset @ u)) - curve.start_angle) / curve.sweep_angle
-            stations = [t for t in (turn % (math.tau / abs(curve.sweep_angle)),) if t < 1.]
-            return np.asarray(min((curve.evaluate(t) for t in (0., 1., *stations)),
-                                  key=lambda other: np.linalg.norm(other - point)))
-    stations = np.linspace(0., 1., 65)
-    best = int(np.argmin(np.linalg.norm(np.asarray(curve.evaluate(stations)) - point, axis=1)))
-    low, high = stations[max(0, best - 1)], stations[min(64, best + 1)]
-    # the squared distance is flat to its rounding at the nearest point: the slope of it is not
-    for _ in range(60):
-        middle = (low + high) / 2
-        step = max(1e-7 * (high - low), 1e-9)
-        a, b = (np.asarray(curve.evaluate(min(1., max(0., middle + sign * step)))) for sign in (-1, 1))
-        if float((a + b - 2 * point) @ (b - a)) > 0:
-            high = middle
-        else:
-            low = middle
-    return np.asarray(min((curve.evaluate(t) for t in (0., low, 1.)), key=lambda other: np.linalg.norm(other - point)))
+            angles = [math.atan2(float(offset @ v), float(offset @ u))]
+        else:                                                # the slope of the distance is a quartic in exp(i angle)
+            first, second = complex(-offset @ v, -offset @ u), complex(u @ v, -(v @ v - u @ u) / 2)
+            angles = [float(np.angle(root)) for root in np.roots([second, first, 0., first.conjugate(), second.conjugate()])]
+            for _ in range(3):                               # rounding, by steps on the slope itself
+                angles = [a - _slope_step(u, v, offset, a) for a in angles]
+        turns = [(angle - curve.start_angle) / curve.sweep_angle % (math.tau / abs(curve.sweep_angle)) for angle in angles]
+        return np.asarray(min((curve.evaluate(t) for t in (0., 1., *(t for t in turns if t < 1.))),
+                              key=lambda other: np.linalg.norm(other - point)))
+    stations, found = np.linspace(0., 1., 65), [0., 1.]
+    points = np.asarray(curve.evaluate(stations))
+    away, longest = np.linalg.norm(points - point, axis=1), float(np.linalg.norm(np.diff(points, axis=0), axis=1).max())
+    # each sample that is nearer than its neighbours, if the curve beside it can be the nearest
+    for best in np.flatnonzero((away <= np.append(np.inf, away[:-1])) & (away <= np.append(away[1:], np.inf))
+                               & (away <= away.min() + 2 * longest)):
+        low, high = stations[max(0, best - 1)], stations[min(64, best + 1)]
+        # the squared distance is flat to its rounding at the nearest point: the slope of it is not
+        for _ in range(60):
+            middle = (low + high) / 2
+            step = max(1e-7 * (high - low), 1e-9)
+            a, b = (np.asarray(curve.evaluate(min(1., max(0., middle + sign * step)))) for sign in (-1, 1))
+            if float((a + b - 2 * point) @ (b - a)) > 0:
+                high = middle
+            else:
+                low = middle
+        found.append(low)
+    return np.asarray(min((curve.evaluate(t) for t in found), key=lambda other: np.linalg.norm(other - point)))
 
 
 def plan_trace_seams(domain):

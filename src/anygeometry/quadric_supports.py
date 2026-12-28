@@ -454,15 +454,16 @@ NEAR_APEX_REFUSAL = ("a plane that passes close to the apex of a cone meets it i
                      "this tolerance")
 
 
-def steep_section(plane, cone, tolerance):
-    """The :class:`SteepSection` of a plane with a cone, for the pairs in which :func:`plane_cone_support` finds nothing."""
+def steep_section(plane, cone, tolerance, edges=()):
+    """The :class:`SteepSection` of a plane with a cone patch with some edges, for the pairs in which
+    :func:`plane_cone_support` finds nothing."""
     if angular_patch_enabled():
         return None
     numbers = np.array((*plane.normal, *cone.axis, *cone.origin, *plane.origin, cone.radius_start, cone.radius_end,
                         cone.height, cone.start_angle, cone.sweep_angle), dtype=float)
     if not np.isfinite(numbers).all() or not cone.height or not np.any(numbers[:3]) or not np.any(numbers[3:6]):
         raise GeometryError(NEAR_APEX_REFUSAL)
-    return SteepSection(plane, cone, tolerance) if cone.radius_start != cone.radius_end else None
+    return SteepSection(plane, cone, tolerance, edges) if cone.radius_start != cone.radius_end else None
 
 
 class SteepSection:
@@ -474,7 +475,7 @@ class SteepSection:
     the straight line between its ends by the interpolation error of ``sqrt(Q)`` alone.
     """
 
-    def __init__(self, plane, cone, tolerance):
+    def __init__(self, plane, cone, tolerance, edges=()):
         self.cone = cone
         self.first = first = RuledSupport.from_surface(cone)
         normal, slope = exact_vector(plane.normal), exact(first.slope)
@@ -490,7 +491,11 @@ class SteepSection:
         self.tolerance = tolerance
         self.rounding = 32 * _EPS * (max(abs(float(value)) for value in first.origin) + _max_radius(cone)
                                      + abs(float(cone.height)))             # of the coordinates of a point
-        self.ends = [first.exact_station(z) for z in _axial_range(cone)]
+        # the edges of the face as they were drawn may reach beyond the nominal patch
+        before, after, below, above = self._beyond(edges) if edges else (0, 0, 0, 0)
+        self.angles = cone.start_angle - before, cone.start_angle + cone.sweep_angle + after
+        low, high = map(first.exact_station, _axial_range(cone))
+        self.ends = [low - below, high + above]
         self.tangent = self._tangent()
 
     def q(self, s):
@@ -562,21 +567,51 @@ class SteepSection:
         return (min(map(min, ends)), max(map(max, ends)), max(abs(a - b) for a, b in ends),
                 max(abs(a - b) for a, b in zip(*ends)))
 
-    def beyond(self, points):
-        """How far some points of the cone lie beyond its nominal patch: before and after its angles, below and above its
-        stations, or 0 within the rounding of the coordinates."""
+    def _beyond(self, curves):
+        """How far some curves on the cone reach beyond its nominal patch: before and after its angles, below and above its
+        stations, or 0 within the rounding of the coordinates.
+
+        A line and an arc are extreme at an end or where the slope of the angle or of the station is zero, a sinusoid along
+        an arc. Any other curve is sampled, and what it can bend between two samples is added: for a Bezier curve by its
+        controls, else twice what the samples show."""
+        from .arrangement_geometry import BezierPath, LinePath
         first, cone = self.first, self.cone
-        rows = np.asarray(points, dtype=float) - np.asarray(first.origin, dtype=float)
+        axis, rows, sags = np.asarray(first.axis, dtype=float), [], []
+        for curve in curves:
+            stations, sag = (0., 1.), np.zeros(3)
+            if type(curve) is EllipticArc:
+                centre = np.asarray(curve.center) - np.asarray(first.origin)
+                u, v, start, sweep = np.asarray(curve.u_vector), np.asarray(curve.v_vector), curve.start_angle, curve.sweep_angle
+                turn = lambda a, b: float(np.cross(a, b) @ axis)
+                level = math.hypot(turn(centre, u), turn(centre, v))
+                angles = [math.atan2(float(v @ axis), float(u @ axis)) + k * math.pi for k in (0, 1)]
+                if level and abs(turn(u, v)) <= level:       # turn(centre, v) cos - turn(centre, u) sin + turn(u, v) = 0
+                    middle, half = math.atan2(-turn(centre, u), turn(centre, v)), math.acos(-turn(u, v) / level)
+                    angles += [middle - half, middle + half]
+                stations += tuple(t for angle in angles for t in [(angle - start) % math.copysign(math.tau, sweep) / sweep] if t < 1)
+            elif type(curve) is not LinePath:
+                stations = np.linspace(0., 1., 65)
+                points = np.array([curve.evaluate(t) for t in stations], dtype=float)
+                sag = np.abs(np.diff(points, 2, axis=0)).max(axis=0) / 4
+                if type(curve) is BezierPath:
+                    controls = np.asarray(curve.controls, dtype=float)
+                    n = len(controls) - 1
+                    sag = n * (n - 1) * np.abs(np.diff(controls, 2, axis=0)).max(axis=0, initial=0.) / (8 * 64 ** 2)
+            rows += [curve.evaluate(t) for t in stations]
+            sags += [sag] * len(stations)
+        rows, sags = np.asarray(rows, dtype=float) - np.asarray(first.origin, dtype=float), np.asarray(sags)
         z, x, y = (rows @ np.asarray(v, dtype=float) for v in (first.axis, first.radial_direction, first.circumferential_direction))
         low, high = _axial_range(cone)
         middle, half = cone.start_angle + cone.sweep_angle / 2, abs(cone.sweep_angle) / 2
         wide = np.hypot(x, y)
         turns = (np.arctan2(y, x) - middle + math.pi) % (2 * math.pi) - math.pi
         turns = np.where(wide > 4 * self.tolerance, turns, 0.)
-        slack = self.rounding / np.maximum(wide, 4 * self.tolerance)
-        before, after = (float(max(0., np.max(side * turns - half - slack))) for side in (-1, 1))
+        wide = np.maximum(wide, 4 * self.tolerance)
+        bent, sagged = 2 * np.linalg.norm(sags, axis=1) / wide, sags @ np.abs(axis)
+        before, after = (float(max(0., np.max(side * turns + bent - half - self.rounding / wide))) for side in (-1, 1))
         return ((before, after) if cone.sweep_angle > 0 else (-after, -before)) + tuple(
-            Fraction(excess) if excess > self.rounding else 0 for excess in (float(low - z.min()), float(z.max() - high)))
+            Fraction(excess) if excess > self.rounding else 0 for excess in (
+                float(low - (z - sagged).min()), float((z + sagged).max() - high)))
 
     def strip(self, begin, end, s0, s1):
         """Where the cone between two angles and stations is within the tolerance of the plane: the ends of a chord, a

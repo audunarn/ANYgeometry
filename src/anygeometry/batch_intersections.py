@@ -2954,7 +2954,7 @@ def _steep_curves(first, second, clip, candidates, tolerance, check, shared=()):
     that the two faces have in common."""
     from .quadric_supports import NEAR_APEX_REFUSAL, charts_support, steep_section
     plane, cone = (first, second) if isinstance(first.support, Plane) else (second, first)
-    section = steep_section(plane.support, cone.support, tolerance)
+    section = steep_section(plane.support, cone.support, tolerance, [path.curve for loop in cone.boundaries for path in loop])
     if section is None:
         return ()
     touches = list(section.touches())
@@ -3061,11 +3061,7 @@ def _apart(section, plane, cone, known, tolerance, check):
         return False
 
     everything = edges
-    # the edges of the face as they were drawn may reach beyond the nominal patch
-    drawn = np.array([curve.evaluate(t) for curve in curves[1] for t in (0., .25, .5, .75, 1.)], dtype=float)
-    beyond = section.beyond(drawn)
-    todo = [(support.start_angle - beyond[0], support.start_angle + support.sweep_angle + beyond[1],
-             section.ends[0] - beyond[2], section.ends[1] + beyond[3], edges)]
+    todo = [(*section.angles, *section.ends, edges)]
     for _ in range(1024):
         if not todo:
             return True
@@ -3238,6 +3234,10 @@ def _clear_of(chord, edge, reach):
 
     For two segments: between the planes square to the line that joins their nearest points. That is proof for any
     direction, so the nearest points need not be exact."""
+    if type(edge) is EllipticArc:                            # a ball around the chord, where that is enough
+        middle, half = np.asarray(chord.evaluate(.5)), math.dist(chord.start, chord.end) / 2
+        if np.linalg.norm(_nearest_on(edge, middle) - middle) > (reach + half) * (1 + 1e-9) + 1e-12 * np.abs(middle).max():
+            return True
     if type(edge) is not LinePath:
         return _curve_pair_clear(chord, edge, reach) or _line_clear_of_branch(chord, edge, reach)
     p, q = np.asarray(chord.start), np.asarray(edge.start)
