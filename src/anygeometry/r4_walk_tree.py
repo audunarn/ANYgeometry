@@ -50,7 +50,7 @@ import numpy as np
 
 from . import r4_angular_loop as _loop
 from .curves import Arc, Straight
-from .entities import Edge, EntityRef, Face, OrientedEdge
+from .entities import Edge, EntityRef, Face, OrientedEdge, Vertex
 from .exact_curves import CylinderIntersectionCurve, EllipticArc, _CylinderSupport
 from .exact_predicates import Canonical, _BudgetExhausted, exact
 from .quadric_algebra import QuadricSupport, RuledSupport
@@ -58,6 +58,7 @@ from .quadric_curves import QuadricIntersectionCurve
 from .r4_angular_loop import AngularLoop, AuthoredAngularLoops
 from .r4_loop_cover import walks_plainly
 from .surfaces import Cone, Cylinder
+from .tolerance import TolerancePolicy
 
 #: Pieces halved at most this often, pieces visited for one query, kept for one face and for all faces of a model.
 _DEPTH, _VISITS, _PIECES, _TOTAL = 16, 1024, 2048, 1 << 15
@@ -82,6 +83,7 @@ _ELLIPSE, _CROSSING, _CROSSED = _names(EllipticArc), _names(CylinderIntersection
 _QUADRIC, _RULED, _CONIC = _names(QuadricIntersectionCurve), _names(RuledSupport), _names(QuadricSupport)
 _CYLINDER = "radius", "height", "start_angle", "sweep_angle"
 _CONE = "radius_start", "radius_end", "height", "start_angle", "sweep_angle"
+_POLICY = _names(TolerancePolicy)
 
 
 def _read(holder, names):
@@ -94,7 +96,8 @@ def _stored(curve):
     if kind is Straight:
         return [kind]
     if kind is Arc:
-        return [kind, curve.via_vertex]
+        # The range check reads the name of spline controls on any curve: an ``Arc`` with another attribute is not served.
+        return [kind, curve.via_vertex] if type(curve.via_vertex) is int and len(vars(curve)) == 1 else None
     if kind is EllipticArc:
         found = _read(curve, _ELLIPSE)
     elif kind is CylinderIntersectionCurve:
@@ -120,12 +123,25 @@ def _row(array):
     return array.tobytes() if type(array) is np.ndarray and array.dtype == np.float64 and array.shape == (3,) else None
 
 
-def content(model, face):
-    """``(objects, values)`` that a served face's domain and walk read, or None when the face is not served or its data
-    cannot be read (the walk's own route meets that and reports it).
+def _circle(model, edge):
+    """The bits of the arc's circle that the model keeps, which the domain reads and whose arrays are public, or None: the
+    model has none yet. Only read: a circle resolved here would let ``_material_domain`` keep a domain a call earlier."""
+    kept = model._arc_cache.get(edge.id)
+    if kept is None:
+        return None
+    frame = kept[1]
+    found = kept[0], _row(frame.center), _row(frame.e1), _row(frame.e2), float.hex(frame.radius), float.hex(frame.sweep)
+    if None in found:
+        raise TypeError("a circle that is not three vectors and two numbers")
+    return found
 
-    ``objects`` are immutable (``_frozen``, shown when a tree is kept) and compared by identity, ``values`` by value:
-    the bits of every array, vertex ids, directions and tags."""
+
+def content(model, face):
+    """``(objects, values, circles)`` that a served face's domain and walk read, or None when the face is not served or its
+    data cannot be read or are not of the types a model stores (the walk's own route meets that and reports it).
+
+    ``objects`` are immutable (``_frozen``, shown when a tree is kept) and compared by identity, ``values`` by value: ids (of
+    type ``int``), directions (``bool``), tags and the bits of every array. ``circles``: per arc, see ``_circle``."""
     try:
         return _content(model, face)
     except Exception:
@@ -133,40 +149,52 @@ def content(model, face):
 
 
 def _content(model, face):
-    surface = face.surface
+    surface, policy = face.surface, model._tolerance
     scalars = _CYLINDER if type(surface) is Cylinder else _CONE if type(surface) is Cone else None
-    if (scalars is None or type(face) is not Face
-            or (face.parameterization is not None and face.parameterization is not surface)):
+    if (scalars is None or type(face) is not Face or type(policy) is not TolerancePolicy
+            or (face.parameterization is not None and face.parameterization is not surface)
+            or len(vars(surface)) != len(scalars)+4):
         return None
-    objects = [model._tolerance.length, *_read(surface, scalars)]
+    objects = [*_read(policy, _POLICY), *_read(surface, scalars)]
     values = [_row(surface.origin), _row(surface.axis), _row(surface.radial_direction),
               _row(surface.circumferential_direction)]                  # stored as well
-    edges, vertices, tags = model._edges, model._vertices, model._tags
+    edges, vertices, tags, circles = model._edges, model._vertices, model._tags, []
+
+    def point(vertex):
+        """The id of a vertex and the bits of its position; None in it: not of the stored types."""
+        record = vertices[vertex]
+        known = type(vertex) is int and type(record) is Vertex and type(record.id) is int and record.id == vertex
+        return (vertex, _row(record.position)) if known else (None,)
     for loop in (face.loop, *face.holes):
         values.append(len(loop))
         for use in loop:
             edge = edges[use.edge]
             curve = edge.curve
             stored = _stored(curve)
-            if stored is None or type(use) is not OrientedEdge or type(edge) is not Edge:
+            if (stored is None or type(use) is not OrientedEdge or type(use.edge) is not int or type(use.forward) is not bool
+                    or type(edge) is not Edge or type(edge.id) is not int or edge.id != use.edge):
                 return None
             objects += stored
-            values += (use.edge, use.forward, edge.start, edge.end, _row(vertices[edge.start].position),
-                       _row(vertices[edge.end].position))
+            values += (use.edge, use.forward, *point(edge.start), *point(edge.end))
             if type(curve) is Arc:
-                # The domain reads the arc through its cached circle, whose arrays are public.
-                frame = model._arc_frame(edge)
-                objects += (frame.radius, frame.sweep)
-                values += (_row(vertices[curve.via_vertex].position), _row(frame.center), _row(frame.e1), _row(frame.e2))
+                values += point(curve.via_vertex)
+                circles.append(_circle(model, edge))
             held = tags.get(EntityRef("edge", use.edge))
             if held:
                 values.append(tuple(sorted(held)))
-    return None if None in values else (objects, values)
+    return None if None in values else (objects, values, circles)
 
 
 def _same(first, second):
     return (first is not None and second is not None and len(first[0]) == len(second[0])
-            and all(map(is_, first[0], second[0])) and first[1] == second[1])
+            and all(map(is_, first[0], second[0])) and first[1:] == second[1:])
+
+
+def _resolved(first, second):
+    """Whether the contents are the same but for circles that ``first`` had not: the build in between resolves them from the
+    vertices, which are the same."""
+    return (first is not None and second is not None and len(first[2]) == len(second[2])
+            and _same((first[0], first[1], [old and new for old, new in zip(first[2], second[2])]), second))
 
 
 class _Station:
@@ -208,14 +236,20 @@ def _hulled(*boxes):
 
 class WalkTree:
     """The kept pieces of the loops of one face (module docstring). ``loops``: per loop its whole spans and connectors, None
-    while no query has reached it, False when its queries are left to the walk. Only added to; a race repeats work."""
-    __slots__ = ("support", "bounds", "loops", "tolerance", "copies", "count")
+    while no query has reached it, False when its queries are left to the walk. ``halved``: the halves of a piece, by the
+    piece. Only added to, each by one step that no other thread can divide: a race repeats work, and the first one stays."""
+    __slots__ = ("support", "bounds", "loops", "tolerance", "copies", "halved", "whole")
 
     def __init__(self, support, bounds, tolerance):
         self.support, self.bounds, self.tolerance = support, bounds, tolerance
-        self.loops = [None]*len(bounds)
+        self.loops = dict.fromkeys(range(len(bounds)))
         self.copies = _COPIES if abs(bounds[0].chart.sweep) >= exact(math.tau) else _COPIES[:1]
-        self.count = 0
+        self.halved, self.whole = {}, 2*sum(len(bound.spans) for bound in bounds)
+
+    @property
+    def count(self):
+        """The pieces kept, the whole spans and connectors of every loop included from the start."""
+        return self.whole+2*len(self.halved)
 
     @classmethod
     def of(cls, domain, surface, tolerance):
@@ -235,6 +269,7 @@ class WalkTree:
         # Below 6.28 the query is never at the cut opposite the centre of a sector.
         if (not 0 < tolerance < 1 or chart.support is not surface or not chart.height
                 or not (abs(chart.sweep) < Fraction(628, 100) or abs(chart.sweep) >= exact(math.tau))
+                or 2*sum(len(bound.spans) for bound in bounds) > _PIECES
                 or any(bound.metric_error > _METRIC for bound in bounds)):
             return None
         # Copies without the enclosures and bindings of the walk: they hold the support and the curves, no domain.
@@ -278,6 +313,8 @@ class WalkTree:
                     halves = self._halved(piece)
                     if halves is None:
                         return None
+                    if halves:
+                        halves = self.halved.setdefault(piece, halves)
                     piece.halves = halves
                 if not halves:
                     return None
@@ -301,14 +338,13 @@ class WalkTree:
                     pieces.append(_Piece(None, None, None, 0, last, first, bounds or self._unbounded()))
         except Exception:                           # the walk meets the same and reports it itself
             return False
-        self.count += len(pieces)
         return tuple(pieces)
 
     def _halved(self, piece):
         """The two halves of a piece; None: there are too many pieces now; False: it cannot be halved."""
         if piece.span is None or piece.depth >= _DEPTH:
             return False
-        if self.count >= _PIECES:
+        if self.count+2 > _PIECES:
             return None
         middle = (piece.lower+piece.upper)/2
         try:
@@ -318,7 +354,6 @@ class WalkTree:
                           self._piece(piece.span, middle, piece.upper, piece.depth+1, station, piece.last))
         except Exception:                           # a station the walk refuses at, or an error it reports itself
             return False
-        self.count += 2
         return halves
 
     def _station(self, span, parameter):
@@ -393,16 +428,20 @@ class TreeUse:
     False (the face is not walked by ``AngularLoop.classify``; kept so that it is not looked at again).
 
     Kept in the model's own cache, which every transaction, rollback and clone clears, under the face's content, and only when
-    that reads the same after the walk. No lock: two threads can only repeat work."""
-    __slots__ = ("model", "face", "key", "content", "tree")
+    that reads the same after the walk. No lock: two threads can only repeat work.
 
-    def __init__(self, model, face, key, found, tree):
-        self.model, self.face, self.key, self.content, self.tree = model, face, key, found, tree
+    ``domain``: what ``_material_domain`` has given for this call, asked before the tree when the model may keep the domain (a
+    face of arcs and straight edges). It then answers from the domain it has kept, by a key of its own, so the tree must be the
+    one of that very domain; and whether it keeps one depends on the calls before, so it is asked in every call."""
+    __slots__ = ("model", "face", "key", "content", "tree", "domain")
+
+    def __init__(self, model, face, key, found, tree, domain):
+        self.model, self.face, self.key, self.content, self.tree, self.domain = model, face, key, found, tree, domain
 
     @classmethod
     def of(cls, model, face_id):
         """The use of the committed face, or None when its queries go to the walk (``walks_plainly``; also while the caller
-        has NumPy report underflow, which a walk may meet)."""
+        has NumPy report underflow, which a walk may meet). Raises what ``_material_domain`` raises."""
         key = "tree", int(face_id)
         face, held = model._faces.get(face_id), model._material_domain_cache.get(key)
         if (face is None or held is not None and held[1] is False and held[2] is face or not walks_plainly(model)
@@ -411,8 +450,14 @@ class TreeUse:
         found = content(model, face)
         if found is None:
             return None
-        tree = held[1] if held is not None and held[2] is face and _same(held[0], found) else None
-        return cls(model, face, key, found, None if tree and tree.support is not face.surface else tree)
+        domain = None
+        if not any(kind in found[0] for kind in (EllipticArc, CylinderIntersectionCurve, QuadricIntersectionCurve)):
+            domain = model._material_domain(face_id)
+            before, found = found, content(model, face)
+            if not _resolved(before, found):
+                return cls(model, face, key, None, None, domain)
+        tree = held[1] if held is not None and held[2] is face and held[3] is domain and _same(held[0], found) else None
+        return cls(model, face, key, found, None if tree and tree.support is not face.surface else tree, domain)
 
     def known(self, uv, cover=None):
         """Per query of ``uv`` the walk's answer to "certainly inside the material", or None (ask the walk).
@@ -429,17 +474,20 @@ class TreeUse:
 
     def walked(self, domain):
         """Keep the tree of the domain on which a walk has just answered."""
-        if self.tree is not None:
+        if self.tree is not None or self.content is None:
             return
         model, tolerance = self.model, self.model._tolerance.length
         try:
             tree = WalkTree.of(domain, self.face.surface, tolerance) if type(tolerance) is float else None
         except Exception:                           # a loop that is not bound: its answers come from another route
             tree = None
-        if (all(map(_frozen, self.content[0])) and model._transaction_journal is None
-                and model._faces.get(self.key[1]) is self.face and _same(content(model, self.face), self.content)):
-            self.tree = tree or False
-            model._material_domain_cache[self.key] = self.content if tree else None, self.tree, self.face
+        found = content(model, self.face)
+        if (_resolved(self.content, found) and all(map(_frozen, found[0])) and model._transaction_journal is None
+                and model._faces.get(self.key[1]) is self.face):
+            self.content, self.tree = found, tree or False
+            model._material_domain_cache[self.key] = found if tree else None, self.tree, self.face, self.domain
+            if tree:
+                self._limit(tree)
 
     def _limit(self, tree):
         """Drop the oldest trees of the model while all of them hold more than ``_TOTAL`` pieces."""

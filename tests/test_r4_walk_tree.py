@@ -23,6 +23,7 @@ from anygeometry import exact_predicates as ep
 from anygeometry import r4_angular_loop as al
 from anygeometry import r4_loop_cover as lc
 from anygeometry import r4_walk_tree as wt
+from anygeometry.curves import Arc
 from anygeometry.entities import OrientedEdge
 from anygeometry.exact_curves import CylinderIntersectionCurve, EllipticArc
 from anygeometry.generators import cone, cylinder
@@ -44,6 +45,28 @@ def walked(monkeypatch, model, face, points):
         for cls in (lc.CoverUse, wt.TreeUse):
             patch.setattr(cls, "of", classmethod(lambda cls, model, face_id: None))
         return [outcome(model, face, point) for point in points]
+
+
+def verdicts(model, face, uv):
+    """The walk's own answer per loop, where a refusal is its text."""
+    domain = model._material_domain(face)
+    partial, tolerance, found = domain._default_partial_trim, model.tolerance.length, []
+    for index, loop in enumerate(domain.boundaries):
+        bound = al.AngularLoop.bind(domain._stored_angular_chart(), loop) if partial is None else partial[0].classifiers[index]
+        try:
+            found.append(bound.classify(uv, tolerance))
+        except GeometryError as error:
+            found.append(str(error))
+    return found
+
+
+def agrees(model, face, uv, answer):
+    """Whether an answer of the pieces is one the walk gives: never for a refusal or a point on the boundary."""
+    outer, *holes = verdicts(model, face, uv)
+    if answer:
+        return outer == "Interior" and set(holes) <= {"Exterior"}
+    first = next((hole for hole in holes if hole != "Exterior"), None)
+    return outer == "Exterior" or outer == "Interior" and first == "Interior"
 
 
 def tree_of(model, face):
@@ -143,7 +166,10 @@ def compare(monkeypatch, model, face, points):
         assert [outcome(model, face, point) for point in points] == expected
     tree = tree_of(model, face)
     assert type(tree) is wt.WalkTree
-    return sum(tree.holds(u, v) is not None for u, v in feet(model, face, points))
+    answers = [(uv, tree.holds(*uv)) for uv in feet(model, face, points)]
+    known = [(uv, answer) for uv, answer in answers if answer is not None]
+    assert all(agrees(model, face, np.array(uv), answer) for uv, answer in known[::3])
+    return len(known)
 
 
 @pytest.fixture(autouse=True)
@@ -499,8 +525,8 @@ def _seam_tag(model, face):
     model._tags.setdefault(EntityRef("edge", model.faces[face].loop[0].edge), set()).add("r4_member_rational_cap")
 
 
-CHANGES = [_move_vertex, _retype_vertex, _surface_radius, _surface_origin, _surface_side, _surface_swap, _surface_twin, _arc_sweep, _arc_vector,
-           _provenance, _direction, _tolerance, _seam_tag]
+CHANGES = [_move_vertex, _retype_vertex, _surface_radius, _surface_origin, _surface_side, _surface_swap, _surface_twin, _arc_sweep,
+           _arc_vector, _provenance, _direction, _tolerance, _seam_tag]
 
 
 @pytest.mark.parametrize("change", CHANGES)
@@ -578,8 +604,9 @@ def test_every_stored_field_of_every_curve_is_read(documents):
                             continue
                         met.add((type(curve), type(holder), field.name))
                         old = getattr(holder, field.name)
-                        object.__setattr__(holder, field.name, copy.deepcopy(old) if field.name in ("first", "second") else object())
-                        assert field.name in ("first", "second") or not wt._same(wt.content(model, record), held), field.name
+                        support = field.name in ("first", "second")
+                        object.__setattr__(holder, field.name, copy.deepcopy(old) if support else object())
+                        assert support or not wt._same(wt.content(model, record), held), field.name
                         object.__setattr__(holder, field.name, old)
                         assert wt._same(wt.content(model, record), held)
     assert {EllipticArc, CylinderIntersectionCurve, QuadricIntersectionCurve} <= {kind for kind, *_ in met} and len(met) == 44
@@ -617,6 +644,133 @@ def test_damaged_data_is_reported_by_the_walks_own_route(monkeypatch, damage):
     with monkeypatch.context() as patch:
         patch.setattr(wt.TreeUse, "of", classmethod(lambda cls, model, face_id: None))
         assert [answer(point) for point in points] == found
+
+
+def _start_as_float(model, face):
+    edge = model.edges[model.faces[face].loop[1].edge]
+    object.__setattr__(edge, "start", float(edge.start))
+
+
+def _end_as_numpy(model, face):
+    edge = model.edges[model.faces[face].loop[0].edge]
+    object.__setattr__(edge, "end", np.array(edge.end))
+
+
+def _edge_as_float(model, face):
+    use = model.faces[face].loop[1]
+    object.__setattr__(use, "edge", float(use.edge))
+
+
+def _direction_as_number(model, face):
+    use = model.faces[face].loop[1]
+    object.__setattr__(use, "forward", int(use.forward))
+
+
+def _direction_as_array(model, face):
+    use = model.faces[face].loop[1]
+    if type(use.forward) is np.ndarray:
+        use.forward[...] = not use.forward
+    else:
+        object.__setattr__(use, "forward", np.array(use.forward))
+
+
+def _other_record_id(model, face):
+    edge = model.edges[model.faces[face].loop[1].edge]
+    object.__setattr__(edge, "id", 10**6)
+
+
+def _spline_controls(model, face):
+    # The range check reads this name on any curve.
+    vars(next(edge.curve for edge in (model.edges[use.edge] for use in model.faces[face].loop)
+              if type(edge.curve) is Arc))["control_vertices"] = (999999,)
+
+
+def _via_as_float(model, face):
+    curve = next(edge.curve for edge in (model.edges[use.edge] for use in model.faces[face].loop) if type(edge.curve) is Arc)
+    object.__setattr__(curve, "via_vertex", float(curve.via_vertex))
+
+
+def _extra_on_the_support(model, face):
+    vars(model.faces[face].surface)["relative_controls"] = None
+
+
+def _merge_length(model, face):
+    model._tolerance = dataclasses.replace(model._tolerance, area=model._tolerance.area*2)
+
+
+def _flipped(model, face):
+    use = model.faces[face].loop[0]
+    object.__setattr__(use, "forward", not use.forward)
+
+
+def _circle(model, face):
+    edge = next(model.edges[use.edge] for use in model.faces[face].loop if type(model.edges[use.edge].curve) is Arc)
+    if edge.id in model._arc_cache:
+        _writable(model._arc_cache[edge.id][1].center)[2] += .125
+
+
+def _notch(cut):
+    """Faces of a partial turn: with a tilted cut (main builds its domain at every call), or of level arcs and rulings only
+    (main keeps the domain of a later call, and what it then answers after a damage depends on when that was)."""
+    model, face, _ = arc_notch() if cut else level_notch()
+    surface = model.faces[face].surface
+    return model, face, [np.asarray(surface.evaluate(u, v)) for u, v in ((.3, .5), (.75, .5), (.3, .95), (.75, .85), (.3, .11))]
+
+
+NOTCHED = [_start_as_float, _end_as_numpy, _edge_as_float, _direction_as_number, _direction_as_array, _other_record_id, _spline_controls,
+           _via_as_float, _extra_on_the_support, _merge_length, _flipped, _circle, _lost_vertex, _lost_edge, _no_position]
+
+
+@pytest.mark.parametrize("damage", NOTCHED)
+@pytest.mark.parametrize("cut", [False, True])
+def test_a_damage_after_any_number_of_calls_has_the_answers_of_the_route_without_pieces(monkeypatch, cut, damage):
+    """The same calls on two equal models, one without the kept pieces: before the damage, after it, and after its repair by an
+    edit elsewhere. What other caches of the model hold may depend on the calls before, and must do so alike."""
+    quick_edges(monkeypatch)
+
+    def answers(kept, before):
+        model, face, points = _notch(cut)
+        found = []
+
+        def ask(count):
+            for index in range(count):
+                try:
+                    found.append(outcome(model, face, points[index % len(points)]))
+                except Exception as error:
+                    found.append((type(error).__name__, str(error)))
+        with monkeypatch.context() as patch:
+            if not kept:
+                patch.setattr(wt.TreeUse, "of", classmethod(lambda cls, model, face_id: None))
+            ask(before)
+            damage(model, face)
+            ask(4)
+            damage(model, face) if damage in (_flipped, _circle, _merge_length, _direction_as_array) else None
+            ask(3)
+        return found
+    for before in range(5):
+        assert answers(True, before) == answers(False, before), before
+
+
+def level_notch():
+    """A sector with one corner cut out by a level arc and a ruling: arcs through points and rulings only."""
+    model = GeometryModel()
+
+    def at(angle, z):
+        return model.add_point(math.cos(angle), math.sin(angle), z)
+    a, b, c, d, e, f = at(.2, .2), at(1.4, .2), at(1.4, 1.2), at(.9, 1.2), at(.9, 1.8), at(.2, 1.8)
+    loop = [model.add_arc(a, at(.8, .2), b), model.add_line(b, c), model.add_arc(c, at(1.1, 1.2), d), model.add_line(d, e),
+            model.add_arc(e, at(.5, 1.8), f), model.add_line(f, a)]
+    surface = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 2., start_angle=0., sweep_angle=1.8)
+    return model, model.add_face(loop, surface=surface), loop
+
+
+def test_reading_the_content_computes_nothing():
+    # A circle resolved by the reading would let main keep its domain one call earlier.
+    model = cylinder(1., 3., circumferential_segments=6).clone()
+    face = sorted(model.faces)[0]
+    assert not model._arc_cache
+    wt.content(model, model.faces[face])
+    assert not model._arc_cache
 
 
 def test_an_edit_that_keeps_the_ids_and_moves_points(monkeypatch):
@@ -712,6 +866,60 @@ def test_the_pieces_of_a_face_and_of_a_model_are_bounded(monkeypatch, documents)
         assert sum(entry[1].count for key, entry in model._material_domain_cache.items()
                    if type(key) is tuple and key[0] == "tree" and entry[1]) <= 150
     assert sum(type(tree_of(model, face)) is wt.WalkTree for face in faces) < len(faces)
+
+
+def test_the_whole_pieces_of_many_loops_count_as_well(monkeypatch):
+    quick_edges(monkeypatch)
+    model, face, world = sector()
+    with_hole(model, face)
+    record = model.faces[face]
+    model._faces[face] = dataclasses.replace(record, holes=record.holes*256)
+    points = [world(.47, 1.), world(1.3, 1.)]
+    expected = [outcome(model, face, point) for point in points]
+    assert tree_of(model, face) is False                    # 2056 whole spans and connectors
+    assert [outcome(model, face, point) for point in points] == expected
+    # The bound holds for all trees, also those that have not answered yet.
+    monkeypatch.setattr(wt, "_TOTAL", 40)
+    kept = [sector() for _ in range(2)]
+    assert all(outcome(model, face, world(.9, 1.)) for model, face, world in kept)
+    model, face, _ = kept[0]
+    tree = tree_of(model, face)
+    assert tree.count == 2*len(model.faces[face].loop) and tree.loops[0] is None
+
+
+def test_threads_count_only_the_pieces_that_are_kept(monkeypatch):
+    import sys
+    quick_edges(monkeypatch)
+    model, face, world = sector(pieces=(9, 9))
+    outcome(model, face, world(.9, 1.))
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-4)
+    try:
+        with ThreadPoolExecutor(6) as pool:
+            assert len(set(pool.map(lambda _: outcome(model, face, world(.9, 1.)), range(6)))) == 1
+            list(pool.map(lambda index: outcome(model, face, world(.31+.01*(index % 3), 1.)), range(18)))
+    finally:
+        sys.setswitchinterval(interval)
+    tree = tree_of(model, face)
+
+    def held(piece):
+        return 1+sum(map(held, piece.halves or ()))
+    assert tree.count == sum(map(held, tree.loops[0]))
+
+
+@pytest.mark.parametrize("name", list(base.SHAPES))
+def test_the_route_with_boxes_is_the_same_with_and_without_the_pieces(monkeypatch, name):
+    """Full turns, where the boxes of ``r4_loop_cover`` answer too: the same calls in the same order on two equal models."""
+    quick_edges(monkeypatch)
+    found = []
+    for kept in (True, False):
+        model, face, _ = panel(**base.SHAPES[name])
+        points = scatter(model, face, np.random.default_rng(8), 40)
+        with monkeypatch.context() as patch:
+            if not kept:
+                patch.setattr(wt.TreeUse, "of", classmethod(lambda cls, model, face_id: None))
+            found.append([(outcome(model, face, point), getattr(base.cover_of(model, face), "proved", None)) for point in points])
+    assert found[0] == found[1]
 
 
 def test_contexts_hooks_and_error_settings_send_every_query_to_the_walk(documents):

@@ -8515,7 +8515,7 @@ class GeometryModel:
             from .material_arrangement import MaterialDomain
             from .r4_trim_membership import TrimMembershipRefusal
 
-            domain = self._material_domain(face_id)
+            domain = self._material_domain(face_id) if pieces is None or pieces.domain is None else pieces.domain
             if domain.support is not surface and not _r4_model_contexts_on():
                 # An equal copy of the chart (document round trip, replace())
                 # is unsupported here; with both R4 contexts off it keeps
