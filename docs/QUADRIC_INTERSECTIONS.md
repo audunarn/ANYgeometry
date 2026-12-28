@@ -128,12 +128,13 @@ both faces: nothing in both is proof of no crossing, otherwise the refusal stand
 same comparison for every chart whose rounding is felt along the ruling (a 64th of the tolerance): a part that both
 faces hold and the clipped charts do not is replaced by the certified lines, or refused.
 
-**Touching.** A plane that comes within the tolerance of both rims, and cuts them by no more than the rounding of the
-coordinates, touches the cone along the ruling between the two nearest points, and that ruling is the answer whichever
-side rounding put the plane on (`tangent_ruling`). A deeper plane has two arms of its own beside that ruling. A rim
+**Touching.** A plane that comes within the tolerance of both rims, and cuts them by no more than a few ulp of the
+coordinates, touches the cone along the ruling between the two nearest points. The last digit of a stored corner decides
+whether such a plane cuts, touches or misses the cone, so that ruling is the answer in all three cases
+(`tangent_ruling`). A deeper plane has two arms of its own beside that ruling. A rim
 touched from outside gives a point (`rim_touches`), and so does a corner of a face that touches the section. Two faces
 that are tangent along the straight edge they both end on, and stay within the tolerance of each other from there to the
-section, share that edge and nothing else (`_beside_edges`): no line is added, as before.
+section, share that edge and nothing else (`_beside_edges`): no line is added, as before. Both faces must hold the strip between.
 
 **Points on a steep chart.** `QuadricIntersectionCurve.parameters_of` places a point by its angle about the axis. A few
 ulp of world coordinates 300 m from the origin moved it by more than the tolerance along a steep chart, and the

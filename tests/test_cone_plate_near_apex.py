@@ -157,9 +157,9 @@ def test_a_plate_parallel_to_a_ruling_cuts_a_parabola(angle, depth):
             along = (2 * (unit @ out) - depth - z * unit[2]) / (unit @ out)
             expected = along * out + sign * math.sqrt(r * r - along * along) * side + (0., 0., z)
             if min(expected[0], expected[1]) >= 0:
-                assert np.allclose(end, expected, rtol=0, atol=2e-9)
+                assert np.linalg.norm(end - expected) < 1e-9
             else:
-                assert min(end[0], end[1]) == pytest.approx(0., abs=2e-9)
+                assert min(end[0], end[1]) == pytest.approx(0., abs=1e-9)
         assert (np.diff(points[order, 2]) < .2).all()
 
 
@@ -236,11 +236,18 @@ def test_the_chords_follow_the_whole_section(offset):
                         / np.maximum(((b - a) ** 2).sum(axis=1), 1e-300), 0., 1.)
         gaps = np.linalg.norm(points[:, None] - a - along[..., None] * (b - a), axis=2).min(axis=1)
         assert gaps.max() <= tolerance
-    # and back: every point of a chord lies near the section, so there is no stray chord
-    points = (chords[:, None, 0] + np.linspace(0., 1., 33)[None, :, None] * (chords[:, None, 1] - chords[:, None, 0])).reshape(-1, 3)
-    assert np.abs(points[:, 1] - offset).max() <= tolerance
-    assert np.abs(np.hypot(points[:, 0], points[:, 1]) - 2. + points[:, 2]).max() / math.sqrt(2.) <= tolerance
-    assert -tolerance <= points[:, 2].min() and points[:, 2].max() <= 1. + tolerance
+    # and back: every point of a chord lies near the section itself, so there is no stray chord
+    points = (chords[:, None, 0] + np.linspace(0., 1., 33)[None, :, None]
+              * (chords[:, None, 1] - chords[:, None, 0])).reshape(-1, 3)
+    top = min(1., 2. - abs(offset))                              # where the section turns round, or the rim
+    fine = np.unique(np.concatenate((np.linspace(0., top, 2001), top - np.geomspace(1e-14, 1e-2, 1000))))
+    x = np.sqrt(np.maximum((2. - fine) ** 2 - offset ** 2, 0.))
+    arms = [np.column_stack((sign * x, np.full(x.shape, offset), fine)) for sign in (-1., 1.)]
+    a, b = np.concatenate([arm[:-1] for arm in arms]), np.concatenate([arm[1:] for arm in arms])
+    size = np.maximum(((b - a) ** 2).sum(axis=1), 1e-300)
+    for point in points:
+        along = np.clip(((point - a) * (b - a)).sum(axis=1) / size, 0., 1.)
+        assert np.linalg.norm(point - a - along[:, None] * (b - a), axis=1).min() <= tolerance * 1.1   # the polygon's own error
 
 
 # ---- review round 1
@@ -427,10 +434,11 @@ def test_a_shortened_arm_is_completed():
         _plan(model)
     finally:
         bi._checked_steep_section = original
-    first, second, _curves, tolerance, check = seen[0]
+    first, second, _curves, tolerance, check = seen[0][:5]
     plane, cone = sorted((first.support, second.support), key=lambda s: isinstance(s, Cone))
     chart, = [c for c in qs.charts_support(cone, plane, tolerance=1e-9).curves if c.evaluate(.5)[0] > 0]
-    for pieces in ([chart.subcurve(.3, .7)], [chart.subcurve(0., .4), chart.subcurve(.6, 1.)], []):
+    for pieces in ([chart.subcurve(.3, .7)], [chart.subcurve(0., .4), chart.subcurve(.6, 1.)], [],
+                   [chart.subcurve(2e-8, 1 - 2e-8)]):            # R3-9
         whole = original(first, second, tuple(pieces), tolerance, check)
         z = sorted((float(c.evaluate(0.)[2]), float(c.evaluate(1.)[2])) for c in whole)
         assert min(map(min, z)) < 1e-6 and max(map(max, z)) > 1 - 1e-6 and len(z) == 1
@@ -510,3 +518,110 @@ def test_ordinary_pairs_leave_before_the_exact_checks(monkeypatch):
     monkeypatch.setattr(qs, "_ApexSection", None)
     assert not qs.rounded_steep_section(plane, cone, 1e-9)
     assert len(qs.cone_support(plane, cone, tolerance=1e-9).curves) == 1
+
+
+# ---- review round 3
+
+def test_a_chart_that_holds_is_kept_where_no_line_could_be_certified():
+    """R3-1: half the offset of R2-1; the later check must not ask for more digits than the coordinates have."""
+    model, far = GeometryModel(), np.array((0., 0., 150000.))
+    _cone(model, 2., 1., 1., move=lambda p: p + far)
+    _radial(model, 0., ACROSS, offset=5e-5, move=lambda p: p + far)
+    curve, = _shared(_plan(model))
+    assert np.linalg.norm(np.subtract(curve.evaluate(1.), curve.evaluate(0.))) == pytest.approx(math.sqrt(2.), abs=1e-6)
+
+
+def test_only_the_last_digits_of_the_corners_make_a_plate_tangent():
+    """R3-2: 2e-14 m deep, a hundred ulp, the plane has two arms 5e-7 m apart; one line does not stand for them."""
+    try:
+        curves = _shared(_plan(_dipped(2e-14, -.5, 1., -.4, .4)))
+    except GeometryError:
+        return
+    assert len(curves) == 2
+
+
+def test_a_corner_contact_beside_a_chart():
+    """R3-3"""
+    model, depth = GeometryModel(), 1e-10
+    _cone(model, 2., 1.5, 2.)
+    x = lambda z: 2. - z / 4 - depth
+    y = math.sqrt(depth * (3.5 - depth))
+    model.add_plate(model.add_points([(x(1.), y, 1.), (x(.7), y + .1, .7), (x(1.3), y + .1, 1.3)]))
+    contact, = _plan(model).face_contacts
+    assert np.allclose(contact.position, (x(1.), y, 1.), rtol=0, atol=2e-9)
+
+
+def test_a_notch_between_the_edge_and_the_crossing_parts_them():
+    """R3-4: both faces must hold the strip from the common edge to the arm."""
+    model = GeometryModel()
+    _cone(model, 2., 1.5, 2.)
+    x = lambda z: 2. - z / 4 - 3e-10
+    model.add_plate(model.add_points([(x(z), y, z) for y, z in (
+        (-.4, -.2), (.4, -.2), (.4, 2.2), (1e-5, 2.2), (1e-5, -.1), (0., -.1), (0., 2.2), (-.4, 2.2))]))
+    try:
+        assert _shared(_plan(model))
+    except GeometryError as error:
+        assert REFUSAL in str(error)
+
+
+def test_many_turns_of_the_start_angle_do_not_hide_the_section():
+    """R3-6: at 2**30 turns one ulp of the angle is wider than the section."""
+    for start in (0., 2 ** 30 * math.tau):
+        cone = Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2., 0., 1., start, .21)
+        try:
+            support = qs.cone_support(Plane((0., -1e-7, 0.), (1., 0., 0.), (0., 0., 1.)), cone, tolerance=1e-9)
+        except GeometryError as error:
+            assert str(error) == qs.NEAR_APEX_REFUSAL
+        else:
+            assert start == 0. or support.curves or support.segments
+
+
+def test_an_ellipse_is_held_to_the_rims_at_the_tolerance_of_the_pair():
+    """R3-8: it ended 7.5e-9 m from the rim."""
+    cone = Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 1.1, 1., -.5, 2.)
+    plane = Plane((.8, 0., 0.), (0., 1., 0.), (.10000000279703576, 0., 1.))
+    curves = qs.cone_support(plane, cone, tolerance=1e-9).curves
+    ends = np.array([curve.evaluate(t) for curve in curves for t in (0., 1.)])
+    for z in (0., 1.):
+        x, r = .8 + .10000000279703576 * z, 1. + z / 10
+        assert np.linalg.norm(ends - (x, math.sqrt(r * r - x * x), z), axis=1).min() < 1e-9
+
+
+def test_the_junctions_of_the_r4_route_are_unchanged():
+    """R3-10"""
+    from anygeometry.arrangement_geometry import LinePath, curve_junctions
+    from anygeometry.r4_angular_patch import experimental_angular_patch
+    from anygeometry.r4_trim_membership import experimental_trim_membership
+    cone = Cone((100000., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2., 1.5, 1., 0., math.pi / 2)
+    chart, = qs.charts_support(cone, Plane((100000., .3, 0.), (1., 0., 0.), (0., 0., 1.)), tolerance=1e-9).curves
+    start = np.asarray(chart.evaluate(.5)) + (0., 8e-10, 0.)
+    line = LinePath(tuple(start), tuple(start + (0., .001, .0001)))
+    with experimental_angular_patch(), experimental_trim_membership():
+        assert curve_junctions(chart, line, tolerance=1e-9) == ()
+
+
+def test_a_parabola_with_an_end_on_its_pole_is_no_division_by_zero():
+    """R3-11"""
+    model = GeometryModel()
+    _cone(model, 2., 1.7, 1.)
+    lean = .30000000000000004
+    model.add_plate(model.add_points([(1.65 - lean * z, y, z) for y, z in ((-3., -.5), (3., -.5), (3., 1.5), (-3., 1.5))]))
+    curve, = _shared(_plan(model))
+    assert _off_both(model, curve, model.faces[1].surface, model.faces[2].surface) < 1e-9
+
+
+def test_no_chord_follows_a_cancellation():
+    """R3-12"""
+    cone = Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2., 1., 1., 0., math.pi / 2)
+    stop = []
+
+    def check():
+        if stop:
+            raise InterruptedError
+        return False
+
+    chords = qs.section_chords(Plane((0., 1e-8, 0.), (1., 0., 0.), (0., 0., 1.)), cone, 1e-6, check)
+    next(chords)
+    stop.append(1)
+    with pytest.raises(InterruptedError):
+        next(chords)

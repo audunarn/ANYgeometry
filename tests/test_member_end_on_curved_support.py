@@ -171,3 +171,13 @@ def test_a_long_arc_is_decided_by_its_distance_and_not_by_its_length():
     assert _stays_on_support(arc(0., 2 + 4e-10, .1, 1.4), 0., 1., pipe, 1e-9)
     bulge = 3e-9 / (1 - math.cos(.6))
     assert not _stays_on_support(arc(bulge, 2 - bulge * math.cos(.6), -.6, .6), 0., 1., pipe, 1e-9)
+
+
+def test_only_the_stretch_to_the_crossing_is_judged():
+    """R3-5: the circle of this arc passes the apex of the cone, the arc itself stays at the wall."""
+    model = GeometryModel()
+    _patch(model, 2., 1.5, np.zeros(3))
+    out = np.array((math.cos(.6), math.sin(.6), 0.))
+    at = lambda a: tuple((1.75 + 5e-10 + 2 * math.sin(a)) * out + (0., 0., .5 + 2 * (1 - math.cos(a))))
+    model.add_member([model.add_arc(*model.add_points([at(0.), at(-.05), at(-.1)]))])
+    assert len(_plan(model).contacts) == 1

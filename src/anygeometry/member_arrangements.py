@@ -391,9 +391,14 @@ def _arc_stays_on_support(arc, start, end, support, tolerance):
         slope = (float(last) - float(first)) / float(support.height)
         band, axis = tolerance * math.hypot(1., slope), np.asarray(support.axis, dtype=float)
         square = np.eye(3) - np.outer(axis, axis)
-        heights = [float(offset @ axis) + sign * math.hypot(float(u @ axis), float(v @ axis)) for sign in (1, -1)]
+        rise, turn = (float(u @ axis), float(v @ axis)), math.atan2(float(v @ axis), float(u @ axis))
+        a, b = sorted(arc.start_angle + t * arc.sweep_angle for t in (start, end))
+        # the lowest and the highest point of the stretch: its ends, and the turns of the height inside it
+        angles = [a, b, *(turn + k * math.pi for k in range(math.ceil((a - turn) / math.pi),
+                                                            math.floor((b - turn) / math.pi) + 1))]
+        heights = [float(offset @ axis) + rise[0] * math.cos(t) + rise[1] * math.sin(t) for t in angles]
         if min(float(first) + slope * height for height in heights) <= band:
-            return None                                      # an arc round the apex
+            return None                                      # a stretch round the apex
         forms = [(sign * (slope ** 2 * np.outer(axis, axis) - square), sign * (float(first) + sign * band) * slope * axis,
                   sign * (float(first) + sign * band) ** 2) for sign in (1., -1.)]
     low, high = (arc.start_angle + t * arc.sweep_angle for t in (start, end))

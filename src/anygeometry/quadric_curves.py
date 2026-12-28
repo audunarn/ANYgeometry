@@ -523,6 +523,11 @@ class QuadricIntersectionCurve:
                 parameters.append(tau)
         return tuple(parameters)
 
+    def _steep_section(self):
+        """Whether this is the section of a cone by a plane outside the R4 route, which certifies its own points."""
+        from .r4_angular_patch import angular_patch_enabled
+        return self.second.kind == "plane" and bool(self.first.slope) and not angular_patch_enabled()
+
     def _unrounded_parameter(self, point, tau):
         """The parameter of the nearest curve point, if rounding of ``point`` explains its distance to ``tau``.
 
@@ -555,7 +560,7 @@ class QuadricIntersectionCurve:
             tau = float(self.parameter_for_angle(theta0 + turn * TWO_PI))
             gap = np.linalg.norm(self.evaluate(tau) - point)
             if gap > tolerance:
-                tau = self._unrounded_parameter(point, tau) if gap <= 1e-4 else None
+                tau = self._unrounded_parameter(point, tau) if gap <= 1e-4 and self._steep_section() else None
                 if tau is None or np.linalg.norm(self.evaluate(tau) - point) > tolerance:
                     continue
             for end in (0.0, 1.0):                   # prefer the exact end over a square-root amplified neighbour
