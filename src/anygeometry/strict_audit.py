@@ -184,6 +184,7 @@ class _StrictAuditState:
             )
         self._edge_bounds: dict[int, AABB] = {}
         self._face_bounds: dict[int, AABB] = {}
+        self._edges_only: dict[int, AABB] = {}                                  # of the faces whose bounds go on past them
         self._face_points: dict[int, np.ndarray] = {}
         self._face_support_trim_uv: dict[int, tuple[np.ndarray, ...]] = {}
         self._r4_face_certificates = {}
@@ -891,6 +892,7 @@ class _StrictAuditState:
             from ._whole_face_reach import model_loops, whole_box
             beyond = whole_box(surface, model_loops(self.model, face), 0.)
             if beyond is not None:
+                self._edges_only[face_id] = bounds
                 bounds = bounds.union(AABB.from_points(beyond))
         elif isinstance(surface, ExtrudedSurface):
             lower, upper = surface.bounds()
@@ -1399,6 +1401,8 @@ class _StrictAuditState:
         self, first: SpatialKey, second: SpatialKey
     ) -> _PairClassification:
         kinds = (first[0], second[0])
+        if "face" in kinds and self._near_past_the_edges_only(first, second) and self._proved_apart(first, second):
+            return _PairClassification(True)                # also where no routine can compare the two
         if kinds == ("vertex", "vertex"):
             return self.classify_vertex_vertex(first, second)
         if set(kinds) == {"vertex", "edge"}:
@@ -3283,12 +3287,24 @@ class _StrictAuditState:
             )
         return _PairClassification(True)
 
-    def _disjoint(self, first_key: SpatialKey, second_key: SpatialKey) -> _PairClassification:
-        """No common point was found; a face that goes on past its edges has to be proved apart as a whole too."""
+    def _near_past_the_edges_only(self, first_key: SpatialKey, second_key: SpatialKey) -> bool:
+        """Whether a pair is a candidate only because a face goes on past its edges."""
+        boxes = []
+        for key in (first_key, second_key):
+            box = self.bounds(key)
+            box = self._edges_only.get(key[1], box) if key[0] == "face" else box
+            boxes.append(box.expanded(self._bounds_length_tolerance(box)))
+        return not boxes[0].intersects(boxes[1])
+
+    def _proved_apart(self, first_key: SpatialKey, second_key: SpatialKey) -> bool:
         from ._whole_face_reach import clear
         distance = self.tolerance.effective_length(max(
             float(np.linalg.norm(np.subtract(box.maximum, box.minimum))) for box in map(self.bounds, (first_key, second_key))))
-        if clear(self.model, (first_key, second_key), distance):
+        return clear(self.model, (first_key, second_key), distance)
+
+    def _disjoint(self, first_key: SpatialKey, second_key: SpatialKey) -> _PairClassification:
+        """No common point was found; a face that goes on past its edges has to be proved apart as a whole too."""
+        if self._proved_apart(first_key, second_key):
             return _PairClassification(True)
         return self.unclassified(first_key, second_key, "face_interior_past_its_edges_not_proved_apart")
 

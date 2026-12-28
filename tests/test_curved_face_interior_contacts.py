@@ -1203,3 +1203,29 @@ def test_no_proof_at_the_ends_of_the_number_range():
         assert not apart(Body([corners[1]]), Body([corners[0]], **ways), 1e-9)
     diagonal = np.array([(-1., -1., 0.), (1., 1., 0.), (1., 1., 0.)]) * big
     assert not apart(Body([diagonal]), Body([diagonal * (1, -1, 1)]), 1e-9)
+
+
+def side_shell(model, x, y, z):
+    """A shell of 1 m from the corner ``(x, y)`` on, that rises 0.2 m above ``z``."""
+    return patch(model, shell(size=1., height=.4, up=z, corner=(x, y)))
+
+
+@pytest.mark.parametrize("make, x, y, z", [
+    (lambda model: one_rim(model, "cylinder", arcs(model, 1., 0.)), .75, .72, .8),
+    (tip_of_cone, .52, -.5, 1.),
+    (lambda model: one_rim(model, "cone between its rim and its base", arcs(model, .5, 2.)), .9, -.5, .5)])
+def test_the_audit_keeps_a_shell_that_only_the_larger_box_makes_a_neighbour(make, x, y, z):
+    """No routine compares a cone or a pipe with a NURBS edge or face; the proof that they are apart comes first."""
+    model = GeometryModel()
+    make(model)
+    side_shell(model, x, y, z)
+    assert strict_audit(model).clean
+
+
+@pytest.mark.parametrize("make, x, y, z", [
+    (lambda model: one_rim(model, "cylinder", arcs(model, 1., 0.)), .6, .5, .8), (tip_of_cone, .4, -.5, 1.)])
+def test_the_audit_still_sees_a_shell_through_a_wall(make, x, y, z):
+    model = GeometryModel()
+    make(model)
+    side_shell(model, x, y, z)
+    assert not strict_audit(model).clean

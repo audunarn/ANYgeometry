@@ -409,6 +409,10 @@ def clear(model, keys, distance):
     whole, or neither is a face that :func:`beyond_edges` or :func:`ruled_body` holds by more than its edges."""
     bodies, whole, edges = [], False, []
     for kind, item in keys:
+        if kind == "vertex":
+            bodies.append(Body([[model.vertex_position(item)]]))
+            edges.append([])
+            continue
         face = model.faces[item] if kind == "face" else None
         edges.append([item] if face is None else [use.edge for loop in (face.loop, *face.holes) for use in loop])
         loops = [[(freeze_edge(model, item), True)]] if face is None else model_loops(model, face)
