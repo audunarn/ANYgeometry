@@ -51,7 +51,8 @@ for division in round_openings(found):        # one for each field with more tha
         part.length, part.width, part.cells
         part.sides                            # four; each with its lines: a line of the model, or None for an open line
         part.outline                          # for drawing, with the plate in rounded corners
-        part.inside, part.contacts            # what ends inside, in the parts that it reaches
+        part.regions                          # what of each plate is in it, as polygons
+        part.inside, part.contacts            # what ends inside, in the parts that it goes into
         part.undecided, part.proven           # those of the field
 ```
 
@@ -59,8 +60,11 @@ for division in round_openings(found):        # one for each field with more tha
   opening. The main direction is that of two opposite sides with members when the other two have only plates at an angle, else that
   of the longer side. `least_angle` says from which angle on a plate counts for this.
 - **Which openings.** Rectangles along the sides of the field, with sharp or rounded corners. A rounded corner is a curve in the triangle
-  between its two ends and the corner of the rectangle. That is decided with the curve or its bounds, not with points on it.
+  between its two ends and the corner of the rectangle. That is decided with the bounds of the curve, not with points on it. What lines of
+  the field enclose is an opening also when a plate fills it. A plate that fills one with nothing but a seam round it continues the
+  field, so that there is no opening.
 - **Sides.** The whole side of an opening counts as its edge, rounded corners included. Where no line of the model lies on a side, the
-  side is open there: the plate goes on in the next part.
+  side is open there: the plate goes on in the next part. A line is on the plate that borders it from within the part. A member that
+  ends inside the field and lies along a side is on that side, not inside the part.
 - **Not divided.** Any other field with openings has no parts and a reason: `curved_field`, `undecided_field`, `not_a_rectangle`,
-  `other_opening`, `openings_touch`, `line_at_opening` or `curved_seam`. So a member that stops at an opening leaves the field whole.
+  `other_opening`, `openings_touch`, `edges_too_close`, `line_at_opening` or `curved_seam`. So a member that stops at an opening leaves the field whole.

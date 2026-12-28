@@ -7,22 +7,31 @@ the parts are good for is for the caller to say. The contract of the fields hold
 * **The rule.** The two edges of each opening that run in the main direction are extended both ways, until the outline of the
   field or another opening. The parts are the rectangles between these lines, the outline and the openings. The main direction is
   that of two opposite sides of the field with members on them, when all of the other two has other plates at an angle and no
-  member; else that of the longer side (of the first side, when they agree to 1e-6).
+  member; else that of the longer sides (of the first side, when they agree to 1e-6).
 * **Openings.** Every opening of the field is a rectangle along its sides: straight lines on all four sides, which meet in sharp
-  corners or are joined by curved lines. Such a curve lies in the triangle between its two ends and the corner of the rectangle.
-  That is decided with the curve itself or its bounds, never with points on it. What a line encloses is an opening of the field
-  round it also when another plate fills it.
+  corners or are joined by curved lines. Such a curve, of any kind, lies in the triangle between the two ends of the corner and the
+  corner of the rectangle. That is decided with the bounds of the curve, never with points on it. What lines of the field enclose is
+  an opening also when another plate fills it. A seam within one surface is no line of the field: where only that is round a
+  plate, the field goes on over it, and there is no opening.
 * **Tolerance.** Places are equal within ``DIRECTION_TOLERANCE`` times the length of the field, by which the sides of a rectangle can
   be out of line, or the smallest place tolerance of its plates if that is more; never the larger one of a plate beside another. A
-  piece of a line within this is left out, and openings this close to each other or to the outline touch.
+  piece of a line within this is left out. Openings this close to each other or to the outline touch: each two are compared by
+  themselves. Edges of openings that do not touch, but are this close to one line, are extended as one, half-way between them.
 * **Sides.** What lies on a side of a part is a line of the model, cut off at the ends of the side, or nothing: an open line, along
-  which the plate goes on in the part beside it. A line that ends inside the field can lie along a side as well. The whole side of an opening counts as its edge, rounded corners included: the
-  curves of a corner are on both sides that meet there, whole and where they are.
+  which the plate goes on in the part beside it. A line that ends inside the field can lie along a side as well. The whole side of
+  an opening counts as its edge, rounded corners included: the curves of a corner are on both sides that meet there, whole and
+  where they are, on whichever plate that is.
 * **Outline.** The plate itself, for drawing: like the sides, but the plate between a rounded corner and the corner of the rectangle
   is added to the part that has the opening along its main direction. So the outlines cover the field without its openings, once.
-* **Plates.** A line that goes from one plate of the field to the next is cut there if it is open. Of an open line along a seam one
-  of the two plates is named. The cells of a part are those that it reaches; parts can share them.
-* **What ends inside** is in every part that it reaches, or that this is not certain of, and in all when it seems to reach none.
+* **Plates.** The cells of a part are those that go into it by more than the tolerance, or that this is not certain of; and of a
+  plate that has no more there than a straight line on a side, those with that line. Parts can share them. The regions are what of each
+  plate is in the part, as polygons: together they are the inside of the outline, once, but for strips far within the tolerance.
+* **Which plate** a line is on is decided by the cell that borders it from within the part. An open line is cut where the next plate
+  begins. A line of the model along a seam is there for both plates: a side has it of the plate that borders the part there, and
+  of the other one as well if that is a plate of the part too. The outline has it once.
+* **What ends inside** is in every part that it goes into by more than the tolerance, or that this is not certain of. A line along the
+  side of a part is on that side, and does not end inside the part. A line that is shorter than the tolerance is in the parts that
+  it touches, and so are the contacts: in both when they are on a line between two. What seems to touch none is in all of them.
 * **Doubts** of the field, and whether it is proven, hold for every part, whichever plate they concern: what is not known about a plate
   could change the division.
 
@@ -34,22 +43,22 @@ A field that is not divided has no parts, and a reason. ``loops`` are the number
 ``not_a_rectangle``   the outline is no rectangle, or not to within the tolerance
 ``other_opening``     an opening is no rectangle along the sides of the field, or that is not certain
 ``openings_touch``    the rectangle of an opening touches or overlaps the outline (loop 0) or that of another opening
+``edges_too_close``   edges of openings are within the tolerance of each other one by one, but not all of them
 ``line_at_opening``   a line that ends inside the field reaches the rectangle of an opening, or that is not certain
-``curved_seam``       plates of the field meet along a curve, and where an open line passes from one to the other is not certain
+``curved_seam``       plates of the field meet along a curve, and which of them borders an open line is not certain
 ====================  ===================================================================================================
 """
 from __future__ import annotations
 
 import math
-from bisect import bisect_left
 from collections import defaultdict
 from dataclasses import dataclass, replace
 from itertools import combinations
 
+import numpy as np
+
 from .errors import GeometryError
-from .exact_curves import EllipticArc
-from .plate_fields import (DIRECTION_TOLERANCE, FieldContact, FieldDoubt, FieldLine, PlateFields, _cross, _dot, _holds, _onto,
-                           _outline, _step, _unit)
+from .plate_fields import DIRECTION_TOLERANCE, FieldContact, FieldDoubt, FieldLine, PlateFields, _cross, _outline, _passes, _step, _unit
 
 __all__ = ("FieldDivision", "FieldPart", "PartLine", "PartSide", "round_openings")
 
@@ -85,6 +94,9 @@ class FieldPart:
     contacts: tuple[FieldContact, ...]
     undecided: tuple[FieldDoubt, ...]
     proven: bool
+    #: ``(plate, polygons)``, one or more for each plate: an outline and the openings in it, as points, a curve by those of its line.
+    #: Where an outline falls in pieces, a line along the side of the part joins them, there and back.
+    regions: tuple
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,6 +180,25 @@ def _tiles(items, low, high, near):
     return abs(high - low) <= near
 
 
+def _cut(ring, box):
+    """What of a polygon lies in a box. Its points can have more numbers than the two of the box."""
+    for axis, ends in enumerate(box):
+        for level, sign in zip(ends, (1, -1)):
+            points = []
+            for a, b in zip(ring[-1:] + ring[:-1], ring):
+                one, two = sign * (a[axis] - level), sign * (b[axis] - level)
+                if one * two < 0:
+                    points.append(tuple(x + one / (one - two) * (y - x) for x, y in zip(a, b)))
+                if two >= 0:
+                    points.append(b)
+            ring = points
+    return ring
+
+
+def _area(ring):
+    return sum((a[0] - ring[0][0]) * (b[1] - ring[0][1]) - (b[0] - ring[0][0]) * (a[1] - ring[0][1]) for a, b in zip(ring, ring[1:])) / 2
+
+
 class _Division:
     """One field in its own directions: along its main direction and across it."""
 
@@ -182,11 +213,13 @@ class _Division:
         self.near = max(min(plates[face].tolerance for face in self.faces), DIRECTION_TOLERANCE * field.length)
         sides = field.sides
         beams = [any(line.members for line in side.lines) for side in sides]
-        plain = [all(not line.members and any(item.relation == "angle" and least_angle <= item.angle <= math.pi - least_angle
+        least = least_angle - DIRECTION_TOLERANCE
+        plain = [all(not line.members and any(item.relation == "angle" and least <= item.angle <= math.pi - least
                                               for item in line.plates) for line in side.lines) for side in sides]
         main = next((number for number in (0, 1) if beams[number] and beams[number + 2] and plain[1 - number] and plain[3 - number]),
-                    0 if sides[0].length >= sides[1].length * (1 - 1e-6) else 1)
-        self.origin, self.size = sides[main].start, (sides[main].length, sides[main + 1].length)
+                    0 if sides[0].length + sides[2].length >= (sides[1].length + sides[3].length) * (1 - 1e-6) else 1)
+        # Not the length of the side: that leaves out what is within one place, as a little gap where two plates meet.
+        self.origin, self.size = sides[main].start, tuple(math.dist(side.start, side.end) for side in sides[main:main + 2])
         self.axes = [_unit(_step(side.start, side.end)) for side in sides[main:main + 2]]
         self._levels([self._opening(number) for number in range(1, len(field.loops))])
 
@@ -194,7 +227,7 @@ class _Division:
         self.borders = {cell: _outline(plates[cell[0]], cell[1]) for cell in field.cells} if len(field.cells) > 1 else {}
         rim = {(line.face, line.number) for loop in field.loops for line in loop}
         self.within = {(line.face, line.number): line for loops in self.borders.values() for loop in loops for line in loop
-                       if (line.face, line.number) not in rim} if len(self.faces) > 1 else {}
+                       if (line.face, line.number) not in rim}
 
     def at(self, point):
         """Along and across, from differences of coordinates: these keep their digits far from the origin of the model."""
@@ -210,12 +243,8 @@ class _Division:
 
     def level(self, axis, values):
         """Each value, or the edge of the field or of an opening that it is on."""
-        found = []
-        for value in values:
-            index = bisect_left(self.levels[axis], value - self.near)
-            on = index < len(self.levels[axis]) and self.levels[axis][index] - value <= self.near
-            found.append(self.levels[axis][index] if on else value)
-        return tuple(found)
+        nearest = (min(self.levels[axis], key=lambda level: abs(level - value)) for value in values)
+        return tuple(level if abs(level - value) <= self.near else value for level, value in zip(nearest, values))
 
     def curve(self, line):
         """The curve of a line in the directions of the field, or None; moved to its origin first, for the digits."""
@@ -249,6 +278,10 @@ class _Division:
             if first < last:
                 return True
         return False
+
+    def inner(self, box):
+        """A box without a border as wide as the tolerance: what is in it goes into the box."""
+        return tuple((low + margin, high - margin) for low, high in box for margin in (min(self.near, (high - low) / 4),))
 
     def _opening(self, number):
         """The box of an opening, and what lies on its sides.
@@ -294,35 +327,54 @@ class _Division:
 
     def _rounds(self, line, one, two, box, begin, end):
         """Whether a curve lies in the triangle between the ends of a rounded corner, on the sides one and two, and the corner."""
-        axis, near = one[0], self.near
-        corner = box[axis][two[1]], box[1 - axis][one[1]]
-        way = 1 - 2 * two[1], 1 - 2 * one[1]    # from the corner into the box
-        wide, high = max(0., way[0] * (begin[axis] - corner[0])), max(0., way[1] * (end[1 - axis] - corner[1]))
-        most = wide * high + near * math.hypot(wide, high)
+        axis, near, (curve, lost) = one[0], self.near, self.curve(line)
+        corner = [0., 0.]
+        corner[axis], corner[1 - axis] = box[axis][two[1]], box[1 - axis][one[1]]
 
-        def state(low, top):
-            (a0, a1), (b0, b1) = (sorted((sign * (low[k] - c), sign * (top[k] - c))) for sign, k, c in zip(way, (axis, 1 - axis), corner))
-            if a0 >= -near and b0 >= -near and a1 <= wide + near and b1 <= high + near and a1 * high + b1 * wide <= most:
-                return True
-            return False if a1 < -near or b1 < -near or a0 > wide + near or b0 > high + near or a0 * high + b0 * wide > most else None
+        def within(low, high):
+            """For the bounds of a part of the curve and those that it has to keep."""
+            def state(least, most):
+                if all(a >= b - near for a, b in zip(least, low)) and all(a <= b + near for a, b in zip(most, high)):
+                    return True
+                return False if any(a > b + near for a, b in zip(least, high)) or any(a < b - near for a, b in zip(most, low)) else None
+            return state
 
-        curve = self.plates[line.face]._curves[line.number]
-        if type(curve) is EllipticArc and abs(curve.sweep_angle) < 3.:      # it lies between its ends and where their tangents meet
-            middle, scale = curve.start_angle + curve.sweep_angle / 2, math.cos(curve.sweep_angle / 2)
-            tip = self.turned([c + (math.cos(middle) * u + math.sin(middle) * v) / scale
-                               for c, u, v in zip(_step(self.origin, curve.center), curve.u_vector, curve.v_vector)])
-            if all(state(point, point) for point in (self.at(line.points[0]), self.at(line.points[-1]), tip)):
-                return True
-        return _undecided(*self.curve(line), state, near) == []
+        ends = [tuple(sorted(pair)) for pair in zip(corner, (begin[0] if axis == 0 else end[0], begin[1] if axis else end[1]))]
+        if curve is None or _undecided(curve, lost, within(*zip(*ends)), near) != []:
+            return False
+        # The third side as an axis, the corner above it: bounds in that direction are close also for a curve that hardly leaves it.
+        x, y = end[0] - begin[0], end[1] - begin[1]
+        size = math.hypot(x, y)
+        if size <= near:
+            return True
+        x, y = (x / size, y / size) if x * (corner[1] - begin[1]) >= y * (corner[0] - begin[0]) else (-x / size, -y / size)
+        try:
+            curve = curve.transformed([(x, y, 0., 0.), (-y, x, 0., y * begin[0] - x * begin[1]), (0., 0., 1., 0.), (0., 0., 0., 1.)])
+        except (GeometryError, ArithmeticError, ValueError):
+            return False
+        return _undecided(curve, lost, within((-math.inf, 0.), (math.inf, math.inf)), near) == []
 
     def _levels(self, openings):
         """The lines along and across the field, and what lies on them."""
-        self.levels, near, loops = ([], []), self.near, self.field.loops
+        self.levels, near, loops, boxes = ([], []), self.near, self.field.loops, [box for box, _held in openings]
+        for number, box in enumerate(boxes, 1):
+            if any(low <= near or size - high <= near for size, (low, high) in zip(self.size, box)):
+                raise _Undivided("openings_touch", (0, number))
+        for (one, a), (two, b) in combinations(enumerate(boxes, 1), 2):
+            if all(p[0] - q[1] <= near and q[0] - p[1] <= near for p, q in zip(a, b)):
+                raise _Undivided("openings_touch", (one, two))
         for axis, size in enumerate(self.size):
-            for value in sorted((0., size, *(value for box, _held in openings for value in box[axis]))):
-                if not self.levels[axis] or value - self.levels[axis][-1] > near:
-                    self.levels[axis].append(value)
-        self.boxes = [tuple(self.level(axis, box[axis]) for axis in (0, 1)) for box, _held in openings]
+            group = []
+            for value, number in [*sorted((value, number) for number, box in enumerate(boxes, 1) for value in box[axis]), (math.inf, 0)]:
+                if group and value - group[-1][0] > near:
+                    low, high = group[0][0], group[-1][0]
+                    if high - low > near:
+                        raise _Undivided("edges_too_close", tuple(sorted({number for _value, number in group})))
+                    self.levels[axis].append(low if low == high else (low + high) / 2)
+                    group = []
+                group.append((value, number))
+            self.levels[axis][:] = 0., *self.levels[axis], size
+        self.boxes = [tuple(self.level(axis, box[axis]) for axis in (0, 1)) for box in boxes]
         self.ends = [self.level(axis, (0., self.size[axis])) for axis in (0, 1)]
         self.held = defaultdict(list)           # (axis, place on the other axis) -> what lies there
         for line in loops[0]:
@@ -335,12 +387,6 @@ class _Division:
         if len(self.held) != 4 or not all(_tiles(self.held.get((axis, place), ()), *self.ends[axis], near)
                                           for axis in (0, 1) for place in self.ends[1 - axis]):
             raise _Undivided("not_a_rectangle", (0,))
-        for number, box in enumerate(self.boxes, 1):
-            if any(not low < side[0] < side[1] < high for side, (low, high) in zip(box, self.ends)):
-                raise _Undivided("openings_touch", (0, number))
-        for (one, a), (two, b) in combinations(enumerate(self.boxes, 1), 2):
-            if all(p[0] <= q[1] and q[0] <= p[1] for p, q in zip(a, b)):
-                raise _Undivided("openings_touch", (one, two))
         reached = tuple(number for number, box in enumerate(self.boxes, 1)
                         if any(self.reaches(line, (box,), near) for line in self.field.inside))
         if reached:
@@ -364,78 +410,118 @@ class _Division:
             begun = free
         return found
 
-    def between(self, a, b):
-        """What lies on a line between two parts: lines that end inside the field, and open lines."""
-        one, two = self.at(a), self.at(b)
-        axis = int(abs(two[1] - one[1]) > abs(two[0] - one[0]))
-        level, start, length, there, small = one[1 - axis], one[axis], two[axis] - one[axis], [], self.near / math.dist(one, two)
-        for line in self.field.inside:
-            p, q = self.at(line.points[0]), self.at(line.points[-1])
-            if len(line.points) == 2 and max(abs(p[1 - axis] - level), abs(q[1 - axis] - level)) <= self.near:
-                low, high = sorted((point[axis] - start) / length for point in (p, q))
-                if min(high, 1.) - max(low, 0.) > small:
-                    there.append((max(low, 0.), min(high, 1.), line))
+    def holds(self, cell, axis, level, run, ahead, near):
+        """Whether a cell holds the place ``run`` along a line across the field, on the side of the line that is ``ahead``, however near
+        the next cell is. The ends of straight lines within ``near`` of the line are on it. None when a curve is too close."""
+        inside, place = False, np.array(self.place(*((run, level) if axis == 0 else (level, run))))
+        for loop in self.borders[cell]:
+            points = []
+            for line in loop:
+                there = line.points
+                if len(there) > 2:
+                    on, there = _passes(line, {cell[0]: self.plates[cell[0]]._curves}, place, self.near / 16)
+                    if on or on is None:
+                        return None
+                    points += [(at[axis], at[1 - axis]) for at in map(self.at, there)]
+                else:
+                    points += [(at[axis], level if abs(at[1 - axis] - level) <= near else at[1 - axis]) for at in map(self.at, there)]
+            for (a, high), (b, low) in zip(points, points[1:] + points[:1]):        # closed, also where two lines meet with a little gap
+                if (a > run) != (b > run):
+                    beyond = high if high == low else high + (run - a) * (low - high) / (b - a)
+                    inside ^= beyond > level if ahead else beyond >= level
+        return inside
 
-        def spot(part):
-            return a if part == 0. else b if part == 1. else tuple(x + part * (y - x) for x, y in zip(a, b))
-
-        made, cursor = [], 0.
-        for low, high, line in (*sorted(there, key=lambda item: item[:2]), (1., 1., None)):
-            if low - cursor > small:
-                made += self.open(spot(cursor), spot(low))
-                cursor = low
-            if high - cursor > small:           # the two copies of a line, one for each side of it, lie on each other
-                made.append(PartLine(line.face, line, (spot(cursor), spot(high))))
-                cursor = high
-        return made
-
-    def open(self, a, b):
-        """An open line, in pieces that lie on one plate each."""
+    def owners(self, axis, level, low, high, ahead):
+        """The plates along a line across the field, on the side that is ``ahead`` or on the other one: ``[(low, high, face)]``."""
         if len(self.faces) == 1:
-            return [PartLine(self.faces[0], None, (a, b))]
-        one, two, near = self.at(a), self.at(b), self.near
-        axis = int(abs(two[1] - one[1]) > abs(two[0] - one[0]))
-        across, level, length, cuts = 1 - axis, one[1 - axis], two[axis] - one[axis], []
+            return [(low, high, self.faces[0])]
+        near, cuts, found = self.near, [], []
         for line in self.within.values():
             if len(line.points) > 2:
-                strip = (sorted((one[axis], two[axis])), (level, level))[::-1 if axis else 1]
-                found = _undecided(*self.curve(line), _clear(strip, 0.), near)
-                if found is None:
+                strip = ((low, high), (level, level))[::-1 if axis else 1]
+                there = _undecided(*self.curve(line), _clear(strip, 0.), near)
+                if there is None:
                     raise _Undivided("curved_seam")
-                cuts += [middle[axis] for middle in found]
+                cuts += [middle[axis] for middle in there]
                 continue
-            p, q = map(self.at, line.points)
-            if min(p[across], q[across]) - near <= level <= max(p[across], q[across]) + near and abs(p[across] - q[across]) > near:
-                cuts.append(p[axis] + (level - p[across]) * (q[axis] - p[axis]) / (q[across] - p[across]))
-        spots, small = [0.], near / abs(length)
-        for part in sorted((cut - one[axis]) / length for cut in cuts):
-            if part - spots[-1] > small and 1 - part > small:
-                spots.append(part)
-        spots, made = [tuple(x + part * (y - x) for x, y in zip(a, b)) for part in (*spots, 1.)], []
-        for start, end in zip(spots, spots[1:]):
-            middle = tuple((x + y) / 2 for x, y in zip(start, end))
-            made.append(PartLine(next((cell[0] for cell in self.field.cells if self.holds(cell, middle)), self.faces[0]), None, (start, end)))
+            (a, p), (b, q) = ((at[axis], level if abs(at[1 - axis] - level) <= near else at[1 - axis]) for at in map(self.at, line.points))
+            if min(p, q) <= level <= max(p, q):
+                cuts += [a, b] if p == q else [a + (level - p) * (b - a) / (q - p)]
+        spots = [low]
+        for cut in sorted(cuts):
+            if cut - spots[-1] > near and high - cut > near:
+                spots.append(cut)
+        for start, end in zip(spots, [*spots[1:], high]):
+            for part in (.5, .3, .7, .1, .9):
+                there = {cell: self.holds(cell, axis, level, start + part * (end - start), ahead, near) for cell in self.borders}
+                if None not in there.values():
+                    break
+            else:
+                raise _Undivided("curved_seam")
+            found.append((start, end, {face for (face, _number), inside in there.items() if inside}))
+        # The two copies of a seam can differ by as much as the plates were joined with: none or both of them are there then.
+        made, known = [], next((min(there) for *_ends, there in found if there), self.faces[0])
+        for start, end, there in found:
+            known = known if known in there or not there else min(there)
+            if made and made[-1][2] == known:
+                start = made.pop()[0]
+            made.append((start, end, known))
         return made
 
-    def holds(self, cell, point):
-        """Whether a cell holds a point; also when the point is on its border."""
-        plate = self.plates[cell[0]]
-        return _holds(self.borders[cell], _onto(plate, point), plate.normal(None), {plate.face: plate._curves}, plate.tolerance)
+    def between(self, axis, level, low, high, ahead, own):
+        """What lies on a line between two parts, as the one on this side of it has it: lines that end inside the field, and open lines.
 
-    def _sides(self, box):
-        """Sides and outline of a rectangle, and its boxes: its own and those of the rounded corners that are drawn with it."""
+        First once, end to end; then the same lines of the model again, for other plates of the part."""
+        def cut(item):
+            return tuple(self.place(*((run, level) if axis == 0 else (level, run))) for run in item[:2])
+
+        near, there, made, more = self.near, [], [], []
+        for line in self.field.inside:
+            (a, p), (b, q) = ((at[axis], at[1 - axis]) for at in (self.at(line.points[0]), self.at(line.points[-1])))
+            start, end = max(min(a, b), low), min(max(a, b), high)
+            if len(line.points) == 2 and max(abs(p - level), abs(q - level)) <= near and end - start > near:
+                there.append((low if start - low <= near else start, high if high - end <= near else end, line))
+        for first, last, face in self.owners(axis, level, low, high, ahead):
+            spots = [first]
+            for spot in sorted(run for item in there for run in item[:2] if first < run < last):
+                if spot - spots[-1] > near and last - spot > near:
+                    spots.append(spot)
+            for start, end in zip(spots, [*spots[1:], last]):
+                lines = [line for a, b, line in there if a <= (start + end) / 2 <= b]
+                mine = min(lines, key=lambda line: (line.face != face, line.face not in own, line.face, line.number), default=None)
+                others = {line.face: line for line in lines if line.face in own and line.face != mine.face}
+                more += [(start, end, other, line) for other, line in sorted(others.items())]
+                item = start, end, face if mine is None else mine.face, mine
+                if made and made[-1][2] == item[2] and (made[-1][3] is mine or None not in (mine, made[-1][3]) and made[-1][3].number == mine.number):
+                    item = made.pop()[0], *item[1:]
+                made.append(item)
+        return tuple([PartLine(item[2], item[3], cut(item)) for item in items] for items in (made, more))
+
+    def _boxes(self, box):
+        """The boxes of a rectangle: its own and those of the rounded corners that are drawn with it."""
+        across, found = box[1], [box]
+        for place in across:
+            for start, end, _what, far in self.held.get((0, place), ()):
+                start, end = max(start, box[0][0]), min(end, box[0][1])
+                if far is not None and end - start > self.near:
+                    found.append(((start, end), tuple(sorted((place, far)))))
+        return found
+
+    def _sides(self, box, own):
+        """Sides and outline of a rectangle with these plates."""
         (a0, a1), (b0, b1) = box
-        sides, outline, boxes, near = [], [], [box], self.near
+        sides, outline, near = [], [], self.near
         for axis, place, low, high, back in ((0, b0, a0, a1, False), (1, a1, b0, b1, False), (0, b1, a0, a1, True), (1, a0, b0, b1, True)):
-            def spot(run, across=place, turned=axis):
-                return self.place(*((across, run) if turned else (run, across)))
+            def spot(run):
+                return self.place(*((place, run) if axis else (run, place)))                        # noqa: B023 - used in this round only
 
+            ahead = place == box[1 - axis][0]
             lines, drawn, cursor = [], [], low
             there = [(max(start, low), min(end, high), *what) for start, end, *what in self.held.get((axis, place), ())]
             for start, end, what, far in (*(item for item in there if item[1] - item[0] > near), (high, high, (), None)):
                 if start - cursor > near:
-                    made = self.between(spot(cursor), spot(start))
-                    lines += made
+                    made, more = self.between(axis, place, cursor, start, ahead, own)
+                    lines += made + more
                     drawn += made
                 cursor = end
                 if far is None:
@@ -448,36 +534,62 @@ class _Division:
                           [PartLine(line.face, line, line.points[::-1]) for line in what[::-1]])
                 lines += curves
                 if axis:
-                    drawn += self.open(spot(start), spot(end))
+                    drawn += self.between(axis, place, start, end, ahead, own)[0]
                     continue
-                boxes.append(((start, end), tuple(sorted((place, far)))))
-                drawn += ([*curves, *self.open(spot(end, far), spot(end))] if abs(self.at(curves[0].points[0])[1] - place) <= near else
-                          [*self.open(spot(start), spot(start, far)), *curves])
+                left = abs(self.at(curves[0].points[0])[1] - place) > near                          # the end of the box that is open
+                made = self.between(1, start if left else end, *sorted((place, far)), left, own)[0]
+                if (far < place) == left:
+                    made = [replace(item, points=item.points[::-1]) for item in made[::-1]]
+                drawn += [*made, *curves] if left else [*curves, *made]
             if back:
                 lines, drawn = ([replace(item, points=item.points[::-1]) for item in items[::-1]] for items in (lines, drawn))
             sides.append(PartSide(tuple(lines), high - low, *map(spot, (high, low) if back else (low, high))))
             outline += drawn
-        return tuple(sides), tuple(outline), boxes
+        return tuple(sides), tuple(outline)
+
+    def _regions(self, cells, boxes, outline):
+        """What of each plate is in the boxes; the openings are in none of its cells."""
+        if len(self.faces) == 1:
+            return (self.faces[0], (tuple(point for line in outline for point in line.points[:-1]),)),
+        found = []
+        for cell in cells:
+            rings = [[(*self.at(point), *point) for line in loop for point in line.points[:-1]] for loop in self.borders[cell]]
+            for box in boxes:
+                cut = [_cut(ring, box) for ring in rings]
+                size = max((max(values) - min(values) for values in list(zip(*cut[0]))[:2]), default=0.)
+                if abs(_area(cut[0])) - sum(abs(_area(ring)) for ring in cut[1:]) > self.near * size / 16:              # else a strip
+                    found.append((cell[0], tuple(tuple(item[2:] for item in ring) for ring in cut if _area(ring))))
+        return tuple(found)
 
     def parts(self):
-        field, near = self.field, self.near
-        rectangles = self._rectangles()
-        made = [self._sides(box) for box in rectangles]
+        field, near, made, along = self.field, self.near, [], set()
+        for box in self._rectangles():
+            boxes = self._boxes(box)
+            inner = [self.inner(item) for item in boxes]
+            cells = tuple(cell for cell in field.cells if len(field.cells) == 1 or any(
+                self.reaches(line, inner, 0.) for loop in self.borders[cell] for line in loop) or self.holds(
+                    cell, 0, sum(box[1]) / 2, sum(box[0]) / 2, True, 0.) is not False)
+            sides, outline = self._sides(box, {face for face, _number in cells})
+            thin = {(item.face, item.line.number) for side in sides for item in side.lines if item.line and len(item.line.points) == 2}
+            thin = {key for key in thin if all(face != key[0] for face, _number in cells)}
+            if thin:                                # of a plate that has no more here than this line
+                cells = tuple(cell for cell in field.cells if cell in cells or any(
+                    (line.face, line.number) in thin for loop in self.borders[cell] for line in loop))
+            along |= {(line.line.face, line.line.number) for side in sides for line in side.lines if line.line}
+            made.append((box, boxes, inner, cells, sides, outline))
 
-        def spread(items, place):
-            """Per rectangle the items that reach it."""
-            found = [[] for _box in made]
+        inside, contacts, found = [[] for _box in made], [[] for _box in made], []
+        for items, kept in ((field.inside, inside), (field.contacts, contacts)):
             for item in items:
-                there = [index for index, (_sides, _outline, own) in enumerate(made) if self.reaches(place(item), own, near)]
-                for index in there or range(len(made)):
-                    found[index].append(item)
-            return found
-
-        inside, contacts, found = spread(field.inside, lambda line: line), spread(field.contacts, lambda contact: contact.position), []
-        for index, (box, (sides, outline, own)) in enumerate(zip(rectangles, made)):
-            middle, size = self.place(*(sum(ends) / 2 for ends in box)), [high - low for low, high in box]
-            cells = [cell for cell in field.cells if len(field.cells) == 1 or any(
-                self.reaches(line, own, -near / 2) for loop in self.borders[cell] for line in loop) or self.holds(cell, middle)]
-            found.append(FieldPart(tuple(cells), sides, max(size), min(size), outline, tuple(inside[index]), tuple(contacts[index]),
-                                   field.undecided, field.proven))
+                line = isinstance(item, FieldLine)
+                there = [index for index, (_box, _boxes, inner, *_rest) in enumerate(made) if line and self.reaches(item, inner, 0.)]
+                if not there and not (line and (item.face, item.number) in along):
+                    place = item if line else item.position
+                    there = [index for index, (_box, boxes, *_rest) in enumerate(made) if self.reaches(place, boxes, near)] or range(len(made))
+                for index in there:
+                    kept[index].append(item)
+        for index, (box, boxes, _inner, cells, sides, outline) in enumerate(made):
+            size = [high - low for low, high in box]
+            found.append(FieldPart(cells, sides, max(size), min(size), outline, tuple(inside[index]), tuple(contacts[index]),
+                                   field.undecided, field.proven, self._regions(cells, boxes, outline)))
         return tuple(found)

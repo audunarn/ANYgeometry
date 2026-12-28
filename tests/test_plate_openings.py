@@ -13,7 +13,7 @@ from anygeometry.nurbs import NurbsCurve
 from anygeometry.plate_fields import plate_fields
 from anygeometry.plate_openings import _clear, _undecided, round_openings
 from test_intersection_survey import POLICY, beam, operands, plate, ring
-from test_plate_fields import codes, drawn, fields, opened, outline, tip
+from test_plate_fields import codes, fields, opened, outline, tip
 
 WAYS = {"flat": ((0, 0, 0), (1, 0, 0), (0, 1, 0)), "vertical": ((5, -3, 1), (0, 1, 0), (0, 0, 1)),
         "rotated": ((30.1, -7.3, 2.7), (2 / 3, 2 / 3, 1 / 3), (-2 / 3, 1 / 3, 2 / 3))}
@@ -102,11 +102,20 @@ def divided(model, face, run=plan_intersections, **options):
         for side in part.sides:
             assert side.lines and all(line.line is None or line.line in sum(whole.loops, whole.inside) for line in side.lines)
             assert math.dist(side.start, side.end) == pytest.approx(side.length)
+        own = {owner for owner, _cell in part.cells}                                                # the curves of a corner stay as they are
+        assert all(line.face in own for side in part.sides for line in side.lines if len(line.points) == 2)
+        assert all(line.face in own for line in part.outline) and {owner for owner, _rings in part.regions} <= own
+        covered = [flat_area(rings[0]) - sum(map(flat_area, rings[1:])) for _owner, rings in part.regions]
+        assert min(covered) > 0 and sum(covered) == pytest.approx(area(part.outline), rel=1e-5)
     return whole, item
 
 
 def area(lines):
-    points = np.array([point for line in lines for point in line.points[:-1]])
+    return flat_area([point for line in lines for point in line.points[:-1]])
+
+
+def flat_area(points):
+    points = np.array(points)
     return np.linalg.norm(np.cross(points - points[0], np.roll(points, -1, axis=0) - points[0]).sum(axis=0)) / 2
 
 
@@ -266,12 +275,13 @@ def test_a_field_that_is_no_rectangle_or_not_flat_or_not_known():
 # ---------------------------------------------------------------------- what ends inside
 @pytest.mark.parametrize("start, end, there", [
     ((3, 1, 0), (3.5, 1.1, 0), [(1.5, .8)]), ((3, 1, 0), (3.5, 1.6, 0), [(1.5, .8), (4., .7)]),         # within one, and over a line
-    ((3, 1.3, 0), (3.5, 1.3, 0), [(1.5, .8), (4., .7)]), ((3, 0, 0), (3, .3, 0), [(4., .5)])])          # along a line, from the outline
+    ((3, 1.3, 0), (3.5, 1.3, 0), []), ((3, 0, 0), (3, .3, 0), [(4., .5)]),                              # on a line; from the outline
+    ((3, 1, 0), (3, 1.3, 0), [(1.5, .8)])])                                                             # up to a line
 def test_a_line_that_ends_inside_is_in_the_parts_that_it_reaches(start, end, there):
     model = GeometryModel(); face = field(model); cut(model, face, (1, .5, 1.5, .8, .25)); member = beam(model, start, end)
     _whole, found = divided(model, face)
     assert len(found.parts) == 4 and sizes(part for part in found.parts if part.inside) == there
-    assert {line.members for part in found.parts for line in part.inside} == {(member,)}
+    assert {line.members for part in found.parts for line in part.inside} == ({(member,)} if there else set())
 
 
 def test_a_line_that_ends_inside_can_lie_on_a_side():
@@ -282,7 +292,7 @@ def test_a_line_that_ends_inside_can_lie_on_a_side():
         beyond = [line for line in side.lines if min(x for x, *_rest in line.points) > 2.4]
         assert sorted((*sorted(x for x, *_rest in line.points), line.line.members if line.line else None) for line in beyond) == [
             (2.5, 3., None), (3., 3.5, (member,)), (3.5, 4., None)]
-        assert {line.points for line in beyond} <= {line.points for line in part.outline}
+        assert {line.points for line in beyond} <= {line.points for line in part.outline} and not part.inside
 
 
 @pytest.mark.parametrize("place, radius, there", [
@@ -299,15 +309,17 @@ CORNER = (1., 1.3), (1.2, 1.5)          # of the opening (1, .5) to (3, 1.5): th
 
 
 @pytest.mark.parametrize("bend, reason", [
-    ((1.05, 1.45), None), ((1.1, 1.4), None), ((1.12, 1.38), "other_opening"), ((.98, 1.47), "other_opening"),
-    ((1.03, 1.52), "other_opening"), ((1 - 5e-7, 1.4), "other_opening")])
+    ((1.05, 1.45), None), ((1.1, 1.4), None), ((1.12, 1.38), "other_opening"), ((.95, 1.47), "other_opening"),
+    ((1.03, 1.57), "other_opening"), ((.9998259, 1.4), "other_opening")])                               # the last by a thousandth of a mm
 def test_a_short_bend_of_a_rounded_corner_counts(bend, reason):
-    """The rest of the curve is a little outside the chord, and none of its usual points is on the bend."""
+    """The rest of the curve is a little outside the chord, and only its middle point is on the bend."""
     model = GeometryModel(); face = field(model, held=(None,) * 4); (a, b), (c, d) = CORNER
     along = lambda part: (a + part * (c - a) - .01, b + part * (d - b) + .01, 0)                        # noqa: E731
-    controls = ((a, b, 0), along(.1), along(.5005), (*bend, 0), along(.5015), along(.9), (c, d, 0))
-    rim = drawn(model, controls, (0, .1, .5005, .501, .5015, .9, 1), ((3, 1.5, 0), (3, .5, 0), (1, .5, 0)))
-    opened(model, face, rim); _whole, found = divided(model, face)
+    controls = ((a, b, 0), along(.1), along(.4), (*bend, 0), along(.6), along(.9), (c, d, 0))
+    points = [model.add_point(*place) for place in (controls[0], controls[-1], (3, 1.5, 0), (3, .5, 0), (1, .5, 0))]
+    curve = NurbsCurve(3, (0, 0, 0, 0, .499, .5, .501, 1, 1, 1, 1), controls)
+    opened(model, face, [model.add_curve(*points[:2], curve), *(model.add_line(*pair) for pair in zip(points[1:], points[2:] + points[:1]))])
+    _whole, found = divided(model, face)
     assert found.reason == reason and len(found.parts) == (0 if reason else 4)
 
 
@@ -385,6 +397,160 @@ def test_a_large_plate_beside_it_does_not_make_the_places_of_a_small_one_coarser
     small = outline(model, ((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0))); outline(model, ((1, 0, 0), (101, 0, 0), (101, 1, 0), (1, 1, 0)))
     cut(model, small, (.1, .3, .2, .4, 0.), (.6, .302, .2, .4, 0.)); _whole, found = divided(model, small)
     assert sorted(round(part.width, 6) for part in found.parts).count(.002) == 2    # between the edges of the two
+
+
+def joined(model, *places):
+    """Plates in one plane that share their points and edges."""
+    return [outline(model, [(*place, 0) for place in ring_]) for ring_ in places]
+
+
+def lying(part, place):
+    """The lines of the sides of a part that pass through a place, and hold more than an end there."""
+    return [line for side in part.sides for line in side.lines if len(line.points) == 2 and
+            sum(math.dist(place, end) for end in line.points) - math.dist(*line.points) < 1e-9 < min(math.dist(place, end) for end in line.points)]
+
+
+@pytest.mark.parametrize("swap", [False, True])
+def test_an_open_line_is_on_the_plate_that_it_borders_however_large_the_next_one_is(swap):
+    """The opening is 1.6 mm from the seam: more than a place on the small plate, less than one on the large plate."""
+    model = GeometryModel(tolerance=ag.TolerancePolicy(relative_length=1e-5))
+    rings = [((-20, 0), (0, 0), (0, 10), (-20, 10)), ((0, 0), (5, 0), (5, 10), (0, 10))]
+    made = joined(model, *rings[::-1 if swap else 1]); large, small = made[::-1 if swap else 1]
+    cut(model, small, (.0016, 3, 2, 4, 0.)); whole, found = divided(model, small)
+    assert len(whole.cells) == 2 and len(found.parts) == 4
+    for part in found.parts:
+        for line in (line for side in part.sides for line in side.lines if line.line is None):
+            x = [x for x, *_rest in line.points]; assert line.face == (large if max(x) <= 1e-9 else small) and not min(x) < -1e-9 < 1e-9 < max(x)
+
+
+@pytest.mark.parametrize("swap", [False, True])
+def test_a_member_on_a_seam_is_on_the_plate_of_each_part(swap):
+    model = GeometryModel()
+    rings = [((0, 0), (1, 0), (1, .5), (0, .5)), ((0, .5), (1, .5), (1, 2), (0, 2)), ((1, 0), (4, 0), (4, 2), (1, 2), (1, .5))]
+    made = joined(model, *rings[::-1 if swap else 1]); low, high, right = made[::-1 if swap else 1]
+    member = beam(model, (.2, .5, 0), (.8, .5, 0)); cut(model, right, (2, .5, 1, .8, 0.)); whole, found = divided(model, right)
+    assert {line.face for line in whole.inside if line.members} == {low, high} and len(found.parts) == 4
+    for part in found.parts:
+        above = min(y for side in part.sides for _x, y, _z in (side.start, side.end)) == pytest.approx(.5)
+        if lines := lying(part, (.5, .5, 0)):
+            assert [(line.face, line.line.members) for line in lines] == [(high if above else low, (member,))]
+            assert not part.inside                                                                  # it is on the border
+
+
+def test_a_member_on_a_seam_at_a_step_is_on_both_plates_of_a_part():
+    """The seam goes along the side of the opening, then up: the part above has the plate under the seam as well."""
+    model = GeometryModel(); under, over = joined(
+        model, ((0, 0), (4, 0), (4, 2), (3.5, 2), (3.5, .5), (0, .5)), ((0, .5), (3.5, .5), (3.5, 2), (0, 2)))
+    member = beam(model, (2.7, .5, 0), (3.2, .5, 0)); cut(model, over, (1, .5 + 2e-7, 1.5, .8, 0.)); _whole, found = divided(model, over)
+    there = {tuple(sizes([part])[0]): [line.face for line in lying(part, (3, .5, 0)) if line.line.members == (member,)] for part in found.parts}
+    assert there == {(1., .8): [], (1.5, .8): [over, under], (4., .5): [under], (4., .7): []}
+    for part in found.parts:
+        assert sum(line.line is not None and line.line.members == (member,) for line in part.outline) == bool(there[tuple(sizes([part])[0])])
+
+
+def test_a_little_gap_in_the_outline_moves_nothing():
+    """The seam is lower on the one plate than on the other, by less than a place: that piece of the outline is no line of the field."""
+    model = GeometryModel(tolerance=ag.TolerancePolicy(relative_length=1e-5))
+    low = outline(model, ((0, 0, 0), (24, 0, 0), (24, 2.5, 0), (0, 2.5, 0))); outline(model, ((0, 2.5, 0), (24, 2.5, 0), (24, 4, 0), (0, 4, 0)))
+    beam(model, (2, 2.50125, 0), (3, 2.50125, 0)); cut(model, low, (4.25, 1, 1.25, .25, 0.)); found, = round_openings(fields(model))
+    assert max(y for part in found.parts for side in part.sides for _x, y, _z in (side.start, side.end)) == pytest.approx(4., abs=1e-9)
+
+
+def test_the_plate_of_an_edge_belongs_to_the_part_however_little_there_is_of_it():
+    """Less than the tolerance of the upper plate is under the edge of the opening, which is a line of that plate only."""
+    model = GeometryModel(); low, high = joined(model, ((0, 0), (4, 0), (4, .5), (0, .5)), ((0, .5), (4, .5), (4, 2), (0, 2)))
+    cut(model, high, (1, .5 + 2e-7, 1.5, .8, 0.)); _whole, found = divided(model, high)
+    part, = (part for part in found.parts if sizes([part]) == [(4., .5)])
+    assert {face for face, _cell in part.cells} == {low, high}
+    assert {line.face for side in part.sides for line in side.lines if line.line is None} == {low}
+
+
+def test_the_regions_of_a_part_are_its_plates():
+    """The seam ``x = 1.1`` goes through two rounded corners of the opening, whose plate belongs to the parts under and over it."""
+    turn, seam, model = math.acos(.6), 1.1, GeometryModel(); low, high = .55, 1.25
+
+    def arc(x, y, one, two):
+        return [tuple(round(value, 12) for value in (x + .25 * math.cos(angle), y + .25 * math.sin(angle))) for angle in (one, (one + two) / 2, two)]
+    left = [((0, 0), (seam, 0)), ((seam, 0), (seam, low)), arc(1.25, .75, math.pi + turn, math.pi), ((1, .75), (1, 1.05)),
+            arc(1.25, 1.05, math.pi, math.pi - turn), ((seam, high), (seam, 2)), ((seam, 2), (0, 2)), ((0, 2), (0, 0))]
+    right = [((seam, 0), (4, 0)), ((4, 0), (4, 2)), ((4, 2), (seam, 2)), ((seam, 2), (seam, high)), arc(1.25, 1.05, math.pi - turn, math.pi / 2),
+             ((1.25, 1.3), (2.25, 1.3)), arc(2.25, 1.05, math.pi / 2, 0), ((2.5, 1.05), (2.5, .75)), arc(2.25, .75, 0, -math.pi / 2),
+             ((2.25, .5), (1.25, .5)), arc(1.25, .75, -math.pi / 2, turn - math.pi), ((seam, low), (seam, 0))]
+    one, two = ([edge for step in steps for edge in edges(model, [[(*place, 0) for place in step]])] for steps in (left, right))
+    faces = [model.add_face_from_loop([ag.OrientedEdge(edge, True) for edge in rim], surface=FLAT) for rim in (one, two)]
+    _whole, found = divided(model, faces[0])
+    # Of the plate in a corner, .0625 less a quarter of the disc: the part left of the seam, between the box and the arc.
+    corner = .1 * .25 - (.0625 * (math.pi / 2 - math.asin(.6)) - .15 * .2) / 2
+    wanted = {(1., .8): [.8, 0.], (1.5, .8): [0., 1.2], (4., .5): [.55 + corner, 1.45 + .0625 * (1 - math.pi / 4) * 2 - corner],
+              (4., .7): [.77 + corner, 2.03 + .0625 * (1 - math.pi / 4) * 2 - corner]}
+    for part in found.parts:
+        there = [sum(flat_area(rings[0]) for owner, rings in part.regions if owner == face) for face in faces]
+        assert there == pytest.approx(wanted[sizes([part])[0]], abs=2e-4)
+        for owner, (ring_,) in part.regions:
+            assert all((x <= seam + 1e-9) if owner == faces[0] else (x >= seam - 1e-9) for x, *_rest in ring_)
+
+
+def test_a_plate_that_fills_an_opening():
+    """Over a bare seam the plate goes on. A member along the rim is a line of the field, and what it encloses is an opening."""
+    for held in (False, True):
+        model = GeometryModel(); face = field(model); rim, = cut(model, face, (1, .5, 1.5, .8, 0.), members=held)
+        insert = outline(model, ((1, .5, 0), (2.5, .5, 0), (2.5, 1.3, 0), (1, 1.3, 0))); found = fields(model)
+        around, = (item for item in found.fields if any(owner == face for owner, _cell in item.cells))
+        assert {owner for owner, _cell in around.cells} == ({face} if held else {face, insert}) and len(around.loops) == 1 + held
+        assert [sizes(item.parts) for item in round_openings(found)] == ([ALONG] if held else []) and around.proven
+
+
+def test_the_same_corner_as_an_arc_or_as_a_spline_or_a_bezier_curve():
+    """It is .7 mm deep over a chord of 283 mm, all of it in the triangle between its ends and the corner."""
+    a, b, tip_ = (1., 1.3), (1.2, 1.5), (1.0985, 1.4015); sharp = ((3, 1.5, 0), (3, .5, 0), (1, .5, 0))
+    for weight in (None, "bezier", 1., .9, 2.):
+        model = GeometryModel(); face = field(model, held=(None,) * 4)                              # the planner has no walls beside splines
+        if weight is None:
+            rim = edges(model, [((*a, 0), (1.0995, 1.4005, 0), (*b, 0)), ((*b, 0), sharp[0]), sharp[:2], sharp[1:], (sharp[2], (*a, 0))])
+        else:
+            points = [model.add_point(*place) for place in ((*a, 0), (*b, 0), *sharp)]
+            middle = [tuple((2 * t + p) / 3 for t, p in zip(tip_, place)) for place in (a, b)]      # of the same curve as a cubic
+            if weight == "bezier":
+                bent = model.add_spline(points[0], [model.add_point(*place, 0) for place in middle], points[1])
+            else:
+                curve = NurbsCurve(2, (0, 0, 0, 1, 1, 1), ((*a, 0), (*tip_, 0), (*b, 0)), (1., weight, 1.))
+                bent = model.add_curve(points[0], points[1], curve)
+            rim = [bent, *(model.add_line(*pair) for pair in zip(points[1:], points[2:] + points[:1]))]
+        opened(model, face, rim); _whole, found = divided(model, face)
+        assert (found.reason, len(found.parts)) == (None, 4), weight
+
+
+@pytest.mark.parametrize("third", [False, True])
+@pytest.mark.parametrize("turn, start", [(0, 0), (0, 2), (1, 0), (1, 2)])
+@pytest.mark.parametrize("gap, touch", [(.0003, True), (.0006, False)])
+def test_two_openings_touch_or_not_whatever_else_there_is(third, turn, start, gap, touch):
+    """Places are .4 mm here; the edge of the third opening is as far on the other side of the first."""
+    model = GeometryModel(); at = (lambda x, y, z=0.: (4000. - x, 2000. - y, z)) if turn else (lambda x, y, z=0.: (float(x), float(y), z))
+    face = field(model, at, 4000., 2000., start=start)
+    openings = [(1000, 500, 1000, 400, 0.), (2000 + gap, 600, 800, 500, 0.), *([(2000 - gap, 1500, 500, 200, 0.)] if third else [])]
+    cut(model, face, *openings, at=at); _whole, found = divided(model, face)
+    if touch:
+        assert found.reason == "openings_touch" and len(found.loops) == 2
+    else:
+        assert found.reason is None and len(found.parts) == (10 if third else 7)
+
+
+def test_edges_that_are_equal_two_by_two_only():
+    for shift in (.0003, .0001):                                                    # over .6 mm, and over .2 mm
+        model = GeometryModel(); at = on("flat"); face = field(model, at, 4000., 2000.)
+        cut(model, face, *((500 + 1000 * number, 700 + number * shift, 400, 500, 0.) for number in range(3)))
+        _whole, found = divided(model, face)
+        assert (found.reason, found.loops) == (("edges_too_close", (1, 2, 3)) if shift == .0003 else (None, ()))
+        assert found.reason or [(round(length), round(width)) for length, width in sizes(found.parts)] == [
+            (500, 500), (600, 500), (600, 500), (1100, 500), (4000, 700), (4000, 800)]
+
+
+@pytest.mark.parametrize("way", WAYS)
+@pytest.mark.parametrize("start", range(4))
+def test_square_plates_count_at_a_least_angle_of_90_degrees(way, start):
+    model, at = GeometryModel(), on(way); face = field(model, at, held=("wall", "member") * 2, start=start)
+    cut(model, face, (1, .5, 1.5, .8, 0.), at=at)
+    assert sizes(divided(model, face, least_angle=math.pi / 2)[1].parts) == ACROSS
 
 
 # ---------------------------------------------------------------------- the same answer however the model is written
