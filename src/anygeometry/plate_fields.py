@@ -21,10 +21,11 @@ What the fields mean, for strength or for a mesh, is for the caller to say. Cont
   directions of a straight side, and all plates of a flat field, agree two by two, so that small angles cannot add up. Lines that
   turn by no more than this one after the other, but by more in all, are one side that is not ``straight``, as a curve is.
 * **Places.** Points on one plate are one place when each coordinate agrees within ``PLACE_FACTOR`` (10) times the length
-  tolerance that the planner used for that plate (:attr:`PlateDivision.tolerance`). Where plates in one surface are joined, the
-  largest of them decides which ends of their lines are one place. If that makes one place of two that are apart on their own
-  plate, the outline counts as open. Two surfaces are the same at a line only within the smaller tolerance of the two plates. A
-  line that is within one place as a whole is no line of a field.
+  tolerance that the planner used for that plate (:attr:`PlateDivision.tolerance`); all points of a place agree so with each other,
+  in whatever order they come. Where plates in one surface are joined to a field, the largest of them decides which ends of its
+  lines are one place. If that makes one place of two that are apart on their own plate, the outline of this field counts as open.
+  Two surfaces are the same at a line only within the smaller tolerance of the two plates. A line that is within one place as a
+  whole is no line of a field.
 * **Contacts** are points away from the lines of the fields: one within the tolerance of its own plate from a line of a field with
   that plate is on that line and is not listed. That is never the larger one of a plate beside it, which would hide contacts on a
   small plate. One on a seam within a field is listed for each of the two plates, once for each of them. What meets
@@ -34,7 +35,7 @@ What the fields mean, for strength or for a mesh, is for the caller to say. Cont
   Lengths and the order of loops by size are those of the polyline. The relation of two plates along a line is judged at its middle.
   On which side of a curved line a contact lies is judged with the bounds of the curve itself; if they do not decide it, the
   contact is listed.
-* **Rectangles** have four right angles, and opposite sides that differ by at most 1e-4 of their length. Length and width are those
+* **Rectangles** have four right angles, and opposite sides that differ by at most 1e-4 of the shorter one. Length and width are those
   of the first two sides.
 * **What is not known** is said, never guessed: ``undecided`` of a field, ``unknown`` as a relation, ``unexplained`` as the kind
   of a line. A field of a survey is never ``proven``, also when nothing speaks against it. ``proven`` is about the source and what
@@ -61,7 +62,8 @@ from __future__ import annotations
 
 import math
 from collections import defaultdict, deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from itertools import count
 
 import numpy as np
 
@@ -105,7 +107,9 @@ class FieldLine:
     #: edge of the plate with nothing else on it | ``helper``: a cut that the planner needed | ``unexplained``: none of these
     kind: str
     points: tuple
-    ends: tuple[int, int]                   # place numbers: the same where lines of this plate, or of one that continues it, meet
+    #: Place numbers: the same where lines of this plate, or of one that continues it, meet. In a field with, or beside, a plate so
+    #: large that its tolerance makes one place of two here, the lines have numbers of the field alone.
+    ends: tuple[int, int]
     edge: int | None = None                 # that the line came from
     members: tuple[int, ...] = ()
     plates: tuple[LinePlate, ...] = ()
@@ -293,14 +297,14 @@ def plate_fields(model, source) -> PlateFields:
         raise GeometryError("the intersection plan or survey is not of this model at its present revision")
     divided = _divided(model, source)
     surfaces = {face: _Surface(divided[face][2] if face in divided else item.surface) for face, item in model.faces.items()}
-    plates, middles, blurred = _divisions(model, divided, surfaces)
-    cells, joined, unmatched = _joined(plates, middles)
+    plates, middles, coarse, numbers = _divisions(model, divided, surfaces)
+    cells, joined, unmatched = _joined(plates, middles, coarse)
     curves = {face: plate._curves for face, plate in plates.items()}
-    borders = [_border(item, plates, middles, joined, curves) for item in cells]
+    borders = [_border(item, plates, middles, joined, curves, coarse, numbers) for item in cells]
     touched, doubts = _touched(model, source, plates, surfaces, cells, borders, curves), _doubts(model, source, plates, surfaces)
     proven = isinstance(source, IntersectionPlan)
     return PlateFields(source.model_id, source.revision, tuple(
-        _field(item, *border, plates, not unmatched.isdisjoint(item), surfaces, touched, doubts, proven, curves, blurred)
+        _field(item, *border, plates, not unmatched.isdisjoint(item), surfaces, touched, doubts, proven, curves)
         for item, border in zip(cells, borders)),
         tuple(plates.values()), tuple(sorted(face for face in model.faces if face not in plates or not plates[face].cells)))
 
@@ -332,8 +336,8 @@ def _points(curve):
 
 
 def _divisions(model, divided, surfaces):
-    """The :class:`PlateDivision` of each plate, per plate the place numbers of the middles of its lines (None: straight), and the
-    plates with places that are one only by the tolerance of a plate beside them."""
+    """The :class:`PlateDivision` of each plate, per plate the place numbers of the middles of its lines (None: straight), the
+    plates in one surface with one on which the tolerance of another makes one place of two, and numbers that are free."""
     own = {face: {use.edge for loop in (item.loop, *item.holes) for use in loop} for face, item in model.faces.items()}
     faces_of, members_of = defaultdict(set), defaultdict(set)
     for face, edges in own.items():
@@ -376,8 +380,9 @@ def _divisions(model, divided, surfaces):
     for face, number in group.items():
         tolerance[number] = max(tolerance[number], wide[face])
     groups = [group[face] for face, lines in known.items() for _line in lines for _ in range(3)]
-    numbers = iter(same_places([point for lines in known.values() for line in lines for point in (
-        line[1][0], line[1][-1], line[1][len(line[1]) // 2])], [tolerance[number] for number in groups], groups))
+    found = same_places([point for lines in known.values() for line in lines for point in (
+        line[1][0], line[1][-1], line[1][len(line[1]) // 2])], [tolerance[number] for number in groups], groups)
+    numbers = iter(found)
     plates, middles = {}, {}
     for face, lines in known.items():
         made, middles[face] = [], []
@@ -387,20 +392,20 @@ def _divisions(model, divided, surfaces):
             middles[face].append(None if len(points) == 2 else middle)
         plates[face] = PlateDivision(face, divided[face][2], wide[face], tuple(made), tuple(divided[face][1]), surfaces[face],
                                     tuple(path.curve for path in divided[face][0]))
-    blurred = set()
+    coarse = set()
     for face in known:
         if wide[face] < tolerance[group[face]]:
             points = [point for line in known[face] for point in (line[1][0], line[1][-1])]
             if len(set(same_places(points, wide[face]))) > len({end for line in plates[face].lines for end in line.ends}):
-                blurred.add(face)
-    return plates, middles, blurred
+                coarse.add(group[face])
+    return plates, middles, {face for face in known if group[face] in coarse}, count(max(found, default=0) + 1)
 
 
 def same_places(points, tolerance, groups=None):
-    """Numbers for points, equal only for points within ``tolerance`` of one of them in every coordinate.
+    """Numbers for points, equal only for points that all lie within ``tolerance`` of each other in every coordinate.
 
-    Points of different ``groups`` are different places. ``tolerance`` may be a list, with one value per point: of two the smaller
-    one counts.
+    Points of different ``groups`` are different places. ``tolerance`` may be a list, with one value per point: in a place the
+    smallest one counts. The order of the points decides nothing.
     """
     points = np.asarray(points, dtype=float).reshape(-1, 3)
     tolerance = np.broadcast_to(np.asarray(tolerance, dtype=float), len(points))
@@ -426,9 +431,14 @@ def same_places(points, tolerance, groups=None):
                       > np.minimum.reduceat(tolerance[order], starts)[:, None], axis=1)
     for group in np.flatnonzero(long).tolist():
         left = np.flatnonzero(numbers == group)
-        left = left[np.lexsort((*points[left].T, tolerance[left]))]     # so that the order of the points decides nothing
+        left = left[np.lexsort((*points[left].T, tolerance[left]))]
         while len(left):
-            near = np.all(np.abs(points[left] - points[left[0]]) <= tolerance[left[0]], axis=1)          # the least that is left
+            size, near = tolerance[left[0]], np.zeros(len(left), dtype=bool)                             # the least that is left
+            low = high = points[left[0]]
+            for index in np.flatnonzero(np.all(np.abs(points[left] - low) <= size, axis=1)).tolist():
+                under, over = np.minimum(low, points[left[index]]), np.maximum(high, points[left[index]])
+                if np.all(over - under <= size):
+                    low, high, near[index] = under, over, True
             numbers[left[near]] = count
             left, count = left[~near], count + 1
     return numbers.tolist()
@@ -440,7 +450,15 @@ def _root(parent, item):
     return item
 
 
-def _joined(plates, middles):
+def _alike(one, two, tolerance):
+    """Whether two lines have the same ends and middle."""
+    middles = [line.points[CURVE_POINTS // 2] if len(line.points) > 2 else None for line in (one, two)]
+    near = lambda a, b: all(abs(x - y) <= tolerance for x, y in zip(a, b))
+    return (middles[0] is None) == (middles[1] is None) and (middles[0] is None or near(*middles)) and any(
+        near(one.points[0], points[0]) and near(one.points[-1], points[-1]) for points in (two.points, two.points[::-1]))
+
+
+def _joined(plates, middles, coarse):
     """The cells of each field with their lines, the lines that are none of it, and the cells at a seam that has no partner."""
     users, seams, parent = defaultdict(list), defaultdict(list), {}
     for face, plate in plates.items():
@@ -459,7 +477,11 @@ def _joined(plates, middles):
             joined.add((face, index))
         elif line.kind == "seam":
             beyond = {item.face for item in line.plates}
-            others = [cell for cell in seams[frozenset(line.ends), middles[face][index]] if cell[0] in beyond]
+            if face in coarse:                      # the places are too large here: with the tolerance of the two plates alone
+                others = [cell for other in beyond & plates.keys() for item in plates[other].lines if item.kind == "seam" and _alike(
+                    line, item, max(plates[face].tolerance, plates[other].tolerance)) for cell in users.get((other, item.number), ())]
+            else:
+                others = [cell for cell in seams[frozenset(line.ends), middles[face][index]] if cell[0] in beyond]
             if len(others) == 1 and len(cells) == 1:
                 parent[_root(parent, cells[0])] = _root(parent, others[0])
                 joined.add((face, index))
@@ -482,7 +504,7 @@ def _touched(model, source, plates, surfaces, cells, borders, curves):
     if not contacts:
         return {}
     lines = defaultdict(dict)
-    for item, (border, inside) in zip(cells, borders):
+    for item, (border, inside, _merged) in zip(cells, borders):
         for face in {face for face, _number in item}:
             lines[face].update(((line.face, line.number), line) for line in (*border, *inside))
     reached, touched = {}, defaultdict(list)
@@ -496,14 +518,15 @@ def _touched(model, source, plates, surfaces, cells, borders, curves):
             if np.any(np.all(np.abs(reached[face] - at) <= tolerance, axis=1)) or any(
                     _passes(line, curves, at, tolerance)[0] for line in lines[face].values()):
                 continue
-            place = next((item for item in touched[face] if np.all(np.abs(item[0] - at) <= tolerance)), None)
-            if place is None:
-                place = at, position, set(), set()
-                touched[face].append(place)
-            place[2].update(members)
-            place[3].update(other for other in faces if other != face)
-    return {face: [FieldContact(face, position, tuple(sorted(members)), tuple(sorted(others))) for _at, position, members, others in found]
-            for face, found in touched.items()}
+            touched[face].append((at, tuple(position), members, {other for other in faces if other != face}))
+    made = {}
+    for face, found in touched.items():
+        places = defaultdict(list)
+        for number, item in zip(same_places([item[0] for item in found], plates[face].tolerance), found):
+            places[number].append(item)
+        made[face] = [FieldContact(face, min(item[1] for item in place), *(tuple(sorted(set().union(*(item[index] for item in place))))
+                                                                           for index in (2, 3))) for place in places.values()]
+    return made
 
 
 def _onto(plate, point):
@@ -644,22 +667,50 @@ def _contact_faces(contact):
     return found or None
 
 
-def _border(cells, plates, middles, joined, curves):
-    """The lines round a field, and those inside it."""
+def _within(curve, tolerance):
+    """Whether a curve is within one place as a whole."""
+    size = np.max(np.subtract(*curve.bounds(0., 1.)[::-1]))
+    if size > tolerance:                            # far from the origin the bounds are wider than a small curve: seen from its start
+        move = np.eye(4)
+        move[:3, 3] = -np.asarray(curve.evaluate(0.), dtype=float)
+        try:
+            size = np.max(np.subtract(*curve.transformed(move).bounds(0., 1.)[::-1]))
+        except (GeometryError, AttributeError):
+            pass                                    # a curve that cannot be moved is seen as it is
+    return size <= tolerance
+
+
+def _border(cells, plates, middles, joined, curves, coarse, numbers):
+    """The lines round a field, those inside it, and whether its largest plate makes one place of two on another."""
+    lines = {(face, index): (plates[face].lines[index], middles[face][index])
+             for keys in cells.values() for face, index in keys if (face, index) not in joined}
+    faces, merged = {face for face, _number in cells}, False
+    if not coarse.isdisjoint(faces) and lines:      # with the tolerance of the plates of this field alone
+        size, names = max(plates[face].tolerance for face in faces), defaultdict(lambda: next(numbers))
+        found = iter([names[number] for number in same_places([point for line, _middle in lines.values() for point in (
+            line.points[0], line.points[-1], line.points[len(line.points) // 2])], size)])
+        for key, (line, middle) in lines.items():
+            ends, centre = (next(found), next(found)), next(found)
+            lines[key] = replace(line, ends=ends), None if middle is None else centre
+        for face in faces:
+            if plates[face].tolerance < size:
+                own = [line for line, _middle in lines.values() if line.face == face]
+                merged |= len(set(same_places([line.points[end] for line in own for end in (0, -1)], plates[face].tolerance))) > len(
+                    {end for line in own for end in line.ends})
     sides_of = defaultdict(list)
-    for lines in cells.values():
-        for face, index in lines:
-            line = plates[face].lines[index]
-            if (face, index) not in joined and (line.ends[0] != line.ends[1] or len(line.points) > 2 and np.max(
-                    np.subtract(*curves[face][index].bounds(0., 1.)[::-1])) > plates[face].tolerance):
-                # Each of two plates in one surface has its own copy of a line on their seam.
-                shared = any(item.relation == "continues" for item in line.plates)
-                sides_of[(frozenset(line.ends), middles[face][index]) if shared else (face, index)].append(line)
+    for keys in cells.values():
+        for face, index in keys:
+            if (face, index) not in joined:
+                line, middle = lines[face, index]
+                if line.ends[0] != line.ends[1] or len(line.points) > 2 and not _within(curves[face][index], plates[face].tolerance):
+                    # Each of two plates in one surface has its own copy of a line on their seam.
+                    shared = any(item.relation == "continues" for item in line.plates)
+                    sides_of[(frozenset(line.ends), middle) if shared else (face, index)].append(line)
     return ([line for lines in sides_of.values() if len(lines) == 1 for line in lines],
-            tuple(line for lines in sides_of.values() if len(lines) > 1 for line in lines))
+            tuple(line for lines in sides_of.values() if len(lines) > 1 for line in lines), merged)
 
 
-def _field(cells, border, inside, plates, unmatched, surfaces, touched, doubts, proven, curves, blurred):
+def _field(cells, border, inside, merged, plates, unmatched, surfaces, touched, doubts, proven, curves):
     faces = sorted({face for face, _number in cells})
     curved = not all(surfaces[face].flat for face in faces)
     undecided, whole = [doubt for face in faces for doubt in doubts[face]], tuple(("face", face) for face in faces)
@@ -671,7 +722,7 @@ def _field(cells, border, inside, plates, unmatched, surfaces, touched, doubts, 
         undecided.append(FieldDoubt("not_one_plane", None, whole))
     if unmatched:
         undecided.append(FieldDoubt("seam_mismatch", None, whole))
-    loops, sides, shape, length, width = None if blurred.intersection(faces) else _loops(border), (), "unknown", None, None
+    loops, sides, shape, length, width = None if merged else _loops(border), (), "unknown", None, None
     if loops:
         if len(loops) > 1:
             loops.sort(key=_size, reverse=True)     # the outline of a flat field holds its openings
@@ -759,7 +810,7 @@ def _shape(sides):
         steps = [_step(side.start, side.end) for side in sides]
         lengths = [math.sqrt(_dot(step, step)) for step in steps]
         if all(abs(_dot(steps[i], steps[i - 1])) <= DIRECTION_TOLERANCE * lengths[i] * lengths[i - 1] for i in range(4)) and all(
-                abs(lengths[i] - lengths[i + 2]) <= 1e-4 * lengths[i] for i in range(2)):
+                abs(lengths[i] - lengths[i + 2]) <= 1e-4 * min(lengths[i], lengths[i + 2]) for i in range(2)):
             return "rectangle", max(lengths[:2]), min(lengths[:2])
     return {3: "triangle", 4: "quadrilateral"}.get(len(sides), "polygon"), None, None
 
