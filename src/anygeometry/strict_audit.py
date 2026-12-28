@@ -3294,7 +3294,8 @@ class _StrictAuditState:
             box = self.bounds(key)
             box = self._edges_only.get(key[1], box) if key[0] == "face" else box
             boxes.append(box.expanded(self._bounds_length_tolerance(box)))
-        return not boxes[0].intersects(boxes[1])
+        return any(key[0] == "face" and key[1] in self._edges_only for key in (first_key, second_key)) and not (
+            boxes[0].intersects(boxes[1]))
 
     def _proved_apart(self, first_key: SpatialKey, second_key: SpatialKey) -> bool:
         from ._whole_face_reach import clear
