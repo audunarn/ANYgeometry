@@ -11,7 +11,7 @@ import anygeometry as ag
 from anygeometry import GeometryError, GeometryModel, from_dict, plan_intersections, survey_intersections, to_dict
 from anygeometry.batch_intersections import _InteriorContactPlan
 from anygeometry.nurbs import NurbsCurve
-from anygeometry.plate_fields import CURVE_POINTS, FieldDoubt, LinePlate, _Surface, plate_fields, same_places
+from anygeometry.plate_fields import CURVE_POINTS, PLACE_FACTOR, FieldDoubt, LinePlate, _Surface, plate_fields, same_places
 from test_nurbs_curve_face_callers import add_face as curve_trimmed
 from test_intersection_survey import POLICY, beam, operands, plate, ring, sagging
 
@@ -781,3 +781,76 @@ def test_a_short_piece_of_a_curved_side_does_not_open_the_outline():
     model = GeometryModel(); face = model.add_face(circle(model, 0., 0., 2.), surface=FLAT)
     beam(model, (0, 0, 0), (round(2 * math.cos(.3), 8), round(2 * math.sin(.3), 8), 0)); field, = of(fields(model), face)
     assert "open_outline" not in codes(field) and len(field.loops) == 1
+
+
+def placed(size):
+    """A model in which places are of this size."""
+    return GeometryModel(tolerance=ag.TolerancePolicy(length=size / PLACE_FACTOR))
+
+
+def opening(model, face, places):
+    corner = model.add_points([(*place, 0.) for place in places])
+    opened(model, face, [model.add_line(*pair) for pair in zip(corner, corner[1:] + corner[:1])])
+
+
+@pytest.mark.parametrize("turn", [False, True])
+@pytest.mark.parametrize("apex", [1, -1])
+def test_an_opening_wider_than_a_place_is_not_lost(apex, turn):
+    model = placed(1e-3); face = outline(model, UNIT)
+    opening(model, face, [(.5, .5), (.5015, .5), (.50075, .5 + .0008 * apex)][::-1 if turn else 1])
+    field, = fields(model).fields; assert len(field.loops) == 2 or codes(field) == ["open_outline"] and not field.proven
+
+
+@pytest.mark.parametrize("run", [plan_intersections, survey_intersections])
+def test_the_order_of_the_members_does_not_change_the_contacts(run):
+    answers = []
+    for order in ((0, 1, 2), (1, 0, 2), (2, 1, 0), (1, 2, 0)):
+        model = placed(1e-3); outline(model, UNIT); names = {}
+        for place in order:
+            names[beam(model, (.5 + .00075 * place, .5, -1), (.5 + .00075 * place, .5, 1))] = place
+        field, = fields(model, run).fields
+        answers.append(sorted((contact.position, sorted(names[member] for member in contact.members)) for contact in field.contacts))
+    assert all(answer == answers[0] for answer in answers) and sorted(sum((names for _at, names in answers[0]), [])) == [0, 1, 2]
+    assert not any({0, 2} <= set(names) for _at, names in answers[0])
+
+
+@pytest.mark.parametrize("more, shape", [(.00099, "rectangle"), (.00100005, "quadrilateral")])
+def test_the_shape_does_not_depend_on_the_first_corner(more, shape):
+    places = [(0., 0., 0.), (20000., -more / 2, 0.), (20000., 10. + more / 2, 0.), (0., 10., 0.)]
+    for first in range(4):
+        for ahead in (1, -1):
+            model = GeometryModel(); outline(model, (places[first:] + places[:first])[::ahead]); field, = fields(model).fields
+            assert (field.shape, field.proven) == (shape, True)
+
+
+@pytest.mark.parametrize("member", [((.7, 0, 0), (.7, 1, 0)), ((1, 0, 0), (1, 1, 0))])
+def test_a_large_plate_beside_a_small_one_leaves_its_other_fields(member):
+    model = coarse(); small = outline(model, UNIT); opening(model, small, [(.3, .5), (.305, .5), (.305, .505), (.3, .505)])
+    large = outline(model, LONG); beam(model, *member)
+    found = fields(model); tolerance = {plate.face: plate.tolerance for plate in found.plates}
+    assert tolerance[small] < 5e-4 and tolerance[large] > 5e-3 and len(found.fields) == 2
+    assert all(field.proven for field in found.fields) and sorted(len(field.loops) for field in found.fields) == [1, 2]
+    left = next(field for field in found.fields if len(field.loops) == 2)
+    assert {face for face, _cell in left.cells} == {small} and [len(loop) for loop in left.loops] == [4, 4]
+
+
+def test_an_opening_smaller_than_a_place_of_a_plate_of_the_field_is_not_known():
+    model = coarse(); small = outline(model, UNIT); opening(model, small, [(.3, .5), (.305, .5), (.305, .505), (.3, .505)])
+    outline(model, LONG); field, = fields(model).fields; assert codes(field) == ["open_outline"] and len({face for face, _cell in field.cells}) == 2
+
+
+@pytest.mark.parametrize("height", [0., 8e6])
+def test_a_tiny_rounding_of_a_corner_is_no_loop_wherever_the_plate_is(height):
+    model = placed(1e-8); r = 8e-9; at = lambda x, y: model.add_point(x, y, height)
+    a, b, c, d, e = at(0, 0), at(1 - r, 0), at(1, r), at(1, 1), at(0, 1); middle = at(1 - r + r * math.sin(math.pi / 4), r - r * math.cos(math.pi / 4))
+    model.add_face([model.add_line(a, b), model.add_arc(b, middle, c), model.add_line(c, d), model.add_line(d, e), model.add_line(e, a)],
+                   surface=ag.Plane((0, 0, height), (1, 0, 0), (0, 1, 0)))
+    field, = fields(model).fields; assert (codes(field), len(field.loops), field.proven) == ([], 1, True)
+
+
+def test_points_of_one_place_are_near_each_other():
+    random = np.random.default_rng(3)
+    for _ in range(200):
+        points = random.integers(0, 5, (12, 3)) * .375; numbers = np.array(same_places(points, 1.)); order = random.permutation(12)
+        assert all(np.all(np.ptp(points[numbers == number], axis=0) <= 1.) for number in set(numbers.tolist()))
+        again = np.array(same_places(points[order], 1.)); assert np.array_equal(numbers[order][:, None] == numbers[order], again[:, None] == again)
