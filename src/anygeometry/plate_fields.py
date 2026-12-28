@@ -949,7 +949,9 @@ def _ranked(loops, surface, around, curves, tolerance):
     outer = [not turns and all((line.face, line.number) in around for line in loop) for loop, turns in zip(loops, round_)]
     if len(loops) == 2 and sum(outer) == 1 and not any(round_):
         return loops if outer[0] else loops[::-1]   # the sizes decide nothing
-    sizes = [_size(loop, None if turns else surface, curves, 4) for loop, turns in zip(loops, round_)]
+    sizes = [(0., 0.)] * 2                          # of two flat loops, one holds the other
+    if len(loops) > 2 or not surface.flat:
+        sizes = [_size(loop, None if turns else surface, curves, 4) for loop, turns in zip(loops, round_)]
     order = sorted(range(len(loops)), key=lambda index: (not round_[index], not outer[index], -sizes[index][0]))
     if sum(outer) > 1 and surface.flat:
         normal, able = surface.normal(None), [index for index in order if outer[index]]
@@ -1056,7 +1058,7 @@ def _shape(sides):
     if len(sides) == 4:
         first, last = ([_unit(_step(*side.lines[index].points)) for side in sides] for index in (0, -1))
         if all(abs(_dot(first[i], last[i - 1])) <= DIRECTION_TOLERANCE for i in range(4)):
-            for lengths in ([math.dist(side.start, side.end) for side in sides],
+            for lengths in ([math.sqrt(_dot(step, step)) for step in (_step(side.start, side.end) for side in sides)],
                             [_dot(first[i], _step(sides[i - 1].end, sides[(i + 1) % 4].start)) for i in range(4)]):
                 if all(abs(lengths[i] - lengths[i + 2]) <= 1e-4 * min(lengths[i], lengths[i + 2]) for i in range(2)):
                     return "rectangle", max(lengths[:2]), min(lengths[:2])
