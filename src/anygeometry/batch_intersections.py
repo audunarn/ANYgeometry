@@ -3000,7 +3000,7 @@ def _steep_curves(first, second, clip, candidates, tolerance, check, shared=()):
             all(point_parameters(edge, curve.evaluate(t), tolerance=2 * tolerance) for edge in pair for t in (0., 1.))
             for pair in joined)]
         kept = free(curves)
-        if section.tangent and section.width() > tolerance and not _ruling_holds(
+        if section.tangent and (curves or joints) and section.width() > tolerance and not _ruling_holds(
                 section, curves, kept, free(_parts_in_both(section, first, second, tolerance, check)[0]), tolerance):
             raise GeometryError(NEAR_APEX_REFUSAL)
         return published(kept, known=curves)
@@ -3020,18 +3020,25 @@ def _steep_curves(first, second, clip, candidates, tolerance, check, shared=()):
 def _apart(section, plane, cone, known, tolerance, check):
     """Whether a plate and a cone patch are proved to come no nearer to each other than the tolerance.
 
-    Not counted is what lies beside something ``known``, given by its nearest point to any other: up to twice as far as a
-    plane stays within the tolerance of the cone beside a ruling that it touches (1e-4 m on a radius of 2 m).
+    Not counted is what lies beside something ``known``, given by its nearest point to any other: up to twice as far as the
+    plane stays within the tolerance of a rim beside the point where it touches it (1e-4 m on a radius of 2 m for a plate
+    along the wall, more for one that is nearly square to the axis).
 
     The patch is halved, in angle or along its rulings, until each cell is clear: all of it is further than the tolerance
     from the plane, or it is off one of the two faces, because no edge of that face comes near and one point is off it. A
     cell that both faces hold ends it, and so does a cell that stays open."""
     support, rim = cone.support, abs(float(section.slope))
-    beside = 2 * math.sqrt(2 * tolerance * section.lean * rim * max(abs(float(s)) for s in section.ends))
+    steep = 1 / section.lean if section.level() else math.sqrt(float(section.a2)) / rim
+    beside = 2 * math.sqrt(2 * tolerance * rim * max(abs(float(s)) for s in section.ends) / steep)
     margin = 2 * max(tolerance, section.rounding)
     normal, origin = np.asarray(plane.support.normal), np.asarray(plane.support.origin)
     normal = normal / np.linalg.norm(normal)
-    edges = [[path.curve for loop in face.boundaries for path in loop] for face in (plane, cone)]
+    curves = [[path.curve for loop in face.boundaries for path in loop] for face in (plane, cone)]
+    # of a straight edge its middle and half its length; nothing is known so fast of the others
+    middles = [np.array([curve.evaluate(.5) for curve in own], dtype=float) for own in curves]
+    halves = [np.array([math.dist(curve.start, curve.end) / 2 if type(curve) is LinePath else math.inf for curve in own])
+              for own in curves]
+    edges = [np.arange(len(own)) for own in curves]
     todo = [(support.start_angle, support.start_angle + support.sweep_angle, *section.ends, edges)]
     for _ in range(1024):
         if not todo:
@@ -3054,15 +3061,20 @@ def _apart(section, plane, cone, known, tolerance, check):
                 split = True
             elif any(own.all(axis=0).any() for own in by) and length > beside / 4:                # up to some station
                 split = False
+        if wide > 2:                                         # no chord stands for so much of a turn
+            todo += [(begin, angle, s0, s1, edges), (angle, end, s0, s1, edges)]
+            continue
         if radius * wide <= length:
             chord, bound = LinePath(section._on_cone(angle, s0), section._on_cone(angle, s1)), radius * wide / 2
         else:
             chord = LinePath(section._on_cone(begin, station), section._on_cone(end, station))
-            bound = radius * (wide * wide / 8 if wide < 2 else 2) + length / 2
-        if min(radius * wide, length) <= tolerance / 16 and least >= -tolerance and most <= tolerance:
-            return False
+            bound = radius * wide * wide / 8 + length / 2
         # an edge that is twice as far as the cell reaches is no matter for its halves either
-        edges = [own and [edge for edge in own if not _clear_of(chord, edge, 2 * bound + margin)] for own in edges]
+        reach, centre = 2 * bound + margin, np.asarray(chord.evaluate(.5))
+        far = reach * (1 + 1e-9) + math.dist(chord.start, chord.end) / 2 + 1e-12 * float(np.abs(centre).max() + length)
+        edges = [own if own is None else [
+            k for k in np.asarray(own)[np.linalg.norm(middles[i][own] - centre, axis=1) - halves[i][own] <= far]
+            if not _clear_of(chord, curves[i][k], reach)] for i, own in enumerate(edges)]
         height, off = float((middle - origin) @ normal), False
         for i, (face, point) in enumerate(((plane, middle - height * normal), (cone, middle))):
             if not off and edges[i] == [] and (face is cone or abs(height) <= bound + margin):
@@ -3072,14 +3084,19 @@ def _apart(section, plane, cone, known, tolerance, check):
             continue
         if edges == [None, None] and max(turning, along) <= tolerance:
             return False
+        fine = [size <= tolerance / 16 for size in (radius * wide, length)]
+        if all(fine):
+            return False
         if split is not None:
             pass
         elif (least < -tolerance or most > tolerance) and not turning / 2 <= along <= 2 * turning:
             split = turning > along
         else:                                                # an edge along the cell needs a narrower, one across a shorter
-            halves = [chord.subcurve(0., .5), chord.subcurve(.5, 1.)]
-            across = any(_clear_of(half, edge, 2 * bound + margin) for own in edges for edge in own or () for half in halves)
+            outer = [chord.subcurve(0., .25), chord.subcurve(.75, 1.)]
+            across = any(_clear_of(part, curves[i][k], reach) for i in (0, 1) for k in edges[i] or () for part in outer)
             split = (radius * wide > length) == (across or not any(edges))
+            if fine[0 if split else 1]:
+                split = not split
         todo += ([(begin, angle, s0, s1, edges), (angle, end, s0, s1, edges)] if split
                  else [(begin, end, s0, station, edges), (begin, end, station, s1, edges)])
     return False

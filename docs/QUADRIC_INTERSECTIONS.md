@@ -150,7 +150,7 @@ may end a plate up to some 1e-4 m beside the ruling or the rim it touches. So "n
 The cone patch is halved, in angle or along its rulings, until each cell is clear: all of it is further than the tolerance from
 the plane, or it is off one of the two faces, because no edge of that face comes near and one point is off it. A cell that
 both faces hold, or that stays open, ends in a refusal. What lies beside a line, a contact or a joint that is already known is
-not counted, up to 1e-4 m or so. The same proof stands behind lines along rulings and behind contacts. Charts do not need it: the
+not counted, up to 1e-4 m or so (more for a plate nearly square to the axis). The same proof stands behind lines along rulings and behind contacts. Charts do not need it: the
 chords have followed all of the section.
 
 **One distance.** Every contact and every end of a curve that this route gives, and every member end it adds, lies within the

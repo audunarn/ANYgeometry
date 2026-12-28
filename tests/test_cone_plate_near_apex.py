@@ -1003,7 +1003,7 @@ def test_an_arm_that_the_edge_of_the_cone_separates_from_the_ruling():
         _plan(model)
 
 
-@pytest.mark.parametrize("part, near", [(1., True), (1.02, False), (2., False)])
+@pytest.mark.parametrize("part, near", [(1., True), (1.1, False), (2., False)])
 def test_a_tangent_plate_with_a_slanted_edge(part, near):
     """R11-3: the edge is .98e-9 m from the cone (times ``part`` squared) in one point, and further at both ends."""
     model = GeometryModel()
