@@ -1,5 +1,6 @@
 """The fields of plates between the lines where plates and members meet them (``anygeometry.plate_fields``)."""
 from dataclasses import FrozenInstanceError, replace
+from fractions import Fraction
 import math
 import subprocess
 import sys
@@ -908,3 +909,46 @@ def test_a_large_plate_does_not_make_one_place_of_two_small_plates_beside_it(mem
         assert (codes(field), field.proven, len(field.loops)) == ([], True, 3) and area(field) == pytest.approx(1.2808)
     else:
         assert {face for face, _cell in field.cells} == {large, one, two} and codes(field) == ["open_outline"]
+
+
+def edge_of(kind, one, two, bow=0.):
+    """A curve between two places that is a straight line, or has a bow in the middle."""
+    one, two = np.array(one, dtype=float), np.array(two, dtype=float)
+    at = lambda part, up=0.: tuple(one + part * (two - one) + (0, up, 0))
+    if kind == "range":
+        return ag.LineRange(at(0), at(1))
+    if kind == "part":
+        return ag.LineRange(at(-1), at(3), (Fraction(1, 4), Fraction(1, 2)))
+    if kind == "part back":
+        return ag.LineRange(at(3), at(-1), (Fraction(3, 4), Fraction(1, 2)))
+    if kind == "degree 1":
+        return NurbsCurve(1, (0, 0, 1, 1), (at(0), at(1)))
+    return NurbsCurve(3, (0, 0, 0, 0, 1, 1, 1, 1), (at(0), at(.2, bow), at(.7, bow), at(1)), (1., 2., 1., 1.) if kind == "weights" else None)
+
+
+@pytest.mark.parametrize("move", [0., 5e4])
+@pytest.mark.parametrize("kind", ["range", "part", "part back", "degree 1", "cubic", "weights"])
+def test_a_straight_edge_is_straight_however_it_is_stored(kind, move):
+    model = GeometryModel(); places = [(move + x, y, z) for x, y, z in DECK]; a, b, c, d = model.add_points(places)
+    side = model.add_curve(d, a, edge_of(kind, places[3], places[0]))
+    face = model.add_face([model.add_line(a, b), model.add_line(b, c), model.add_line(c, d), side], surface=ag.Plane(places[0], (1, 0, 0), (0, 1, 0)))
+    field, = of(fields(model), face); assert (field.shape, field.length, field.width, codes(field), field.proven) == ("rectangle", 4., 2., [], True)
+    assert all(side.straight and all(len(line.points) == 2 for line in side.lines) for side in field.sides)
+
+
+@pytest.mark.parametrize("bow, straight", [(3e-9, True), (3e-7, False)])
+def test_a_line_with_a_bow_is_straight_only_within_a_place(bow, straight):
+    model = GeometryModel(tolerance=ag.TolerancePolicy(surface_residual=1e-6)); a, b, c, d = model.add_points(DECK)
+    model.add_face([model.add_curve(a, b, edge_of("cubic", DECK[0], DECK[1], bow)), model.add_line(b, c), model.add_line(c, d), model.add_line(d, a)],
+                   surface=FLAT)
+    field, = fields(model).fields; assert (field.shape, field.proven) == ("rectangle" if straight else "curved outline", True)
+
+
+@pytest.mark.parametrize("bow", [0., 1e-5, 1e-3])
+def test_two_plates_at_a_seam_agree_whether_it_is_straight(bow):
+    """A place is .14 mm on the small plate and 10 mm on the large one."""
+    model = coarse(); a, b, c, d, e, f = model.add_points([(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (1, -100, 0), (0, -100, 0)])
+    seam = model.add_spline(a, model.add_points([(.2, bow, 0), (.7, bow, 0)]), b)         # the planner has no other curves on a seam
+    model.add_face([seam, model.add_line(b, c), model.add_line(c, d), model.add_line(d, a)], surface=FLAT)
+    model.add_face([seam, model.add_line(a, f), model.add_line(f, e), model.add_line(e, b)], surface=FLAT)
+    field, = fields(model).fields; assert len(field.cells) == 2 and (field.shape, codes(field), field.length) == ("rectangle", [], 101.)
