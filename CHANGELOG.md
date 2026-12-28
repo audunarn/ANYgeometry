@@ -4,6 +4,11 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Faster, same results:** `project_to_face` and `project_to_face_many` on trimmed `Cylinder` and `Cone` faces whose
+  edges are cut by a cylinder, a cone or a plane. Each point was decided by an exact walk along the whole boundary, 17 to
+  190 ms per call. The pieces of the boundary that the walk halves are now kept with the face, with outward-rounded bounds,
+  and a point that is clear of all of them gets the walk's own answer by comparing numbers, usually in 0.1 to 0.2 ms. Points
+  close to an edge, every refusal and every doubt still go to the walk, and the first point on a face always does.
 - **Added:** `anygeometry.plate_fields`: the fields of the plates between the lines where other plates and members meet them, from an
   intersection plan or survey. Each field has its cells, outline, openings, sides, shape and size, what ends inside it, and codes for
   what is not known. Helper cuts and seams within one surface are removed. The module is imported by its own name;

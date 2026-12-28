@@ -1,0 +1,778 @@
+"""Points on trimmed cylinder and cone faces are answered from the kept pieces of the exact walk (``r4_walk_tree``).
+
+The reference is always the walk itself: the same query with the kept pieces (and the boxes of ``r4_loop_cover``) set aside.
+Every compared answer is bit for bit, refusals and their texts included, and no difference is accepted.
+"""
+
+import copy
+import dataclasses
+import gc
+import json
+import math
+import pickle
+import weakref
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from anygeometry import ConnectionIntent, EntityRef, GeometryError, GeometryModel, apply_intersections, from_dict
+from anygeometry import plan_intersections, to_dict
+from anygeometry import exact_predicates as ep
+from anygeometry import r4_angular_loop as al
+from anygeometry import r4_loop_cover as lc
+from anygeometry import r4_walk_tree as wt
+from anygeometry.entities import OrientedEdge
+from anygeometry.exact_curves import CylinderIntersectionCurve, EllipticArc
+from anygeometry.generators import cone, cylinder
+from anygeometry.quadric_curves import QuadricIntersectionCurve
+from anygeometry.surfaces import Cone, Cylinder
+
+try:
+    from tests import test_r4_loop_cover as base
+except ImportError:
+    import test_r4_loop_cover as base
+
+native_classes = base.native_classes
+counting, outcome, panel = base.counting, base.outcome, base.panel
+
+
+def walked(monkeypatch, model, face, points):
+    """The outcomes of the exact walk."""
+    with monkeypatch.context() as patch:
+        for cls in (lc.CoverUse, wt.TreeUse):
+            patch.setattr(cls, "of", classmethod(lambda cls, model, face_id: None))
+        return [outcome(model, face, point) for point in points]
+
+
+def tree_of(model, face):
+    held = model._material_domain_cache.get(("tree", face))
+    return None if held is None else held[1]
+
+
+def feet(model, face, points):
+    return [tuple(map(float, model._builtin_projection_uv_many(model.faces[face].surface, np.reshape(point, (1, 3)))[0][0]))
+            for point in points]
+
+
+def quick_edges(monkeypatch):
+    """The search for the nearest edge point is not under test and can take seconds: it gives a point 9 away, never a foot."""
+    monkeypatch.setattr(GeometryModel, "_closest_face_boundary_point",
+                        lambda self, face, point: np.array(point, dtype=float)+(3., 5., 7.))
+
+
+def sector(sweep=2.4, start=-.3, **shape):
+    """A panel of a partial cylinder chart: rulings and tilted arcs, walked by ``AuthoredAngularLoops``."""
+    model, face, world = panel(**shape)
+    model._faces[face] = dataclasses.replace(
+        model._faces[face], surface=dataclasses.replace(model._faces[face].surface, start_angle=start, sweep_angle=sweep))
+    return model, face, world
+
+
+def with_hole(model, face, shape=dict(first=.7, last=1.), levels=(.85, 1.15)):
+    """The same face with a hole of the same kind of trim."""
+    other, inner, _ = panel(**shape, levels=levels, slopes=(.1, -.1))
+    points = {vertex: model.add_point(*map(float, other.vertices[vertex].position)) for vertex in other.vertices}
+    uses = []
+    for use in other.faces[inner].loop:
+        edge = other.edges[use.edge]
+        made = (model.add_line(points[edge.start], points[edge.end]) if type(edge.curve).__name__ == "Straight" else
+                model.add_curve(points[edge.start], points[edge.end], edge.curve))
+        uses.append(OrientedEdge(made, use.forward))
+    model._faces[face] = dataclasses.replace(model._faces[face], holes=(tuple(uses),))
+
+
+def _cut(first, *others):
+    for other in others:
+        first.insert_model(other) if isinstance(other, GeometryModel) else first.add_plate(first.add_points(other))
+    plan = plan_intersections(first, sorted(first.faces), policy=ConnectionIntent.CONNECT)
+    apply_intersections(first, plan, policy=ConnectionIntent.CONNECT)
+    return to_dict(first)
+
+
+@pytest.fixture(scope="module")
+def documents():
+    """Walls cut by a cylinder, a cone and a plane."""
+    tilt = math.cos(.26), 0., math.sin(.26)
+    return {
+        "cylinder and cylinder": _cut(
+            cylinder(1., 6., origin=(0, 0, -3.), circumferential_segments=3),
+            cylinder(.6, 3., axis=(1, 0, 0), radial_direction=(0, 1, 0), circumferential_segments=3)),
+        "cone and cylinder": _cut(
+            cone(1.5, .5, 3., origin=(0, 0, -1.5), circumferential_segments=4),
+            cylinder(.3, 3., origin=(0, .1, 0), axis=tilt, radial_direction=(0, 1, 0), circumferential_segments=4)),
+        "cone and plate": _cut(
+            cone(1.2, 0., 3., origin=(0, 0, -1.5), circumferential_segments=4),
+            [(-2.8, -3, .6), (2.8, -3, -1.4), (2.8, 3, -1.4), (-2.8, 3, .6)]),
+    }
+
+
+def cut_faces(model, count=None):
+    curved = EllipticArc, CylinderIntersectionCurve, QuadricIntersectionCurve
+    found = [face for face, record in model.faces.items() if type(record.surface) in (Cylinder, Cone)
+             and any(type(model.edges[use.edge].curve) in curved for use in record.loop)]
+    return found if count is None else found[::max(1, len(found)//count)][:count]
+
+
+def scatter(model, face, random, count):
+    """Points over and around a face, on and off its surface, on its edges and at 1e-12 to 0.3 from them."""
+    record, surface = model.faces[face], model.faces[face].surface
+    uses = [use.edge for loop in (record.loop, *record.holes) for use in loop]
+    rim = np.concatenate([model.sample_edge(edge, np.linspace(0, 1, 9)) for edge in uses])
+    uv = np.array([surface.local_uv(point) for point in rim])
+    low, high = uv.min(0), uv.max(0)
+    made = []
+    for index in range(count):
+        if index % 2:
+            u, v = np.clip(low+(high-low)*random.uniform(-.1, 1.1, 2), 0, 1)
+            made.append(np.asarray(surface.evaluate(float(u), float(v)))+random.choice((0., .05))*random.normal(size=3))
+        else:
+            t = random.choice((0., 1., .5, random.random(), random.random()))
+            point = model.sample_edge(uses[random.integers(len(uses))], np.array((t,)))[0]
+            step = random.normal(size=3)
+            made.append(point+step/np.linalg.norm(step)*random.choice((0., 1.))*10**random.uniform(-12, -.5))
+    return made
+
+
+def compare(monkeypatch, model, face, points):
+    """Every answer twice against the walk; returns how many of the feet the pieces decide."""
+    quick_edges(monkeypatch)
+    expected = walked(monkeypatch, model, face, points)
+    for _ in range(2):
+        assert [outcome(model, face, point) for point in points] == expected
+    tree = tree_of(model, face)
+    assert type(tree) is wt.WalkTree
+    return sum(tree.holds(u, v) is not None for u, v in feet(model, face, points))
+
+
+@pytest.fixture(autouse=True)
+def nothing_shared_is_changed():
+    yield
+    assert GeometryModel().tolerance.length == 1e-9
+
+
+# ---------------------------------------------------------------- the same answers
+
+
+@pytest.mark.parametrize("name", list(base.SHAPES))
+def test_full_turn_panels_answer_as_the_walk(monkeypatch, name):
+    monkeypatch.setattr(lc.CoverUse, "of", classmethod(lambda cls, model, face_id: None))
+    model, face, _ = panel(**base.SHAPES[name])
+    decided = compare(monkeypatch, model, face, scatter(model, face, np.random.default_rng(5), 40))
+    assert decided >= 14
+
+
+SECTORS = {
+    "plain": {}, "negative sweep": dict(sweep=-2.4, start=2.1), "reversed loop": dict(reverse=True),
+    "tilted and far": dict(tilt=.7, origin=(1500., -900., 300.)), "wide": dict(sweep=6.2, start=-1.),
+    "close to both seams": dict(start=.25, sweep=1.2), "many arcs": dict(pieces=(3, 2)),
+}
+
+
+@pytest.mark.parametrize("name", SECTORS)
+def test_sectors_answer_as_the_walk(monkeypatch, name):
+    model, face, _ = sector(**SECTORS[name])
+    assert compare(monkeypatch, model, face, scatter(model, face, np.random.default_rng(7), 60)) >= 25
+
+
+@pytest.mark.parametrize("full", [False, True])
+def test_a_hole_is_asked_after_the_outer_loop(monkeypatch, full):
+    model, face, world = panel() if full else sector()
+    with_hole(model, face)
+    points = [world(.85, 1.), world(.5, 1.), world(.85, .7), world(2., 1.), *scatter(model, face, np.random.default_rng(3), 60)]
+    assert compare(monkeypatch, model, face, points) >= 25
+    tree = tree_of(model, face)
+    assert [tree.holds(*uv) for uv in feet(model, face, points[:4])] == [False, True, True, False]
+    # A point outside the outer loop never asks the hole, whose own refusal the walk would not meet either.
+    fresh = wt.WalkTree(tree.support, tree.bounds, tree.tolerance)
+    assert fresh.holds(*feet(model, face, [world(2., 1.)])[0]) is False and fresh.loops[1] is None
+
+
+@pytest.mark.parametrize("name", ["cylinder and cylinder", "cone and cylinder", "cone and plate"])
+def test_cut_walls_answer_as_the_walk(monkeypatch, documents, name):
+    model = from_dict(documents[name])
+    random, decided, asked = np.random.default_rng(11), 0, 0
+    for face in cut_faces(model, 4):
+        points = scatter(model, face, random, 14)
+        decided += compare(monkeypatch, model, face, points)
+        asked += len(points)
+    assert decided >= .4*asked
+
+
+@pytest.mark.parametrize("name", ["cone and cylinder", "cone and plate"])
+def test_cut_walls_on_a_full_turn_chart_and_reversed(monkeypatch, documents, name):
+    model = from_dict(documents[name])
+    face = next(f for f in cut_faces(model) if type(model.faces[f].surface) is Cone)
+    record = model.faces[face]
+    for sweep, loop in ((math.tau, record.loop), (-math.tau, tuple(
+            OrientedEdge(use.edge, not use.forward) for use in reversed(record.loop)))):
+        model._faces[face] = dataclasses.replace(
+            record, surface=dataclasses.replace(record.surface, sweep_angle=sweep), loop=loop)
+        assert compare(monkeypatch, model, face, scatter(model, face, np.random.default_rng(2), 20)) >= 6
+
+
+def test_many_points_at_once_answer_as_one_by_one(monkeypatch, documents):
+    model = from_dict(documents["cone and plate"])
+    face = cut_faces(model)[0]
+    points = np.array(scatter(model, face, np.random.default_rng(1), 40))
+    quick_edges(monkeypatch)
+    expected = walked(monkeypatch, model, face, points)
+    for _ in range(2):
+        found = model.project_to_face_many(face, points)
+        assert [(p.tobytes(), uv.tobytes(), float(d).hex()) for p, uv, d in zip(*found)] == expected
+
+
+# ---------------------------------------------------------------- the work
+
+
+def test_the_third_point_needs_no_walk_and_no_domain(monkeypatch, documents):
+    from anygeometry.material_arrangement import MaterialDomain
+    model = from_dict(documents["cylinder and cylinder"])
+    quick_edges(monkeypatch)
+    face = cut_faces(model)[0]
+    surface, points = model.faces[face].surface, []
+    domain = model._material_domain(face)
+    for u in np.linspace(.03, .97, 9):
+        for v in np.linspace(.03, .97, 9):
+            points.append(np.asarray(surface.evaluate(float(u), float(v))))
+    outcome(model, face, points[0])
+    with counting() as walks:
+        for point in points:
+            outcome(model, face, point)
+    assert len(walks) <= 3
+    tree = tree_of(model, face)
+    clear = [point for point, uv in zip(points, feet(model, face, points)) if tree.holds(*uv) is not None]
+    assert len(clear) > 70
+    answers = {tree.holds(*uv) for uv in feet(model, face, clear)}
+    assert answers == {True, False}
+    assert all(domain.contains_uv(np.array(uv), model.tolerance.length, boundary=False) is tree.holds(*uv)
+               for uv in feet(model, face, clear)[::9])
+    monkeypatch.setattr(MaterialDomain, "from_model", None)
+    for point in clear:
+        outcome(model, face, point)
+
+
+def test_faces_that_are_not_walked_this_way_are_looked_at_once(monkeypatch):
+    model = cylinder(1., 3., circumferential_segments=6)
+    face = sorted(model.faces)[0]
+    point = model.faces[face].surface.evaluate(.4, .5)
+    for _ in range(3):
+        model.project_to_face(face, point)
+    assert tree_of(model, face) is False
+    monkeypatch.setattr(wt, "content", None)
+    model.project_to_face(face, point)
+
+
+def test_the_boxes_of_a_full_turn_face_are_proved_as_by_walks():
+    # ``closest_point_normals`` waits for a cover that an answer "inside" has proved: the pieces must not hide it.
+    model, face, world = panel()
+    for point in (world(2.5, 1.), world(.9, 1.), world(.9, 1.05)):
+        model.project_to_face(face, point)
+    assert type(base.cover_of(model, face)) is lc.LoopCover and base.cover_of(model, face).proved
+
+
+def test_an_answer_reaches_the_boxes_in_the_order_of_the_points(monkeypatch):
+    """The first point is refused by the walk and served by proved boxes; the second one proves them. Asked together they are
+    refused, and the boxes stay unproved, as with walks."""
+    quick_edges(monkeypatch)
+    states = []
+    for kept in (False, True):
+        model, face, world, height = base.tilted_tower()
+        refused, inside, outside = world(.206902380227652*math.tau, .31*height), world(1.4, .5*height), world(1.4, -.5*height)
+        with monkeypatch.context() as patch:
+            if kept:
+                # The pieces of this extreme face stop at their own limit; let them give the walk's answer to the second point.
+                known = feet(model, face, [inside])[0]
+                patch.setattr(wt.WalkTree, "holds", lambda self, u, v: True if abs(v-known[1]) < 1e-9 else None)
+            else:
+                patch.setattr(wt.TreeUse, "of", classmethod(lambda cls, model, face_id: None))
+            model.project_to_face(face, outside)
+            model.project_to_face(face, outside)
+            assert type(base.cover_of(model, face)) is lc.LoopCover and not base.cover_of(model, face).proved
+            with pytest.raises(GeometryError) as refusal:
+                model.project_to_face_many(face, [refused, inside])
+            states.append((str(refusal.value), base.cover_of(model, face).proved))
+            model.project_to_face_many(face, [inside, refused])
+    assert states[0] == states[1] and not states[0][1]
+
+
+# ---------------------------------------------------------------- the limits of the walk
+
+
+@pytest.mark.parametrize("radius, amplitude, length", [(1e-3, 1e5, None), (1., 1e8, 1e-6)])
+def test_nothing_is_answered_where_the_walk_stops_at_its_visits(monkeypatch, radius, amplitude, length):
+    """Inside by the geometry, but the walk refuses at its limit of visits: so does the call, however often it is asked."""
+    model, face, world = base.flat_top_panel(radius, amplitude, length)
+    monkeypatch.setattr(lc.CoverUse, "of", classmethod(lambda cls, model, face_id: None))
+    outcome(model, face, world(.85, 1.05))
+    tree = tree_of(model, face)
+    assert type(tree) is wt.WalkTree
+    domain = model._material_domain(face)
+    refused = 0
+    for v in (.2504, .25, .2499, .2496):
+        try:
+            answer = domain.contains_uv(np.array((.5, v)), model.tolerance.length, boundary=False)
+        except GeometryError:
+            answer = None
+            refused += 1
+        assert tree.holds(.5, float(v)) in (None, answer)
+        assert tree.holds(.5, float(v)) is None or answer is not None
+    assert refused
+
+
+def test_a_long_tilted_cylinder_is_refused_where_the_walk_refuses(monkeypatch):
+    # The point that ``r4_loop_cover`` answers by an accepted difference. The pieces leave it to the walk.
+    model, face, world, height = base.tilted_tower()
+    monkeypatch.setattr(lc.CoverUse, "of", classmethod(lambda cls, model, face_id: None))
+    point = world(.206902380227652*math.tau, .31*height)
+    fresh, other = base.tilted_tower()[:2]
+    refusal = outcome(fresh, other, point)
+    assert "could not be certified" in refusal[1]
+    outcome(model, face, world(1.4, .5*height))
+    for _ in range(3):
+        assert outcome(model, face, point) == refusal
+    assert type(tree_of(model, face)) is wt.WalkTree
+    for uv in feet(model, face, [point]):
+        assert tree_of(model, face).holds(*uv) is None
+
+
+def test_no_answer_takes_more_visits_than_the_walk_has(monkeypatch, documents):
+    """Per answered point: the walk's visits are at most the pieces met here, and those are far below its limits."""
+    import dis
+    numbers = [step.argval for step in dis.get_instructions(al.AngularLoop._classify) if type(step.argval) is int]
+    assert numbers.count(4096) == 2 and 54 in numbers and wt._VISITS <= 4096//4 and wt._DEPTH < 54
+    model = from_dict(documents["cone and cylinder"])
+    face = cut_faces(model)[0]
+    domain = model._material_domain(face)
+    tree = wt.WalkTree.of(domain, model.faces[face].surface, model.tolerance.length)
+    met = []
+
+    class Todo(list):
+        def pop(self):
+            met[-1] += 1
+            return super().pop()
+    monkeypatch.setattr(wt, "list", Todo, raising=False)
+    random, answered = np.random.default_rng(4), 0
+    for u, v in random.random((60, 2)):
+        met.append(0)
+        if tree.holds(float(u), float(v)) is None:
+            continue
+        answered += 1
+        with counting_clear() as visits:
+            domain.contains_uv(np.array((u, v)), model.tolerance.length, boundary=False)
+        assert len(visits) <= 2*met[-1]             # one test a visit, and one a station between two pieces
+    assert answered > 40
+
+
+def counting_clear():
+    import contextlib
+    import sys
+
+    @contextlib.contextmanager
+    def calls():
+        found, previous, code = [], sys.getprofile(), al.AngularLoop._clear.__code__
+        sys.setprofile(lambda frame, event, arg: found.append(1) if event == "call" and frame.f_code is code else None)
+        try:
+            yield found
+        finally:
+            sys.setprofile(previous)
+    return calls()
+
+
+@pytest.mark.parametrize("module, name", [(ep, "_MAX_OPERATIONS"), (al, "_RENEW_OPERATIONS"), (al, "_CLEARANCE_VISITS")])
+def test_under_other_work_limits_every_query_is_walked(monkeypatch, documents, module, name):
+    model = from_dict(documents["cone and plate"])
+    face = cut_faces(model)[0]
+    point = model.faces[face].surface.evaluate(.5, .5)
+    for _ in range(2):
+        outcome(model, face, point)
+    assert wt.TreeUse.of(model, face).tree
+    monkeypatch.setattr(module, name, getattr(module, name)//2)
+    assert wt.TreeUse.of(model, face) is None
+
+
+def test_an_enclosure_that_takes_too_many_operations_ends_the_loop(monkeypatch, documents):
+    # The walk could reach the limit of one engine there: nothing is answered.
+    model = from_dict(documents["cone and plate"])
+    face = cut_faces(model)[0]
+    tree = wt.WalkTree.of(model._material_domain(face), model.faces[face].surface, model.tolerance.length)
+    with monkeypatch.context() as patch:
+        patch.setattr(al, "_RENEW_OPERATIONS", 20)
+        assert tree.holds(.5, .5) is None and tree.loops[0] is False
+    fresh = wt.WalkTree(tree.support, tree.bounds, tree.tolerance)
+    assert fresh.holds(.5, .5) is not None
+
+
+@pytest.mark.parametrize("refusal", [ep._BudgetExhausted, GeometryError, FloatingPointError, ZeroDivisionError])
+def test_a_station_or_a_closure_the_walk_refuses_at_is_no_answer(monkeypatch, documents, refusal):
+    model = from_dict(documents["cone and plate"])
+    face = cut_faces(model)[0]
+    made = wt.WalkTree.of(model._material_domain(face), model.faces[face].surface, model.tolerance.length)
+
+    def refuse(*args, **kwargs):
+        raise refusal("no")
+    for owner, name in ((al, "_local_patch"), (al.AngularLoop, "require_closed")):
+        tree = wt.WalkTree(made.support, made.bounds, made.tolerance)
+        with monkeypatch.context() as patch:
+            patch.setattr(owner, name, refuse)
+            assert tree.holds(.5, .5) is None
+
+
+# ---------------------------------------------------------------- a changed model
+
+
+def _writable(array):
+    array.flags.writeable = True
+    return array
+
+
+def _move_vertex(model, face):
+    edge = model.edges[model.faces[face].loop[1].edge]
+    _writable(model._vertices[edge.start].position)[2] += .125
+
+
+def _retype_vertex(model, face):
+    edge = model.edges[model.faces[face].loop[0].edge]
+    model._vertices[edge.start].position.dtype = np.int64
+
+
+def _surface_radius(model, face):
+    object.__setattr__(model.faces[face].surface, "radius", 1.0625)
+
+
+def _surface_origin(model, face):
+    _writable(model.faces[face].surface.origin)[2] += .01
+
+
+def _surface_side(model, face):
+    # The second direction of the chart is stored beside the first two.
+    surface = model.faces[face].surface
+    object.__setattr__(surface, "_circumferential", -surface._circumferential)
+
+
+def _surface_swap(model, face):
+    record = model._faces[face]
+    surface = record.surface
+    model._faces[face] = dataclasses.replace(record, surface=dataclasses.replace(surface, height=surface.height*1.25))
+
+
+def _surface_twin(model, face):
+    # An equal support takes over, and then the first one is changed: its pieces must not be extended.
+    record = model._faces[face]
+    surface = record.surface
+    object.__setattr__(record, "surface", dataclasses.replace(surface))
+    object.__setattr__(record, "parameterization", None)
+    object.__setattr__(surface, "height", surface.height*1.5)
+
+
+def _curve(model, face):
+    return next(model.edges[use.edge].curve for use in model.faces[face].loop if type(model.edges[use.edge].curve) is EllipticArc)
+
+
+def _arc_sweep(model, face):
+    curve = _curve(model, face)
+    object.__setattr__(curve, "sweep_angle", curve.sweep_angle*.5)
+
+
+def _arc_vector(model, face):
+    curve = _curve(model, face)
+    object.__setattr__(curve, "u_vector", (*curve.u_vector[:2], curve.u_vector[2]*.5))
+
+
+def _provenance(model, face):
+    curve = _curve(model, face)
+    object.__setattr__(curve, "reversal_of", dataclasses.replace(curve))
+
+
+def _direction(model, face):
+    record = model._faces[face]
+    loop = (OrientedEdge(record.loop[0].edge, not record.loop[0].forward), *record.loop[1:])
+    model._faces[face] = dataclasses.replace(record, loop=loop)
+
+
+def _tolerance(model, face):
+    object.__setattr__(model._tolerance, "length", model._tolerance.length*1e4)
+
+
+def _seam_tag(model, face):
+    model._tags.setdefault(EntityRef("edge", model.faces[face].loop[0].edge), set()).add("r4_member_rational_cap")
+
+
+CHANGES = [_move_vertex, _retype_vertex, _surface_radius, _surface_origin, _surface_side, _surface_swap, _surface_twin, _arc_sweep, _arc_vector,
+           _provenance, _direction, _tolerance, _seam_tag]
+
+
+@pytest.mark.parametrize("change", CHANGES)
+@pytest.mark.parametrize("full", [False, True])
+def test_a_face_changed_in_place_gets_no_old_answer(monkeypatch, change, full):
+    """Direct changes of the stored data, without a transaction and without a new revision."""
+    quick_edges(monkeypatch)
+    model, face, world = panel() if full else sector()
+    model._tolerance = copy.copy(model._tolerance)          # models share the default one
+    points = [world(a, z) for a in (.32, .6, .9, 1.35, 1.6) for z in (.6, .75, .9, 1.1, 1.3, 1.4, 1.6)]
+    for point in points:
+        outcome(model, face, point)
+    assert type(tree_of(model, face)) is wt.WalkTree
+    held = model._material_domain_cache["tree", face][0]
+    revision = model._revision
+    change(model, face)
+    assert model._revision == revision
+    use = wt.TreeUse.of(model, face)
+    assert use is None or not use.tree
+    assert change is _surface_twin or not wt._same(held, wt.content(model, model.faces[face]))
+    expected = walked(monkeypatch, model, face, points)
+    for _ in range(3):
+        assert [outcome(model, face, point) for point in points] == expected
+
+
+@pytest.mark.parametrize("field", ["start_angle", "branch", "radius", "origin", "transform"])
+def test_an_intersection_curve_changed_in_place_gets_no_old_answer(documents, field):
+    model = from_dict(documents["cylinder and cylinder"])
+    face = next(f for f in cut_faces(model) if any(
+        type(model.edges[use.edge].curve) is CylinderIntersectionCurve for use in model.faces[f].loop))
+    for _ in range(2):
+        outcome(model, face, model.faces[face].surface.evaluate(.5, .02))
+    assert wt.TreeUse.of(model, face).tree
+    curve = next(model.edges[use.edge].curve for use in model.faces[face].loop
+                 if type(model.edges[use.edge].curve) is CylinderIntersectionCurve)
+    owner = curve.second if field in ("radius", "origin") else curve
+    old = getattr(owner, field)
+    new = {"start_angle": lambda: old+1e-15, "branch": lambda: -old, "radius": lambda: math.nextafter(old, 9.),
+           "origin": lambda: (*old[:2], old[2]+1e-9), "transform": lambda: (*old[:2], (0., 0., 1., 1e-9), old[3])}[field]()
+    object.__setattr__(owner, field, new)
+    assert not wt.TreeUse.of(model, face).tree
+    object.__setattr__(owner, field, old)
+    assert wt.TreeUse.of(model, face).tree
+
+
+def arc_notch():
+    """A sector of a cylinder between level arcs (stored through points) with a tilted cut in one corner."""
+    model = GeometryModel()
+
+    def at(angle, z):
+        return model.add_point(math.cos(angle), math.sin(angle), z)
+    a, b, c, d, e = at(.2, .2), at(1.4, .2), at(1.4, 1.2), at(.9, 1.8), at(.2, 1.8)
+    # The plane z = p x + q y + r through c and d and the point between them.
+    k = np.linalg.solve([[math.cos(t), math.sin(t), 1.] for t in (1.4, .9, 1.15)], [1.2, 1.8, 1.5])
+    tilted = EllipticArc((0., 0., k[2]), (1., 0., k[0]), (0., 1., k[1]), 1.4, -.5)
+    loop = [model.add_arc(a, at(.8, .2), b), model.add_line(b, c), model.add_curve(c, d, tilted),
+            model.add_arc(d, at(.5, 1.8), e), model.add_line(e, a)]
+    surface = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 2., start_angle=0., sweep_angle=1.8)
+    return model, model.add_face(loop, surface=surface), loop
+
+
+def test_every_stored_field_of_every_curve_is_read(documents):
+    """Whatever is stored in a curve or its supports: another object there and the kept pieces are not used."""
+    met = set()
+    for document in documents.values():
+        model = from_dict(document)
+        for face in cut_faces(model):
+            record = model.faces[face]
+            held = wt.content(model, record)
+            for curve in (model.edges[use.edge].curve for use in record.loop):
+                holders = [curve]+[getattr(curve, name) for name in ("first", "second") if hasattr(curve, name)]
+                for holder in holders:
+                    for field in dataclasses.fields(holder):
+                        if (type(curve), type(holder), field.name) in met:
+                            continue
+                        met.add((type(curve), type(holder), field.name))
+                        old = getattr(holder, field.name)
+                        object.__setattr__(holder, field.name, copy.deepcopy(old) if field.name in ("first", "second") else object())
+                        assert field.name in ("first", "second") or not wt._same(wt.content(model, record), held), field.name
+                        object.__setattr__(holder, field.name, old)
+                        assert wt._same(wt.content(model, record), held)
+    assert {EllipticArc, CylinderIntersectionCurve, QuadricIntersectionCurve} <= {kind for kind, *_ in met} and len(met) == 44
+
+
+def _lost_vertex(model, face):
+    model._vertices.pop(model.edges[model.faces[face].loop[1].edge].start)
+
+
+def _lost_edge(model, face):
+    model._edges.pop(model.faces[face].loop[1].edge)
+
+
+def _no_position(model, face):
+    object.__setattr__(model._vertices[model.edges[model.faces[face].loop[1].edge].start], "position", None)
+
+
+@pytest.mark.parametrize("damage", [_lost_vertex, _lost_edge, _no_position])
+def test_damaged_data_is_reported_by_the_walks_own_route(monkeypatch, damage):
+    quick_edges(monkeypatch)
+
+    def answer(point):
+        try:
+            return outcome(model, face, point)
+        except Exception as error:
+            return type(error).__name__, str(error)
+    model, face, world = sector()
+    points = [world(.9, 1.), world(1.6, 1.), world(.3, 1.)]
+    for point in points:
+        outcome(model, face, point)
+    assert type(tree_of(model, face)) is wt.WalkTree
+    damage(model, face)
+    assert wt.content(model, model.faces[face]) is None and wt.TreeUse.of(model, face) is None
+    found = [answer(point) for point in points]
+    with monkeypatch.context() as patch:
+        patch.setattr(wt.TreeUse, "of", classmethod(lambda cls, model, face_id: None))
+        assert [answer(point) for point in points] == found
+
+
+def test_an_edit_that_keeps_the_ids_and_moves_points(monkeypatch):
+    quick_edges(monkeypatch)
+    model, face, loop = arc_notch()
+    surface = model.faces[face].surface
+    points = [np.asarray(surface.evaluate(u, v)) for u in (.2, .5, .75) for v in (.05, .09, .12, .3, .7, .85)]
+    found = []
+    for level in (.2, .3, .15):                     # of the lower arc: its two ends and the point it runs through
+        with model.transaction():
+            for vertex in (model.edges[loop[0]].start, model.edges[loop[0]].curve.via_vertex, model.edges[loop[0]].end):
+                x, y, _ = map(float, model.vertices[vertex].position)
+                model.move_point(vertex, x, y, level)
+            model.set_face_surface(face, surface)
+        assert tree_of(model, face) is None and [use.edge for use in model.faces[face].loop] == loop
+        found.append(walked(monkeypatch, model, face, points))
+        for _ in range(2):
+            assert [outcome(model, face, point) for point in points] == found[-1]
+        assert type(tree_of(model, face)) is wt.WalkTree
+    assert found[0] != found[1] != found[2] != found[0]
+    # The cached circle of an arc is public: its arrays can change under a kept face.
+    frame = model.arc_frame(loop[0])
+    assert wt.TreeUse.of(model, face).tree
+    _writable(frame.center)[2] += .125
+    assert not wt.TreeUse.of(model, face).tree
+
+
+def test_edits_and_rolled_back_edits_leave_no_pieces():
+    model, face, world = sector()
+    point = world(.9, 1.)
+    before = [outcome(model, face, point) for _ in range(3)][0]
+    with pytest.raises(RuntimeError):
+        with model.transaction():
+            assert wt.TreeUse.of(model, face) is None
+            model.add_point(9., 9., 9.)
+            assert outcome(model, face, point) == before and tree_of(model, face) is None
+            raise RuntimeError("roll back")
+    assert tree_of(model, face) is None
+    with counting() as walks:
+        assert [outcome(model, face, point) for _ in range(3)] == [before]*3
+    assert len(walks) == 1
+
+
+def test_copies_are_their_own_and_nothing_keeps_a_model_alive(monkeypatch):
+    model, face, world = sector()
+    points = [world(a, z) for a in (.6, .9, 1.6) for z in (.6, 1., 1.5)]
+    expected = [outcome(model, face, point) for point in points]
+    tree = tree_of(model, face)
+    twin = model.clone(preserve_identity=True)
+    assert tree_of(twin, face) is None
+    assert [outcome(twin, face, point) for point in points] == expected and tree_of(twin, face) is not tree
+    try:
+        others = [copy.deepcopy(model), pickle.loads(pickle.dumps(model))]
+    except (TypeError, GeometryError):
+        others = []                                 # a model that cannot be copied this way has no copy to answer wrongly
+    for other in others:
+        assert tree_of(other, face) is not tree
+        _surface_radius(other, face)
+        assert [outcome(other, face, point) for point in points] != expected
+        assert [outcome(other, face, point) for point in points] == walked(monkeypatch, other, face, points)
+    assert [outcome(model, face, point) for point in points] == expected
+    gone = weakref.ref(model)
+    del model, others
+    gc.collect()
+    assert gone() is None and tree.holds(.5, .5) is not None
+
+
+def test_pieces_are_shared_by_threads(monkeypatch, documents):
+    model = from_dict(documents["cone and plate"])
+    face = cut_faces(model)[0]
+    points = scatter(model, face, np.random.default_rng(9), 40)
+    quick_edges(monkeypatch)
+    expected = walked(monkeypatch, model, face, points)
+    with ThreadPoolExecutor(4) as pool:
+        assert list(pool.map(lambda point: outcome(model, face, point), points)) == expected
+
+
+# ---------------------------------------------------------------- bounds and scope
+
+
+def test_the_pieces_of_a_face_and_of_a_model_are_bounded(monkeypatch, documents):
+    quick_edges(monkeypatch)
+    monkeypatch.setattr(wt, "_PIECES", 60)
+    monkeypatch.setattr(wt, "_TOTAL", 150)
+    model = from_dict(documents["cone and plate"])
+    faces, random = cut_faces(model), np.random.default_rng(0)
+    assert len(faces) >= 4
+    for face in faces:
+        points = scatter(model, face, random, 16)
+        expected = walked(monkeypatch, model, face, points)
+        assert [outcome(model, face, point) for point in points] == expected
+        assert tree_of(model, face).count <= 61
+        assert sum(entry[1].count for key, entry in model._material_domain_cache.items()
+                   if type(key) is tuple and key[0] == "tree" and entry[1]) <= 150
+    assert sum(type(tree_of(model, face)) is wt.WalkTree for face in faces) < len(faces)
+
+
+def test_contexts_hooks_and_error_settings_send_every_query_to_the_walk(documents):
+    from anygeometry.r4_trim_membership import experimental_trim_membership
+    model, face, world = sector()
+    for _ in range(3):
+        model.project_to_face(face, world(.9, 1.))
+    assert wt.TreeUse.of(model, face).tree
+    with experimental_trim_membership():
+        assert wt.TreeUse.of(model, face) is None
+    with np.errstate(under="raise"):
+        assert wt.TreeUse.of(model, face) is None
+    seen = []
+    model.add_change_hook(lambda *args: seen.append(wt.TreeUse.of(model, face))) if hasattr(model, "add_change_hook") else None
+    model.add_point(5., 5., 5.)
+    assert all(found is None for found in seen)
+    model.__class__ = type("Other", (type(model),), {})
+    assert wt.TreeUse.of(model, face) is None
+
+
+def test_points_off_the_chart_and_numbers_without_order_are_left_to_the_walk():
+    model, face, _ = sector()
+    tree = wt.WalkTree.of(model._material_domain(face), model.faces[face].surface, model.tolerance.length)
+    for uv in ((math.nan, .5), (.5, math.nan), (-1e-300, .5), (.5, 1.0000000000000002), (math.inf, .5)):
+        assert tree.holds(*uv) is None
+
+
+def test_every_piece_holds_its_curve_and_the_band(documents):
+    """The published points of a kept piece, moved by the tolerance along either chart direction, are inside its bounds."""
+    for name in ("cylinder and cylinder", "cone and cylinder"):
+        model = from_dict(documents[name])
+        for face in cut_faces(model, 3):
+            record, surface = model.faces[face], model.faces[face].surface
+            tree = wt.WalkTree.of(model._material_domain(face), surface, model.tolerance.length)
+            for u, v in np.random.default_rng(6).random((12, 2)):
+                tree.holds(float(u), float(v))
+            for root, use in zip(tree.loops[0], record.loop):
+                todo = [root]
+                while todo:
+                    piece = todo.pop()
+                    if piece.halves:
+                        assert piece.halves[0].last is piece.halves[1].first
+                        todo += piece.halves
+                        continue
+                    (left, right), = piece.sides
+                    assert piece.low <= min(piece.first.height, piece.last.height)
+                    assert max(piece.first.height, piece.last.height) <= piece.high
+                    t = np.linspace(float(piece.lower), float(piece.upper), 5)
+                    for point in model.sample_edge(use.edge, t if use.forward else 1-t):
+                        u, v = surface.local_uv(point)
+                        band = .99*tree.tolerance
+                        least = min(surface.radius_start, surface.radius_end) if type(surface) is Cone else surface.radius
+                        for du, dv in ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)):
+                            du, dv = du*band/(max(least, .1)*2*abs(surface.sweep_angle)), dv*band/surface.height
+                            assert left <= u+du <= right and piece.low <= v+dv <= piece.high
+
+
+def test_the_parallel_planner_admits_the_module_in_its_workers():
+    # A stored state that its ledger does not know would make every later plan of the process a serial one.
+    try:
+        from tests import test_planning_special_route_modules as special
+    except ImportError:
+        import test_planning_special_route_modules as special
+    assert special.fresh(special.WORKER_LEDGER, "r4_loop_cover r4_walk_tree") == []
