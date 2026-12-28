@@ -236,7 +236,8 @@ def beyond_edges(support, loops, tolerance, *, boxed=True):
     round encloses nothing without its partner, and the kernel does not say on which side of it the face lies. So when an
     odd number of loops goes round, the face is held by the whole stored support: its ``ends`` (curves) and the ``tip`` of
     a cone. A cone that is stored up to its tip is different: on that side the rims are the whole border of the face, on
-    the other side the end of the stored cone would have to be an edge too. So the edges and the tip hold it.
+    the other side the end of the stored cone would have to be an edge too. So the edges and the tip hold it. One that is
+    stored less far can close at its tip as well: its ends and the tip, past the stored height, hold it.
     What cannot be decided counts as odd, held by all of it; when the edges of a cone face then reach as far as the tip,
     one passes there, and the tip is enough.
 

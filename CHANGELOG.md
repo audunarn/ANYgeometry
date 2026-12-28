@@ -20,11 +20,12 @@ All notable user-visible changes to ANYgeometry are documented here.
   both faces, or the face and the edge of the beam. (Two NURBS shells alone have a route of their own, which cut such a
   crossing correctly in the pairs tried, before as now.) The same goes for a face on a cylinder, a cone or a closed
   extruded surface with one rim that goes round and no second one: it counts as the whole stored surface (a cone stored up
-  to its apex as the part from the rim to the apex).
+  to its apex as the part from the rim to the apex, another cone also on to the place of its apex).
   Neighbours that only come near are still planned when they are proved apart: a flat plate down to 0.001 mm, two shells
   beside each other down to about 3 mm (4 m shells) or 10 mm (12 m) when they rise by 20 % of their width, and 7 or 20 mm
   at 40 %. **Refused although nothing touches:** what comes nearer than that, a shell that reaches through an opening of a
-  plate or into the end of a pipe, and anything inside the stored length of a pipe wall with one rim, on either side of it.
+  plate or into the end of a pipe, anything inside the stored length of a pipe wall with one rim, on either side of it, and
+  anything between a cone band with one rim and the place of its apex.
   A proof counts as one candidate pair and one predicate, if the policy limits them. `survey_intersections` named the
   pairs of NURBS faces already and now names those of the other faces too. Models of planes, pipes with two rims or a
   seam, cones without their apex, ruled and extruded surfaces are planned exactly as before. See

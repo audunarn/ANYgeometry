@@ -208,8 +208,10 @@ A face on a plane, a cylinder or an extruded surface lies inside the box of its 
 and so does a cone face that holds the apex. (Closed ruled surfaces and patches between four curves can do so too, but no
 intersection is planned for them; for a volume cut see its contract.) The same goes for a face on a cylinder, a cone or a closed extruded
 surface whose only trim is one rim that goes round: nothing says where it ends, so it counts as the whole stored surface
-(a cylinder or extruded surface as filled). Only a cone that is stored up to its apex is taken from the rim to the apex:
-that side has no other border. A pipe with two rims, or with a seam, lies inside its edges. Planning with
+(a cylinder or extruded surface as filled). A cone that is stored up to its apex is taken from the rim to the apex: that
+side has no other border. A cone that is stored only as far as a second radius counts from one end of the stored cone to
+the other and on to the place of its apex, because such a trim can close there; so a deck above a cone band with one rim is
+refused, with a second rim it is not. A pipe with two rims, or with a seam, lies inside its edges. Planning with
 members, or with other faces than one flat plate and one NURBS face, does not cut such a face in its interior. Two NURBS
 faces alone are an exception: they have a route of their own, without the proof below, which cut a crossing in the bulge
 correctly in the pairs tried. Where another
