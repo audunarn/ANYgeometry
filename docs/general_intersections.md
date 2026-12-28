@@ -233,7 +233,7 @@ Two curved shells that run beside each other need about 3 mm at 4 m and 10 mm at
 width, 7 and 20 mm at 40 %. A hole in a plate counts as material here, and a panel of a pipe as filled between its
 edges: a dome that reaches through an opening of a deck, or into the end of a pipe, without touching it is refused. A
 cone with its apex needs a distance of about 0.01 mm per metre of rim radius on its outer side, a pipe wall with one rim
-about 0.1 mm per metre of its radius; beyond that the proof holds for flat and other convex neighbours outside, however
+about 0.1 mm per metre of its radius, one on a closed spline about 0.2 mm per metre of its width; beyond that the proof holds for flat and other convex neighbours outside, however
 they are turned. A neighbour that starts at a corner of the single rim is proved apart from there on; what meets within a
 thousand tolerances of that corner (1e-6 to 1e-5 m by default) counts as the joint at the corner.
 
