@@ -74,5 +74,6 @@ for division in round_openings(found):        # one for each field with more tha
 - **Not divided.** Any other field with openings has no parts and a reason: `curved_field`, `undecided_field`, `not_a_rectangle`,
   `other_opening`, `openings_touch`, `edges_too_close`, `line_at_opening` or `curved_seam`.
   So a member that stops at an opening leaves the field whole.
-- **Limit.** The cells are those of the planner. With a coarse tolerance it can list an opening in the cell beside its own, when a line
-  passes within 32 times its tolerance of the opening. The parts and sides are then right, but a region can cover a rounded corner.
+- **Known fault of the planner.** The cells are those of the planner. It can list an opening with curved edges in the cell beside its
+  own when a line passes within 32 times its tolerance of the opening. The field that has the opening then seems to have none, also
+  when it is `proven`. With the default tolerance that is less than a thousandth of a millimetre.
