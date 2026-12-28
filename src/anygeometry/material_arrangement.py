@@ -5231,8 +5231,11 @@ def segment_on_support(support, start, end, tolerance):
     first_radius = Fraction(first)
     radii = [first_radius + slope * height for height in heights]
     apex = tuple(-first_radius / slope * a for a in axis) if slope else None
-    for offset, radius in zip(offsets, radii):               # beyond the apex that point itself is the nearest one
-        if radius < 0 and sum((a - b) ** 2 for a, b in zip(offset, apex)) > Fraction(tolerance) ** 2:
+    for offset, height, radius in zip(offsets, heights, radii):
+        # beyond the height of the apex: near the apex itself, or beside a ruling with its foot on the cone
+        out = exact_dot(offset, offset) - height ** 2 * norm
+        if (radius < 0 and sum((a - b) ** 2 for a, b in zip(offset, apex)) > Fraction(tolerance) ** 2
+                and not (radius + band >= 0 and radius ** 2 <= out * slope ** 4 and out <= (radius + band) ** 2)):
             return False
     if max(radii) < 0:
         return True

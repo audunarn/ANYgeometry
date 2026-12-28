@@ -293,3 +293,44 @@ def test_a_member_along_a_cone_far_away_keeps_its_line_in_the_face():
         tuple(shift + (0.1954749444631777, 0.17111599974663239, 0.6125587449630511))]))])
     plan = _plan(model)
     assert not plan.contacts and len(plan.arrangements[0].paths) == 15
+
+
+# ---- review round 7
+
+def _pointed(model):
+    p = model.add_points([(1., 0., 1.), (0., 1., 1.), (0., 0., 0.), (math.sqrt(.5), math.sqrt(.5), 1.)])
+    model.add_face_from_loop([OrientedEdge(model.add_arc(p[0], p[3], p[1]), True),
+                              OrientedEdge(model.add_line(p[1], p[2]), True),
+                              OrientedEdge(model.add_line(p[2], p[0]), True)],
+                             surface=Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 0., 1., 1., 0., math.pi / 2))
+
+
+def test_an_end_just_beyond_the_apex_height_but_beside_the_wall():
+    """R7-4: 1.2e-9 m from the apex, but 0.92e-9 m from the wall."""
+    model = GeometryModel()
+    _pointed(model)
+    model.add_member([model.add_line(*model.add_points([(1.2, 1.6, .5), (7.2e-10, 9.6e-10, -1e-10)]))])
+    contact, = _plan(model).contacts
+    assert contact.member_parameters[0][1] == 1.
+
+
+def test_an_arc_that_starts_at_the_apex_keeps_its_crossing():
+    """R7-5: refused, because the lower side of the band has no radius there."""
+    model = GeometryModel()
+    _pointed(model)
+    model.add_member([model.add_arc(*model.add_points([(.6 * r, .8 * r, z) for r, z in ((5e-10, 0.), (.15, .25), (.2, .5))]))])
+    contact, = _plan(model).contacts
+    assert contact.member_parameters[0][1] == pytest.approx(1.04e-8, abs=1e-9)
+
+
+def test_a_curve_without_a_proof_of_its_own_leaves_the_support_where_a_point_does():
+    """R7-6: a member along a cone/plane section was refused."""
+    from anygeometry.member_arrangements import _stays_on_support
+    from anygeometry.quadric_supports import charts_support
+    chart = charts_support(Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2., 1.5, 1., 0., math.pi / 2),
+                           Plane((0., .3, 0.), (1., 0., 0.), (0., 0., 1.)), tolerance=1e-9).curves[0]
+    z = [float(chart.evaluate(t)[2]) for t in (0., 1.)]
+    beside = Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2 - 3e-10, 1.6, 1., 0., math.pi / 2)
+    low = 0. if z[0] < z[1] else 1.
+    assert _stays_on_support(chart, low, abs(low - 3e-9), beside, 1e-9)
+    assert not _stays_on_support(chart, low, 1 - low, beside, 1e-9)

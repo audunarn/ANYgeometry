@@ -541,10 +541,10 @@ class QuadricIntersectionCurve:
         radial = float(np.linalg.norm(out))
         if not 0.0 < square < math.inf or not radial or not self.sweep_angle:
             return None
-        size = max(float(np.abs(point).max()), float(np.abs(origin).max()))
+        size, far = max(float(np.abs(point).max()), float(np.abs(origin).max())), float(np.abs(origin).max())
         lean = abs(float(np.asarray(self.second.axis) @ (axis + self.first.slope * out / radial)))
-        # the measure of ``quadric_supports.rounded_steep_section``, at this point
-        if not 8 * _EPS * (size + radial) * math.hypot(1.0, self.first.slope) > tolerance * lean:
+        # no more than the measure of ``quadric_supports.rounded_steep_section``: an ordinary pair is left alone
+        if not 8 * _EPS * (far + radial) * math.hypot(1.0, self.first.slope) > tolerance * lean:
             return None
         step = float((point - self.evaluate(tau)) @ tangent) / square
         if abs(step * self.sweep_angle) > 64 * _EPS * (1.0 + abs(self.start_angle) + size / radial):

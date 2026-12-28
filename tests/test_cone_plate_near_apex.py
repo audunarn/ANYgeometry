@@ -814,8 +814,8 @@ def test_no_curve_beyond_the_patch_is_published():
     _cone(model, 2., 1.5, 2.)
     x = lambda y, z: (2. - z / 4 + 3e-10 - 2e-5 * y, y, z)
     model.add_plate(model.add_points([x(0., -.1), x(.2, -.1), x(.2, 2.1), x(0., 2.1)]))
-    for curve in _shared(_plan(model)):
-        assert all(-2e-9 <= float(curve.evaluate(t)[2]) <= 2. + 2e-9 for t in (0., .5, 1.))
+    plan = _plan(model)
+    assert not _shared(plan) and len(plan.face_contacts) == 1
 
 
 def test_a_plane_that_touches_the_small_rim_touches_it_in_a_point():
@@ -883,3 +883,83 @@ def test_a_chart_that_only_its_rounding_keeps_from_the_rim_stays_where_no_line_i
     assert type(curve).__name__ == "QuadricIntersectionCurve"
     assert np.linalg.norm(np.subtract(curve.evaluate(1.), curve.evaluate(0.))) == pytest.approx(
         7.6 * math.hypot(1., 5.07 / 7.6), abs=1e-8)
+
+
+# ---- review round 7
+
+def _cone_and_plate(corners, surface=None):
+    """``r = 2 - z/4`` for ``0 <= z <= 2`` on both sides of the plane ``y = 0``, and a plate."""
+    model = GeometryModel()
+    at = lambda a, z: ((2. - z / 4) * math.cos(a), (2. - z / 4) * math.sin(a), z)
+    p = model.add_points([at(-.5, 0.), at(.5, 0.), at(.5, 2.), at(-.5, 2.), at(0., 0.), at(0., 2.)])
+    model.add_face_from_loop([
+        OrientedEdge(model.add_arc(p[0], p[4], p[1]), True), OrientedEdge(model.add_line(p[1], p[2]), True),
+        OrientedEdge(model.add_arc(p[3], p[5], p[2]), False), OrientedEdge(model.add_line(p[0], p[3]), False)],
+        surface=Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2., 1.5, 2., -.5, 1.))
+    q = model.add_points(corners)
+    if surface is None:
+        model.add_plate(q)
+    else:
+        model.add_face_from_loop([OrientedEdge(model.add_line(q[k], q[(k + 1) % 4]), True) for k in range(4)],
+                                 surface=surface)
+    return model
+
+
+def _across(slope):
+    return tuple(np.array((slope, 0., 1.)) / math.hypot(slope, 1.))
+
+
+def test_a_section_that_turns_round_on_the_rim_stays_out_of_the_cone():
+    """R7-1: main publishes an arc 0.2 m above the cone, because the middle of it is the point where it touches."""
+    plan = _plan(_cone_and_plate([(1.5 - .2513 * t, y, 2 + t) for y, t in ((-.4, -.2), (.4, -.2), (.4, .2), (-.4, .2))]))
+    contact, = plan.face_contacts
+    assert not _shared(plan) and np.allclose(contact.position, (1.5, 0., 2.), rtol=0, atol=1e-7)
+
+
+def test_an_edge_of_the_plate_that_touches_the_section_touches_it_once():
+    """R7-2, R7-3: the turn of the section lies on the edge; nothing was found, or the ends of the stretch within the
+    tolerance as two more contacts."""
+    lean = -.25 + 1e-8
+    at = lambda y, z: (1.6875 + lean * (z - 1.25), y, z)
+    plan = _plan(_cone_and_plate([at(-.4, 1.25), at(.4, 1.25), at(.4, 1.75), at(-.4, 1.75)],
+                                 Plane((1.6875, 0., 1.25), (0., 1., 0.), _across(lean))))
+    contact, = plan.face_contacts
+    assert np.allclose(contact.position, (1.6875, 0., 1.25), rtol=0, atol=1e-7)
+    lean = -.25 + 2 ** -20
+    at = lambda y, z: (2 - z / 4 + 2 ** -20 * (z - .5), y, z)
+    plan = _plan(_cone_and_plate([at(-.4, .5), at(.4, .5), at(.4, 1.75), at(-.4, 1.75)],
+                                 Plane(at(0., .5), (0., 1., 0.), _across(lean))))
+    contact, = plan.face_contacts
+    assert np.allclose(contact.position, (1.875, 0., .5), rtol=0, atol=1e-9)
+
+
+def test_a_gap_that_rounding_could_explain_is_still_a_gap():
+    """R7-7: both ends of this line are 7e-6 m short of the plate's edges."""
+    from anygeometry import batch_intersections as bi
+    from anygeometry.arrangement_geometry import LinePath
+    model = GeometryModel()
+    _cone(model, 2., 1., 1.)
+    _radial(model, 0., [(.05, .2), (4., .2), (4., .8), (.05, .8)], offset=1e-10)
+    seen, original = [], bi._checked_steep_section
+    try:
+        bi._checked_steep_section = lambda *a, **k: seen.append(a) or original(*a, **k)
+        curve, = _shared(_plan(model))
+    finally:
+        bi._checked_steep_section = original
+    first, second, _cut, tolerance, check = seen[0][:5]
+    z = sorted(float(curve.evaluate(t)[2]) for t in (0., 1.))
+    assert z == pytest.approx([.2, .8], abs=2e-9)
+    at = lambda s: (math.sqrt((2 - s) ** 2 - 1e-20), 1e-10, s)
+    assert original(first, second, lambda: (LinePath(at(.200005), at(.799995)),), tolerance, check, required=False) is None
+    assert original(first, second, lambda: (LinePath(at(.2), at(.8)),), tolerance, check, required=False)
+
+
+def test_a_junction_on_a_short_slender_cone_is_not_recovered():
+    """R7-8"""
+    from anygeometry.arrangement_geometry import LinePath, curve_junctions
+    cone = Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2., 1.999, .01, 0., math.pi / 2)
+    plane = Plane((0., .0001, 0.), (1., 0., 0.), (0., 0., 1.))
+    assert not qs.rounded_steep_section(plane, cone, 1e-9)
+    chart = qs.charts_support(cone, plane, tolerance=1e-9).curves[0]
+    start = np.asarray(chart.evaluate(.5)) + (8e-10, 0., 0.)
+    assert curve_junctions(chart, LinePath(tuple(start), tuple(start + (0., .001, .0001))), tolerance=1e-9) == ()

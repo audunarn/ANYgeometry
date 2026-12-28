@@ -136,7 +136,8 @@ clearance tests, is judged as a whole, so only the surroundings of edges are ref
 be held, from end to end and up to the rims, by the clipped curves of the answer: first the curves as they are, then the ellipse, then the
 certified lines. When none does, curves that miss a rim by no more than the rounding of a chart point there are kept, and
 otherwise the pair is refused. The same check decides when the supports themselves were refused:
-nothing in both faces is proof of no crossing.
+nothing in both faces is proof of no crossing. A part too short for a curve is a point contact, and where an edge touches
+the section all that both faces hold around the touch is one contact.
 
 **Touching.** A plane that comes within the tolerance of both rims, and cuts them by no more than a few ulp of the
 coordinates, touches the cone along the ruling between the two nearest points. The last digit of a stored corner decides
@@ -160,7 +161,9 @@ ends. A stored end is one rounding short of the pipe as often as not (1e-13 at 1
 `_with_touching_ends` adds an end that is proved, from the stored numbers, to lie within the pair tolerance of the
 support and in the face, unless the whole stretch to the next contact stays within the tolerance too. That is decided in
 exact numbers for lines and Bezier curves (Bernstein coefficients of the distance conditions), and for arcs from
-trigonometric polynomials with exact coefficients, to the last digits of their evaluation. Straight members against plates have always had this rule, arcs against plates
+trigonometric polynomials with exact coefficients, to the last digits of their evaluation. For other curves, and round an
+apex, an end is a contact of its own where one of 257 points in between is proved to leave the tolerance. The crossings
+found are never put in doubt, and nothing is refused here. Straight members against plates have always had this rule, arcs against plates
 get it here. The route with the R4 contexts is unchanged.
 
 No tolerance, limit or default is new. Not covered: a member that runs along the wall from outside and ends on the rim

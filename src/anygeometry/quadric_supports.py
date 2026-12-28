@@ -456,7 +456,7 @@ def plane_cone_support(plane, cone, *, tolerance=1e-10, cancellation_check=None,
     closed = not plan.pole_roots()
     if closed:
         ellipse = by_angle or _plane_cone_ellipse(plane, cone, plan, tolerance, cancellation_check)
-        if _ellipse_holds(ellipse, plane, cone, plan, tolerance):
+        if _ellipse_holds(ellipse, plane, cone, plan, tolerance, resolved):
             touches = () if resolved or ellipse.curves or ellipse.points else rim_touches(plane, cone, plan, tolerance)
             return SupportIntersection(points=touches) if touches else ellipse
     result = (not closed and by_angle) or charts_support(cone, plane, tolerance=tolerance,
@@ -846,7 +846,7 @@ def tangent_ruling(first_surface, second_surface, plan, tolerance):
     return tuple(tuple(map(float, _point_at(first, plan.floats(), low, z))) for z, _s in ends)
 
 
-def _ellipse_holds(ellipse, plane, cone, plan, tolerance):
+def _ellipse_holds(ellipse, plane, cone, plan, tolerance, resolved=False):
     """Whether the ellipse route kept the section: its arcs lie on the cone and end where the section leaves the patch.
 
     A plane parallel to a ruling cuts a parabola; one rounding makes it an ellipse of enormous length, whose centre
@@ -858,8 +858,8 @@ def _ellipse_holds(ellipse, plane, cone, plan, tolerance):
     normal, axis = np.asarray(plane.normal), np.asarray(first.axis)
     along = float(normal @ axis)
     across = float(first.slope) ** 2 * max(0.0, float(normal @ normal) - along * along)
-    if along * along - across > 1e-2 * along * along:
-        return True                                          # clearly an ellipse
+    if resolved and along * along - across > 1e-2 * along * along:
+        return True                                          # clearly an ellipse, and no rim is touched
     section = _ApexSection(plane, plan)
     stations = [first.exact_station(z) for z in _axial_range(cone)]
     if not ellipse.curves:
@@ -871,6 +871,9 @@ def _ellipse_holds(ellipse, plane, cone, plan, tolerance):
     margin = tolerance / max(1.0, _max_radius(cone))
     fs = plan.floats()
     ends = [curve.evaluate(t) for curve in ellipse.curves for t in (0.0, 1.0)]
+    low, high = sorted(_axial_range(cone))
+    if any(not low - 2 * tolerance <= float(first.axial(point)) <= high + 2 * tolerance for point in ends):
+        return False
     events = [_point_at(first, fs, turned, z) for z in _axial_range(cone) for angle, _m in plan.bound_roots(z)
               for turned, _k in circle_angles([(angle, 1)], lo + margin, hi - margin, 0.0)]
     if not any(abs(arc.sweep_angle) >= TWO_PI - margin for arc in ellipse.curves):

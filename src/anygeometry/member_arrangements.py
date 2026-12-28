@@ -351,15 +351,21 @@ def _near_support(support, point, tolerance):
 def _stays_on_support(curve, start, end, support, tolerance):
     """Whether ``curve`` stays within ``tolerance`` of ``support`` between two parameters.
 
-    Lines and Bezier curves are decided in exact numbers. An arc whose furthest point lies at the tolerance itself, to
-    the rounding of the evaluation, counts as staying: a touching end adds no second contact to the crossing there."""
+    Lines and Bezier curves are decided in exact numbers, arcs to the rounding of their evaluation. Other curves, and a
+    stretch round an apex, leave the support where one of their points is proved to; else they count as staying. So an
+    end is a contact of its own only by proof, and the crossings found are never put in doubt."""
     if type(curve) is LinePath:
         return segment_on_support(support, curve.evaluate(start), curve.evaluate(end), tolerance)
     if type(curve) is EllipticArc:
         return _arc_stays_on_support(curve, start, end, support, tolerance)
-    if type(curve) is not BezierPath:
-        raise GeometryError("whether a member end and the crossing next to it are one contact is not certified")
-    return _bezier_stays_on_support(curve, *sorted((start, end)), support, tolerance)
+    if type(curve) is BezierPath:
+        return _bezier_stays_on_support(curve, *sorted((start, end)), support, tolerance)
+    return _points_stay_on_support(curve, start, end, support, tolerance)
+
+
+def _points_stay_on_support(curve, start, end, support, tolerance):
+    points = (tuple(map(float, curve.evaluate(start + k * (end - start) / 256))) for k in range(257))
+    return all(segment_on_support(support, point, point, tolerance) for point in points)
 
 
 def _bezier_stays_on_support(curve, start, end, support, tolerance):
@@ -400,7 +406,8 @@ def _bezier_stays_on_support(curve, start, end, support, tolerance):
         return True
     apex = tuple(-first / slope * a for a in axis)           # beyond it the apex itself is the nearest point
     away = [tuple(a - b for a, b in zip(point, apex)) for point in controls]
-    return _positive_where([band ** 2 - value for value in product(away, away)], [-radius for radius in radii])
+    return (_positive_where([band ** 2 - value for value in product(away, away)], [-radius for radius in radii])
+            or _points_stay_on_support(curve, start, end, support, tolerance))
 
 
 def _halves(controls, t):
@@ -470,7 +477,7 @@ def _arc_stays_on_support(arc, start, end, support, tolerance):
             (rp * rp - dot(p, p) - rq * rq + dot(q, q)) / 2, rp * rq - dot(p, q)))
 
     if not _stays_positive((radius[0] - band, radius[1], radius[2], 0, 0), low, high):
-        raise GeometryError("whether a member end and the crossing next to it are one contact is not certified")
+        return _points_stay_on_support(arc, start, end, support, tolerance)
     return all(_stays_positive(form(sign), low, high) for sign in (1, -1))
 
 
