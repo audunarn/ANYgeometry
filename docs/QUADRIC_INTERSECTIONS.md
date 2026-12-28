@@ -118,8 +118,8 @@ apart, or a refusal (`NEAR_APEX_REFUSAL`). Where the ordinary route finds a part
 means in metres on that section, so every such pair takes the exact search. That costs a few milliseconds, and in
 ordinary models no pair comes here: the faces have a crossing, or their boxes are apart. A plate square to the axis is
 the exception (`level`): it cuts a circle, on which the ordinary route drops less than the tolerance. Where rounding puts
-a deck just outside the end of the cone there is no circle; a rim that is within the tolerance of the deck all the way
-is then the answer, as far as the deck holds it.
+a deck just outside the end of the cone there is no circle; a rim that is within the tolerance of the deck all the way,
+by the largest and the smallest height of the drawn arc, is then the answer, as far as the deck holds it.
 
 **Lines** (`SteepSection.lines`). The section is `B(t) s + c = 0` with the station `s` from the apex; its numbers are exact.
 Rational arithmetic decides which ends of the cone it crosses; a section that reaches neither end nor turns round in
@@ -159,9 +159,14 @@ The proof covers the edges of the cone face as they were drawn, also where they 
 What it does not promise: a touch in a point, or a line under 1e-6 m, in the tolerance band around the wall, a rim or an edge can
 be left out (one contact stands for its surroundings), and a plate that is clear by less than 1e-6 m can be refused.
 
-**One distance.** Every contact and every end of a curve that this route gives, and every member end it adds, lies within the
-tolerance of the finite faces (`on_face`): the distance in space to the nearest point of the trimmed face. The distance to
-the support and the distance beyond an edge, each within the tolerance, can add up to 1.4 times it.
+**One distance.** Every contact and every curve that this route gives, from end to end, and every member end it adds, lies
+within the tolerance of the finite faces (`on_face`, `_held_throughout`): the distance in space to the nearest point of the
+trimmed face. The distance to the support and the distance beyond an edge, each within the tolerance, can add up to 1.4 times it.
+
+**Distances to curved edges are proved** (`_closest`, `_clear_of`, `_beside`). An edge can have a cusp or a fold between any two
+samples. So a distance to an edge is a bound from below: an arc or a Bezier curve lies within an eighth of its largest second
+derivative times the square of the step from its chord, any other curve in the box that it gives for itself, and it is
+halved until what is left cannot be nearer. Samples only choose where to look first.
 
 **A trace that is no ruling.** `_steep_trace_seam` extends such a line itself where the decomposition of a cone face would
 draw a ruling beside it, far closer than any edge is long. Only plans ask for it (`plan_trace_seams`): there a straight
@@ -173,10 +178,11 @@ ends. A stored end is one rounding short of the pipe as often as not (1e-13 at 1
 finite face, unless the whole stretch to the next contact stays within the tolerance too. A member that stays on the wall
 from end to end crosses it nowhere and has no contact, on the wall and beside it alike. That is decided in
 exact numbers for lines and Bezier curves (Bernstein coefficients of the distance conditions), and for arcs from
-trigonometric polynomials with exact coefficients, to the last digits of their evaluation. For other curves, and round an
-apex, an end is a contact of its own where one of 257 points in between is proved to leave the tolerance. It also is one
-where the member leaves the edges of the face in between, over a notch say, also one of 1e-8 m (`_passes_an_edge`). The crossings found are never put in doubt. Members that end on a flat plate, and plans with
-either of the R4 contexts, are as before.
+trigonometric polynomials with exact coefficients, to the last digits of their evaluation. A curve of any other kind stays
+where the boxes of its pieces prove it, to twice the tolerance; a long one is not proved, and its end is a contact of its
+own. An end also is one where the member leaves the edges of the face in between, over a notch say, also one of 1e-8 m
+(`_passes_an_edge`), or where that cannot be decided. The crossings found are never put in doubt. Members that end on a flat
+plate, and plans with either of the R4 contexts, are as before.
 
 No tolerance, limit or default is new. Not covered: answers of the ordinary route that hold a part of the section only; a
 member that runs along the wall from outside and ends on the rim (its line lies on the support, and `_clip` drops the

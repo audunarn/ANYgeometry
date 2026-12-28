@@ -133,10 +133,7 @@ def test_the_r4_route_is_unchanged():
     from anygeometry.r4_angular_patch import experimental_angular_patch
     from anygeometry.r4_trim_membership import experimental_trim_membership
     with experimental_angular_patch(), experimental_trim_membership():
-        try:
-            contacts = _plan(_model("plate", 1e-11, arc=True)).contacts
-        except Exception:                                       # a refusal of that route is its own business
-            return
+        contacts = _plan(_model("plate", 1e-11, arc=True)).contacts
     assert not contacts
 
 
@@ -485,3 +482,80 @@ def test_a_member_along_the_wall_across_a_notch_ends_on_both_sides(notch, contac
     model.add_face_from_loop(edges, surface=Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2., 1., 0., 1.))
     model.add_member([model.add_line(*model.add_points([at(.5 - 1e-5, .1, 2. + 3e-10), at(.5 + 1e-5, .9, 2. + 3e-10)]))])
     assert len(_contacts(model)) == contacts
+
+
+# ---- review round 16: proofs in place of samples
+
+def test_a_spline_that_passes_the_tip_between_two_samples_leaves_the_cone():
+    """It goes down a straight line of the cone, 1e-6 m past the tip and back, all between two of 257 points."""
+    from anygeometry.arrangement_geometry import BezierPath
+    from anygeometry.member_arrangements import _stays_on_support
+    cone, turn = Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 0., 1., 1., 0., math.pi / 2), 128.5 / 256
+    for past, stays in ((1e-6, False), (1e-10, True), (0., True)):
+        heights = (turn ** 2 - past, turn ** 2 - turn - past, (1. - turn) ** 2 - past)
+        assert _stays_on_support(BezierPath(tuple((z, 0., z) for z in heights)), 0., 1., cone, 1e-9) is stays
+
+
+def test_an_arc_beyond_the_tip_of_a_flat_cone_is_off_it():
+    """The wall is within 1e-5 m of the axis there, but the arc is 1e-6 m from it, and in the second case 1e-10 m."""
+    from anygeometry.exact_curves import EllipticArc
+    from anygeometry.member_arrangements import _stays_on_support
+    flat = Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 0., 1e4, 1., 0., math.pi / 2)
+    for past, stays in ((1e-6, False), (1e-10, True)):
+        arc = EllipticArc((0., 0., 1. - past), (0., 0., -1.), (1., 0., 0.), -1e-7, 2e-7)
+        assert _stays_on_support(arc, 0., 1., flat, 1e-9) is stays
+
+
+def test_a_spline_of_many_pieces_that_leaves_the_wall_between_two_samples():
+    """No formula tells of such a curve that it stays on the wall, and 257 points did not show the bump of 5 mm."""
+    from anygeometry.member_arrangements import _stays_on_support
+    from anygeometry.nurbs import NurbsCurve
+    controls = [(2., 0., k / 1000) for k in range(1001)]
+    controls[502] = (2.01, 0., .502)
+    curve = NurbsCurve(2, (0., 0., *np.linspace(0., 1., 1000), 1., 1.), np.array(controls))
+    pipe = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2., 1., -.5, 1.)
+    assert np.abs(np.asarray(curve.evaluate(np.linspace(0., 1., 257)))[:, 0] - 2.).max() < 1e-12
+    assert np.asarray(curve.evaluate(np.linspace(0., 1., 100001)))[:, 0].max() > 2.004
+    assert not _stays_on_support(curve, 0., 1., pipe, 1e-9)
+
+
+def test_a_curve_that_crosses_an_edge_again_and_again_does_not_run_along_it():
+    """Both ends and the middle of the piece lie on the edge, and the rest is up to 0.03 m from it."""
+    from anygeometry.arrangement_geometry import BezierPath, LinePath
+    from anygeometry.exact_curves import EllipticArc
+    from anygeometry.material_arrangement import _beside
+    line, wave = LinePath((0., 0., 0.), (1., 0., 0.)), BezierPath(((0., 0., 0.), (1 / 3, .1, 0.), (2 / 3, -.1, 0.), (1., 0., 0.)))
+    assert not _beside(line, 0., 1., wave, 4e-9) and not _beside(wave, 0., 1., line, 4e-9)
+    assert _beside(line, .2, .7, LinePath((0., 1e-9, 0.), (1., 2e-9, 0.)), 4e-9)
+    arc = EllipticArc((0., 0., 0.), (2., 0., 0.), (0., 2., 0.), 0., 3.)
+    other = EllipticArc((0., 0., 1e-9), (0., 2., 0.), (2., 0., 0.), math.pi / 2, -2.5)      # the same way round, backwards
+    assert _beside(arc, .1, .8, other, 4e-9) and not _beside(arc, .1, .8, other, .9e-9)
+    assert not _beside(arc, .1, .9, other, 4e-9)                                            # past its end
+    assert _beside(wave, .1, .9, BezierPath(tuple((x, y, 1e-9) for x, y, _ in wave.controls[::-1])), 4e-9)
+
+
+@pytest.mark.parametrize("overshoot", [0., 1e-8, 1e-3])
+@pytest.mark.parametrize("slot", [None, 2e-5, .05])
+def test_a_spline_that_runs_back_and_forth_along_the_wall(overshoot, slot):
+    """It stays on the face but where a slot takes it off, however narrow and wherever the curve is slow or turns."""
+    from anygeometry.arrangement_geometry import BezierPath
+    from anygeometry.material_arrangement import MaterialDomain
+    from anygeometry.member_arrangements import _stays_on_face
+    model, at = GeometryModel(), lambda a, z: (2 * math.cos(a), 2 * math.sin(a), z)
+    corners = [(0., 0.), (1.5, 0.), (1.5, 1.), (0., 1.)]
+    if slot:
+        corners[2:2] = [(1.5, .5), (.4, .5), (.4, .5 + slot), (1.5, .5 + slot)]
+    p = model.add_points([at(*corner) for corner in corners])
+    loop = []
+    for k, (one, other) in enumerate(zip(corners, corners[1:] + corners[:1])):
+        start, end = p[k], p[(k + 1) % len(p)]
+        if one[0] == other[0]:
+            loop.append(OrientedEdge(model.add_line(start, end), True))
+        else:
+            middle, = model.add_points([at((one[0] + other[0]) / 2, one[1])])
+            loop.append(OrientedEdge(model.add_arc(start, middle, end), True))
+    model.add_face_from_loop(loop, surface=Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2., 1., 0., 1.5))
+    heights = (.2, .2 + .7 * (1. + overshoot), .2 - .7 * overshoot, .9)
+    curve = BezierPath(tuple((2.0000000003 * math.cos(1.), 2.0000000003 * math.sin(1.), z) for z in heights))
+    domain = MaterialDomain.from_model(model, 1)
+    assert _stays_on_face(curve, 0., 1., domain, 1e-9) is (slot is None)

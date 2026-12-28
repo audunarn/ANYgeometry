@@ -572,8 +572,8 @@ class SteepSection:
         stations, or 0 within the rounding of the coordinates.
 
         A line and an arc are extreme at an end or where the slope of the angle or of the station is zero, a sinusoid along
-        an arc. Any other curve is sampled, and what it can bend between two samples is added: for a Bezier curve by its
-        controls, else twice what the samples show."""
+        an arc. A Bezier curve is sampled, and what it can bend between two samples by its controls is added. Any other
+        curve is taken by the boxes that it gives for its pieces, halved where they reach beyond the patch."""
         from .arrangement_geometry import BezierPath, LinePath
         first, cone = self.first, self.cone
         axis, rows, sags = np.asarray(first.axis, dtype=float), [], []
@@ -589,16 +589,42 @@ class SteepSection:
                     middle, half = math.atan2(-turn(centre, u), turn(centre, v)), math.acos(-turn(u, v) / level)
                     angles += [middle - half, middle + half]
                 stations += tuple(t for angle in angles for t in [(angle - start) % math.copysign(math.tau, sweep) / sweep] if t < 1)
-            elif type(curve) is not LinePath:
+            elif type(curve) is BezierPath:
                 stations = np.linspace(0., 1., 65)
-                points = np.array([curve.evaluate(t) for t in stations], dtype=float)
-                sag = np.abs(np.diff(points, 2, axis=0)).max(axis=0) / 4
-                if type(curve) is BezierPath:
-                    controls = np.asarray(curve.controls, dtype=float)
-                    n = len(controls) - 1
-                    sag = n * (n - 1) * np.abs(np.diff(controls, 2, axis=0)).max(axis=0, initial=0.) / (8 * 64 ** 2)
+                controls = np.asarray(curve.controls, dtype=float)
+                n = len(controls) - 1
+                sag = n * (n - 1) * np.abs(np.diff(controls, 2, axis=0)).max(axis=0, initial=0.) / (8 * 64 ** 2)
+            elif type(curve) is not LinePath:
+                centres, halves = self._boxes_beyond(curve)
+                rows += centres
+                sags += halves
+                continue
             rows += [curve.evaluate(t) for t in stations]
             sags += [sag] * len(stations)
+        before, after, below, above = self._excess(rows, sags)
+        return ((before, after) if cone.sweep_angle > 0 else (-after, -before)) + tuple(
+            Fraction(excess) if excess > self.rounding else 0 for excess in (below, above))
+
+    def _boxes_beyond(self, curve):
+        """Boxes, as centres and halves, that together hold a curve, small where it is beyond the patch."""
+        todo, centres, halves = [(0., 1.)], [], []
+        while todo:
+            lower, upper = todo.pop(0)
+            low, high = (np.asarray(end, dtype=float) for end in curve.bounds(lower, upper))
+            centre, half = (low + high) / 2, (high - low) / 2
+            if len(todo) + len(centres) < 256 and lower < (lower + upper) / 2 < upper and half.max() > self.rounding and max(
+                    self._excess([centre], [half])) > 0:
+                todo += [(lower, (lower + upper) / 2), ((lower + upper) / 2, upper)]
+            else:
+                centres.append(centre)
+                halves.append(half)
+        return centres, halves
+
+    def _excess(self, rows, sags):
+        """How far points with a box around each reach beyond the patch: before and after its angles in the direction of the
+        sweep, below and above its stations."""
+        first, cone = self.first, self.cone
+        axis = np.asarray(first.axis, dtype=float)
         rows, sags = np.asarray(rows, dtype=float) - np.asarray(first.origin, dtype=float), np.asarray(sags)
         z, x, y = (rows @ np.asarray(v, dtype=float) for v in (first.axis, first.radial_direction, first.circumferential_direction))
         low, high = _axial_range(cone)
@@ -608,10 +634,9 @@ class SteepSection:
         turns = np.where(wide > 4 * self.tolerance, turns, 0.)
         wide = np.maximum(wide, 4 * self.tolerance)
         bent, sagged = 2 * np.linalg.norm(sags, axis=1) / wide, sags @ np.abs(axis)
+        bent = np.where(bent < 1, bent, math.pi)             # a box that may hold the axis has every angle
         before, after = (float(max(0., np.max(side * turns + bent - half - self.rounding / wide))) for side in (-1, 1))
-        return ((before, after) if cone.sweep_angle > 0 else (-after, -before)) + tuple(
-            Fraction(excess) if excess > self.rounding else 0 for excess in (
-                float(low - (z - sagged).min()), float((z + sagged).max() - high)))
+        return before, after, max(0., float(low - (z - sagged).min())), max(0., float((z + sagged).max() - high))
 
     def strip(self, begin, end, s0, s1):
         """Where the cone between two angles and stations is within the tolerance of the plane: the ends of a chord, a
@@ -662,12 +687,6 @@ class SteepSection:
         """Whether both rims lie in the direction of the plane to four times the tolerance: a plate square to the axis.
         :func:`plane_cone_support` finds the circle of such a plate, and drops less than the tolerance of it."""
         return math.sqrt(float(self.a2)) * max(abs(float(s)) for s in self.ends) <= 4 * self.tolerance
-
-    def rims_within(self):
-        """The heights of the rims that lie within the tolerance of the plane all the way round."""
-        a = math.sqrt(float(self.a2))
-        return [float(s - self.apex_z) for s in self.ends
-                if not self.at_tip(s) and abs(float(self.c + self.b0 * s)) + a * abs(float(s)) <= self.tolerance]
 
     def touches(self):
         """The points where the plane touches a rim from outside, or the tip of the cone, within the tolerance."""

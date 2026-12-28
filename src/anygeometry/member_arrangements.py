@@ -15,7 +15,8 @@ from .quadric_curves import QuadricIntersectionCurve
 from .errors import GeometryError
 from .exact_predicates import exact_vector
 from .nurbs import NurbsSurface
-from .material_arrangement import ArrangementPath, ArrangementPoint, _clip, _nearest_on, on_face, segment_on_support
+from .material_arrangement import (ArrangementPath, ArrangementPoint, _beside, _chord_bound, _clear_of, _clip, _closest,
+                                   on_face, segment_on_support)
 from .r4_trim_membership import trim_membership_enabled
 from .structural import Orientation
 from .surfaces import Cone, Cylinder, ExtrudedSurface, Plane
@@ -346,43 +347,32 @@ def _stays_on_face(curve, start, end, domain, tolerance):
     try:
         return (all(on_face(domain, curve.evaluate(start + k * (end - start) / 32), tolerance) for k in range(1, 32))
                 and not _passes_an_edge(curve, start, end, domain, tolerance))
-    except GeometryError:                                    # not decided: the crossing that was found stands alone
-        return True
+    except GeometryError:                                    # not decided: the end, which is on the face, stands by itself
+        return False
 
 
 def _passes_an_edge(curve, start, end, domain, tolerance):
     """Whether a curve that stays on the support leaves the face for more than 4 times the tolerance, or may do so.
 
-    It is halved until no edge comes near a piece, whose middle then decides for all of it, or a piece runs along an edge.
-    A line that is not a line, an arc or a Bezier curve has been judged by its 31 points alone."""
-    from .batch_intersections import _clear_of
-    if type(curve) is LinePath:
-        bend = 0.
-    elif type(curve) is EllipticArc:
-        bend = (math.hypot(*curve.u_vector) + math.hypot(*curve.v_vector)) * float(curve.sweep_angle) ** 2
-    elif type(curve) is BezierPath:
-        points = np.asarray(curve.controls, dtype=float)
-        bend = (len(points) - 1) * (len(points) - 2) * max(
-            (float(np.linalg.norm(points[k] - 2 * points[k + 1] + points[k + 2])) for k in range(len(points) - 2)), default=0.)
-    else:
-        return False
+    It is halved until each piece is that short, or no edge comes near it, so that its middle decides for all of it, or it
+    is proved to run beside an edge."""
     edges = [path.curve for loop in domain.boundaries for path in loop]
-    away = lambda edge, point: float(np.linalg.norm(_nearest_on(edge, point) - point))
-    todo = [(start, end)]
+    todo = [tuple(sorted((start, end)))]
     for _ in range(512):
         if not todo:
             return False
         first, last = todo.pop(0)
-        middle, sag = (first + last) / 2, bend * (last - first) ** 2 / 8            # of the piece beside its chord
-        a, m, b = (np.asarray(curve.evaluate(t), dtype=float) for t in (first, middle, last))
-        if not on_face(domain, m, tolerance):
+        middle = (first + last) / 2
+        point = np.asarray(curve.evaluate(middle), dtype=float)
+        if not on_face(domain, point, tolerance):
             return True
+        a, b, off = _chord_bound(curve, first, last)
         long = float(np.linalg.norm(b - a))
-        near = [edge for edge in edges if away(edge, m) <= long / 2 + 2 * sag + 2 * tolerance and not (
-            type(edge) is LinePath and long and _clear_of(LinePath(tuple(a), tuple(b)), edge, sag + 2 * tolerance))]
-        along = lambda edge: ((type(edge) is type(curve) is LinePath or abs(last - first) * 32 <= abs(end - start))
-                              and all(away(edge, point) <= tolerance for point in (a, m, b)))
-        if near and long + sag > 4 * tolerance and not any(map(along, near)):
+        if long + 2 * off <= 4 * tolerance:
+            continue
+        near = [edge for edge in edges if _closest(edge, point)[1] <= long / 2 + 2 * off + 2 * tolerance and not (
+            long and _clear_of(LinePath(tuple(a), tuple(b)), edge, off + 2 * tolerance))]
+        if near and not any(_beside(curve, first, last, edge, 4 * tolerance) for edge in near):
             todo += [(first, middle), (middle, last)]
     return True
 
@@ -390,26 +380,34 @@ def _passes_an_edge(curve, start, end, domain, tolerance):
 def _stays_on_support(curve, start, end, support, tolerance):
     """Whether ``curve`` stays within ``tolerance`` of ``support`` between two parameters.
 
-    Lines and Bezier curves are decided in exact numbers, arcs to the rounding of their evaluation. Other curves, and a
-    stretch round an apex, leave the support where one of their points is proved to; else they count as staying. So an
-    end is a contact of its own only by proof, and the crossings found are never put in doubt."""
+    Lines and Bezier curves are decided in exact numbers, arcs to the rounding of their evaluation. Any other curve is
+    decided by the boxes it gives for its pieces, to twice the tolerance. That proves short pieces only: a long one
+    counts as leaving, so its end is a contact of its own."""
     if type(curve) is LinePath:
         return segment_on_support(support, curve.evaluate(start), curve.evaluate(end), tolerance)
     if type(curve) is EllipticArc:
         return _arc_stays_on_support(curve, start, end, support, tolerance)
     if type(curve) is BezierPath:
         return _bezier_stays_on_support(curve, *sorted((start, end)), support, tolerance)
-    return _points_stay_on_support(curve, start, end, support, tolerance)
-
-
-def _points_stay_on_support(curve, start, end, support, tolerance):
-    points = (tuple(map(float, curve.evaluate(start + k * (end - start) / 256))) for k in range(257))
-    return all(segment_on_support(support, point, point, tolerance) for point in points)
+    todo = [tuple(sorted((start, end)))]
+    for _ in range(256):
+        if not todo:
+            return True
+        low, high = todo.pop()
+        a, b, off = _chord_bound(curve, low, high)
+        centre, room = tuple(map(float, (a + b) / 2)), 2 * tolerance - off - float(np.linalg.norm(b - a)) / 2
+        if room > 0 and segment_on_support(support, centre, centre, room):
+            continue
+        if not segment_on_support(support, centre, centre, 4 * tolerance - room) or not low < (low + high) / 2 < high:
+            return False
+        todo += [(low, (low + high) / 2), ((low + high) / 2, high)]
+    return False
 
 
 def _bezier_stays_on_support(curve, start, end, support, tolerance):
     """The distance conditions of ``segment_on_support`` as polynomials in the parameter, by the signs of their
-    Bernstein coefficients on halved intervals."""
+    Bernstein coefficients on halved intervals. Beyond the height of an apex a point within the tolerance of the cone is
+    also within the band ``wide`` of the apex; what fulfils both conditions there is within 1.5 times the tolerance."""
     origin, band = exact_vector(support.origin), Fraction(tolerance)
     controls = [tuple(a - b for a, b in zip(exact_vector(tuple(map(float, point))), origin)) for point in curve.controls]
     if end < 1:
@@ -433,15 +431,15 @@ def _bezier_stays_on_support(curve, start, end, support, tolerance):
     across = [_across(point, axis) for point in controls]
     square, wide = product(across, across), band * Fraction(math.hypot(1., float(slope)))
     outer, inner = ([(radius + sign * wide,) for radius in radii] for sign in (1, -1))
-    if not (_positive_where([a - b for a, b in zip(product(outer, outer), square)], radii)
+    if not (_positive_where([r for r, in outer], [1])
+            and _positive_where([a - b for a, b in zip(product(outer, outer), square)], [1])
             and _positive_where([b - a for a, b in zip(product(inner, inner), square)], [r for r, in inner])):
         return False
     if min(radii) >= 0:
         return True
-    apex = tuple(-first / slope * a for a in axis)           # beyond it the apex itself is the nearest point
+    apex = tuple(-first / slope * a for a in axis)
     away = [tuple(a - b for a, b in zip(point, apex)) for point in controls]
-    return (_positive_where([band ** 2 - value for value in product(away, away)], [-radius for radius in radii])
-            or _points_stay_on_support(curve, start, end, support, tolerance))
+    return _positive_where([wide ** 2 - value for value in product(away, away)], [-radius for radius in radii])
 
 
 def _halves(controls, t):
@@ -505,14 +503,21 @@ def _arc_stays_on_support(arc, start, end, support, tolerance):
             2 * (r * rp - dot(o, p)), 2 * (r * rq - dot(o, q)),
             (rp * rp - dot(p, p) - rq * rq + dot(q, q)) / 2, rp * rq - dot(p, q)))
 
-    if not _stays_positive((radius[0] - band, radius[1], radius[2], 0, 0), low, high):
-        return _points_stay_on_support(arc, start, end, support, tolerance)
-    return all(_stays_positive(form(sign), low, high) for sign in (1, -1))
+    if not (_stays_positive((radius[0] + band, radius[1], radius[2], 0, 0), low, high) and _stays_positive(form(1), low, high)
+            and _stays_positive(form(-1), low, high, (radius[0] - band, radius[1], radius[2]))):
+        return False
+    if not slope:
+        return True
+    # beyond the height of an apex as for a Bezier curve
+    apart = tuple(a + Fraction(first) / slope * b for a, b in zip(offset, axis))
+    return _stays_positive((band * band - dot(apart, apart) - (dot(u, u) + dot(v, v)) / 2, -2 * dot(apart, u),
+                            -2 * dot(apart, v), (dot(v, v) - dot(u, u)) / 2, -dot(u, v)), low, high, [-r for r in radius])
 
 
-def _stays_positive(terms, low, high):
-    """Whether ``c0 + c1 cos t + c2 sin t + c3 cos 2t + c4 sin 2t`` stays positive, or zero to the rounding."""
-    terms = tuple(map(float, terms))
+def _stays_positive(terms, low, high, guard=(1., 0., 0.)):
+    """Whether ``c0 + c1 cos t + c2 sin t + c3 cos 2t + c4 sin 2t`` stays positive, or zero to the rounding, wherever
+    ``guard``, the first three terms of another one, is not negative."""
+    terms, guard = tuple(map(float, terms)), tuple(map(float, guard))
     size = sum(map(abs, terms))
     error = 4 * np.finfo(float).eps * size                    # a term: the sine 1 ulp, the product and four sums 1/2 each
     bend = abs(terms[1]) + abs(terms[2]) + 4 * (abs(terms[3]) + abs(terms[4]))
@@ -522,8 +527,15 @@ def _stays_positive(terms, low, high):
         middle, half = (a + b) / 2, (b - a) / 2
         c, s, c2, s2 = math.cos(middle), math.sin(middle), math.cos(2 * middle), math.sin(2 * middle)
         value = terms[0] + terms[1] * c + terms[2] * s + terms[3] * c2 + terms[4] * s2
+        held, sway = guard[0] + guard[1] * c + guard[2] * s, abs(guard[1]) + abs(guard[2])
+        doubt = 4 * np.finfo(float).eps * (abs(guard[0]) + sway)
+        if held + doubt + sway * half < 0:
+            continue
         if value < -error:
-            return False
+            if held > doubt or middle in (a, b):
+                return False
+            todo += [(middle, b), (a, middle)]
+            continue
         steep = abs(-terms[1] * s + terms[2] * c - 2 * terms[3] * s2 + 2 * terms[4] * c2)
         if value + error < steep * half + bend * half * half / 2 and middle not in (a, b):
             todo += [(middle, b), (a, middle)]

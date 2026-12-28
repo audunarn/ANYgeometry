@@ -1176,8 +1176,8 @@ def test_the_strip_of_a_cone_that_is_nearly_a_cylinder():
     assert np.linalg.norm(point - start - part * chord) <= bound <= 1e-8
 
 
-@pytest.mark.parametrize("below, deck", [(.6e-9, .7e-9), (.1, -.001)])
-def test_a_rim_that_was_drawn_beyond_the_end_of_its_cone_is_not_forgotten(below, deck):
+@pytest.mark.parametrize("below, deck, refusal", [(.6e-9, .7e-9, "nominal loop error exceeds the membership band"), (.1, -.001, REFUSAL)])
+def test_a_rim_that_was_drawn_beyond_the_end_of_its_cone_is_not_forgotten(below, deck, refusal):
     """R12-1: the proof looked at the nominal cone alone, and a deck at the drawn rim got no message."""
     model, at = GeometryModel(), lambda a, z: ((2. - z / 2) * math.cos(a), (2. - z / 2) * math.sin(a), z)
     p = model.add_points([at(0., -below), at(1., -below), at(1., 1.), at(0., 1.), at(.5, -below), at(.5, 1.)])
@@ -1186,7 +1186,7 @@ def test_a_rim_that_was_drawn_beyond_the_end_of_its_cone_is_not_forgotten(below,
         OrientedEdge(model.add_arc(p[3], p[5], p[2]), False), OrientedEdge(model.add_line(p[0], p[3]), False)],
         surface=Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2., 1.5, 1., 0., 1.))
     model.add_plate(model.add_points([(x, y, -below - deck) for x, y in ((-1., -1.), (3., -1.), (3., 3.), (-1., 3.))]))
-    with pytest.raises(GeometryError):
+    with pytest.raises(GeometryError, match=refusal):
         _plan(model)
 
 
@@ -1239,3 +1239,174 @@ def test_the_point_of_a_thin_ellipse_nearest_to_another():
         point = np.asarray(curve.evaluate(rng.uniform())) + rng.normal(size=3) * 10 ** rng.uniform(-9, -1)
         sampled = np.linalg.norm(np.asarray(curve.evaluate(np.linspace(0., 1., 5001))) - point, axis=1).min()
         assert np.linalg.norm(_nearest_on(curve, point) - point) <= sampled + 1e-14
+
+
+# ---- review round 16: distances to curved edges are proved, not sampled
+
+def _folded(overshoot, scale=1.):
+    """A cubic Bezier curve with a cusp at the middle, or with a loop so tight that 65 samples do not show it."""
+    from anygeometry.arrangement_geometry import BezierPath
+    return BezierPath(tuple(tuple(scale * value for value in point) for point in (
+        (0., 0., 0.), (1. + overshoot, 1., 0.), (-overshoot, 1., 0.), (1., 0., 0.))))
+
+
+def _sampled(curve, point):
+    """The distance to a curve by samples, the ones beside the fold and the nearest again finer."""
+    stations = np.concatenate([np.linspace(0., 1., 4001), .5 + np.linspace(-2e-3, 2e-3, 4001)])
+    for width in (5e-4, 1e-5, 2e-7, 4e-9):
+        away = np.linalg.norm(np.asarray(curve.evaluate(stations)) - point, axis=1)
+        stations = np.clip(np.concatenate([np.linspace(t - width, t + width, 201) for t in stations[np.argsort(away)[:3]]]), 0., 1.)
+    return float(np.linalg.norm(np.asarray(curve.evaluate(stations)) - point, axis=1).min())
+
+
+@pytest.mark.parametrize("overshoot", [0., 1e-9, 1e-7, 1e-5])
+def test_the_nearest_point_of_a_folded_edge(overshoot):
+    """R15: the nearest point of the edge was looked for between 65 samples, and a fold lies between two of them."""
+    from anygeometry.material_arrangement import _nearest_on
+    rng, curve = np.random.default_rng(3), _folded(overshoot)
+    for _ in range(60):
+        near = np.asarray(curve.evaluate(.5 + rng.normal() * 10 ** rng.uniform(-5, -1.6)))
+        point = near + rng.normal(size=3) * 10 ** rng.uniform(-10, -8)
+        away = _sampled(curve, point)
+        assert np.linalg.norm(_nearest_on(curve, point) - point) <= away * 1.002 + 1e-14
+
+
+@pytest.mark.parametrize("kind", ["fold", "bezier", "ellipse", "nurbs"])
+def test_the_distance_to_an_edge_is_never_said_too_large(kind):
+    """What the proofs use is a bound from below: no point of the edge is nearer, however it bends."""
+    from anygeometry.arrangement_geometry import BezierPath
+    from anygeometry.exact_curves import EllipticArc
+    from anygeometry.material_arrangement import _closest
+    from anygeometry.nurbs import NurbsCurve
+    rng = np.random.default_rng(5)
+    for k in range(40 if kind != "nurbs" else 8):
+        if kind == "fold":
+            curve = _folded(rng.choice([0., 1e-9, 1e-6]), rng.uniform(.1, 3.))
+        elif kind == "bezier":
+            curve = BezierPath(tuple(map(tuple, rng.normal(size=(rng.integers(2, 7), 3)))))
+        elif kind == "ellipse":
+            curve = EllipticArc((0., 0., 0.), (1., 0., 0.), (0., 10 ** rng.uniform(-4, 0), 0.), rng.uniform(0, 6), rng.uniform(1, 6.28))
+        else:
+            curve = NurbsCurve(2, (0., 0., 0., .3, .6, 1., 1., 1.), rng.normal(size=(5, 3)))
+        point = np.asarray(curve.evaluate(rng.uniform())) + rng.normal(size=3) * 10 ** rng.uniform(-9, 0)
+        station, least = _closest(curve, point)
+        away = _sampled(curve, point)
+        assert least <= away + 1e-14
+        assert np.linalg.norm(np.asarray(curve.evaluate(station)) - point) <= away * 1.002 + 1e-14
+        assert least >= .49 * away - 1e-13
+
+
+@pytest.mark.parametrize("overshoot, station, across, gap", [
+    (1e-9, .5010061664252644, (.5000000048865475, .749996962889011), 8.327788836541155e-10),
+    (0., .5011672265410487, (.5000000071361396, .749995912748415), 9.61884316172436e-10),
+    (1e-7, .5009823961645473, (.5000000045732214, .7499971046951275), 9.89754979518924e-10),
+    (1e-7, .5011438584950727, (.5000000066946303, .7499960747652229), 9.75897845449548e-10)])
+def test_a_contact_at_the_point_of_a_folded_edge_lies_on_the_plate(overshoot, station, across, gap):
+    """R15: the rim of the cone passes beside the point of the edge, and a contact 1.36e-9 m from the plate was given."""
+    from anygeometry.arrangement_geometry import BezierPath
+    model = GeometryModel()
+    _cone(model, 2., 1.5, 1., start=-.5, sweep=1.)
+    outline = [(0., 0.), (1. + overshoot, 1.), (-overshoot, 1.), (1., 0.), (1., -1.), (0., -1.)]
+    corners = [(2. + gap, x - across[0], y - across[1]) for x, y in outline]
+    p = model.add_points(corners)
+    model.add_face_from_loop([
+        OrientedEdge(model.add_spline(p[0], [p[1], p[2]], p[3]), True), OrientedEdge(model.add_line(p[3], p[4]), True),
+        OrientedEdge(model.add_line(p[4], p[5]), True), OrientedEdge(model.add_line(p[5], p[0]), True)])
+    edge = BezierPath(tuple(corners[:4]))
+    try:
+        contacts = _plan(model).face_contacts
+    except GeometryError as error:
+        assert REFUSAL in str(error)
+        return
+    assert contacts
+    for contact in contacts:                                  # its foot on the plane is off the plate: the edge is nearest
+        assert _sampled(edge, np.asarray(contact.position)) <= 1e-9 + 1e-15
+
+
+@pytest.mark.parametrize("inner, outer, bulge", [
+    (1.2, .6, ((.1, .8), (.1, 1.2))), (1.2, .6, ((.25, 1.6), (.25, .4))), (1.2, .6, ((.1, 1.6 + 1e-7), (.1, .4))),
+    (2.5, 3., ((.1, .8), (.1, 1.2))), (2.5, 3., ((.25, 1.6), (.25, .4))), (1.4, 3., ((.1, .8), (.1, 1.2)))])
+def test_a_radial_plate_with_a_spline_edge(inner, outer, bulge):
+    """R16: no spline edge was ever proved clear, so every such plate was refused, also one that stops 0.2 m from the wall."""
+    model = GeometryModel()
+    _cone(model, 2., 1.5, 2.)
+    sign = -1. if inner > 2. else 1.
+    corner = lambda r, z: (r * math.cos(.7), r * math.sin(.7), z)
+    p = model.add_points([corner(inner, .4), *(corner(inner + sign * r, z) for r, z in bulge), corner(inner, 1.6),
+                          corner(outer, 1.6), corner(outer, .4)])
+    model.add_face_from_loop([
+        OrientedEdge(model.add_spline(p[0], [p[1], p[2]], p[3]), True), OrientedEdge(model.add_line(p[3], p[4]), True),
+        OrientedEdge(model.add_line(p[4], p[5]), True), OrientedEdge(model.add_line(p[5], p[0]), True)])
+    plan = _plan(model)
+    assert not plan.face_contacts
+    if (inner, outer) != (1.4, 3.):
+        assert not _shared(plan)
+        return
+    curve, = _shared(plan)
+    assert math.dist(curve.evaluate(0.), curve.evaluate(1.)) == pytest.approx(1.2 * math.hypot(1., .25), abs=2e-9)
+
+
+def test_a_rim_beside_a_level_deck_is_held_to_it_all_the_way():
+    """R15: only the middle and the ends of the arc were compared with the deck, and it lay up to 1.44e-9 m from it."""
+    from anygeometry.batch_intersections import _steep_curves
+    from anygeometry.material_arrangement import MaterialDomain, _clip
+    half, turn, depth = 3.0692239903224747 / 2, .627475436221522, 1.3083172421950822e-09
+    level, tilt, shift = -1.3159913897766536e-10, 7.853772267836202e-10, 1.5188183414441191e-10
+    rim = lambda a: -(shift + level + (tilt - depth) * math.cos(a - turn))
+    at = lambda a, z: ((2. - z / 4) * math.cos(a), (2. - z / 4) * math.sin(a), z)
+    model = GeometryModel()
+    p = model.add_points([at(-half, rim(-half)), at(half, rim(half)), at(half, 1.), at(-half, 1.), at(0., rim(0.)), at(0., 1.)])
+    model.add_face_from_loop([
+        OrientedEdge(model.add_arc(p[0], p[4], p[1]), True), OrientedEdge(model.add_line(p[1], p[2]), True),
+        OrientedEdge(model.add_arc(p[3], p[5], p[2]), False), OrientedEdge(model.add_line(p[0], p[3]), False)],
+        surface=Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2., 1.75, 1., -half, 2 * half))
+    deck = lambda x, y: -(shift + tilt * (x * math.cos(turn) + y * math.sin(turn)) / 2)
+    model.add_plate(model.add_points([(x, y, deck(x, y)) for x, y in ((-3., -3.), (3., -3.), (3., 3.), (-3., 3.))]))
+    faces = [MaterialDomain.from_model(model, face) for face in model.faces]
+    try:
+        curves = _steep_curves(*faces, lambda domain, curve: _clip(domain, curve, 1e-9, lambda: None), [], 1e-9, lambda: None)
+    except GeometryError as error:
+        assert REFUSAL in str(error)
+        return
+    assert curves
+    for curve in curves:
+        assert max(abs(z - deck(x, y)) for x, y, z in curve.evaluate(np.linspace(0., 1., 401))) <= 1e-9
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_how_far_a_rim_can_be_from_a_plane(seed):
+    from anygeometry.arrangement_geometry import BezierPath
+    from anygeometry.batch_intersections import _off_plane
+    from anygeometry.exact_curves import EllipticArc
+    rng = np.random.default_rng(seed)
+    for _ in range(50):
+        plane = Plane(tuple(rng.normal(size=3)), tuple(rng.normal(size=3)), tuple(rng.normal(size=3)))
+        arc = EllipticArc(rng.normal(size=3), rng.normal(size=3), rng.normal(size=3), rng.uniform(-6, 6), rng.uniform(-6.28, 6.28))
+        curve = BezierPath(tuple(map(tuple, rng.normal(size=(4, 3)))))
+        far = [np.abs((edge.evaluate(np.linspace(0., 1., 5001)) - plane.origin) @ plane.normal).max() for edge in (arc, curve)]
+        assert far[0] - 1e-12 <= _off_plane(arc, plane) <= far[0] + 1e-5
+        assert far[1] - 1e-12 <= _off_plane(curve, plane)
+
+
+def test_a_curve_that_goes_round_the_other_way_leaves_a_cell_open():
+    """The edge passes the start, the middle and the end of the cell, but not what lies between the first two."""
+    from anygeometry.batch_intersections import _runs_along
+    from anygeometry.exact_curves import EllipticArc
+    arc = lambda start, sweep: EllipticArc((0., 0., 0.), (2., 0., 0.), (0., 2., 0.), start, sweep)
+    cell = [np.array((2 * math.cos(a), 2 * math.sin(a), 0.)) for a in (0., .7, 1.4)]
+    assert not _runs_along(arc(.7, 2 * math.pi - .7), cell, 1e-4)
+    assert _runs_along(arc(0., 1.4), cell, 1e-4) and _runs_along(arc(1.5, -1.6), cell, 1e-4)
+
+
+def test_an_edge_of_any_kind_is_not_forgotten_between_its_samples():
+    """The lowest point of a spline edge between two of its 65 samples was not seen, 0.05 m below the cone."""
+    from anygeometry.nurbs import NurbsCurve
+    controls, knots = [(2., 0., .1 * k / 300) for k in range(301)], np.linspace(0., 1., 300)
+    controls[152] = (2., 0., -.05)
+    curve = NurbsCurve(2, (0., 0., *knots, 1., 1.), np.array(controls))
+    section = qs.steep_section(Plane((0., 0., 0.), (1., 0., 0.), (0., 0., 1.)),
+                               Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2., 1.5, 1., -.5, 1.), 1e-9)
+    lowest = float(np.asarray(curve.evaluate(np.linspace(.45, .55, 20001)))[:, 2].min())
+    below = float(section._beyond([curve])[2])
+    assert lowest < -.01
+    assert -lowest - 1e-12 <= below <= -lowest + 1e-3

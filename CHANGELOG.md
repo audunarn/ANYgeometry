@@ -4,6 +4,18 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Fixed (wrong answer):** `plan_intersections` and `apply_intersections` no longer miss, without a message, a flat plate that crosses
+  a cone through or near its axis (a radial stiffener, a diaphragm), parallel to a straight line of its wall, or along its rim. Rounding of the
+  corners turns the straight lines of such a section into very sharp curves, which were dropped. Where the calculation used so far
+  finds nothing for a plate and a cone, a second one gives the whole line within the pair tolerance (1e-9 m), or nothing if the
+  two are proved to be apart, or a refusal: `a plane that passes close to the apex of a cone meets it in a curve that is not
+  certified at this tolerance`. A member that ends within the tolerance of the wall of a pipe or cone has its contact; it was
+  missing when the stored end was a rounding short of the wall. No tolerance is new. What was found before for a plate and a cone
+  is unchanged. **Changed result:** a member with both ends on a curved wall has two contacts where it often had one. **Newly refused:** some
+  models that got no line or contact before, when a later check does not accept the new one (more often 1 km from the
+  origin), and plates that come within 1e-6 m of a cone without a crossing. **Not found, as before:** touches in a point
+  and lines under 1e-6 m at the edge of the tolerance, and the rest of a line of which a part was found.
+  See [Plates that the search by angle misses](docs/QUADRIC_INTERSECTIONS.md#plates-that-the-search-by-angle-misses-and-member-ends).
 - **Added:** `anygeometry.plate_fields`: the fields of the plates between the lines where other plates and members meet them, from an
   intersection plan or survey. Each field has its cells, outline, openings, sides, shape and size, what ends inside it, and codes for
   what is not known. Helper cuts and seams within one surface are removed. The module is imported by its own name;
