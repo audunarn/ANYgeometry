@@ -4,6 +4,13 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Fixed (wrong answer):** two flat plates in one plane that meet along a part of an edge are connected along all of it, also in
+  models that are turned out of the axes and at slanted edges. Rounding of the points made the polygon overlay lose a part of
+  the contact or all of it, so `plan_intersections` connected a part of the joint, or nothing, without a message, and
+  `query_intersection` gave a shorter line, `TOUCH_POINT` or `DISJOINT`. Edges count as touching within the length tolerance
+  of the pair (1e-9 m), decided in exact arithmetic; no tolerance is new. Plans that were complete are bit-identical. **Changed
+  result:** a gap of at most that tolerance is a contact now; it was left open without a message. What cannot be decided is
+  refused with `coplanar_contact_unresolved`. See [Flat plates in one plane](docs/coplanar-boundary-contact.md).
 - **Fixed:** faces that lie side by side on one NURBS surface can be planned and applied together with members, also
   when faces of other surfaces are among the operands (`plan_intersections`, `apply_intersections`), so a plate that is divided along its stiffeners can
   be prepared. Such a plan was refused with `analytic cylinder intersection needs two Cylinders`. The faces need what they

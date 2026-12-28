@@ -1,0 +1,312 @@
+"""Flat plates in one plane that touch along their edges, in models turned out of the axes (docs/coplanar-boundary-contact.md).
+
+The points of such plates are rounded, so edges that touch are some 1e-16 to 1e-13 m apart or over each other. The polygon overlay
+has no tolerance: it gave a part of the contact, or a point, or nothing, and ``plan_intersections`` then connected a part of the
+edge, or nothing, without a word. The expected lines and points are written here by hand, in the plane of the plates.
+"""
+from dataclasses import replace
+import math
+
+import numpy as np
+import pytest
+
+from anygeometry import (GeometryError, GeometryModel, IntersectionBatchPolicy, IntersectionDimension, IntersectionKind, OrientedEdge,
+                         Plane, apply_intersections, find_coplanar_overlaps, plan_intersections, query_intersection)
+from anygeometry.intersection_survey import survey_intersections
+from anygeometry.planar_exact import coplanar_contacts
+
+T = 1e-9                                                                # the length tolerance of these models
+
+
+def turned(seed, reach):
+    """A turn about any axis and a shift of up to ``reach`` m each way; none for ``reach`` None."""
+    if reach is None:
+        return lambda x, y, z=0.: (float(x), float(y), float(z))
+    rng = np.random.default_rng(seed)
+    w, x, y, z = (lambda q: q / np.linalg.norm(q))(rng.normal(size=4))
+    turn = np.array([[1 - 2*(y*y + z*z), 2*(x*y - z*w), 2*(x*z + y*w)], [2*(x*y + z*w), 1 - 2*(x*x + z*z), 2*(y*z - x*w)],
+                     [2*(x*z - y*w), 2*(y*z + x*w), 1 - 2*(x*x + y*y)]])
+    shift = rng.uniform(-reach, reach, 3)
+    return lambda a, b, c=0.: tuple(float(v) for v in turn @ (a, b, c) + shift)
+
+
+def box(x0, x1, y0, y1):
+    return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+
+
+A = box(0, 4.3, 0, 2.7)                                                 # its side x = 4.3 carries the others
+HOLED = box(-1, 6, -1, 5), A                                            # A is the hole
+# name: plates (outline, holes...), then for each pair that touches its lines and its single points
+CASES = {
+    'end': ([[A], [box(4.3, 7, 0, 1.1)]], {(1, 2): ([((4.3, 0), (4.3, 1.1))], [])}),
+    'middle': ([[A], [box(4.3, 7, .4, 1.1)]], {(1, 2): ([((4.3, .4), (4.3, 1.1))], [])}),
+    'both longer': ([[A], [box(4.3, 7, .4, 3.9)]], {(1, 2): ([((4.3, .4), (4.3, 2.7))], [])}),
+    'whole edge': ([[A], [box(4.3, 7, 0, 2.7)]], {(1, 2): ([((4.3, 0), (4.3, 2.7))], [])}),
+    'three': ([[A], [box(4.3, 7, 0, 1.1)], [box(4.3, 8, 1.1, 2.7)]], {
+        (1, 2): ([((4.3, 0), (4.3, 1.1))], []), (1, 3): ([((4.3, 1.1), (4.3, 2.7))], []), (2, 3): ([((4.3, 1.1), (7, 1.1))], [])}),
+    'three with a slot': ([[A], [box(4.3, 7, -.3, .7)], [box(4.3, 8, 1.1, 3.1)]], {
+        (1, 2): ([((4.3, 0), (4.3, .7))], []), (1, 3): ([((4.3, 1.1), (4.3, 2.7))], [])}),
+    'two teeth': ([[A], [[(4.3, 0), (7, 0), (7, 2.7), (4.3, 2.7), (4.3, 1.9), (5.1, 1.9), (5.1, .6), (4.3, .6)]]], {
+        (1, 2): ([((4.3, 0), (4.3, .6)), ((4.3, 1.9), (4.3, 2.7))], [])}),
+    'side of a hole': ([[*HOLED], [box(1.1, 2.3, 0, 1.4)]], {(1, 2): ([((1.1, 0), (2.3, 0))], [])}),
+    'corner of a hole': ([[*HOLED], [box(0, 2.3, 0, 1.4)]], {(1, 2): ([((0, 0), (2.3, 0)), ((0, 0), (0, 1.4))], [])}),
+    'whole hole': ([[*HOLED], [A]], {(1, 2): ([((0, 0), (4.3, 0)), ((4.3, 0), (4.3, 2.7)), ((0, 2.7), (4.3, 2.7)), ((0, 0), (0, 2.7))], [])}),
+    'notch': ([[[(0, 0), (4.3, 0), (4.3, 1.1), (2.1, 1.1), (2.1, 2.7), (0, 2.7)]], [box(2.1, 5.3, 1.1, 3.7)]], {
+        (1, 2): ([((2.1, 1.1), (4.3, 1.1)), ((2.1, 1.1), (2.1, 2.7))], [])}),
+    'slanted': ([[[(0, 0), (4.3, 0), (3.1, 2.4), (0, 2.4)]], [[(4., .6), (7, .6), (7, 1.8), (3.4, 1.8)]]], {
+        (1, 2): ([((4., .6), (3.4, 1.8))], [])}),
+    'corners': ([[A], [box(4.3, 7, 2.7, 3.9)]], {(1, 2): ([], [(4.3, 2.7)])}),
+    'corner on edge': ([[A], [[(4.3, .8), (5.3, 0), (5.3, 1.9)]]], {(1, 2): ([], [(4.3, .8)])}),
+    'line and point': ([[A], [[(4.3, 0), (7, 0), (7, 2.7), (4.3, 1.9), (5.1, 1.1), (4.3, .6)]]], {
+        (1, 2): ([((4.3, 0), (4.3, .6))], [(4.3, 1.9)])}),
+    'apart': ([[A], [box(4.300001, 7, 0, 1.1)]], {}),
+}
+PLACES = [(seed, reach) for reach in (0., 50., 1000.) for seed in range(3)]
+
+
+def model_of(plates, place, sheet=False):
+    """The plates with their own points and lines; for ``sheet``, points and lines are common and all are one sheet."""
+    model, points, lines = GeometryModel(), {}, {}
+
+    def corner(p):
+        return points.setdefault(p, None) or points.__setitem__(p, model.add_point(*place(*p))) or points[p]
+
+    def ring(outline):
+        made = [corner(p) if sheet else model.add_point(*place(*p)) for p in outline]
+        uses = []
+        for a, b in zip(made, made[1:] + made[:1]):
+            line = lines.get(frozenset((a, b)))
+            if line is None:
+                line = lines[frozenset((a, b))] = model.add_line(a, b)
+            uses.append(OrientedEdge(line, model.edges[line].start == a))
+        return tuple(uses)
+    for outline, *holes in plates:
+        uses = ring(outline)
+        face = model.add_face_from_loop(uses) if sheet else model.add_face([use.edge for use in uses])
+        if holes:
+            model._put_entity('face', replace(model.faces[face], holes=tuple(ring(hole) for hole in holes)))
+    assert model.validate_topology() == ()
+    if sheet:
+        model.add_sheet(sorted(model.faces))
+    return model
+
+
+def planned(model, step=plan_intersections):
+    operands = [model.handle(kind, i) for kind in ('face', 'member') for i in getattr(model, kind + 's')]
+    return step(model, operands, policy=IntersectionBatchPolicy())
+
+
+def queried(model, first=1, second=2):
+    return query_intersection(model, model.handle('face', first), model.handle('face', second))
+
+
+def far(p, q):
+    return float(np.linalg.norm(np.subtract(p, q)))
+
+
+def same_lines(found, expected):
+    """Whether these are the same lines, whatever their order and direction."""
+    left = list(expected)
+    for a, b in found:
+        match = [line for line in left if min(max(far(a, p), far(b, q)) for p, q in (line, line[::-1])) <= 2*T]
+        if len(match) != 1:
+            return False
+        left.remove(match[0])
+    return not left
+
+
+def common_lines(arrangement, other):
+    return [(path.curve.evaluate(0.), path.curve.evaluate(1.)) for path in arrangement.paths if other in path.owners]
+
+
+def covered(pieces, lines):
+    """Whether the pieces lie on the lines and are as long together."""
+    def on(p, a, b):
+        along = np.subtract(b, a)
+        return far(p, np.add(a, along*min(max(np.dot(np.subtract(p, a), along)/np.dot(along, along), 0.), 1.))) <= 2*T
+    return all(any(on(p, *line) and on(q, *line) for line in lines) for p, q in pieces) and math.isclose(
+        sum(far(*piece) for piece in pieces), sum(far(*line) for line in lines), rel_tol=0., abs_tol=1e-8)
+
+
+def shared_lines(model):
+    uses = {}
+    for face in model.faces.values():
+        for loop in (face.loop, *face.holes):
+            for use in loop:
+                uses[use.edge] = uses.get(use.edge, 0) + 1
+    return [(model.vertex_position(model.edges[edge].start), model.vertex_position(model.edges[edge].end))
+            for edge, count in uses.items() if count > 1]
+
+
+@pytest.mark.parametrize('seed, reach', [(0, None), *PLACES])
+@pytest.mark.parametrize('name', CASES)
+def test_a_contact_is_whole_in_the_query_the_plan_and_the_model(name, seed, reach):
+    plates, contacts = CASES[name]
+    place = turned(seed, reach)
+    world = {pair: ([(place(*p), place(*q)) for p, q in lines], [place(*p) for p in points]) for pair, (lines, points) in contacts.items()}
+    model = model_of(plates, place)
+    ids = sorted(model.faces)
+    for first in ids:
+        for second in ids:
+            if first == second:
+                continue
+            lines, points = world.get(tuple(sorted((first, second))), ([], []))
+            result = queried(model, first, second)
+            kind = (IntersectionKind.OVERLAP_CURVE if lines else IntersectionKind.TOUCH_POINT if points else IntersectionKind.DISJOINT)
+            assert result.kind is kind
+            made = [(part.witnesses[0], part.witnesses[-1]) for part in result.components]
+            assert same_lines([part for part in made if far(*part) > T], lines)
+            single = [part[0] for part in made if far(*part) <= T]
+            assert len(single) == len(points) and all(min(far(p, q) for q in points) <= 2*T for p in single)
+    plan = planned(model)
+    assert planned(model, survey_intersections).refused == ()
+    found = {arrangement.face_id: arrangement for arrangement in plan.arrangements}
+    for first in ids:
+        for second in ids:
+            if first != second:
+                lines, _ = world.get(tuple(sorted((first, second))), ([], []))
+                assert covered(common_lines(found[first], second) if first in found else [], lines)
+    assert find_coplanar_overlaps(model) == ()
+    apply_intersections(model, plan, policy=IntersectionBatchPolicy())
+    assert model.validate_topology() == ()
+    assert covered(shared_lines(model), [line for lines, _ in world.values() for line in lines])
+
+
+@pytest.mark.parametrize('seed, reach', [(0, None), *PLACES])
+def test_plates_of_one_sheet(seed, reach):
+    """Two plates with a common line, and a third that has a line with one and lies along a part of the side of the other."""
+    place = turned(seed, reach)
+    plates = [[box(0, 4.3, 0, 2.7)], [box(0, 4.3, 2.7, 3.9)], [[(4.3, .4), (7, .4), (7, 3.9), (4.3, 3.9), (4.3, 2.7)]]]
+    lines = {(1, 2): ((0, 2.7), (4.3, 2.7)), (1, 3): ((4.3, .4), (4.3, 2.7)), (2, 3): ((4.3, 2.7), (4.3, 3.9))}
+    model = model_of(plates, place, sheet=True)
+    plan = planned(model)
+    found = {arrangement.face_id: arrangement for arrangement in plan.arrangements}
+    for (first, second), line in lines.items():
+        for one, other in ((first, second), (second, first)):
+            assert covered(common_lines(found[one], other), [tuple(place(*p) for p in line)])
+    apply_intersections(model, plan, policy=IntersectionBatchPolicy())
+    assert covered(shared_lines(model), [tuple(place(*p) for p in line) for line in lines.values()])
+
+
+@pytest.mark.parametrize('seed, reach', [(0, None), *PLACES])
+def test_a_web_on_the_joint_is_connected_to_both_plates(seed, reach):
+    place = turned(seed, reach)
+    model = model_of([[A], [box(4.3, 7, .4, 1.1)]], place)
+    model.add_plate([model.add_point(*place(*p)) for p in ((4.3, 0, 0), (4.3, 2.7, 0), (4.3, 2.7, 1.3), (4.3, 0, 1.3))])
+    plan = planned(model)
+    web = next(arrangement for arrangement in plan.arrangements if arrangement.face_id == 3)
+    joint, side = [tuple(place(*p) for p in line) for line in (((4.3, .4), (4.3, 1.1)), ((4.3, 0), (4.3, 2.7)))]
+    assert covered(common_lines(web, 2), [joint]) and covered(common_lines(web, 1), [side])
+    apply_intersections(model, plan, policy=IntersectionBatchPolicy())
+    uses = [edge for face in model.faces.values() for edge in {use.edge for use in face.loop}]
+    ends = lambda edge: [(model.vertex_position(model.edges[edge].start), model.vertex_position(model.edges[edge].end))]
+    assert covered([line for edge in set(uses) if uses.count(edge) == 3 for line in ends(edge)], [joint])
+
+
+# --------------------------------------------------------------------------------------------------- the limit of a contact
+def pair_with(gap=0., lift=0., slant=0., place=turned(0, None)):
+    """A 4 x 2 plate and one beside it, ``gap`` away, ``lift`` over it, with the gap larger by ``slant`` at the far end."""
+    model = GeometryModel()
+    model.add_plate([model.add_point(*place(*p)) for p in box(0, 4, 0, 2)])
+    model.add_plate([model.add_point(*place(*p, lift)) for p in ((4 + gap, 0), (7, 0), (7, 1), (4 + gap + slant, 1))])
+    return model
+
+
+@pytest.mark.parametrize('place', [turned(0, None), turned(1, 50.)])
+@pytest.mark.parametrize('distances, kind', [
+    ({}, IntersectionKind.OVERLAP_CURVE), ({'gap': .99*T}, IntersectionKind.OVERLAP_CURVE), ({'lift': .99*T}, IntersectionKind.OVERLAP_CURVE),
+    ({'slant': .99*T}, IntersectionKind.OVERLAP_CURVE),
+    ({'gap': 1.01*T}, IntersectionKind.DISJOINT), ({'gap': 1e-6}, IntersectionKind.DISJOINT), ({'lift': 1.01*T}, IntersectionKind.DISJOINT),
+    ({'slant': 1.01*T}, IntersectionKind.TOUCH_POINT),                 # they part by more than the tolerance: only the corner touches
+])
+def test_edges_touch_within_the_length_tolerance_and_not_beyond(distances, kind, place):
+    model = pair_with(**distances, place=place)
+    assert queried(model).kind is queried(model, 2, 1).kind is kind
+    plan = planned(model)
+    lines = [line for arrangement in plan.arrangements for line in common_lines(arrangement, 3 - arrangement.face_id)]
+    assert len(lines) == (2 if kind is IntersectionKind.OVERLAP_CURVE else 0)
+    assert all(math.isclose(far(*line), 1., abs_tol=4*T) for line in lines)
+    apply_intersections(model, plan, policy=IntersectionBatchPolicy())
+    assert len(shared_lines(model)) == (kind is IntersectionKind.OVERLAP_CURVE)
+
+
+@pytest.mark.parametrize('place', [turned(0, None), turned(1, 50.)])
+@pytest.mark.parametrize('gap', [-.5*T, -2*T, -1e-6])
+def test_an_overlap_is_refused_as_before(gap, place):
+    model = pair_with(gap, place=place)
+    assert queried(model).kind is IntersectionKind.OVERLAP_REGION
+    with pytest.raises(GeometryError, match='positive-area overlap requires an explicit ownership policy'):
+        planned(model)
+
+
+@pytest.mark.parametrize('place', [turned(0, None), turned(1, 50.)])
+def test_edges_within_the_tolerance_in_the_plane_only_are_refused(place):
+    model = pair_with(.8*T, .8*T, place=place)                          # 1.13 T apart in space
+    for result in (queried(model), queried(model, 2, 1)):
+        assert result.kind is IntersectionKind.UNCLASSIFIED and result.diagnostics == ('coplanar_contact_unresolved',)
+    with pytest.raises(GeometryError, match='coplanar_contact_unresolved'):
+        planned(model)
+    assert len(planned(model, survey_intersections).refused) == 1
+
+
+# --------------------------------------------------------------------------------------------------- the function
+FLAT = Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.))
+
+
+def ring(points, z=0.):
+    return [(float(x), float(y), z) for x, y in points]
+
+
+def test_an_answer_that_has_the_whole_contact_is_kept():
+    first, second = [ring(box(0, 4, 0, 2))], [ring(box(4, 7, 0, 1))]
+    whole = ((4., 0., 0.), (4., 1., 0.))
+    assert coplanar_contacts(first, second, FLAT, T, [whole]) is None
+    assert coplanar_contacts(first, second, FLAT, T, [whole[::-1]]) is None
+    assert coplanar_contacts(first, second, FLAT, T, [((4., .5*T, 0.), (4., 1., .5*T))]) is None
+    assert coplanar_contacts(first, [ring(box(5, 7, 0, 1))], FLAT, T) is None
+    for known in ([], [((4., 0., 0.),)], [((4., 0., 0.), (4., .99, 0.))], [((4., 2*T, 0.), (4., 1., 0.))],
+                  [((4., 0., 0.), (4., .5, 0.)), ((4., .5, 0.), (4., 1., 0.))], [whole, ((4., 0., 0.), (4., 0., 0.))]):
+        lines, points = coplanar_contacts(first, second, FLAT, T, known)
+        assert points == [] and len(lines) == 1
+        assert {first[loop][k] if side == 0 else second[loop][k] for side, loop, k in lines[0]} == {(4., 0., 0.), (4., 1., 0.)}
+
+
+def test_an_answer_with_a_part_away_from_the_contact_is_refused():
+    first, second = [ring(box(0, 4, 0, 2))], [ring(box(4, 7, 0, 1))]
+    with pytest.raises(GeometryError, match='coplanar_contact_unresolved'):
+        coplanar_contacts(first, second, FLAT, T, [((3., 1., 0.), (3., 1.5, 0.))])
+
+
+def test_edges_with_both_regions_on_one_side_are_no_contact():
+    first, second = [ring(box(0, 4, 0, 2))], [ring(box(1, 2, 0, 1))]
+    with pytest.raises(GeometryError, match='coplanar_contact_unresolved'):
+        coplanar_contacts(first, second, FLAT, T)
+    hole = [ring(box(-1, 5, -1, 3)), ring(box(0, 4, 0, 2))]
+    lines, points = coplanar_contacts(hole, second, FLAT, T)            # the same edge as the side of a hole
+    assert len(lines) == 1 and points == []
+
+
+@pytest.mark.parametrize('turn', [False, True])
+@pytest.mark.parametrize('flip', [False, True])
+def test_the_direction_of_the_loops_and_the_chart_of_the_plane_do_not_matter(turn, flip):
+    plane = Plane((9., -5., 0.), (0., -1e7, 0.), (3e-7, 1., 0.)) if flip else FLAT
+    first, second = ring(box(0, 4, 0, 2)), ring(box(4, 7, .5, 1))
+    lines, points = coplanar_contacts([first[::-1] if turn else first], [second], plane, T)
+    assert len(lines) == 1 and points == []
+
+
+def test_the_projection_reaches_edges_that_are_further_apart_in_space():
+    """Heights over the plane do not hide a contact in the plane: it is refused, not left out."""
+    first, second = [ring(box(0, 4, 0, 2))], [ring(box(4, 7, 0, 1), 1e-3)]
+    with pytest.raises(GeometryError, match='coplanar_contact_unresolved'):
+        coplanar_contacts(first, second, FLAT, T)
+
+
+def test_a_plane_without_a_normal_and_points_that_are_not_finite_are_refused():
+    class Flat:
+        origin, u_vector, v_vector = (0., 0., 0.), (1., 0., 0.), (2., 0., 0.)
+    square = [ring(box(0, 1, 0, 1))]
+    with pytest.raises(GeometryError, match='independent'):
+        coplanar_contacts(square, square, Flat, T)
+    with pytest.raises(GeometryError, match='non-finite'):
+        coplanar_contacts(square, [[(0., 0., 0.), (1., 0., 0.), (math.nan, 1., 0.)]], FLAT, T)

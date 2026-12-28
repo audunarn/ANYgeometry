@@ -22,7 +22,7 @@ from .entities import EntityRef, OrientedEdge
 from .errors import GeometryError
 from .attachment_stations import require_route_station
 from .exact_predicates import Outcome, canonical_extent, correctly_rounded_sqrt, exact, exact_dot, exact_vector
-from .planar_exact import (ExactLine, ExactPlane, canonical_face_plane, clip_line_to_region, plane_plane_line,
+from .planar_exact import (ExactLine, ExactPlane, canonical_face_plane, clip_line_to_region, coplanar_contacts, plane_plane_line,
                            point_in_region, region_is_simple, to_float)
 from .identity import (
     EntityHandle,
@@ -2455,6 +2455,30 @@ def _overlay_components(
     return tuple(components)
 
 
+def _whole_boundary_contact(
+    geometry: GeometryModel, first: EntityHandle, second: EntityHandle, first_plane: Plane, second_plane: Plane,
+    polygons, components: tuple[IntersectionComponent, ...], tolerance: float,
+) -> tuple[tuple[IntersectionComponent, ...], bool] | None:
+    """All of the contact of two coplanar faces and whether that has a line, or None if ``components`` has it already."""
+    loops = [
+        [
+            [geometry.vertices[geometry.oriented_start_vertex(item)].position for item in loop]
+            for loop in (geometry.faces[handle.id].loop,) + geometry.faces[handle.id].holes
+        ]
+        for handle in (first, second)
+    ]
+    found = coplanar_contacts(*loops, first_plane, tolerance, [component.witnesses for component in components])
+    if found is None:
+        return None
+    from shapely.geometry import GeometryCollection, LineString, Point
+
+    corners = [[tuple(ring.coords) for ring in (polygon.exterior, *polygon.interiors)] for polygon in polygons]
+    lines, points = found
+    parts = [LineString([corners[side][loop][index] for side, loop, index in line]) for line in lines]
+    parts.extend(Point(corners[side][loop][index]) for side, loop, index in points)
+    return _overlay_components(GeometryCollection(parts), first_plane, second_plane, first, second), bool(lines)
+
+
 def _query_planar_faces(
     geometry: GeometryModel,
     first: EntityHandle,
@@ -2523,7 +2547,30 @@ def _query_planar_faces(
                 tolerance_used=tolerance,
             )
         overlap = first_polygon.intersection(second_polygon)
-        if overlap.is_empty:
+        components = _overlay_components(
+            overlap, first_plane, second_plane, first, second
+        )
+        area_tolerance = geometry.tolerance.effective_area(scale)
+        line = None
+        if float(overlap.area) <= area_tolerance:
+            # Edges that touch are apart, or overlap in a sliver, by the rounding of their points. The overlay has no
+            # tolerance, so it can have a part of the contact only, or nothing (docs/coplanar-boundary-contact.md).
+            try:
+                whole = _whole_boundary_contact(
+                    geometry, first, second, first_plane, second_plane, (first_polygon, second_polygon), components, tolerance
+                )
+            except GeometryError as error:
+                return _qualified_result(
+                    geometry,
+                    first,
+                    second,
+                    IntersectionKind.UNCLASSIFIED,
+                    diagnostics=(str(error),),
+                    tolerance_used=tolerance,
+                )
+            if whole is not None:
+                components, line = whole
+        if not components:
             return _qualified_result(
                 geometry,
                 first,
@@ -2532,10 +2579,6 @@ def _query_planar_faces(
                 diagnostics=("coplanar_faces_disjoint",),
                 tolerance_used=tolerance,
             )
-        components = _overlay_components(
-            overlap, first_plane, second_plane, first, second
-        )
-        area_tolerance = geometry.tolerance.effective_area(scale)
         if float(overlap.area) > area_tolerance:
             symmetric_area = float(first_polygon.symmetric_difference(second_polygon).area)
             first_remainder = float(first_polygon.difference(second_polygon).area)
@@ -2557,7 +2600,7 @@ def _query_planar_faces(
                 tolerance_used=tolerance,
             )
         length = float(getattr(overlap, "length", 0.0))
-        if length > tolerance:
+        if length > tolerance if line is None else line:
             return _qualified_result(
                 geometry,
                 first,

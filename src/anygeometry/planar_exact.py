@@ -15,6 +15,9 @@ Every decision here is made in exact rational arithmetic on stored doubles
   classified by exact point-in-region, closed intervals plus isolated touch
   points, as ``polygon.intersection(line)`` would report them for the exact
   inputs.
+* :func:`coplanar_contacts` finds where the boundaries of two straight-edged
+  regions of one plane touch within a length tolerance, decided exactly on the
+  stored points (docs/coplanar-boundary-contact.md).
 
 Floats leave this module only as coordinates (``to_float``).
 """
@@ -22,6 +25,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from fractions import Fraction
+import math
 from typing import Sequence
 
 from .errors import GeometryError
@@ -32,6 +36,7 @@ __all__ = [
     "ExactPlane",
     "canonical_face_plane",
     "clip_line_to_region",
+    "coplanar_contacts",
     "plane_plane_line",
     "point_in_region",
     "region_is_simple",
@@ -284,3 +289,166 @@ def region_is_simple(loops: Sequence[Sequence]) -> bool:
             if other_index != index and any(point_in_polygon(vertex, other) is Outcome.ABOVE for vertex in hole):
                 return False
     return True
+
+
+def _integer_dot(a, b):
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def _squared_distance(point, start, end, normal, size):
+    """Exact ``(n, d)`` with ``n / d`` the squared distance of ``point`` from the segment, all projected along the
+    integer vector ``normal`` (``size`` its square) onto a plane; with ``normal`` zero and ``size`` 1 it is in space."""
+    offset, along = _sub(point, start), _sub(end, start)
+    rise, slope = _integer_dot(offset, normal), _integer_dot(along, normal)
+    station, length = size * _integer_dot(offset, along) - rise * slope, size * _integer_dot(along, along) - slope * slope
+    if station > 0:
+        if station < length:
+            return (size * _integer_dot(offset, offset) - rise * rise) * length - station * station, length * size
+        offset = _sub(point, end)
+        rise = _integer_dot(offset, normal)
+    return size * _integer_dot(offset, offset) - rise * rise, size
+
+
+def coplanar_contacts(first, second, plane, tolerance, known=()):
+    """Where the boundaries of two straight-edged regions of ``plane`` touch, or ``None`` if ``known`` has it all.
+
+    ``first`` and ``second`` are loops of stored points (the outer loop, then holes; closed, simple and of non-zero
+    area, as the caller has checked). They are compared as they are projected onto ``plane``, exactly.
+
+    * A corner touches an edge of the other region if it is within ``tolerance`` of it.
+    * Two edges touch along a line if at least two corners at their ends touch the other edge, more than ``tolerance``
+      from each other, and the regions lie on opposite sides. The line runs between the outermost of these corners. The
+      distance from an edge is convex, so all of the line is within ``tolerance`` of both edges, not only its ends.
+    * A corner that touches but is on no such line is a point of contact.
+
+    ``known`` holds, for each part of an answer that the caller has, its points (a line goes from the first to the last).
+    It is complete if each contact is within ``tolerance`` of one part and no part of several points is shorter than that.
+    Otherwise the answer is ``(lines, points)`` of corners, a corner being ``(region, loop, index)``. It is refused if a
+    point of ``known`` is not explained by the contacts, if regions touch on the same side of an edge (they overlap),
+    or if corners are within ``tolerance`` in the plane but not in space.
+    """
+    names, after, before, stored = ([], []), {}, {}, {}
+    for side, region in enumerate((first, second)):
+        for loop, ring in enumerate(region):
+            made = [(side, loop, index) for index in range(len(ring))]
+            names[side].extend(made)
+            for name, other, point in zip(made, made[1:] + made[:1], ring):
+                after[name], before[other], stored[name] = other, name, tuple(map(float, point))
+
+    # Everything exact is done in integers: all numbers times one power of two (a stored double is n / 2**k).
+    def ratios(point):
+        try:
+            return [float(value).as_integer_ratio() for value in point]
+        except (OverflowError, ValueError) as error:
+            raise GeometryError("non-finite geometric quantity") from error
+
+    def integers(rows, scale):
+        return [tuple(n * (scale // d) for n, d in row) for row in rows]
+
+    rows = [ratios(point) for point in stored.values()]
+    parts = [[ratios(point) for point in part] for part in known]
+    origin, *axes = (ratios(vector) for vector in (plane.origin, plane.u_vector, plane.v_vector))
+    scale = max(d for row in (*rows, origin, *(row for part in parts for row in part)) for _, d in row)
+    corners = dict(zip(stored, integers(rows, scale)))
+    u, v = integers(axes, max(d for row in axes for _, d in row))
+    normal = u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]
+    shared = math.gcd(*normal)
+    if not shared:
+        raise GeometryError("plane parameter vectors must be independent")
+    normal = tuple(value // shared for value in normal)
+    size = _integer_dot(normal, normal)
+    limit, unit = float(tolerance).as_integer_ratio()
+    limit, unit = (limit * scale) ** 2, unit ** 2
+
+    def within(point, start, end, *metric):
+        n, d = _squared_distance(point, start, end, *(metric or (normal, size)))
+        return n * unit <= limit * d
+
+    # A corner is compared with the edges whose box it is near. The projection moves each point by its height over the
+    # plane, so in space the distance may be more by that much of both. A difference of two doubles is rounded
+    # monotonically, so nothing that touches is left out.
+    level = _integer_dot(integers([origin], scale)[0], normal)
+    height = max(abs(_integer_dot(point, normal) - level) for point in corners.values())
+    reach = float(tolerance)
+    if height:
+        reach = (reach + 2. * ((math.isqrt(height * height // size) + 1) / scale)) * (1. + 2. ** -40)
+
+    def box(points):
+        return tuple((min(values), max(values)) for values in zip(*points))
+
+    def near(one, other):
+        for (a, b), (c, d) in zip(one, other):
+            if c - b > reach or a - d > reach:
+                return False
+        return True
+
+    whole = [box([stored[name] for name in names[side]]) for side in (0, 1)]
+    touching, meeting, lifted = {}, {}, False
+    for side in (0, 1):
+        points = [(name, tuple((value, value) for value in stored[name])) for name in names[side]]
+        points = [(name, spot) for name, spot in points if near(spot, whole[1 - side])]
+        for edge in names[1 - side] if points else ():
+            extent = box((stored[edge], stored[after[edge]]))
+            for name, spot in points:
+                if near(spot, extent) and within(corners[name], corners[edge], corners[after[edge]]):
+                    lifted = lifted or not within(corners[name], corners[edge], corners[after[edge]], (0, 0, 0), 1)
+                    touching[name] = None
+                    for own in (before[name], name):
+                        meeting.setdefault((edge, own) if side else (own, edge), []).append(name)
+    if not touching:
+        return None
+
+    def product(a, b):
+        return size * _integer_dot(a, b) - _integer_dot(a, normal) * _integer_dot(b, normal)
+
+    def along(edge):
+        return _sub(corners[after[edge]], corners[edge])
+
+    def on_left(edge):
+        """Whether the region is to the left of its edge, seen against ``normal``."""
+        side, loop, _ = edge
+        if (side, loop) not in left:
+            ring, area = [corners[name] for name in names[side] if name[1] == loop], 0
+            for p, q in zip(ring, ring[1:]):
+                p, q = _sub(p, ring[0]), _sub(q, ring[0])
+                area += _integer_dot(normal, (p[1] * q[2] - p[2] * q[1], p[2] * q[0] - p[0] * q[2], p[0] * q[1] - p[1] * q[0]))
+            left[side, loop] = (area > 0) == (loop == 0)
+        return left[side, loop]
+
+    left, lines, overlap = {}, [], False
+    for (one, two), found in sorted(meeting.items()):
+        if len(found) < 2:
+            continue
+        way = along(one)
+        found = sorted(found, key=lambda name: product(_sub(corners[name], corners[one]), way))
+        if within(corners[found[0]], corners[found[-1]], corners[found[-1]]):
+            continue
+        if (on_left(one) != on_left(two)) == (product(way, along(two)) > 0):
+            lines.append((found[0], found[-1]))
+        else:
+            overlap = True
+
+    # A part is its points in integers and their box. A point is a pair of the same.
+    def spot(name):
+        return corners[name], tuple((value, value) for value in stored[name])
+
+    def on(point, part):
+        return near(point[1], part[1]) and within(point[0], part[0][0], part[0][-1])
+
+    chords = [([corners[name] for name in line], box([stored[name] for name in line])) for line in lines]
+    ends = {name for line in lines for name in line}
+    points = []
+    for name in touching:
+        if name not in ends and not any(on(spot(name), part) for part in (*chords, *(([p], q) for p, q in map(spot, points)))):
+            points.append(name)
+    parts = [(integers(part, scale), box(points_of)) for part, points_of in zip(parts, known)]
+    if (all(any(on(spot(p), part) and on(spot(q), part) for part in parts) for p, q in lines)
+            and all(any(on(spot(name), part) for part in parts) for name in points)
+            and not any(len(part) > 1 and within(part[0], part[-1], part[-1]) for part, _ in parts)):
+        return None
+    chords.extend(([p], q) for p, q in map(spot, touching))
+    if overlap or lifted or not all(
+            any(on((point, tuple((value, value) for value in place)), chord) for chord in chords)
+            for (part, _), places in zip(parts, known) for point, place in zip(part, places)):
+        raise GeometryError("coplanar_contact_unresolved")
+    return lines, points

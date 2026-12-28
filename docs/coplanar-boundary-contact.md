@@ -1,0 +1,62 @@
+# Flat plates in one plane that touch along their edges
+
+Applies to two flat faces with straight edges whose planes the support predicate has found to be the same (`COINCIDENT`), in
+`query_intersection`, `plan_imprint`, `plan_intersections` and `survey_intersections`. Code: `planar_exact.coplanar_contacts`,
+called from `intersections._query_planar_faces`. Tests: `tests/test_coplanar_boundary_contact.py`.
+
+## The fault (until 2026-12-28)
+
+The answer was the polygon overlay of the two outlines (shapely), which has no tolerance. The stored points of a plate that is
+turned out of the axes are rounded, so an edge of one plate and a longer edge of another that carries it are not on exactly one
+line: they are 1e-16 to 1e-13 m apart, or over each other, or cross. The overlay was then empty, or a point, or a sliver over a
+part of the edge. The planner took it as it was. A joint of two plates was connected along a part of its length, or not at all,
+without a message. A whole common edge with the same end points in both plates was not affected in a plan. The query of one pair
+was also wrong for plates along the axes, because it uses the axes of the first face, which need not be those of the model.
+
+## The rule
+
+Each corner of one face is compared with each edge of the other, with the length tolerance that the pair already has
+(`TolerancePolicy.effective_length`, 1e-9 m for plates up to 1000 m). All is decided in whole numbers on the stored points as they
+are projected onto the plane of the first face, so rounding decides nothing.
+
+1. A corner **touches** an edge if it is at most the tolerance away.
+2. Two edges touch **along a line** if at least two of their four ends touch the other edge, more than the tolerance from each
+   other, and the two plates lie on opposite sides. The line goes from the first to the last of these corners.
+3. A corner that touches and is on no such line is a **point** of contact. A plan makes no connection of it, as before.
+
+The overlay is still asked first. Its answer is kept, to the last bit, if every line and point of the rule is in it. If one is not,
+the answer is made of all lines and points of the rule.
+
+**Why no wrong connection follows.** The distance to a straight edge is a convex function along a line. Both ends of the line are
+within the tolerance of both edges, so every point between them is too. Nothing is connected over a larger distance, and plates
+that lie over each other along the edge are not taken for neighbours. Edges that touch in one corner and part by more than the
+tolerance at the other are a point contact, also if they part slowly.
+
+**Refused, with `coplanar_contact_unresolved`** (`UNCLASSIFIED` in a query), and only where the overlay lacks a part of the contact:
+
+- the overlay has something that is not at a contact of the rule;
+- two edges touch with both plates on the same side, so the plates overlap in a strip;
+- a corner is within the tolerance as seen in the plane, but not in space, because the planes are apart by nearly the tolerance.
+
+## What is as it was
+
+- An overlap with more area than `TolerancePolicy.effective_area` is a region, and a plan refuses it
+  (`positive-area overlap requires an explicit ownership policy`), also if it is thinner than the length tolerance. Small plates far
+  from the origin meet this: a common edge of 0.4 m plates at 1 km can overlap by more than that area by rounding alone.
+- An overlap with less area than that is not reported if the rule finds nothing missing (see the open defects in
+  [coplanar-edge-joined.md](coplanar-edge-joined.md)).
+- A gap over the tolerance is no contact. The rule for planes that are not quite parallel
+  ([coplanar-edge-joined.md](coplanar-edge-joined.md)) is another one, and is not changed: it joins common model edges only.
+- Faces with a curved edge go through the material arrangement, which has the tolerance.
+
+## What changed for models along the axes
+
+Plans are the same to the last bit unless an answer was incomplete: at slanted edges, which are rounded there too, and at gaps of
+at most the tolerance, which are contacts now. Pair queries are corrected as described above.
+
+## Known, not changed here
+
+`query_intersection` and `plan_imprint` of two plates that meet **at an angle**, one with its edge on the other, clip the
+exact line of the two planes without a tolerance. In turned models the answer can be a part of the edge, or `DISJOINT`.
+`strict_audit` clips in the same way and can leave out `face_face_crossing` there; it still names the edges and corners.
+`plan_intersections` clips with the tolerance and is right.
