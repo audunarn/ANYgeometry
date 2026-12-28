@@ -1229,3 +1229,37 @@ def test_the_audit_still_sees_a_shell_through_a_wall(make, x, y, z):
     make(model)
     side_shell(model, x, y, z)
     assert not strict_audit(model).clean
+
+
+@pytest.mark.parametrize("cut", ["section", "side of a shell"])
+@pytest.mark.parametrize("low, kept", [(.002, True), (-.05, False)])
+def test_a_deck_cut_to_a_hull_counts_with_its_edge_not_with_boxes(cut, low, kept):
+    """A leaning deck over a dome, with one edge on a curved hull: boxes round parts of that edge stand out of the deck."""
+    from anygeometry.support_curves import PlaneNurbsCurve
+    (c, s), (e, f) = ((math.cos(angle), math.sin(angle)) for angle in (.12, .1))
+    turn = np.array([(c, 0, s), (0, 1, 0), (-s, 0, c)]) @ np.array([(1, 0, 0), (0, e, -f), (0, f, e)])
+    at = lambda *point: tuple(map(float, turn @ point))
+    dome = shell(height=4.)
+    z = float(dome.evaluate(.5, .5)[2]) + low
+    leaning = NurbsSurface(4, 4, knots(4, 5), knots(4, 5), tuple(tuple(at(*point) for point in row) for row in dome.controls))
+    line = [(1., 3.), (1.5, 3.6), (2.5, 3.6), (3., 3.)]
+    lift = (-.7, .9) if cut == "section" else (0., .9)
+    hull = NurbsSurface(3, 1, knots(3, 4), knots(1, 2), tuple(tuple(at(x, y, z + up) for up in lift) for x, y in line))
+    deck = Plane(at(0, 0, z), at(1, 0, 0), at(0, 1, 0))
+    if cut == "section":
+        edge = PlaneNurbsCurve.from_plane(deck, hull, 0)
+        if np.linalg.norm(edge.evaluate(0.) - at(1, 3, z)) > 1.:
+            edge = edge.subcurve(1., 0.)
+    else:
+        edge = CurveOnSurface(hull, NurbsCurve(1, (0., 0., 1., 1.), ((0., 0.), (1., 0.))))
+    model = GeometryModel()
+    patch(model, leaning)
+    a, b = model.add_points([tuple(map(float, edge.evaluate(end))) for end in (0., 1.)])
+    c, d = model.add_points([at(3, 1, z), at(1, 1, z)])
+    model.add_face([model.add_curve(a, b, edge), model.add_line(b, c), model.add_line(c, d), model.add_line(d, a)], surface=deck)
+    far_beam(model)
+    if kept:
+        assert plan_intersections(model, operands(model), policy=POLICY).arrangements == ()
+    else:
+        with pytest.raises(GeometryError, match=INTERIOR):
+            plan_intersections(model, operands(model), policy=POLICY)

@@ -31,7 +31,7 @@ import numpy as np
 from .arrangement_geometry import BezierPath, LinePath, freeze_edge
 from .exact_curves import EllipticArc
 from .extrusions import EllipseDirectrix
-from .nurbs import NurbsCurve, NurbsSurface, _knot_interval
+from .nurbs import CurveOnSurface, NurbsCurve, NurbsSurface, _knot_interval
 from .surfaces import Cone, Cylinder, ExtrudedSurface, Plane, RuledSurface
 
 #: Cell pairs examined for one pair of faces, after a look at the boxes of their first cells; then the pair counts as
@@ -222,6 +222,8 @@ def _pieces(curve, count=1):
             corners = curve.subcurve(*ends).controls
         elif isinstance(curve, NurbsCurve):
             corners = [tuple(map(float, point)) for point in curve._active_controls(*ends)]
+        elif _has_controls(curve):                          # along the lines of its surface
+            corners = [tuple(map(float, point)) for point in curve._iso_hull(*ends)]
         else:
             low, high = curve.bounds(*ends)
             corners = [[(low, high)[j >> k & 1][k] for k in range(3)] for j in range(8)]
@@ -476,14 +478,32 @@ def curves_body(curves, support=None, fine=False):
         directions = [tuple(normal), *(tuple(line) for line in lines[:16])]
     elif isinstance(support, (Cylinder, Cone)):
         directions = [tuple(support.axis)]
-    bent = not fine and any(not isinstance(curve, LinePath) for curve in curves)
-    return Body([[tuple(point) for curve in curves for _a, _b, part in _pieces(curve, _FINE if fine else 1) for point in part]],
-                _hull_error(curves), directions, finer=(lambda: curves_body(curves, support, True)) if bent else None)
+    bent, points, off = not fine and any(not isinstance(curve, LinePath) for curve in curves), [], 0.
+    for curve in curves:
+        pieces = _pieces(curve, _FINE if fine else 1)
+        corners = np.array([point for _a, _b, part in pieces for point in part], dtype=float)
+        if isinstance(support, Plane) and not _has_controls(curve):
+            # The curve lies in the plane, the corners of its boxes do not: they are laid on it. What its ends are off counts.
+            origin = np.asarray(support.origin, dtype=float)
+            corners = corners - np.outer((corners - origin) @ normal, normal)
+            ends = np.array([end for piece in pieces for end in piece[:2]], dtype=float)
+            off = max(off, 2 * float(np.max(np.abs((ends - origin) @ normal))) + 32 * _EPS * float(
+                max(np.max(np.abs(origin)), np.max(np.abs(corners)))))
+        points.extend(corners)
+    return Body([points], _hull_error(curves) + off, directions,
+                finer=(lambda: curves_body(curves, support, True)) if bent else None)
+
+
+def _has_controls(curve):
+    """Whether :func:`_pieces` has corners close to the curve; else it takes the boxes of its parts."""
+    return isinstance(curve, (LinePath, EllipticArc, BezierPath, NurbsCurve)) or (
+        isinstance(curve, CurveOnSurface) and curve._iso_world() is not None)
 
 
 def _hull_error(curves):
     """How far the corners of :func:`_pieces` can be off: of arcs by the rounding of the angles, and of sums in which the
-    centre and the radii can cancel; of parts of a Bezier curve by the two divisions that give them."""
+    centre and the radii can cancel; of parts of a Bezier curve by the two divisions that give them; of a line of a
+    NURBS surface by the evaluation of the surface."""
     return max((float(np.max(_corner_moves(curve))) for curve in curves), default=0.)
 
 
@@ -491,6 +511,8 @@ def _corner_moves(curve):
     """The same per coordinate."""
     if isinstance(curve, BezierPath):
         return 8 * _EPS * (len(curve.controls) * np.ptp(curve.controls, axis=0) + np.max(np.abs(curve.controls), axis=0))
+    if isinstance(curve, CurveOnSurface) and curve._iso_world() is not None:
+        return curve._float_margin()
     if not isinstance(curve, EllipticArc):
         return np.zeros(3)
     return (8 * _EPS * (abs(curve.start_angle) + abs(curve.sweep_angle) + 4) * (np.abs(curve.u_vector) + np.abs(curve.v_vector))

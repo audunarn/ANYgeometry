@@ -236,6 +236,8 @@ cone with its apex needs a distance of about 0.01 mm per metre of rim radius on 
 about 0.1 mm per metre of its radius, one on a closed spline about 0.2 mm per metre of its width; beyond that the proof holds for flat and other convex neighbours outside, however
 they are turned. A neighbour that starts at a corner of the single rim is proved apart from there on; what meets within a
 thousand tolerances of that corner (1e-6 to 1e-5 m by default) counts as the joint at the corner.
+An edge of the neighbour that is an intersection curve, or runs slantwise over a NURBS surface, is only known by boxes round
+its parts: it adds a few hundredths of its length to the distance needed, for a flat plate only within the plane of the plate.
 
 Known limit: a surface may lie off its edges by the effective surface residual of the model's tolerance (by default
 1e-8 m, or 1e-12 of the size of the face where that is more, so for faces over 10 km), and
