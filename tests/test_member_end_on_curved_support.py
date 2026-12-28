@@ -334,3 +334,48 @@ def test_a_curve_without_a_proof_of_its_own_leaves_the_support_where_a_point_doe
     low = 0. if z[0] < z[1] else 1.
     assert _stays_on_support(chart, low, abs(low - 3e-9), beside, 1e-9)
     assert not _stays_on_support(chart, low, 1 - low, beside, 1e-9)
+
+
+# ---- review round 8
+
+def _parameters(model):
+    return sorted(parameter for contact in _plan(model).contacts for _edge, parameter in contact.member_parameters)
+
+
+def test_a_spline_that_leaves_the_tip_and_comes_back_has_two_contacts():
+    """R8-3: all of it lies at the height of the tip, where the radius is zero and the distance went unchecked."""
+    model, near = GeometryModel(), 2. ** -41
+    _pointed(model)
+    q = model.add_points([(near, 0., 0.), (1., 0., 0.), (-2. - near, 0., 0.)])
+    model.add_member([model.add_spline(q[0], [q[1]], q[2])])
+    assert _parameters(model) == pytest.approx([0., .5], abs=1e-6)
+
+
+def test_a_spline_that_passes_beyond_the_rim_has_two_contacts():
+    """R8-4: it stays within 1e-9 m of the cylinder, but runs 2 mm beyond the end of the pipe in between."""
+    model = GeometryModel()
+    _patch(model, 2., 2., np.zeros(3))
+    t = np.polynomial.Polynomial([0., 1.])
+    radius, height = 2 - 1e-8 * (t - .4) ** 3 - 2e-10 * (t - .4), .2 * (t - .1) * (t - .3)
+
+    def controls(polynomial):
+        terms = [*polynomial.coef, 0., 0.][:4]
+        return [sum(math.comb(i, j) / math.comb(3, j) * terms[j] for j in range(i + 1)) for i in range(4)]
+
+    q = model.add_points([(.6 * r, .8 * r, z) for r, z in zip(controls(radius), controls(height))])
+    model.add_member([model.add_spline(q[0], q[1:3], q[3])])
+    assert _parameters(model) == pytest.approx([0., .4], abs=1e-2)
+
+
+def test_an_arc_that_leaves_by_a_little_more_than_the_tolerance_has_two_contacts():
+    """R8-6: 1e-13 m more, on a radius of 50 m; the bound of the rounding was four times too wide."""
+    model = GeometryModel()
+    _quarter_pipe(model, 50., 1.)
+    centre, radius = np.array((30 * math.cos(.7), 30 * math.sin(.7), .5)), 20 + 1e-9 + 1e-13
+    from anygeometry.exact_curves import EllipticArc
+    from anygeometry.member_arrangements import _stays_on_support
+    arc = EllipticArc(tuple(centre), (radius, 0., 0.), (0., radius, 0.), .7 - 5e-6, 5.05e-4)
+    pipe = model.faces[1].surface
+    assert not _stays_on_support(arc, 0., 1., pipe, 1e-9)
+    closer = EllipticArc(tuple(centre), (20 + 1e-9 - 1e-13, 0., 0.), (0., 20 + 1e-9 - 1e-13, 0.), .7 - 5e-6, 5e-6 + 1e-6)
+    assert _stays_on_support(closer, 0., 1., pipe, 1e-9)

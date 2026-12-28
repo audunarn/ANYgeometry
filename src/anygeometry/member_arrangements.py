@@ -316,8 +316,8 @@ def _with_touching_ends(curve, domain, hits, tolerance):
     for end, hit in ((0., min(hits, default=None)), (1., max(hits, default=None))):
         if (end != hit and _near_support(domain.support, curve.evaluate(end), tolerance)
                 and domain.contains(curve, end, tolerance)
-                # an end that reaches the next hit without leaving the support by more than the tolerance is that hit
-                and not (hit is not None and _stays_on_support(curve, end, hit, domain.support, tolerance))):
+                # an end that reaches the next hit without leaving the face by more than the tolerance is that hit
+                and not (hit is not None and _stays_on_face(curve, end, hit, domain, tolerance))):
             ends.append(end)
     return sorted((*hits, *ends)) if ends else hits
 
@@ -346,6 +346,16 @@ def _near_support(support, point, tolerance):
         apex = [float(a - first / slope * b) for a, b in zip(support.origin, support.axis)]
         return math.dist(apex, point) <= tolerance
     return False
+
+
+def _stays_on_face(curve, start, end, domain, tolerance):
+    """As :func:`_stays_on_support`, and no point of 33 in between is outside the edges of the face."""
+    if not _stays_on_support(curve, start, end, domain.support, tolerance):
+        return False
+    try:
+        return all(domain.contains(curve, start + k * (end - start) / 32, 2 * tolerance) for k in range(1, 32))
+    except GeometryError:                                    # not decided: the crossing that was found stands alone
+        return True
 
 
 def _stays_on_support(curve, start, end, support, tolerance):
@@ -423,15 +433,15 @@ def _halves(controls, t):
 
 
 def _positive_where(terms, guard):
-    """Whether a polynomial is not negative wherever ``guard`` is positive, both by their Bernstein coefficients.
+    """Whether a polynomial is not negative wherever ``guard`` is not, both by their Bernstein coefficients.
 
     A place where it only touches zero is narrowed down to the spacing of the parameters and counts as positive."""
     todo = [(terms, guard, 0)]
     while todo:
         terms, guard, depth = todo.pop()
-        if min(terms) >= 0 or max(guard) <= 0:
+        if min(terms) >= 0 or max(guard) < 0:
             continue
-        if any(terms[k] < 0 < guard[k] for k in (0, -1)):
+        if any(terms[k] < 0 <= guard[k] for k in (0, -1)):
             return False
         if depth < 53:
             todo += [(*pair, depth + 1) for pair in zip(_halves(terms, Fraction(1, 2)), _halves(guard, Fraction(1, 2)))]
@@ -485,7 +495,7 @@ def _stays_positive(terms, low, high):
     """Whether ``c0 + c1 cos t + c2 sin t + c3 cos 2t + c4 sin 2t`` stays positive, or zero to the rounding."""
     terms = tuple(map(float, terms))
     size = sum(map(abs, terms))
-    error = 16 * np.finfo(float).eps * size
+    error = 4 * np.finfo(float).eps * size                    # a term: the sine 1 ulp, the product and four sums 1/2 each
     bend = abs(terms[1]) + abs(terms[2]) + 4 * (abs(terms[3]) + abs(terms[4]))
     todo = [(low, high)]
     while todo:
