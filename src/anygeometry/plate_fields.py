@@ -921,6 +921,8 @@ def _ranked(loops, surface, around, curves):
     """
     round_ = [surface.kind in (Cylinder, Cone) and abs(_turn(loop, surface)) > math.pi for loop in loops]
     outer = [not turns and all((line.face, line.number) in around for line in loop) for loop, turns in zip(loops, round_)]
+    if len(loops) == 2 and sum(outer) == 1 and not any(round_):
+        return loops if outer[0] else loops[::-1]   # the sizes decide nothing
     sizes = [_size(loop, None if turns else surface, curves, 4) for loop, turns in zip(loops, round_)]
     if sum(outer) > 1 and surface.kind is not None and not any(round_):
         for power in range(4, 13):
@@ -943,13 +945,19 @@ def _turn(loop, surface):
 def _size(loop, surface, curves, power):
     """``(area, how far it may be wrong)`` of a loop on a surface, or as it is seen where it is largest: with 2 ** power steps in each
     curved line, extrapolated to steps without end. The difference to what half as many steps give is more than the error."""
-    whole, wrong, start = 0., 0., np.array(loop[0].points[0])
+    flat, start = surface is None or surface.kind in (Plane, None), loop[0].points[0]
+    if flat and all(len(line.points) == 2 for line in loop):
+        steps = [_step(start, line.points[0]) for line in loop]
+        parts = [_cross(one, two) for one, two in zip(steps, steps[1:])]
+        reach, far = max(abs(value) for step in steps for value in step), max(abs(value) for line in loop for value in line.points[0])
+        return math.hypot(*(sum(part[axis] for part in parts) / 2 for axis in range(3))), _ROUNDING * len(loop) * reach * (reach + far)
+    whole, wrong, start = 0., 0., np.array(start)
     for line in loop:
         points = np.array(line.points)
         if len(points) > 2 and power > 4:
             more, step = np.asarray(curves[line.face][line.number].evaluate(np.linspace(0., 1., 2 ** power + 1)), dtype=float), 2 ** (power - 4)
             points = more if math.dist(more[step], points[1]) <= math.dist(more[-1 - step], points[1]) else more[::-1]
-        if surface is None or surface.kind in (Plane, None):
+        if flat:
             steps = points - start
             part = lambda step: np.cross(steps[:-1:step], steps[step::step]).sum(axis=0) / 2
         else:                                       # the area on the surface is the sum of height, weighted by the radius, times angle
