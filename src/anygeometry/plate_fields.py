@@ -27,7 +27,7 @@ What the fields mean, for strength or for a mesh, is for the caller to say. Cont
   Two surfaces are the same at a line only within the smaller tolerance of the two plates.
 * **Short lines.** A line that is not certain to be larger than a place, on its plate, on one that continues it there or in its field, is
   too short to say what it does: whether it joins two plates, belongs to an opening or cuts off a corner. It joins nothing by itself, and
-  where both of its ends are one place it is left out. Every field with such a line, or beside one, says ``short_line`` and is not proven;
+  where both of its ends are one place it is left out. Every field on either side of such a line says ``short_line`` and is not proven;
   what it gives is then the likely answer only, and may depend on how the lines there are divided.
 * **Contacts** are points away from the lines of the fields: one within the tolerance of its own plate from a line of a field with
   that plate is on that line and is not listed. That is never the larger one of a plate beside it, which would hide contacts on a
@@ -626,15 +626,19 @@ def _continued(line, plates):
 
 
 def _at_short_lines(plates, cells, curves):
-    """The cells with a line that is too short for a plate of their field or one that continues it, and those of the plates beside it."""
-    short = set()
+    """The cells on both sides of a line that is too short for a plate of a field there or one that continues it."""
+    short, users = set(), defaultdict(list)
+    for keys in cells:
+        for cell, used in keys.items():
+            for key in used:
+                users[key].append(cell)
     for keys in cells:
         size = max(plates[face].tolerance for face, _number in keys)
-        for cell, used in keys.items():
+        for used in keys.values():
             for face, index in used:
                 line = plates[face].lines[index]; beyond = _continued(line, plates)
                 if _within(line, curves, max([size, *(plates[other].tolerance for other in beyond)])):
-                    short.add(cell)
+                    short.update(users[face, index])
                     for other in beyond:            # a larger plate may not have this line
                         short.update(_beside(plates[other], line, curves))
     return short

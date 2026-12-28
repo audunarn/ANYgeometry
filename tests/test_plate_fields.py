@@ -1435,3 +1435,19 @@ def test_a_line_that_is_short_for_a_plate_of_the_next_field_is_a_doubt_here_too(
         model.add_member([edge])
     found = fields(model).fields; assert len(found) == (2 if members else 1)
     assert [field.proven for field in found] == [not short] * len(found) and all(("short_line" in codes(field)) == short for field in found)
+
+
+@pytest.mark.parametrize("part, short", [(.02, True), (.03, False)])
+@pytest.mark.parametrize("wall", [False, True])
+def test_a_line_that_is_short_for_the_field_on_one_side_is_a_doubt_on_the_other_side_too(wall, part, short):
+    """A member or a wall divides a square, with places of 10 mm, in two fields; the lower one goes on in a plate of which a place is 27 mm."""
+    model = GeometryModel(tolerance=ag.TolerancePolicy(length=1e-3, relative_length=3e-4))
+    square = outline(model, [(0, 0, 0), (1, 0, 0), (1, .5, 0), (1, 1, 0), (0, 1, 0), (0, .5, 0)])
+    outline(model, [(1, 0, 0), (10, 0, 0), (10, .5, 0), (1, .5, 0)]); stops = [(x, .5, 0.) for x in (0., .48, .48 + part, 1.)]
+    for one, two in zip(stops, stops[1:]):
+        if wall:
+            outline(model, [one, two, (two[0], .5, .3), (one[0], .5, .3)])
+        else:
+            beam(model, one, two)
+    found = of(fields(model), square); assert sorted(len(field.cells) for field in found) == [1, 2]
+    assert [("short_line" in codes(field), field.proven) for field in found] == [(short, not short)] * 2
