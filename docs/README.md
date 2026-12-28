@@ -27,6 +27,7 @@ sections that name a release or a date keep that scope.
 | [NATIVE_CORE.md](NATIVE_CORE.md) | Optional compiled core and backend selection |
 | [PARTIAL_LOOP_CERTIFICATION.md](PARTIAL_LOOP_CERTIFICATION.md) | Partial material loops (R4) |
 | [PARTIAL_LOOP_FOLD_CONTINUITY_DESIGN.md](PARTIAL_LOOP_FOLD_CONTINUITY_DESIGN.md) | Partial loops: fold continuity, reversed curves (R4) |
+| [PLATE_FIELDS.md](PLATE_FIELDS.md) | Fields of plates between the lines where plates and members meet them |
 | [QUADRATIC_MATERIAL_CONTRACT_DESIGN.md](QUADRATIC_MATERIAL_CONTRACT_DESIGN.md) | Quadratic (T6/Q8) material source cells |
 | [QUADRATIC_STATION_DESIGN.md](QUADRATIC_STATION_DESIGN.md) | Quadratic cells: rational stations |
 | [QUADRIC_INTERSECTIONS.md](QUADRIC_INTERSECTIONS.md) | Cone supports and quadric intersection branches |
