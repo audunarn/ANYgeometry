@@ -475,6 +475,7 @@ class SteepSection:
     """
 
     def __init__(self, plane, cone, tolerance):
+        self.cone = cone
         self.first = first = RuledSupport.from_surface(cone)
         normal, slope = exact_vector(plane.normal), exact(first.slope)
         axis, radial, transverse = map(exact_vector, (first.axis, first.radial_direction,
@@ -561,6 +562,22 @@ class SteepSection:
         return (min(map(min, ends)), max(map(max, ends)), max(abs(a - b) for a, b in ends),
                 max(abs(a - b) for a, b in zip(*ends)))
 
+    def beyond(self, points):
+        """How far some points of the cone lie beyond its nominal patch: before and after its angles, below and above its
+        stations, or 0 within the rounding of the coordinates."""
+        first, cone = self.first, self.cone
+        rows = np.asarray(points, dtype=float) - np.asarray(first.origin, dtype=float)
+        z, x, y = (rows @ np.asarray(v, dtype=float) for v in (first.axis, first.radial_direction, first.circumferential_direction))
+        low, high = _axial_range(cone)
+        middle, half = cone.start_angle + cone.sweep_angle / 2, abs(cone.sweep_angle) / 2
+        wide = np.hypot(x, y)
+        turns = (np.arctan2(y, x) - middle + math.pi) % (2 * math.pi) - math.pi
+        turns = np.where(wide > 4 * self.tolerance, turns, 0.)
+        slack = self.rounding / np.maximum(wide, 4 * self.tolerance)
+        before, after = (float(max(0., np.max(side * turns - half - slack))) for side in (-1, 1))
+        return ((before, after) if cone.sweep_angle > 0 else (-after, -before)) + tuple(
+            Fraction(excess) if excess > self.rounding else 0 for excess in (float(low - z.min()), float(z.max() - high)))
+
     def strip(self, begin, end, s0, s1):
         """Where the cone between two angles and stations is within the tolerance of the plane: the ends of a chord, a
         point of the cone beside its middle, and how far from the chord a point of that strip can be. None where the
@@ -570,31 +587,35 @@ class SteepSection:
         ``|u'| <= U = |h - c|/(A s^2 |sin(u)|)`` and ``|u''| <= U (2/s + U/|sin(u)|)``, which bounds its distance from the
         line between its ends; and the point of the cone at an angle linear in ``s`` has a second derivative of at most
         ``r' (2 |u'| + s u'^2)``."""
-        size, level, tolerance = math.sqrt(float(self.a2)), float(self.c), self.tolerance + self.rounding
+        size, tolerance = math.sqrt(float(self.a2)), self.tolerance + self.rounding
+        # From the station ``at``: that of a cone that is nearly a cylinder is so large that its rounding is metres
+        at = (Fraction(s0) + Fraction(s1)) / 2
+        level, base = float(self.c + self.b0 * at), size * float(at)
+        s0, s1 = float(s0 - at), float(s1 - at)
         branch = math.floor(min(begin - self.phi, end - self.phi) / math.pi)
         turned = [min(max(angle - self.phi, branch * math.pi), (branch + 1) * math.pi) for angle in (begin, end)]
         if max(begin - self.phi, end - self.phi) > (branch + 1) * math.pi or not size or s0 == s1:
             return None
-        rows = [(float(self.b0) + size * math.cos(u)) for u in turned]     # the height is c + row s at an end of the cell
-        held = [s for s in map(float, (s0, s1)) if min(level + row * s for row in rows) <= tolerance
-                and max(level + row * s for row in rows) >= -tolerance]
-        held += [s for row in rows if row for h in (-tolerance, tolerance) for s in [(h - level) / row]
+        rows = [(level + base * math.cos(u), float(self.b0) + size * math.cos(u)) for u in turned]   # height at an end: p + q s
+        held = [s for s in (s0, s1) if min(p + q * s for p, q in rows) <= tolerance
+                and max(p + q * s for p, q in rows) >= -tolerance]
+        held += [s for p, q in rows if q for h in (-tolerance, tolerance) for s in [(h - p) / q]
                  if min(s0, s1) < s < max(s0, s1)]
-        if len(held) < 2 or max(held) == min(held) or min(held) * max(held) <= 0:
+        if len(held) < 2 or max(held) == min(held) or (float(at) + s0) * (float(at) + s1) <= 0:
             return None
         a, b = min(held), max(held)
-        cosines = [[(h - level - float(self.b0) * s) / (size * s) for h in (-tolerance, tolerance)] for s in (a, b)]
+        cosines = [[(h - level - float(self.b0) * s) / (base + size * s) for h in (-tolerance, tolerance)] for s in (a, b)]
         if any(abs(value) >= 1 for row in cosines for value in row):
             return None
         turns = [[math.pi * branch + math.acos(value) if branch % 2 == 0 else math.pi * (branch + 1) - math.acos(value)
                   for value in row] for row in cosines]
         sine = min(math.sqrt((1 - value) * (1 + value)) for row in cosines for value in row)
-        near, wide, long = min(abs(a), abs(b)), max(abs(a), abs(b)), b - a
-        most = (abs(level) + tolerance) / (size * near * near * sine)
+        near, wide, long = *sorted((abs(float(at) + a), abs(float(at) + b))), b - a
+        most = (abs(float(self.c)) + tolerance) / (size * near * near * sine)
         ends = [self.phi + sum(row) / 2 for row in turns]
         off = max(abs(row[0] - row[1]) / 2 for row in turns) + most * (2 / near + most / sine) * long * long / 8
         turn, rim = abs(ends[1] - ends[0]), abs(float(self.slope))
-        return (self._on_cone(ends[0], a), self._on_cone(ends[1], b), self._on_cone(sum(ends) / 2, (a + b) / 2),
+        return (*(self._on_cone(angle, at + Fraction(s)) for angle, s in zip((*ends, sum(ends) / 2), (a, b, (a + b) / 2))),
                 rim * wide * off + rim * (2 * turn * long + wide * turn * turn) / 8)
 
     def lowest_ruling(self):

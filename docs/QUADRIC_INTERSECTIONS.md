@@ -154,6 +154,10 @@ not counted, up to 1e-4 m or so (more for a plate nearly square to the axis). Th
 and behind contacts. Charts do not need it: the chords have followed all of the section. A plate 1 mm beside the axis that ends
 1e-6 m before the wall would need thousands of such cells: only a thin slanted strip of each is near the plane. So a cell is
 clear too when that strip is off a face; `SteepSection.strip` gives a chord along it and bounds how far from it the strip runs.
+The proof covers the edges of the cone face as they were drawn, also where they reach beyond the nominal cone.
+
+What it does not promise: a touch in a point, or a line under 1e-6 m, in the tolerance band around the wall, a rim or an edge can
+be left out (one contact stands for its surroundings), and a plate that is clear by less than 1e-6 m can be refused.
 
 **One distance.** Every contact and every end of a curve that this route gives, and every member end it adds, lies within the
 tolerance of the finite faces (`on_face`): the distance in space to the nearest point of the trimmed face. The distance to

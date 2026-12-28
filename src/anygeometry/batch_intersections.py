@@ -3061,7 +3061,11 @@ def _apart(section, plane, cone, known, tolerance, check):
         return False
 
     everything = edges
-    todo = [(support.start_angle, support.start_angle + support.sweep_angle, *section.ends, edges)]
+    # the edges of the face as they were drawn may reach beyond the nominal patch
+    drawn = np.array([curve.evaluate(t) for curve in curves[1] for t in (0., .25, .5, .75, 1.)], dtype=float)
+    beyond = section.beyond(drawn)
+    todo = [(support.start_angle - beyond[0], support.start_angle + support.sweep_angle + beyond[1],
+             section.ends[0] - beyond[2], section.ends[1] + beyond[3], edges)]
     for _ in range(1024):
         if not todo:
             return True

@@ -468,3 +468,20 @@ def test_a_member_that_leaves_the_rim_between_its_ends(dip, contacts):
     start, control, end = model.add_points([(.6 * x - .8 * y, .8 * x + .6 * y, z) for x, y, z in poles])
     model.add_member([model.add_spline(start, [control], end)])
     assert len(_contacts(model)) == contacts
+
+
+@pytest.mark.parametrize("notch, contacts", [(.01, 2), (.0004, 2), (None, 0)])
+def test_a_member_along_the_wall_across_a_notch_ends_on_both_sides(notch, contacts):
+    """R12-4: the notch, 1 cm or less, lay between two of the 31 points that decided whether the member stays."""
+    model, at = GeometryModel(), lambda a, z, r=2.: (r * math.cos(a), r * math.sin(a), z)
+    corners = [(0., 0.), (1., 0.), (1., 1.), (0., 1.)]
+    if notch:
+        corners[2:2] = [(1., .503), (.3, .503), (.3, .503 + notch), (1., .503 + notch)]
+    ids, edges = model.add_points([at(*corner) for corner in corners]), []
+    for k, (one, other) in enumerate(zip(corners, corners[1:] + corners[:1])):
+        a, b = ids[k], ids[(k + 1) % len(ids)]
+        edges.append(OrientedEdge(model.add_line(a, b) if one[0] == other[0] else model.add_arc(
+            a, model.add_points([at((one[0] + other[0]) / 2, one[1])])[0], b), True))
+    model.add_face_from_loop(edges, surface=Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2., 1., 0., 1.))
+    model.add_member([model.add_line(*model.add_points([at(.5 - 1e-5, .1, 2. + 3e-10), at(.5 + 1e-5, .9, 2. + 3e-10)]))])
+    assert len(_contacts(model)) == contacts

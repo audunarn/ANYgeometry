@@ -1161,3 +1161,30 @@ def test_the_strip_near_the_plane_stays_within_its_bound(seed):
                     foot = p + u * min(max(float((point - p) @ u) / float(u @ u), 0.), 1.)
                     assert np.linalg.norm(point - foot) <= strip[3] + 1e-13
     assert met > 1000
+
+
+def test_the_strip_of_a_cone_that_is_nearly_a_cylinder():
+    """R12-5: its stations from the apex are 2e8 m, and their rounding took the strip off the point it was made for."""
+    from anygeometry.quadric_supports import SteepSection
+    cone, radius = Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2., 2. + 1e-8, 1., .1, 1.), 2. + 5e-9
+    point = np.array((radius * math.cos(.4), radius * math.sin(.4), .5))
+    plane = Plane(tuple(point), tuple(np.cross((0., 1., 0.), (-.8, 0., .6))), (0., 1., 0.))
+    section = SteepSection(plane, cone, 1e-9)
+    start, end, _, bound = section.strip(.3999, .4001, *(section.first.exact_station(z) for z in (.5 - 1e-6, .5 + 1e-6)))
+    chord = np.subtract(end, start)
+    part = min(max(float((point - start) @ chord) / float(chord @ chord), 0.), 1.)
+    assert np.linalg.norm(point - start - part * chord) <= bound <= 1e-8
+
+
+@pytest.mark.parametrize("below, deck", [(.6e-9, .7e-9), (.1, -.001)])
+def test_a_rim_that_was_drawn_beyond_the_end_of_its_cone_is_not_forgotten(below, deck):
+    """R12-1: the proof looked at the nominal cone alone, and a deck at the drawn rim got no message."""
+    model, at = GeometryModel(), lambda a, z: ((2. - z / 2) * math.cos(a), (2. - z / 2) * math.sin(a), z)
+    p = model.add_points([at(0., -below), at(1., -below), at(1., 1.), at(0., 1.), at(.5, -below), at(.5, 1.)])
+    model.add_face_from_loop([
+        OrientedEdge(model.add_arc(p[0], p[4], p[1]), True), OrientedEdge(model.add_line(p[1], p[2]), True),
+        OrientedEdge(model.add_arc(p[3], p[5], p[2]), False), OrientedEdge(model.add_line(p[0], p[3]), False)],
+        surface=Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2., 1.5, 1., 0., 1.))
+    model.add_plate(model.add_points([(x, y, -below - deck) for x, y in ((-1., -1.), (3., -1.), (3., 3.), (-1., 3.))]))
+    with pytest.raises(GeometryError):
+        _plan(model)

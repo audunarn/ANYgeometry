@@ -15,7 +15,7 @@ from .quadric_curves import QuadricIntersectionCurve
 from .errors import GeometryError
 from .exact_predicates import exact_vector
 from .nurbs import NurbsSurface
-from .material_arrangement import ArrangementPath, ArrangementPoint, _clip, on_face, segment_on_support
+from .material_arrangement import ArrangementPath, ArrangementPoint, _clip, _nearest_on, on_face, segment_on_support
 from .r4_trim_membership import trim_membership_enabled
 from .structural import Orientation
 from .surfaces import Cone, Cylinder, ExtrudedSurface, Plane
@@ -338,15 +338,53 @@ def _near_support(support, point, tolerance):
 
 
 def _stays_on_face(curve, start, end, domain, tolerance):
-    """As :func:`_stays_on_support`, and each of 31 points in between is on the face by the same distance as an end."""
+    """As :func:`_stays_on_support`, and no edge of the face takes it off in between, to a length of 1e-6 m."""
     if type(curve) is LinePath and math.dist(curve.evaluate(start), curve.evaluate(end)) <= tolerance:
         return True                                          # the crossing found is a rounding from the end
     if not _stays_on_support(curve, start, end, domain.support, tolerance):
         return False
     try:
-        return all(on_face(domain, curve.evaluate(start + k * (end - start) / 32), tolerance) for k in range(1, 32))
+        return (all(on_face(domain, curve.evaluate(start + k * (end - start) / 32), tolerance) for k in range(1, 32))
+                and not _passes_an_edge(curve, start, end, domain, tolerance))
     except GeometryError:                                    # not decided: the crossing that was found stands alone
         return True
+
+
+def _passes_an_edge(curve, start, end, domain, tolerance):
+    """Whether a curve that stays on the support leaves the face for more than 1e-6 m, or may do so.
+
+    It is halved until no edge comes near a piece, whose middle then decides for all of it, or a piece runs along an edge.
+    A line that is not a line, an arc or a Bezier curve has been judged by its 31 points alone."""
+    from .batch_intersections import _clear_of
+    if type(curve) is LinePath:
+        bend = 0.
+    elif type(curve) is EllipticArc:
+        bend = (math.hypot(*curve.u_vector) + math.hypot(*curve.v_vector)) * float(curve.sweep_angle) ** 2
+    elif type(curve) is BezierPath:
+        points = np.asarray(curve.controls, dtype=float)
+        bend = (len(points) - 1) * (len(points) - 2) * max(
+            (float(np.linalg.norm(points[k] - 2 * points[k + 1] + points[k + 2])) for k in range(len(points) - 2)), default=0.)
+    else:
+        return False
+    edges = [path.curve for loop in domain.boundaries for path in loop]
+    away = lambda edge, point: float(np.linalg.norm(_nearest_on(edge, point) - point))
+    todo = [(start, end)]
+    for _ in range(512):
+        if not todo:
+            return False
+        first, last = todo.pop(0)
+        middle, sag = (first + last) / 2, bend * (last - first) ** 2 / 8            # of the piece beside its chord
+        a, m, b = (np.asarray(curve.evaluate(t), dtype=float) for t in (first, middle, last))
+        if not on_face(domain, m, tolerance):
+            return True
+        long = float(np.linalg.norm(b - a))
+        near = [edge for edge in edges if away(edge, m) <= long / 2 + 2 * sag + 2 * tolerance and not (
+            type(edge) is LinePath and long and _clear_of(LinePath(tuple(a), tuple(b)), edge, sag + 2 * tolerance))]
+        along = lambda edge: ((type(edge) is type(curve) is LinePath or abs(last - first) * 32 <= abs(end - start))
+                              and all(away(edge, point) <= tolerance for point in (a, m, b)))
+        if near and long + sag > 1e-6 and not any(map(along, near)):
+            todo += [(first, middle), (middle, last)]
+    return True
 
 
 def _stays_on_support(curve, start, end, support, tolerance):
