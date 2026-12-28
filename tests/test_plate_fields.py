@@ -1294,3 +1294,38 @@ def test_a_small_opening_does_not_vanish_because_its_lines_are_short(size, stops
                                        ends[(index + 1) % len(ends)]) for index, stop in enumerate(stops)])
     field, = fields(model).fields; assert field.shape == "rectangle"
     assert len(field.loops) == 2 or codes(field) == ["short_line"]
+
+
+@pytest.mark.parametrize("stops", [(0, 24), (0, 8, 16, 24), (0, 12, 24), (0, 6, 12, 18, 24), (0, 14, 24)])
+def test_a_seam_of_a_small_and_a_large_plate_is_the_same_however_it_is_divided(stops):
+    """A place is 10 mm on the small plate and 26 mm on the large one, so that the ends of the seam are one place there."""
+    model = GeometryModel(tolerance=ag.TolerancePolicy(length=1e-3, relative_length=3e-4)); rows = [.976 + stop / 1000 for stop in stops[:-1]] + [1.]
+    outline(model, [(0, 0, 0), (1, 0, 0), *((1, row, 0) for row in rows), (0, 1, 0)])
+    outline(model, [(1, rows[0], 0), (2, rows[0], 0), (2, 9.5, 0), (1, 9.5, 0), *((1, row, 0) for row in rows[1:][::-1])])
+    field, = fields(model).fields; assert len(field.cells) == 2 and not field.proven and "open_outline" in codes(field)
+
+
+@pytest.mark.parametrize("stops, pipe", [(stops, pipe) for stops in [(0, 40), (0, 8, 40), (0, 4, 8, 12, 40)] for pipe in (False, True)]
+                         + [(stops, False) for stops in [(0, 8), (0, 4, 8), (0, 3, 6, 9)]])    # the planner refuses these on a pipe
+def test_two_parts_of_a_seam_on_both_sides_of_a_notch(stops, pipe):
+    """The plates meet for some mm above and below a notch, where a place is 10 mm. Where that is less than a place there is a doubt."""
+    model, known = placed(1e-2), {}; rows = [stop / 1000 for stop in stops]; rows += [1. - row for row in rows[::-1]]; end = len(stops) - 1
+    place = lambda x, y: (3 * math.cos(x / 3), 3 * math.sin(x / 3), y) if pipe else (x, y, 0.)
+    def at(*where):
+        if where not in known:
+            known[where] = model.add_point(*place(*where))
+        return known[where]
+    def line(one, two):
+        if pipe and one[1] == two[1]:
+            return model.add_arc(at(*one), model.add_point(*place((one[0] + two[0]) / 2, one[1])), at(*two))
+        return model.add_line(at(*one), at(*two))
+    seam = [None if index == end else line((1., low), (1., high)) for index, (low, high) in enumerate(zip(rows, rows[1:]))]
+    for x, notch in ((0., .5), (2., 1.5)):
+        inner = [line((1., rows[end]), (notch, rows[end])), line((notch, rows[end]), (notch, rows[end + 1])),
+                 line((notch, rows[end + 1]), (1., rows[end + 1]))]
+        first = min(x, 1.) / 3; start = math.cos(first), math.sin(first), 0
+        surface = ag.Cylinder((0, 0, 0), (0, 0, 1), start, 3., 1., 0., 1 / 3) if pipe else FLAT
+        model.add_face([line((x, 0.), (1., 0.)), *seam[:end], *inner, *seam[end + 1:], line((1., 1.), (x, 1.)), line((x, 1.), (x, 0.))],
+                       surface=surface)
+    field, = fields(model).fields; assert len(field.cells) == 2 and field.inside == ()
+    assert (len(field.loops), codes(field)) == (2, []) if stops[-1] == 40 else not field.proven
