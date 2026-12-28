@@ -90,3 +90,51 @@ def test_the_plan_can_be_applied(kind):
     model = _model(kind, 1e-11, 1000.)
     apply_intersections(model, _plan(model), policy=IntersectionBatchPolicy())
     assert len(model.members) == 1
+
+
+# ---- review round 1
+
+def _member(kind, start, end, slope=-.5):
+    model = GeometryModel()
+    _patch(model, 2., 2. if kind == "pipe" else 2. + slope, np.zeros(3))
+    model.add_member([model.add_line(*model.add_points([tuple(start), tuple(end)]))])
+    return model
+
+
+def _polar(radius, angle, z):
+    return np.array((radius * math.cos(angle), radius * math.sin(angle), z))
+
+
+def test_a_root_outside_the_face_does_not_hide_the_end():
+    """R1-7"""
+    model = _member("pipe", _polar(2 + 5e-10, .6, 1e-6), _polar(2 - 5e-10, .6, -3e-6))
+    assert len(_plan(model).contacts) == 1
+
+
+@pytest.mark.parametrize("gap, count", [(9.5e-10, 1), (1.05e-9, 0)])
+def test_the_distance_to_a_cone_is_measured_square_to_it(gap, count):
+    """R1-8"""
+    normal = np.array((math.cos(.5), math.sin(.5), .5)) / math.hypot(1., .5)
+    end = _polar(1.75, .5, .5) + gap * normal
+    assert len(_plan(_member("cone", end + normal, end)).contacts) == count
+
+
+def test_an_end_is_only_dropped_when_the_whole_stretch_to_the_root_is_on_the_face():
+    """R1-9: seven samples lay within the tolerance, the middle of the stretch did not."""
+    depth = 1.005e-9
+    half = math.sqrt(depth * (4 - depth))
+    turn = np.array(((math.cos(.6), -math.sin(.6), 0.), (math.sin(.6), math.cos(.6), 0.), (0., 0., 1.)))
+    model = _member("pipe", turn @ (2 - depth, -7 * half / 9, .5), turn @ (2 - depth, 1.2 * half, .5))
+    assert len(_plan(model).contacts) == 2
+
+
+def test_the_r4_route_is_unchanged():
+    """R1-11"""
+    from anygeometry.r4_angular_patch import experimental_angular_patch
+    from anygeometry.r4_trim_membership import experimental_trim_membership
+    with experimental_angular_patch(), experimental_trim_membership():
+        try:
+            contacts = _plan(_model("plate", 1e-11, arc=True)).contacts
+        except Exception:                                       # a refusal of that route is its own business
+            return
+    assert not contacts

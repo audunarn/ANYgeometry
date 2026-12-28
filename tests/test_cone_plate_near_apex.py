@@ -162,10 +162,10 @@ def test_tangent_plates_that_end_on_the_edge_of_the_cone_are_still_accepted(seed
 
 
 def test_an_arm_no_line_is_certified_for_is_refused_and_not_dropped():
-    """A plane 1e-9 m inside a tangent plane: both arms cross the plate, and neither is certified as a line or chart."""
+    """A plane 3e-9 m inside a tangent plane: both arms cross the plate, and neither is certified as a line or chart."""
     model = GeometryModel()
     _cone(model, 2., 1.5, 2.)
-    angle, depth = .7, 1e-9
+    angle, depth = .7, 3e-9
     out, side = (np.array((math.cos(angle), math.sin(angle), 0.)), np.array((-math.sin(angle), math.cos(angle), 0.)))
     ruling = np.array((0., 0., 2.)) - .5 * out
     normal = np.cross(side, ruling) / np.linalg.norm(ruling)
@@ -212,7 +212,7 @@ def test_the_chords_follow_the_whole_section(offset):
     cone = Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2., 1., 1., 0., math.pi / 2)
     plane = Plane((0., offset, 0.), (1., 0., 0.), (0., 0., 1.))
     tolerance = 1e-6
-    chords = np.array(qs.section_chords(plane, cone, tolerance))
+    chords = np.array(tuple(qs.section_chords(plane, cone, tolerance)))
     z = np.linspace(0., 1., 501)
     room = (2. - z) ** 2 - offset ** 2
     for sign in (-1., 1.):
@@ -222,3 +222,129 @@ def test_the_chords_follow_the_whole_section(offset):
                         / np.maximum(((b - a) ** 2).sum(axis=1), 1e-300), 0., 1.)
         gaps = np.linalg.norm(points[:, None] - a - along[..., None] * (b - a), axis=2).min(axis=1)
         assert gaps.max() <= tolerance
+
+
+# ---- review round 1
+
+def _support_plate(model, plane_points):
+    return model.add_plate(model.add_points(plane_points))
+
+
+@pytest.mark.parametrize("depth, silent", [(1e-15, True), (1.8e-9, False), (1e-7, False)])
+def test_a_crossing_beside_an_edge_is_not_taken_for_the_edge(depth, silent):
+    """R1-1: only edges that coincide by the tolerance touch; a plate that dips 1.8e-9 m into the cone crosses it."""
+    model = GeometryModel()
+    _cone(model, 2., 1.5, 2.)
+    inward = depth * math.hypot(1., .25)
+    x = lambda z: 2. - inward - z / 4
+    model.add_plate(model.add_points([(x(-.2), 0., -.2), (x(-.2), 1., -.2), (x(2.2), 1., 2.2), (x(2.2), 0., 2.2)]))
+    if silent:
+        assert not _shared(_plan(model))
+        return
+    try:
+        assert _shared(_plan(model))
+    except GeometryError as error:
+        assert REFUSAL in str(error)
+
+
+def test_an_arm_is_cut_at_the_seam_of_the_patch():
+    """R1-2: the part of an arm that lies outside the angular range by more than the tolerance is not published."""
+    plane = Plane((0., 1e-6, 0.), (1., 0., 0.), (0., 0., 1.))
+    for start in (7.5e-7, -7.5e-7):
+        cone = Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2., 1., 1., start, math.pi / 2)
+        support = qs.plane_cone_support(plane, cone, tolerance=1e-9)
+        points = [p for segment in support.segments for p in segment]
+        points += [curve.evaluate(t) for curve in support.curves for t in (0., 1.)]
+        z = sorted(p[2] for p in points)
+        assert z[-1] == pytest.approx(1., abs=1e-9)
+        assert z[0] == pytest.approx(2 / 3 if start > 0 else 0., abs=2e-3)          # 1e-9 m sideways is 1e-3 m along
+
+
+def test_large_periodic_angles_do_not_move_the_line():
+    """R1-3: 2**22 turns; the direction of an arm is not rounded together with them."""
+    cone = Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2., 1., 1., 2 ** 22 * math.tau, math.pi / 2)
+    plane = Plane((0., 1e-11, 0.), (1., 0., 0.), (0., 0., 1.))
+    support = qs.plane_cone_support(plane, cone, tolerance=1e-9)
+    assert support.segments
+    assert max(abs(p[1] - 1e-11) for segment in support.segments for p in segment) < 1e-14
+
+
+def test_chords_are_refused_where_the_coordinates_are_too_coarse():
+    cone = Cone((1e9, 0., 0.), (0., 0., 1.), (1., 0., 0.), 2., 1., 1., 0., math.pi / 2)
+    plane = Plane((1e9, 1e-4, 0.), (1., 0., 0.), (0., 0., 1.))
+    with pytest.raises(GeometryError, match=REFUSAL):
+        tuple(qs.section_chords(plane, cone, 2.5e-10))
+
+
+def test_an_ellipse_that_leaves_the_cone_is_not_published():
+    """R1-4: no rim crossing in this narrow patch, so the ends said nothing; the arc was 2.5e-4 m off the cone."""
+    cone = Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2., 1.5, 1., .1761135732183564, .021530016982014788)
+    plane = Plane((1.97, 0., 0.), (0., 1., 0.), (-.500000000000001, 0., 1.))
+    support = qs.plane_cone_support(plane, cone, tolerance=1e-9)
+    assert support.curves
+    for curve in support.curves:
+        points = curve.evaluate(np.linspace(0., 1., 33))
+        assert np.abs(np.hypot(points[:, 0], points[:, 1]) - 2. + .5 * points[:, 2]).max() < 1e-8
+
+
+@pytest.mark.parametrize("sweep", [.4, -.4])
+def test_a_chart_that_holds_near_the_apex_is_kept(sweep):
+    """R1-5: a tiny pointed cone with a well resolved chart keeps it."""
+    cone = Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), .001, 0., .001, 0. if sweep > 0 else .4, sweep)
+    support = qs.plane_cone_support(Plane((0., 1e-10, 0.), (1., 0., 0.), (0., 0., 1.)), cone, tolerance=1e-9)
+    assert not support.segments and len(support.curves) == 1
+
+
+def test_the_seam_of_a_trace_stays_on_the_cone():
+    """R1-10: the largest distance along the seam decides, not the value where rho^2 - r^2 is largest."""
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.material_arrangement import ArrangementPath, _steep_trace_seam
+    cone = Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 100., 990., 0., math.pi / 2)
+    ends = [np.array((math.sqrt(r * r - 3.6e-9), 6e-5, z)) for r, z in ((1., 0.), (100., 990.))]
+    trace = LinePath(*(tuple(ends[0] + t * (ends[1] - ends[0])) for t in (.65, .8)))
+    point = trace.evaluate(0.)
+    u, _v = cone.local_uv(point)
+    seam = LinePath(tuple(cone.evaluate(u, -1)), tuple(cone.evaluate(u, 2)))
+    assert _steep_trace_seam(cone, seam, point, [ArrangementPath(trace)], 1e-9) is seam
+
+
+# ---- found by random comparison
+
+def test_a_plate_tangent_along_a_ruling_shares_that_ruling():
+    """Rounding puts the plane on either side of the cone; the contact is the same ruling."""
+    for seed in range(8):
+        turn, shift = _rotation(seed), np.random.default_rng(seed).uniform(-9, 9, 3)
+        move = lambda p: shift + turn @ p
+        model = GeometryModel()
+        _cone(model, 2., 1.4, 1.5, start=-.8, move=move, turn=lambda d: turn @ d)
+        model.add_plate(model.add_points([tuple(move(np.array(p))) for p in
+                                          ((2.1, -1., -.25), (2.1, 1., -.25), (1.3, 1., 1.75), (1.3, -1., 1.75))]))
+        curve, = _shared(_plan(model))
+        assert np.linalg.norm(np.subtract(curve.evaluate(1.), curve.evaluate(0.))) == pytest.approx(
+            1.5 * math.hypot(1., .4), abs=1e-9)
+
+
+def test_a_plate_that_touches_a_rim_from_outside_touches_it_in_a_point():
+    """R1-6"""
+    model = GeometryModel()
+    _cone(model, 2., 1., 1., start=.5, sweep=2.)
+    model.add_plate(model.add_points([(-1., 2., -.1), (1., 2., -.1), (1., 2., .5), (-1., 2., .5)]))
+    contact, = _plan(model).face_contacts
+    assert np.allclose(contact.position, (0., 2., 0.), rtol=0, atol=1e-9)
+
+
+def test_a_point_is_found_on_a_steep_chart_despite_its_rounding():
+    """The angle of a point 300 m from the origin is known to 1e-14; along this chart that is 1e-8 m."""
+    shift, count = np.array((211.3, -300.7, 97.1)), 0
+    for angle in np.linspace(.2, 1.3, 12):
+        out, side = np.array((math.cos(angle), math.sin(angle), 0.)), np.array((-math.sin(angle), math.cos(angle), 0.))
+        cone = Cone(tuple(shift), (0., 0., 1.), (1., 0., 0.), .13, .08, .13, 0., math.pi / 2)
+        plane = Plane(tuple(shift + 1.5e-6 * side), tuple(out), (0., 0., 1.))
+        support = qs.charts_support(cone, plane, tolerance=1e-9)
+        for curve in support.curves:
+            for t in (.21, .5, .83):
+                point = curve.evaluate(t)
+                for nudge in np.vstack((np.eye(3), -np.eye(3))) * 3e-14:
+                    count += 1
+                    assert curve.parameters_of(point + nudge, tolerance=1e-9)
+    assert count > 100

@@ -523,6 +523,24 @@ class QuadricIntersectionCurve:
                 parameters.append(tau)
         return tuple(parameters)
 
+    def _unrounded_parameter(self, point, tau):
+        """The parameter of the nearest curve point, if rounding of ``point`` explains its distance to ``tau``.
+
+        On a chart that nearly follows a ruling the angle of a point, rounded by a few ulp of its coordinates, moves
+        the point by more than any tolerance along the curve. None where the angles differ by more than that.
+        """
+        tangent = np.asarray(self.derivative(tau), dtype=float)
+        square = float(tangent @ tangent)
+        if not 0.0 < square < math.inf:
+            return None
+        step = float((point - self.evaluate(tau)) @ tangent) / square
+        axis, rel = np.asarray(self.first.axis), point - np.asarray(self.first.origin)
+        radial = float(np.linalg.norm(rel - (rel @ axis) * axis))
+        size = max(float(np.abs(point).max()), float(np.abs(self.first.origin).max()))
+        if not radial or abs(step * self.sweep_angle) > 64 * _EPS * (1.0 + abs(self.start_angle) + size / radial):
+            return None
+        return min(max(tau + step, 0.0), 1.0)
+
     def parameters_of(self, point, *, tolerance=1e-10):
         """Every chart parameter whose curve point lies within ``tolerance`` of ``point``."""
         point = np.asarray(point, dtype=float)
@@ -535,8 +553,11 @@ class QuadricIntersectionCurve:
         result = []
         for turn in range(math.ceil((lo - theta0 - margin) / TWO_PI), math.floor((hi - theta0 + margin) / TWO_PI) + 1):
             tau = float(self.parameter_for_angle(theta0 + turn * TWO_PI))
-            if np.linalg.norm(self.evaluate(tau) - point) > tolerance:
-                continue
+            gap = np.linalg.norm(self.evaluate(tau) - point)
+            if gap > tolerance:
+                tau = self._unrounded_parameter(point, tau) if gap <= 1e-4 else None
+                if tau is None or np.linalg.norm(self.evaluate(tau) - point) > tolerance:
+                    continue
             for end in (0.0, 1.0):                   # prefer the exact end over a square-root amplified neighbour
                 if abs(tau - end) <= 1e-6 and np.linalg.norm(self.evaluate(end) - point) <= tolerance:
                     tau = end

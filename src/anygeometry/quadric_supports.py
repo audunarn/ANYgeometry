@@ -445,12 +445,18 @@ def plane_cone_support(plane, cone, *, tolerance=1e-10, cancellation_check=None)
         if active:
             raise GeometryError("rounded cone support disagrees with the exact plane–apex incidence")
         return _plane_through_apex(plane, cone, plan, tolerance, cancellation_check)
+    resolved = _resolved_by_angle(plane, cone, tolerance)
+    if not resolved:
+        ruling = tangent_ruling(plane, cone, plan, tolerance)
+        parts = _AngularWindow(cone, tolerance).cut(*map(np.asarray, ruling)) if ruling else ()
+        if parts:
+            return SupportIntersection(segments=tuple(tuple(map(tuple, part)) for part in parts))
     if not plan.pole_roots():
         ellipse = _plane_cone_ellipse(plane, cone, plan, tolerance, cancellation_check)
         if _ellipse_holds(ellipse, plane, cone, plan, tolerance):
             return ellipse
     result = charts_support(cone, plane, tolerance=tolerance, cancellation_check=cancellation_check)
-    return _with_steep_arms(result, plane, cone, plan, tolerance)
+    return result if resolved else _with_steep_arms(result, plane, cone, plan, tolerance)
 
 
 NEAR_APEX_REFUSAL = ("a plane that passes close to the apex of a cone meets it in a curve that is not certified at "
@@ -506,8 +512,25 @@ class _ApexSection:
         return low < 0 < high or min(low * low, high * high) < self.a2
 
     def rounding(self, s):
-        """How far the station ``s`` moves when its angle is rounded once."""
-        return _EPS * float(s) ** 2 * math.sqrt(float(self.a2)) / abs(float(self.c))
+        """How far the crossed station ``s`` moves when its angle is rounded once: ``eps |ds/dtau|``."""
+        return _EPS * abs(float(s)) * math.sqrt(max(0.0, float(self.q(exact(s))))) / abs(float(self.c))
+
+    def point(self, plan, side, s, apex_z):
+        """The point of the arm on one ``side`` of ``phi`` at the crossed station ``s``."""
+        # cos(tau) = -(c/s + b0)/A; the sine is taken from Q, which does not cancel next to phi
+        tau = math.atan2(math.sqrt(float(self.q(s))), -float((self.c + self.b0 * s) * (1 if s > 0 else -1)))
+        return tuple(_point_at(plan.first, plan.floats(), self.phi + side * tau, float(s - apex_z)))
+
+    def gap(self, s):
+        """How far the rim at the station ``s`` stays clear of the plane; negative, its depth, where it is crossed."""
+        level, reach = abs(self.c + self.b0 * s), self.a2 * s * s
+        size = float(level) + math.sqrt(float(reach))
+        return float(level * level - reach) / size if size else 0.0
+
+    def lowest(self, s):
+        """The angle of the point of that rim nearest to the plane."""
+        # n.(rim point) = c + s (b0 + A cos(t - phi))
+        return self.phi + (math.pi if (self.c + self.b0 * s) * s > 0 else 0.0)
 
     def straight(self, s0, s1, tolerance):
         """Whether the arm between two crossed stations is proved to lie within ``tolerance`` of its chord.
@@ -533,6 +556,29 @@ class _ApexSection:
         return (math.pi * slope * c / math.sqrt(pole2) + 2 * c * a / pole2 * math.hypot(1.0, slope)) * (1 + 1e-9) <= tolerance
 
 
+def _resolved_by_angle(plane, cone, tolerance):
+    """A float test for ordinary planes: no rim is touched, and a step along the section moves it by at most 4096 times
+    the step in angle, so that angular charts lose no more than that many angular tolerances of it."""
+    slope = (float(cone.radius_end) - float(cone.radius_start)) / float(cone.height)
+    normal, axis = np.asarray(plane.normal), np.asarray(cone.axis)
+    along = float(normal @ axis)
+    offset = float(normal @ (np.asarray(cone.origin) - plane.origin)) - float(cone.radius_start) / slope * along
+    across = abs(slope) * math.sqrt(max(0.0, float(normal @ normal) - along * along))
+    ends = float(cone.radius_start) / slope, float(cone.radius_end) / slope
+    far = max(map(abs, ends))
+    return (far * far * across * math.hypot(1.0, slope) <= 4096 * abs(offset)
+            and all(abs(abs(offset + along * s) - across * abs(s)) > 4 * tolerance for s in ends))
+
+
+def _chord_budget(cone, tolerance):
+    """What rounding of the stored coordinates leaves of ``tolerance``; refused when it leaves nothing."""
+    size = max(map(abs, map(float, cone.origin))) + _max_radius(cone) + abs(float(cone.height))
+    budget = tolerance - 32 * _EPS * size
+    if budget <= 0:
+        raise GeometryError(NEAR_APEX_REFUSAL)
+    return budget
+
+
 def _with_steep_arms(result, plane, cone, plan, tolerance):
     """``result`` of :func:`charts_support`, completed where angular charts cannot hold the section.
 
@@ -543,6 +589,8 @@ def _with_steep_arms(result, plane, cone, plan, tolerance):
 
     * what ``result`` holds stays as it is; when nothing is missing the result is returned unchanged;
     * a missing arm is the line between its exact ends, if it is proved to lie within ``tolerance`` of it;
+    * a plane that touches the cone along a ruling, by the tolerance, gives that ruling;
+    * a rim that the plane only touches gives that point;
     * anything else that is missing is a typed refusal, never an empty answer.
     """
     section = _ApexSection(plane, plan)
@@ -552,6 +600,13 @@ def _with_steep_arms(result, plane, cone, plan, tolerance):
     ends = [(z, s) for z, s in ((z, first.exact_station(z)) for z in _axial_range(cone))
             if abs(float(s)) * reach > tolerance]
     crossed = [(z, s) for z, s in ends if section.crosses(s)]
+    apex_z = exact(first.radius) / section.slope
+    window = _AngularWindow(cone, tolerance)
+    points = list(result.points)
+    points.extend(point for point in rim_touches(plane, cone, plan, tolerance)
+                  if not any(np.linalg.norm(np.subtract(point, old)) <= tolerance for old in points))
+    if len(points) > len(result.points):
+        result = SupportIntersection(curves=result.curves, segments=result.segments, points=tuple(points))
     if not crossed:                                          # the section leaves the patch at neither end
         if len(ends) == 2 and not result.curves and section.reaches(ends[0][1], ends[1][1]):
             raise GeometryError(NEAR_APEX_REFUSAL)
@@ -559,8 +614,7 @@ def _with_steep_arms(result, plane, cone, plan, tolerance):
     start, sweep = _angle_range(cone)
     lo, hi = sorted((start, start + sweep))
     tol = tolerance / max(1.0, _max_radius(cone))
-    fs = plan.floats()
-    apex_z = exact(first.radius) / section.slope
+    budget = _chord_budget(cone, tolerance)
     curves, segments = list(result.curves), []
 
     def angle_at(z, side):
@@ -571,16 +625,14 @@ def _with_steep_arms(result, plane, cone, plan, tolerance):
         return section.phi + next((tau for tau in found if side * tau > 0.0), side * abs(found[0]))
 
     def pieces(x0, s0, x1, s1):
-        """``(whole, y0, s0, y1, s1, shift)`` of an arc, wherever a turn of it lies in the angular range of the patch;
+        """``(whole, y0, s0, y1, s1)`` of an arc, wherever a turn of it lies in the angular range of the patch;
         an arc that leaves the range by no more than the angular tolerance is whole."""
         for turn in range(math.ceil((lo - tol - x1) / TWO_PI), math.floor((hi + tol - x0) / TWO_PI) + 1):
-            shift = turn * TWO_PI
-            a, b = x0 + shift, x1 + shift
+            a, b = x0 + turn * TWO_PI, x1 + turn * TWO_PI
             y0, y1 = max(a, lo), min(b, hi)
             whole = a >= lo - tol and b <= hi + tol
             if whole or y1 > y0:
-                yield (whole, y0, s0 if y0 == a else section.station(y0), y1, s1 if y1 == b else section.station(y1),
-                       shift)
+                yield (whole, y0, s0 if y0 == a else section.station(y0), y1, s1 if y1 == b else section.station(y1))
 
     def held(y0, s0, y1, s1):
         """The curves of ``result`` on ``[y0, y1]``, whether they run exactly from one end to the other, and whether
@@ -597,41 +649,41 @@ def _with_steep_arms(result, plane, cone, plan, tolerance):
     def noisy(s, row):
         """Whether one rounding of the angle moves the point at the station ``s`` further along the ruling than the
         tolerance, or the chart ``row`` is seen to miss ``s`` by more at its end."""
-        step = section.rounding(s) * reach
+        step = section.rounding(s) * reach if section.crosses(exact(s)) else 0.0
         if step > tolerance or 64 * step <= tolerance:
             return step > tolerance
         found = [float(first.axial(curves[row[2]].evaluate(t))) + float(apex_z) for t in (0.0, 1.0)]
         return not min(abs(value - s) for value in found) * reach <= tolerance
 
-    def point(angle, s):
-        return _point_at(first, fs, angle, float(exact(s) - apex_z))
-
     def add(start_point, end_point):
-        if np.linalg.norm(end_point - start_point) > tolerance and not any(
-                np.linalg.norm(start_point - p) <= tolerance and np.linalg.norm(end_point - q) <= tolerance
-                for p, q in segments):
-            segments.append((tuple(start_point), tuple(end_point)))   # the seam of a full turn lists a line twice
+        for piece in window.cut(np.asarray(start_point), np.asarray(end_point)):
+            if np.linalg.norm(piece[1] - piece[0]) > tolerance and not any(
+                    np.linalg.norm(piece[0] - p) <= tolerance and np.linalg.norm(piece[1] - q) <= tolerance
+                    for p, q in segments):
+                segments.append(tuple(map(tuple, piece)))         # the seam of a full turn lists a line twice
 
     if len(crossed) == 2:
         for side in (-1.0, 1.0):
             (x0, s0), (x1, s1) = sorted((angle_at(z, side), s) for z, s in crossed)
-            straight = section.straight(s0, s1, tolerance)
+            straight = section.straight(s0, s1, budget)
+            chord = tuple(section.point(plan, side, s, apex_z) for s in (s0, s1))
             missing, complete = [], False
-            for whole, y0, r0, y1, r1, shift in pieces(x0, float(s0), x1, float(s1)):
+            for whole, y0, r0, y1, r1 in pieces(x0, float(s0), x1, float(s1)):
                 rows, covered, sound = held(y0, r0, y1, r1) if y1 > y0 else ((), False, False)
-                if sound or (covered and not straight):      # a chart that is only rounded: see ``rounded_steep_section``
+                if sound or (covered and not straight):      # a chart that is only rounded: ``rounded_steep_section``
                     complete = complete or whole
-                elif whole:
-                    missing.append((True, rows, point(x0 + shift, s0), point(x1 + shift, s1)))
-                elif abs(r1 - r0) * reach > 4 * tolerance:
-                    missing.append((False, rows, point(y0, r0), point(y1, r1)))
+                elif whole or abs(r1 - r0) * reach > 4 * tolerance:
+                    missing.append((whole, rows))
             missing = [item for item in missing if not (complete and item[0])]
+            # an arm beside the seam, outside the angular tolerance but not further off than the tolerance itself
+            missing = missing or ([(True, ())] if not complete and window.beside(*map(np.asarray, chord)) else [])
             if missing and not straight:
                 raise GeometryError(NEAR_APEX_REFUSAL)
-            for _whole, rows, start_point, end_point in missing:
+            for _whole, rows in missing:
                 for row in rows:
                     curves[row[2]] = None
-                add(start_point, end_point)
+            if missing:
+                add(*chord)
     else:
         (z, s), = crossed
         other = next((value for _z, value in ends if value != s), None)
@@ -640,61 +692,172 @@ def _with_steep_arms(result, plane, cone, plan, tolerance):
         low, high = angle_at(z, -1.0), angle_at(z, 1.0)
         if not at_phi:
             low, high = high, low + TWO_PI
-        if other is None and section.at_apex(tolerance):
-            apex = np.asarray(first.origin) - float(apex_z) * np.asarray(first.axis)
-            for whole, y0, r0, y1, r1, shift in pieces(low, float(s), high, float(s)):
-                if low + shift >= lo - tol:
-                    add(point(low + shift, s), apex)
-                elif y1 > y0:
-                    add(point(y0, r0), apex)
-                if high + shift <= hi + tol:
-                    add(point(high + shift, s), apex)
-                elif y1 > y0:
-                    add(point(y1, r1), apex)
-            return SupportIntersection(segments=tuple(segments), points=() if segments else result.points)
         turn = section.station(section.phi + (0.0 if at_phi else math.pi))
-        for _whole, y0, r0, y1, r1, _shift in pieces(low, float(s), high, float(s)):
-            if y1 <= y0 or held(y0, r0, y1, r1)[2]:
-                continue
-            if (y1 - y0) * _max_radius(cone) + (max(r0, r1, turn) - min(r0, r1, turn)) * reach > 4 * tolerance:
-                raise GeometryError(NEAR_APEX_REFUSAL)
+        lost = [row for row in pieces(low, float(s), high, float(s))
+                if row[3] > row[1] and not held(*row[1:])[2]
+                and (row[3] - row[1]) * _max_radius(cone)
+                + (max(row[2], row[4], turn) - min(row[2], row[4], turn)) * reach > 4 * tolerance]
+        if not lost:
+            return result
+        if other is not None or not section.at_apex(budget):
+            raise GeometryError(NEAR_APEX_REFUSAL)
+        curves = []
+        apex = np.asarray(first.origin) - float(apex_z) * np.asarray(first.axis)
+        for side in (-1.0, 1.0):
+            add(section.point(plan, side, s, apex_z), apex)
     if not segments:
         return result
     return SupportIntersection(curves=tuple(c for c in curves if c is not None),
                                segments=(*result.segments, *segments), points=result.points)
 
 
+class _AngularWindow:
+    """The angular range of a cone patch as the two half planes of its seams, measured in metres."""
+
+    def __init__(self, cone, tolerance):
+        self.origin, self.tolerance = np.asarray(cone.origin), tolerance
+        self.sweep = abs(float(cone.sweep_angle))
+        axis, e1 = np.asarray(cone.axis), np.asarray(RuledSupport.from_surface(cone).radial_direction)
+        e2 = np.cross(axis, e1)
+        start, sweep = _angle_range(cone)
+        # into the patch, square to each seam, and out along it
+        self.seams = [(sign * (-math.sin(a) * e1 + math.cos(a) * e2), math.cos(a) * e1 + math.sin(a) * e2)
+                      for a, sign in zip(sorted((start, start + sweep)), (1.0, -1.0))]
+
+    def _inside(self, point):
+        rel = point - self.origin
+        (low, low_out), (high, high_out) = self.seams
+        a, b = float(rel @ low), float(rel @ high)
+        near = [abs(value) <= self.tolerance and float(rel @ out) >= -self.tolerance
+                for value, out in ((a, low_out), (b, high_out))]
+        if self.sweep >= TWO_PI * (1 - _EPS) or any(near):
+            return True
+        return (a > 0 and b > 0) if self.sweep <= math.pi else (a > 0 or b > 0)
+
+    def cut(self, start, end):
+        """The parts of a chord inside the range; a chord beside a seam within the tolerance is inside."""
+        stops = [0.0, 1.0]
+        for inward, out in self.seams:
+            a, b = (float((point - self.origin) @ inward) for point in (start, end))
+            for level in (-self.tolerance, 0.0, self.tolerance):
+                if (a - level) * (b - level) < 0:
+                    stops.append((level - a) / (b - a))
+        stops = sorted(stops)
+        at = lambda t: start if t == 0.0 else end if t == 1.0 else start + t * (end - start)
+        kept = [(a, b) for a, b in zip(stops, stops[1:]) if b > a and self._inside(at(.5 * (a + b)))]
+        joined = []
+        for a, b in kept:
+            if joined and joined[-1][1] == a:
+                joined[-1] = (joined[-1][0], b)
+            else:
+                joined.append((a, b))
+        return [(at(a), at(b)) for a, b in joined]
+
+    def beside(self, start, end):
+        """Whether some part of the chord lies in the range or within the tolerance of a seam."""
+        return any(np.linalg.norm(b - a) > 4 * self.tolerance for a, b in self.cut(start, end))
+
+
+def rim_touches(first_surface, second_surface, plan, tolerance):
+    """The points where the plane of a pair touches a rim of the cone from outside, within ``tolerance``."""
+    plane, cone = _plane_first(first_surface, second_surface)
+    plan = get_plan(RuledSupport.from_surface(cone), plane) if plan is None else plan
+    section, window, points = _ApexSection(plane, plan), _AngularWindow(cone, tolerance), []
+    if tangent_ruling(plane, cone, plan, tolerance) is not None:
+        return ()                                            # it touches along the whole ruling
+    for z in _axial_range(cone):
+        s = plan.first.exact_station(z)
+        if section.a2 and s and 0 <= section.gap(s) <= tolerance:
+            point = _point_at(plan.first, plan.floats(), section.lowest(s), z)
+            if window._inside(point):
+                points.append(tuple(map(float, point)))
+    return tuple(points)
+
+
+def tangent_ruling(first_surface, second_surface, plan, tolerance):
+    """The ruling along which the plane of a pair touches a frustum, or None.
+
+    Both rims come within ``tolerance`` of the plane without crossing it by more, at the same angle. The ruling through
+    the two nearest points then lies within the tolerance of both surfaces, whatever side rounding put the plane on.
+    """
+    plane, cone = _plane_first(first_surface, second_surface)
+    plan = get_plan(RuledSupport.from_surface(cone), plane) if plan is None else plan
+    section, first = _ApexSection(plane, plan), plan.first
+    ends = [(z, first.exact_station(z)) for z in _axial_range(cone)]
+    if not section.a2 or any(not s or abs(section.gap(s)) > tolerance for _z, s in ends):
+        return None
+    low, high = (section.lowest(s) for _z, s in ends)
+    # a small rim is within the tolerance everywhere: that is the apex and no ruling
+    if low != high or any(math.sqrt(float(section.a2)) * abs(float(s)) <= 4 * tolerance for _z, s in ends):
+        return None
+    return tuple(tuple(map(float, _point_at(first, plan.floats(), low, z))) for z, _s in ends)
+
+
 def _ellipse_holds(ellipse, plane, cone, plan, tolerance):
-    """Whether the ellipse route kept the section: its arcs end at the exact crossings of the patch ends.
+    """Whether the ellipse route kept the section: its arcs lie on the cone and end where the section leaves the patch.
 
     A plane parallel to a ruling cuts a parabola; one rounding makes it an ellipse of enormous length, whose centre
-    and axes hold no point of the patch any more (the route then finds nothing, or misses an end).
+    and axes hold no point of the patch any more (the route then finds nothing, misses an end, or is far off).
     """
     if ellipse is None:
         return False
-    section, first = _ApexSection(plane, plan), plan.first
-    if not section.a2:
-        return True                                         # a circle
+    first = plan.first
+    normal, axis = np.asarray(plane.normal), np.asarray(first.axis)
+    along = float(normal @ axis)
+    across = float(first.slope) ** 2 * max(0.0, float(normal @ normal) - along * along)
+    if along * along - across > 1e-2 * along * along:
+        return True                                          # clearly an ellipse
+    section = _ApexSection(plane, plan)
     stations = [first.exact_station(z) for z in _axial_range(cone)]
     if not ellipse.curves:
         return not all(stations) or not section.reaches(*stations)
     slack = max(tolerance, 1e-8)                             # the boundary slack of ``charts_support``
+    if not all(_arc_on_cone(arc, plan, slack) for arc in ellipse.curves):
+        return False
     start, sweep = _angle_range(cone)
     lo, hi = sorted((start, start + sweep))
     margin = slack / max(1.0, _max_radius(cone))
     fs = plan.floats()
     ends = [curve.evaluate(t) for curve in ellipse.curves for t in (0.0, 1.0)]
-    return all(min(np.linalg.norm(point - end) for end in ends) <= slack
-               for z in _axial_range(cone) for angle, _m in plan.bound_roots(z)
-               for turned, _k in circle_angles([(angle, 1)], lo + margin, hi - margin, 0.0)
-               for point in (_point_at(first, fs, turned, z),))
+    events = [_point_at(first, fs, turned, z) for z in _axial_range(cone) for angle, _m in plan.bound_roots(z)
+              for turned, _k in circle_angles([(angle, 1)], lo + margin, hi - margin, 0.0)]
+    if not any(abs(arc.sweep_angle) >= TWO_PI - margin for arc in ellipse.curves):
+        near, far = sorted(map(float, stations), key=abs)
+        for angle in (lo, hi):
+            s = section.station(angle)
+            if s * far > 0 and abs(near) + slack < abs(s) < abs(far) - slack:
+                events.append(_point_at(first, fs, angle, s - float(exact(first.radius) / section.slope)))
+    return all(min(np.linalg.norm(point - end) for end in ends) <= slack for point in events)
+
+
+def _arc_on_cone(arc, plan, slack):
+    """Whether an elliptic arc is proved to stay within ``slack`` of the cone, from samples and its curvature."""
+    first = plan.first
+    axis, origin = np.asarray(first.axis), np.asarray(first.origin)
+    # rho^2 - r^2 is a trigonometric polynomial of degree 2 in the parameter
+    m = np.eye(3) - (1 + first.slope ** 2) * np.outer(axis, axis)
+    u, v = np.asarray(arc.u_vector), np.asarray(arc.v_vector)
+    linear = m @ (np.asarray(arc.center) - origin) - float(first.radius) * first.slope * axis
+    bend = 2 * (abs(linear @ u) + abs(linear @ v)) + 2 * (abs(u @ m @ u - v @ m @ v) + 2 * abs(u @ m @ v))
+    for count in (9, 65, 513):
+        points = arc.evaluate(np.linspace(0.0, 1.0, count)) - origin
+        axial = points @ axis
+        radius = np.abs(float(first.radius) + first.slope * axial)
+        rho = np.linalg.norm(points - axial[:, None] * axis, axis=1)
+        value = np.abs(rho * rho - radius * radius)
+        scale = max(float((rho + radius).min()), slack)
+        if value.max() > slack * scale:
+            return False
+        if value.max() + bend * (arc.sweep_angle / (count - 1)) ** 2 / 8 <= slack * scale:
+            return True
+    return False
 
 
 def rounded_steep_section(first_surface, second_surface, tolerance):
-    """Whether the charts of a plane/cone section are rounded by more than ``tolerance`` along the rulings.
+    """Whether one rounding of the angle moves a plane/cone section along the rulings by a 64th of ``tolerance``.
 
-    Such a chart is still published where no single line is certified, but the search for its crossings with a face
-    boundary can miss them: a caller that finds nothing of it in two faces asks :func:`section_chords`.
+    The search for the crossings of such a chart with a face boundary can miss them, although the chart itself holds
+    the section to the tolerance: a caller compares what it found with :func:`section_chords`.
     """
     plane, cone = _plane_first(first_surface, second_surface)
     if not isinstance(plane, Plane) or not isinstance(cone, Cone):
@@ -703,8 +866,24 @@ def rounded_steep_section(first_surface, second_surface, tolerance):
     if plan.hp[2].is_zero():
         return False
     section = _ApexSection(plane, plan)
-    far = max((plan.first.exact_station(z) for z in _axial_range(cone)), key=abs)
-    return section.rounding(far) * math.hypot(1.0, plan.first.slope) > tolerance
+    if tangent_ruling(plane, cone, plan, tolerance) is not None:
+        return True                                          # one line stands for the two arms beside it
+    return any(s and section.crosses(s) and
+               64 * section.rounding(s) * math.hypot(1.0, plan.first.slope) > tolerance
+               for s in map(plan.first.exact_station, _axial_range(cone)))
+
+
+def certified_steep_lines(first_surface, second_surface, tolerance):
+    """The two arms of a plane/cone section as segments from end to end of the cone, or None where not certified."""
+    plane, cone = _plane_first(first_surface, second_surface)
+    plan = get_plan(RuledSupport.from_surface(cone), plane)
+    section = _ApexSection(plane, plan)
+    ends = [plan.first.exact_station(z) for z in _axial_range(cone)]
+    if not all(s and section.crosses(s) for s in ends) or not section.straight(
+            *ends, _chord_budget(cone, tolerance)):
+        return None
+    apex_z = exact(plan.first.radius) / section.slope
+    return tuple(tuple(section.point(plan, side, s, apex_z) for s in ends) for side in (-1.0, 1.0))
 
 
 def _plane_first(a, b):
@@ -717,7 +896,7 @@ def _exact_root(value):
     return Fraction(math.isqrt((value.numerator * value.denominator) << (2 * shift)), value.denominator << shift)
 
 
-def section_chords(first_surface, second_surface, tolerance):
+def section_chords(first_surface, second_surface, tolerance, cancellation_check=None):
     """Chords that follow the whole plane/cone section between the two ends of the cone, at any angle.
 
     Each is proved to lie within ``tolerance`` of the section, and the section within ``tolerance`` of them: two faces
@@ -727,11 +906,12 @@ def section_chords(first_surface, second_surface, tolerance):
     plane, cone = _plane_first(first_surface, second_surface)
     plan = get_plan(RuledSupport.from_surface(cone), plane)
     section, first = _ApexSection(plane, plan), plan.first
-    fs, apex_z = plan.floats(), exact(first.radius) / section.slope
+    apex_z = exact(first.radius) / section.slope
     low, high = sorted(first.exact_station(z) for z in _axial_range(cone))
     if plan.hp[2].is_zero() or low * high < 0 or not section.a2:
         raise GeometryError(NEAR_APEX_REFUSAL)
     a = _exact_root(section.a2)
+    tolerance = _chord_budget(cone, tolerance)
     reach, bound = exact(math.hypot(1.0, first.slope) * (1 + 1e-9)), exact(tolerance)
 
     def small(s, end):
@@ -741,14 +921,11 @@ def section_chords(first_surface, second_surface, tolerance):
         return room > 0 and width <= section.a2 * room * room
 
     def at(s, side):
-        # cos(tau) = -(c/s + b0)/A; the sine is taken from Q, which does not cancel next to phi
-        return tuple(_point_at(first, fs, section.phi + side * math.atan2(
-            math.sqrt(float(section.q(s))), -float((section.c + section.b0 * s) * (1 if s > 0 else -1))),
-            float(s - apex_z)))
+        return section.point(plan, side, s, apex_z)
 
     turns = [end / root for end, root in ((-section.c, section.b0 + a), (section.c, a - section.b0)) if root]
     stops = [low, *sorted(t for t in turns if low < t < high), high]
-    lines = []
+    count = 0
     for u, v in zip(stops, stops[1:]):
         if section.q((u + v) / 2) <= 0:
             continue                                              # no section between these stations
@@ -762,18 +939,19 @@ def section_chords(first_surface, second_surface, tolerance):
                 s = (end + s) / 2
                 if abs(end - s) * (1 << 160) < abs(end - inner):
                     raise GeometryError(NEAR_APEX_REFUSAL)
-            lines.append((at(s, -1.0), at(s, 1.0)))
+            yield at(s, -1.0), at(s, 1.0)
             ends.append(s)
         todo = [tuple(ends)]
         while todo:
             s0, s1 = todo.pop()
             if section.straight(s0, s1, tolerance):
-                lines.extend((at(s0, side), at(s1, side)) for side in (-1.0, 1.0))
-            elif len(todo) + len(lines) > 4096:
+                _poll(cancellation_check)
+                yield from ((at(s0, side), at(s1, side)) for side in (-1.0, 1.0))
+                count += 1
+            elif len(todo) + count > 4096:
                 raise GeometryError(NEAR_APEX_REFUSAL)
             else:
                 todo += [(s0, (s0 + s1) / 2), ((s0 + s1) / 2, s1)]
-    return tuple(lines)
 
 
 def _plane_through_apex(plane, cone, plan, tolerance, check):

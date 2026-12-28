@@ -5204,6 +5204,48 @@ _SEAM_RETRY_REFUSALS = (_UNRESOLVED_BRIDGE, "arrangement failed material conserv
 _SEAM_RETRY_ENABLED = True
 
 
+def segment_on_support(support, start, end, tolerance):
+    """Whether a segment is proved to lie within ``tolerance`` of a Plane, Cylinder or Cone all the way.
+
+    Decided from the stored numbers in rational arithmetic. With the radial distance ``rho``, the radius ``r`` at the
+    same height and the band ``w = tolerance / cos(half angle)``, both ``(r + w)^2 - rho^2`` and ``rho^2 - (r - w)^2``
+    are quadratic along the segment: their ends and their lowest point decide. Next to the apex it may say no.
+    """
+    points = [exact_vector(tuple(map(float, point))) for point in (start, end)]
+    origin, band = exact_vector(support.origin), Fraction(tolerance)
+    offsets = [tuple(a - b for a, b in zip(point, origin)) for point in points]
+    if type(support) is Plane:
+        normal = exact_vector(support.normal)
+        return all(exact_dot(normal, offset) ** 2 <= band ** 2 * exact_dot(normal, normal) for offset in offsets)
+    if type(support) not in (Cylinder, Cone):
+        return False
+    first, last = ((support.radius, support.radius) if type(support) is Cylinder
+                   else (support.radius_start, support.radius_end))
+    slope = (Fraction(last) - Fraction(first)) / Fraction(support.height)
+    if slope:
+        band *= Fraction(math.hypot(1.0, float(slope)) * (1 - 1e-15))
+    axis = exact_vector(support.axis)
+    norm = exact_dot(axis, axis)
+    heights = [exact_dot(offset, axis) / norm for offset in offsets]
+    radii = [Fraction(first) + slope * height for height in heights]
+    if min(radii) <= 0:
+        return False
+    delta = tuple(b - a for a, b in zip(*offsets))
+    rise, growth = heights[1] - heights[0], radii[1] - radii[0]
+    # rho^2 = square + 2 cross t + grow t^2
+    square = exact_dot(offsets[0], offsets[0]) - heights[0] ** 2 * norm
+    cross = exact_dot(offsets[0], delta) - heights[0] * rise * norm
+    grow = exact_dot(delta, delta) - rise ** 2 * norm
+    for sign in (1, -1):
+        edge = radii[0] + sign * band
+        if sign < 0 and min(edge, edge + growth) <= 0:
+            continue                                                # nothing is that close to the axis from below
+        a, b, c = (sign * (growth ** 2 - grow), sign * (edge * growth - cross), sign * (edge ** 2 - square))
+        if c < 0 or a + 2 * b + c < 0 or (a > 0 and 0 < -b < a and c * a < b * b):
+            return False
+    return True
+
+
 def _steep_trace_seam(cone, seam, point, paths, tolerance):
     """The decomposition seam at the interior end ``point`` of a trace on a frustum: the ruling ``seam``, or the trace's
     own line where that line is not a ruling but lies on the cone within ``tolerance`` from rim to rim.
@@ -5212,17 +5254,18 @@ def _steep_trace_seam(cone, seam, point, paths, tolerance):
     follow it at a distance far below any edge length and cut a sliver off; its own extension cuts none.
     """
     origin, axis = np.asarray(cone.origin), np.asarray(cone.axis)
-    height, slope = float(cone.height), (float(cone.radius_end) - float(cone.radius_start)) / float(cone.height)
+    height = float(cone.height)
     base, ruling = np.asarray(seam.start), np.subtract(seam.end, seam.start)
     ruling = ruling / np.linalg.norm(ruling)
+    rounding = 64 * np.finfo(float).eps * max(1.0, float(np.abs(base).max()), float(np.abs(point).max()))
     for path in paths:
         if path.decomposition or type(path.curve) is not LinePath:
             continue
         ends = np.asarray(path.curve.start), np.asarray(path.curve.end)
         if not any(np.linalg.norm(end - point) <= tolerance for end in ends):
             continue
-        if all(np.linalg.norm(np.cross(end - base, ruling)) <= tolerance for end in ends):
-            continue                                                # the trace runs along the ruling
+        if all(np.linalg.norm(np.cross(end - base, ruling)) <= rounding for end in ends):
+            continue                                                # the trace is the ruling
         stations = [float((end - origin) @ axis) for end in ends]
         if abs(stations[1] - stations[0]) <= tolerance:
             continue
@@ -5231,17 +5274,7 @@ def _steep_trace_seam(cone, seam, point, paths, tolerance):
         def at(station):
             return ends[0] + (station - stations[0]) * rate
 
-        # Q = |radial|^2 - r^2 is quadratic along the line: its extremes are at the rims and at one station between.
-        def gap(station):
-            offset = at(station) - origin
-            radius = float(cone.radius_start) + slope * station
-            return float(np.linalg.norm(offset - (offset @ axis) * axis)) - radius
-
-        low, middle, high = (gap(z) * (gap(z) + 2 * (float(cone.radius_start) + slope * z)) for z in
-                             (0.0, height / 2, height))
-        bend = low - 2 * middle + high
-        turn = height * (3 * low - 4 * middle + high) / (4 * bend) if bend else 0.0
-        if all(abs(gap(z)) <= tolerance for z in (0.0, height, min(max(turn, 0.0), height))):
+        if segment_on_support(cone, at(0.0), at(height), tolerance):
             return LinePath(tuple(at(-height)), tuple(at(2 * height)))
     return seam
 

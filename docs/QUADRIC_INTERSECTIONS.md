@@ -104,41 +104,52 @@ own support is bounded on the arc's angular range rather than over the full circ
 
 ## Planes near the apex, planes parallel to a ruling, and member ends
 
-An empty answer means "proved apart". Three places answered "nothing" without that proof (2026-12-28).
+An empty answer means "proved apart". Four places answered "nothing" without that proof (2026-12-28).
 
 **A plane that nearly holds the apex.** The corners of a radial plate are rounded, so its plane misses the apex by
 `c` = 1e-16 or so. The section is then a hyperbola whose arms follow the rulings: the angle hardly moves while the
 station `s` (distance from the apex along the axis) runs over the whole patch. `charts_support` parametrises by angle.
 It skipped such an arm as an empty interval, or dropped its ends because one rounding of the angle moved them.
-`_with_steep_arms` now decides from the exact plane, in rational arithmetic, which ends of the patch the section
-crosses (`B = c/s + b0`, crossed when `B^2 < A^2`). For each arm:
+Ordinary planes leave by a float test (`_resolved_by_angle`: a step in angle moves the section by at most 4096 times
+that step). For the others `_with_steep_arms` decides from the exact plane, in rational arithmetic, which ends of the
+patch the section crosses (`B = c/s + b0`, crossed when `B^2 < A^2`). For each arm:
 
 1. a chart that holds the arm to its ends is kept, unchanged;
 2. otherwise the arm is the straight line between its two exact ends, if that is proved to be within the pair
-   tolerance. With `Q = A^2 s^2 - (c + b0 s)^2` the error is at most `slope A c^2 (ds)^2 / (8 min(Q)^(3/2))`, compared
-   squared and exactly, station by station, so it bounds the distance both ways;
+   tolerance, less the rounding of the coordinates. With `Q = A^2 s^2 - (c + b0 s)^2` the error is at most
+   `slope A c^2 (ds)^2 / (8 min(Q)^(3/2))`, compared squared and exactly, station by station, so it bounds the distance
+   both ways. The line is cut at the seams of the patch in metres, not in angle;
 3. a complete chart that is only rounded, where no line is certified, is kept;
 4. anything else is the refusal `NEAR_APEX_REFUSAL`.
 
-The refusal is about the supports; the two faces may still be clear of the section (a facet tangent to the cone along a
-common edge). `_steep_section_in_both` follows the *whole* section with chords proved to a quarter of the tolerance and
-clips them to both faces: nothing in both is proof of no crossing, otherwise the refusal stands. The same test guards
-case 3 when the clip of the rounded chart comes back empty. A sliver beside a straight edge of *both* faces, where
-plate and cone coincide within the tolerance all the way to the edges, is the two edges touching and not a crossing.
+**What two faces hold of it.** The refusal is about the supports; the faces may still be clear of the section.
+`_steep_parts_in_both` follows the *whole* section with chords proved to a quarter of the tolerance and clips them to
+both faces: nothing in both is proof of no crossing, otherwise the refusal stands. `_checked_steep_section` makes the
+same comparison for every chart whose rounding is felt along the ruling (a 64th of the tolerance): a part that both
+faces hold and the clipped charts do not is replaced by the certified lines, or refused.
+
+**Touching.** A plane whose distance to both rims is within the tolerance touches the cone along the ruling between
+the two nearest points, and that ruling is the answer whichever side rounding put the plane on (`tangent_ruling`). A
+rim touched from outside gives a point (`rim_touches`). Two faces that are tangent along the straight edge they both
+end on share that edge and nothing else (`_beside_edges`): no line is added, as before.
+
+**Points on a steep chart.** `QuadricIntersectionCurve.parameters_of` places a point by its angle about the axis. A few
+ulp of world coordinates 300 m from the origin moved it by more than the tolerance along a steep chart, and the
+crossing with a face edge was lost. The nearest parameter is now taken where the rounding explains the difference.
 
 **A plane parallel to a ruling.** It cuts a parabola; one rounding makes it an ellipse with a far away centre, and
-`_plane_cone_ellipse` found nothing or missed an end. `_ellipse_holds` compares its arcs with the exact crossings of
-the patch ends. When they differ the section comes from `charts_support`, which has no centre.
+`_plane_cone_ellipse` found nothing, missed an end or left the cone. `_ellipse_holds` compares its arcs with the cone
+and with the exact crossings of the rims and seams. When they differ the section comes from `charts_support`, which
+has no centre.
 
 **A member that ends on a pipe or cone.** Its contacts were the roots of the exact support equation between its two
 ends. A stored end is one rounding short of the pipe as often as not (1e-13 at 1000 m), and then there is no root.
-`_with_touching_ends` adds an end that is proved, from the stored numbers, to lie within the pair tolerance of a plane,
-cylinder or cone, unless it reaches a root without leaving the support by more than the tolerance. Straight members
-against plates have always had this rule.
+`_with_touching_ends` adds an end that is proved, from the stored numbers, to lie within the pair tolerance of the
+support and in the face, unless the whole stretch to the next contact is proved to stay within the tolerance too.
+Straight members against plates have always had this rule. The route with the R4 contexts is unchanged.
 
 No tolerance, limit or default is new. Not covered: cone/cone, cone/cylinder and elliptic pairs that nearly share a
-ruling still go through `charts_support` alone, and a facet that touches a cone along a ruling away from its own edges
-is refused or not mentioned, not named as a line.
+ruling still go through `charts_support` alone.
 
 ## Cost
 
