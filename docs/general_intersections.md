@@ -209,8 +209,8 @@ and so does a cone face that holds the apex. (Closed ruled surfaces and patches 
 intersection is planned for them; for a volume cut see its contract.) The same goes for a face on a cylinder, a cone or a closed extruded
 surface whose only trim is one rim that goes round: nothing says where it ends, so it counts as the whole stored surface
 (a cylinder or extruded surface as filled). A pipe with two rims, or with a seam, lies inside its edges. Planning with
-members, or with more faces than one plate and one NURBS face, does not cut such a face in its interior. Two NURBS faces
-alone are an exception: they have a route of their own, without the proof below, which cut a crossing in the bulge
+members, or with other faces than one flat plate and one NURBS face, does not cut such a face in its interior. Two NURBS
+faces alone are an exception: they have a route of their own, without the proof below, which cut a crossing in the bulge
 correctly in the pairs tried. Where another
 face or a member is near the whole face, but not near its edges, the planner therefore has to prove that they are apart;
 otherwise the plan is refused and the error names both (a member by its edge). Such a proof counts as one candidate pair
@@ -234,9 +234,9 @@ cone with its apex needs a distance of about 0.1 mm per metre of rim radius on i
 Known limit: a surface may lie off its edges by the accepted surface tolerance (at most 0.001 mm). A face that its edges
 enclose is held by those edges, so a contact within that strip only is not noticed.
 
-Known limit of the volume cut: a warped plate that has a side split into several straight pieces can be refused near the
-plate at extreme distance from the origin (seen 0.05 mm above a 2 m plate at 1.7e10 m; at 1e6 m and less the cut is as
-before).
+Known limit of the volume cut: a warped plate with two sides that meet both split into several straight pieces can be
+refused when the box comes near it at extreme distance from the origin (seen 0.05 mm above a 2 m plate at 1.7e10 m; at
+1e6 m and less the cut is as before).
 
 `has_current_intersection_preparation(model)` checks a local owner receipt from
 a complete successful batch. The receipt binds model identity, revision,

@@ -13,19 +13,20 @@ All notable user-visible changes to ANYgeometry are documented here.
   than the tolerance (it is a point), or the chart of a face does not give its corners back within the tolerance. **Changed
   result:** a gap of at most that tolerance is a contact now; it was left open without a message. What cannot be decided is
   refused with `coplanar_contact_unresolved`. See [Flat plates in one plane](docs/coplanar-boundary-contact.md).
-- **Changed result, was silently wrong:** `plan_intersections` with members, or with other operands than one plate and
+- **Changed result, was silently wrong:** `plan_intersections` with members, or with other operands than one flat plate and
   one NURBS face or two NURBS faces alone, looked for contacts of a curved face only near its edges. A plate or shell
-  that crosses a NURBS shell in its bulge, and a plate or beam that crosses a cone face with its apex above the rim,
-  was left out without a word:
-  the plan was made and applied, nothing was cut. (Two NURBS shells alone have a route of their own, which cut such a
-  crossing correctly in the pairs tried, before as now.) Such a plan is now refused and the error names both faces, or
-  the face and the edge of the beam. A proof counts as one candidate pair and one predicate, if the policy limits them. Neighbours
-  that only come near are still planned, when they are proved apart: a flat plate down to 0.001 mm, two shells beside
-  each other down to about 3 mm (4 m shells) or 10 mm (12 m) when they rise by 20 % of their width, and 7 or 20 mm at
-  40 %. A shell that reaches through an opening of a plate, or into the end of a pipe without touching it, is refused. `survey_intersections` named the pairs of NURBS faces already and now names those of cones too. The same goes for
-  a face on a cylinder, a cone or a closed extruded surface with one rim that goes round and no second one: it counts as
-  the whole stored surface. Models of planes, pipes with two rims or a seam, cones without their apex, ruled and extruded
-  surfaces are planned exactly as before. See
+  that crosses a NURBS shell in its bulge, and a plate or beam that crosses a cone face with its apex above the rim, was
+  left out without a word: the plan was made and applied, nothing was cut. Such a plan is now refused and the error names
+  both faces, or the face and the edge of the beam. (Two NURBS shells alone have a route of their own, which cut such a
+  crossing correctly in the pairs tried, before as now.) The same goes for a face on a cylinder, a cone or a closed
+  extruded surface with one rim that goes round and no second one: it counts as the whole stored surface.
+  Neighbours that only come near are still planned when they are proved apart: a flat plate down to 0.001 mm, two shells
+  beside each other down to about 3 mm (4 m shells) or 10 mm (12 m) when they rise by 20 % of their width, and 7 or 20 mm
+  at 40 %. **Refused although nothing touches:** what comes nearer than that, a shell that reaches through an opening of a
+  plate or into the end of a pipe, and anything inside the stored length of a pipe wall with one rim, on either side of it.
+  A proof counts as one candidate pair and one predicate, if the policy limits them. `survey_intersections` named the
+  pairs of NURBS faces already and now names those of the other faces too. Models of planes, pipes with two rims or a
+  seam, cones without their apex, ruled and extruded surfaces are planned exactly as before. See
   [General intersection contract](docs/general_intersections.md).
 - **Changed result, was silently wrong:** `plan_volume_cut` left a curved face out of a submodel when only its interior
   reaches the box. It is now refused with `VOLUME_SURFACE_UNSUPPORTED`. A box that a curved patch between four

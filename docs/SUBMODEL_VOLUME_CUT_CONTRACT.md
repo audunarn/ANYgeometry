@@ -103,7 +103,9 @@ An O-grid on an explicit `Plane` surface works. Both failures are flagged separa
   outside it: then the plan is refused with `VOLUME_SURFACE_UNSUPPORTED`, unless the face is proved clear of the box.
   Known limit: where the edges enclose the face, a surface that lies off its edges within the accepted surface tolerance
   (at most 0.001 mm) is not seen in that strip. For NURBS and cones the proof holds down to about 0.001 mm; for a patch
-  between four curves its enclosing box decides, which can be larger than the patch by about the rise of its sides.
+  between four curves its enclosing box decides, which can be larger than the patch by about the rise of its sides, and
+  at extreme distance from the origin by the rounding there (0.24 mm at 1.7e10 m). That box also decides for a warped
+  plate when two sides that meet both consist of several straight pieces.
 - **Extents are conservative**, never sampled: exact per box axis for straight edges, circular
   arcs and elliptic arcs (the sinusoid extremes on the sweep), the control hull for Bezier
   splines, and the curve's own outward enclosure for the other exact curve families

@@ -924,11 +924,19 @@ def test_a_shell_that_hangs_into_a_wall_with_a_single_rim_is_seen_by_all():
 
 
 @pytest.mark.parametrize("at", [0., 2. ** 34])
-def test_a_box_just_above_a_warped_plate_with_straight_sides_is_kept(at):
-    """Such a plate lies in the hull of its corners: no enclosure with a margin of its own, also far from the origin."""
+@pytest.mark.parametrize("split", [(), (0,), (1,), (2,), (3,), (0, 2), (1, 3)])
+def test_a_box_just_above_a_warped_plate_with_straight_sides_is_kept(at, split):
+    """Such a plate lies in the hull of its corners: no enclosure with a margin of its own, also far from the origin.
+    Between two opposite sides of one line each it does so when the other two consist of several."""
     model = GeometryModel()
-    corner = model.add_points([(at, 0, 0), (at + 2, 0, 0), (at + 2, 2, 1), (at, 2, 0)])
-    model.add_face([model.add_line(corner[i], corner[(i + 1) % 4]) for i in range(4)], surface=CoonsSurface())
+    places = [(at, 0, 0), (at + 2, 0, 0), (at + 2, 2, 1), (at, 2, 0)]
+    corner, sides, starts = model.add_points(places), [], []
+    for i in range(4):
+        middle = model.add_points([tuple(np.mean((places[i], places[(i + 1) % 4]), axis=0))]) if i in split else []
+        run = [corner[i], *middle, corner[(i + 1) % 4]]
+        starts.append(len(sides))
+        sides += [model.add_line(a, b) for a, b in zip(run, run[1:])]
+    model.add_face(sides, corners=starts, surface=CoonsSurface())
     flat = plate(model, (at + .5, .5, 1.5), (at + 1.5, .5, 1.5), (at + 1.5, 1.5, 1.5), (at + .5, 1.5, 1.5))
     volume = BoxVolume((at + .25, .25, 1.00005), (at + 1.75, 1.75, 2.))
     assert plan_volume_cut(model, volume).operand_faces == (flat,)
