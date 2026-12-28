@@ -208,7 +208,8 @@ A face on a plane, a cylinder or an extruded surface lies inside the box of its 
 and so does a cone face that holds the apex. (Closed ruled surfaces and patches between four curves can do so too, but no
 intersection is planned for them; for a volume cut see its contract.) The same goes for a face on a cylinder, a cone or a closed extruded
 surface whose only trim is one rim that goes round: nothing says where it ends, so it counts as the whole stored surface
-(a cylinder or extruded surface as filled). A pipe with two rims, or with a seam, lies inside its edges. Planning with
+(a cylinder or extruded surface as filled). Only a cone that is stored up to its apex is taken from the rim to the apex:
+that side has no other border. A pipe with two rims, or with a seam, lies inside its edges. Planning with
 members, or with other faces than one flat plate and one NURBS face, does not cut such a face in its interior. Two NURBS
 faces alone are an exception: they have a route of their own, without the proof below, which cut a crossing in the bulge
 correctly in the pairs tried. Where another
@@ -229,10 +230,13 @@ other face. For a flat plate or a member beside a shell of 4 or 12 m it holds do
 Two curved shells that run beside each other need about 3 mm at 4 m and 10 mm at 12 m when they rise by 20 % of their
 width, 7 and 20 mm at 40 %. A hole in a plate counts as material here, and a panel of a pipe as filled between its
 edges: a dome that reaches through an opening of a deck, or into the end of a pipe, without touching it is refused. A
-cone with its apex needs a distance of about 0.1 mm per metre of rim radius on its outer side.
+cone with its apex needs a distance of about 0.1 mm per metre of rim radius on its outer side, a pipe wall with one rim
+about 1.2 mm per metre of its radius; beyond that the proof holds for flat and other convex neighbours outside, however
+they are turned.
 
-Known limit: a surface may lie off its edges by the accepted surface tolerance (at most 0.001 mm). A face that its edges
-enclose is held by those edges, so a contact within that strip only is not noticed.
+Known limit: a surface may lie off its edges by the `surface_residual` of the model's tolerance (1e-8 m by default), and
+twice that in the middle of a flat four-sided patch with sampled sides. A face that its edges enclose is held by those
+edges, so a contact within that strip only is not noticed.
 
 Known limit of the volume cut: a warped plate with two sides that meet both split into several straight pieces can be
 refused when the box comes near it at extreme distance from the origin (seen 0.05 mm above a 2 m plate at 1.7e10 m; at

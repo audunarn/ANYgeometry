@@ -11,13 +11,14 @@ judged by :func:`ruled_body` and :func:`coons_extent`.
 A face is held by convex cells: a NURBS face by the control nets of its Bezier pieces over the chart box of its trim
 (positive weights), halved where that is needed; a face with a single rim by its whole stored support, see
 :func:`beyond_edges`, on a cone by the hulls of the apex with one piece of an edge or an end each; everything else by the
-hull of its edges. Two cells are apart when all points of one lie beyond all points of the other along some direction. The search is float64 and only proposes directions; each decision counts an outward bound of every rounding
-error (of the knot insertion, the halving, the projection and the products). The only answers are "proved apart" and
-"not proved".
+hull of its edges. Two cells are apart when all points of one lie beyond all points of the other along some direction. The
+search is float64 and only proposes directions; each decision counts an outward bound of every rounding error (of the knot
+insertion, the halving, the projection and the products). The only answers are "proved apart" and "not proved".
 
-Known limits. A model may hold edges that lie off their surface by the accepted surface tolerance (at most 1e-6 m). A face
-taken as enclosed is held by its edges alone, so its surface can be that much outside; that is not counted. A profile or
-rail that touches itself between its ends counts as open.
+Known limits. A model may hold edges that lie off their surface by the ``surface_residual`` of its tolerance (1e-8 m by
+default). A face taken as enclosed is held by its edges alone, so its surface can be that much outside, twice that in the
+middle of a flat four-sided patch with sampled sides; that is not counted. A profile or rail that touches itself between
+its ends counts as open.
 """
 from __future__ import annotations
 
@@ -42,6 +43,7 @@ _EPS = 2.0 ** -52
 _AXES = ((1., 0., 0.), (0., 1., 0.), (0., 0., 1.))      # a tuple: the planning capture refuses arrays here
 _ARC_STEP = math.pi / 32
 _ROUNDS = 12
+_CLOSEST = 64                                           # pairs of cells that no halving helps, looked at one by one
 _CHUNK = 256
 
 
@@ -51,7 +53,7 @@ class Body:
     plane."""
 
     def __init__(self, points, error=0., directions=(), across=None):
-        self.across = across
+        self.across, self.beyond = across, None
         self.first = len(points)                                                # later cells are halves of these
         self.points, self.directions = np.asarray(points, dtype=float), tuple(directions)
         self.scale = float(np.max(np.abs(self.points)))
@@ -61,6 +63,8 @@ class Body:
     @property
     def box(self):
         return self.points.min(axis=(0, 1)) - self.error, self.points.max(axis=(0, 1)) + self.error
+
+    divisible = False
 
     def normals(self, cells):
         return np.zeros((len(cells), 3)) if self.across is None else self.across[cells]
@@ -77,6 +81,8 @@ class Body:
 
 class _NurbsBody(Body):
     """The Bezier pieces of a NURBS surface over a box of its chart."""
+
+    divisible = True
 
     def __init__(self, surface, chart_box):
         weights = np.ones((len(surface.controls), len(surface.controls[0]))) if surface.weights is None else (
@@ -217,7 +223,10 @@ def beyond_edges(support, loops, tolerance, *, boxed=True):
     A cylinder, a cone, a closed extruded surface and a closed ruled one with parallel lines go round. A rim that goes
     round encloses nothing without its partner, and the kernel does not say on which side of it the face lies. So when an
     odd number of loops goes round, the face is held by the whole stored support: its ``ends`` (curves) and the ``tip`` of
-    a cone. What cannot be decided counts as odd; when the edges of a cone face then reach as far as the tip, one passes there, and the tip is enough.
+    a cone. A cone that is stored up to its tip is different: on that side the rims are the whole border of the face, on
+    the other side the end of the stored cone would have to be an edge too. So the edges and the tip hold it.
+    What cannot be decided counts as odd, held by all of it; when the edges of a cone face then reach as far as the tip,
+    one passes there, and the tip is enough.
 
     ``loops``: per loop its ``(curve, forward)``. ``tolerance``: a profile whose ends are no further apart is closed.
     ``boxed``: ``None`` too when that is undecided and the world box of the edges holds the whole face anyway."""
@@ -228,6 +237,8 @@ def beyond_edges(support, loops, tolerance, *, boxed=True):
     odd = _odd_loops(loops, centre, frame, turns) if turns else None
     if odd is False:
         return None
+    if odd and tip is not None and 0. in (support.radius_start, support.radius_end):
+        return (), tip
     ends = ends()
     if odd is None:
         low, high = _curves_box([curve for loop in loops for curve, _forward in loop])
@@ -474,6 +485,10 @@ def apart(first, second, distance, poll=lambda: None):
     if not len(ones):
         return True
     twos = np.flatnonzero(~np.any((low[ones].min(axis=0) - to > reach) | (from_ - high[ones].max(axis=0) > reach), axis=1))
+    if not (first.divisible or second.divisible):               # two convex things, mostly: one plane between them
+        hulls = [Body(body.points.reshape(1, -1, 3), body.error) for body in (first, second)]
+        if _apart_as_they_are(*hulls, np.zeros(1, dtype=int), np.zeros(1, dtype=int), distance):
+            return True
     met, looks = [], 0
     for start in range(0, len(ones), 64):                                       # neighbours in the chart, mostly
         own = ones[start:start + 64]
@@ -492,6 +507,10 @@ def apart(first, second, distance, poll=lambda: None):
         work += len(one)
         if work > WORK_LIMIT:
             return False
+        one, two = _not_beyond(first, second, one, two, distance)
+        two, one = _not_beyond(second, first, two, one, distance)
+        if not len(one):
+            return True
         left = []
         for start in range(0, len(one), _CHUNK):
             poll()
@@ -507,8 +526,15 @@ def apart(first, second, distance, poll=lambda: None):
         if not left:
             return True
         one, two = (np.concatenate(part) for part in zip(*left))
+        if len(one):                                    # what is left, along the shortest way between all of it
+            way = _shortest_way(first.points[np.unique(one)].reshape(-1, 3), second.points[np.unique(two)].reshape(-1, 3))
+            open_ = np.concatenate([~_separated(first, second, a, b, np.broadcast_to(way, (len(a), 1, 3)), distance) for a, b in (
+                (one[i:i + _CHUNK], two[i:i + _CHUNK]) for i in range(0, len(one), _CHUNK))])
+            one, two = one[open_], two[open_]
         if not len(one):
             return True
+        if not (first.divisible or second.divisible):
+            return _apart_as_they_are(first, second, one, two, distance)
         a_size, b_size = first.sizes(one), second.sizes(two)
         if np.any(np.maximum(a_size, b_size) <= max(distance, 0.)):
             return False                                # cells of that size are too near: no halving helps
@@ -524,6 +550,64 @@ def apart(first, second, distance, poll=lambda: None):
             parts.append(pair[::-1] if turned else pair)
         one, two = (np.concatenate(part) for part in zip(*parts))
     return True
+
+
+def _not_beyond(body, other, cells, others, distance):
+    """The pairs that are left when the cells of ``other`` that lie beyond all of ``body`` along one of its ``across``, as
+    outside the tangent planes of a cone, are dropped."""
+    if body.across is None or not len(cells):
+        return cells, others
+    with np.errstate(all="ignore"):
+        if body.beyond is None:
+            ways = np.concatenate((body.across, -body.across))
+            body.beyond = ways, np.max(body.points.reshape(-1, 3) @ ways.T, axis=0)
+        ways, farthest = body.beyond
+        size = np.abs(ways).sum(axis=1)
+        needed = (distance * np.linalg.norm(ways, axis=1) * (1 + 1e-12)
+                  + size * (body.error + other.error + 16 * _EPS * (body.scale + other.scale)))
+        asked = np.unique(others)
+        clear = np.concatenate([np.any(((other.points[asked[i:i + 64]] @ ways.T).min(axis=1) - farthest > needed) & (size > 0), axis=1)
+                                for i in range(0, len(asked), 64)])
+        keep = ~np.isin(others, asked[clear])
+        return cells[keep], others[keep]
+
+
+def _apart_as_they_are(first, second, one, two, distance):
+    """The same for cells that cannot be halved: each pair along the shortest way between the two."""
+    return len(one) <= _CLOSEST and all(_separated(
+        first, second, one[i:i + 1], two[i:i + 1],
+        _shortest_way(first.points[one[i]], second.points[two[i]])[None, None], distance)[0] for i in range(len(one)))
+
+
+def _shortest_way(p, q):
+    """From the hull of ``p`` to that of ``q``, as good as float64 gives it (Wolfe's method): the point nearest to the origin
+    in the hull of the differences, held by at most four of them."""
+    with np.errstate(all="ignore"):
+        corners, shares = np.array([q[0] - p[0]]), np.ones(1)
+        way = corners[0]
+        for _ in range(_CLOSEST):
+            new = q[np.argmin(q @ way)] - p[np.argmax(p @ way)]
+            if way @ way - way @ new <= 1e-14 * (way @ way) or np.any(np.all(corners == new, axis=1)):
+                break
+            corners, shares = np.concatenate((corners, new[None])), np.append(shares, 0.)
+            while True:
+                even = corners / (float(np.max(np.abs(corners))) or 1.)
+                equations = np.block([[even @ even.T, np.ones((len(corners), 1))],
+                                      [np.ones((1, len(corners))), np.zeros((1, 1))]])
+                wanted = np.linalg.lstsq(equations, np.append(np.zeros(len(corners)), 1.), rcond=None)[0][:-1]
+                if np.all(wanted > 1e-12):
+                    shares = wanted
+                    break
+                low = wanted <= 1e-12
+                falls = np.where(shares - wanted > 0, shares - wanted, 1.)
+                shares = shares + min(1., float(np.min((shares / falls)[low]))) * (wanted - shares)
+                keep = shares > 1e-12
+                keep[np.flatnonzero(low)[np.argmin((shares / falls)[low])]] = False
+                if not np.any(keep):
+                    return way
+                corners, shares = corners[keep], shares[keep] / shares[keep].sum()
+            way = shares @ corners
+        return way
 
 
 def _separated(first, second, a, b, directions, distance):

@@ -1023,3 +1023,72 @@ def test_only_the_steps_of_a_plan_are_listed_for_a_share():
         patched.setattr(reach, "unproved_contacts", lambda *_given, **_named: pytest.fail("no step of a plan"))
         share_intersection_steps(model, operands(model), policy=POLICY, reuse=IntersectionReuse(), stage="crossings",
                                  share=lambda costs: list(costs))
+
+
+# ---------------------------------------------------------------------- neighbours that do not touch, however they are turned
+def tip_of_cone(model, z=0.):
+    """The part of a cone (radius 1 at z = 0, apex at z = 2) from a rim at ``z`` to the apex."""
+    return model.add_face(arcs(model, 1. - z / 2., z), surface=Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 0., 2.))
+
+
+@pytest.mark.parametrize("gap", [.02, .001])
+@pytest.mark.parametrize("half", [.01, .3])
+def test_a_flat_plate_beside_a_cone_is_kept_by_all(gap, half):
+    model = GeometryModel()
+    face, x = tip_of_cone(model), .5 + gap
+    other = plate(model, (x, -half, 1), (1.5, -half, 1), (1.5, half, 1), (x, half, 1))
+    far_beam(model)
+    assert plan_intersections(model, operands(model), policy=POLICY).arrangements == ()
+    assert survey_intersections(model, operands(model), policy=POLICY).refused == ()
+    assert strict_audit(model).clean
+    assert plan_volume_cut(model, BoxVolume((x, -half - .1, .9999), (1.6, half + .1, 2.))).operand_faces == (other,)
+
+
+def test_a_cone_from_its_rim_to_its_apex_is_not_held_below_the_rim():
+    """The rim is the whole border of that part; the rest of the stored cone would need an edge at its end."""
+    model = GeometryModel()
+    tip_of_cone(model, 1.)
+    below = plate(model, (.7, -.1, .5), (.8, -.1, .5), (.8, .1, .5), (.7, .1, .5))
+    beam(model, (.5, 0, .3), (3, 0, .3))
+    assert plan_intersections(model, operands(model), policy=POLICY).arrangements == ()
+    assert survey_intersections(model, operands(model), policy=POLICY).refused == ()
+    assert plan_volume_cut(model, BoxVolume((.65, -.2, .4), (.85, .2, .6))).operand_faces == (below,)
+    assert strict_audit(model).clean
+    plate(model, (.2, -.1, 1.5), (.3, -.1, 1.5), (.3, .1, 1.5), (.2, .1, 1.5))
+    with pytest.raises(GeometryError, match=INTERIOR):
+        plan_intersections(model, operands(model), policy=POLICY)
+    assert not strict_audit(model).clean
+
+
+@pytest.mark.parametrize("support", [Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 0., 2.), Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 2.),
+                                     shell()])
+def test_a_neighbour_outside_is_proved_apart_however_it_is_turned(support):
+    """A plate without a known plane, 1 mm outside a supporting plane of the face."""
+    from anygeometry._whole_face_reach import bulging_body
+    rng = np.random.default_rng(11)
+    loop = [(EllipticArc((0, 0, 0), (1, 0, 0), (0, 1, 0), i * math.pi / 2, math.pi / 2), True) for i in range(4)]
+    if isinstance(support, NurbsSurface):
+        body = nurbs_body(support, [[(CurveOnSurface(support, NurbsCurve(1, (0., 0., 1., 1.), ends)), True)]
+                                    for ends in (((0., 0.), (1., 1.)),)])
+        place = np.linspace(0., 1., 81)
+        hull = np.array([support.evaluate(u, v) for u in place for v in place])
+    else:
+        body = bulging_body(support, [loop], 1e-9)
+        hull = body.points.reshape(-1, 3)
+    for _ in range(30):
+        way, side = (item / np.linalg.norm(item) for item in rng.normal(size=(2, 3)))
+        across, side = np.cross(way, side), side - (side @ way) * way
+        start = hull[np.argmax(hull @ way)] + .001 * way
+        size, lean = 10 ** rng.uniform(-1, 1), rng.uniform(0, 2)
+        corners = [start + size * (a * across + b * (side + lean * way)) for a, b in ((-.5, 0), (.5, 0), (.5, 1), (-.5, 1))]
+        assert apart(body, Body([corners]), 1e-6)
+
+
+def test_two_cones_side_by_side_are_proved_apart():
+    """Of many pieces each: one plane between the two is looked for before the pieces are counted."""
+    from anygeometry._whole_face_reach import bulging_body
+    first, second = (bulging_body(Cone((x, 0, z), (0, 0, way), (1, 0, 0), 1., 0., 2.), [
+        [(EllipticArc((x, 0, z), (1, 0, 0), (0, 1, 0), i * math.pi / 2, math.pi / 2), True) for i in range(4)]], 1e-9)
+        for x, z, way in ((0., 0., 1.), (1.01, 2., -1.)))
+    assert apart(first, second, 1e-6)
+    assert not apart(first, Body(second.points - (.02, 0, 0), second.error), 1e-6)
