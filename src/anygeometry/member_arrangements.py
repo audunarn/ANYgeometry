@@ -13,6 +13,7 @@ from .exact_curves import EllipticArc, CylinderIntersectionCurve
 from .branch_curves import BezierQuadricCurve
 from .quadric_curves import QuadricIntersectionCurve
 from .errors import GeometryError
+from .exact_predicates import exact_dot, exact_vector
 from .nurbs import NurbsSurface
 from .material_arrangement import ArrangementPath, ArrangementPoint, _clip
 from .r4_trim_membership import trim_membership_enabled
@@ -298,8 +299,65 @@ def _face_hits(curve, domain, tolerance, check, *, arc_vertices=None):
     roots = _support_roots(curve, domain.support, tolerance, check)
     if roots is None:
         return None
+    roots = _with_touching_ends(curve, domain.support, roots, tolerance)
     return ((parameter, tuple(curve.evaluate(parameter))) for parameter in roots
             if domain.contains(curve, parameter, tolerance))
+
+
+def _with_touching_ends(curve, support, roots, tolerance):
+    """``roots`` and each end of ``curve`` that lies on ``support`` within ``tolerance`` but has no root of its own.
+
+    The roots are those of the exact support equation between the two ends. A member that ends on a pipe stops one
+    rounding of its coordinates short of it as often as not (1e-13 at 1000 m) and then has no root there, although its
+    end is a contact by the tolerance of the pair. A straight member that ends on a plate has always been found.
+    """
+    if type(support) is Plane and type(curve) is LinePath:
+        return roots                                        # ``plane_roots`` has its own end tolerance
+
+    def on_support(parameter):
+        return _end_on_support(support, curve.evaluate(parameter), tolerance)
+
+    ends = []
+    for end, root in ((0., min(roots, default=None)), (1., max(roots, default=None))):
+        if end == root or not on_support(end):
+            continue
+        # An end that reaches the next root without leaving the support by more than the tolerance is its contact.
+        if root is None or not all(on_support(end + k * (root - end) / 8) for k in range(1, 8)):
+            ends.append(end)
+    return tuple(sorted((*roots, *ends))) if ends else roots
+
+
+def _end_on_support(support, point, tolerance):
+    """Whether ``point`` is proved to lie within ``tolerance`` of a Plane, Cylinder or Cone, from the stored numbers."""
+    origin = support.origin
+    offset = [float(a - b) for a, b in zip(point, origin)]
+    if type(support) is Plane:
+        # a float test first: the exact one is only for points near the support
+        if abs(sum(a * b for a, b in zip(offset, support.normal))) > 2 * tolerance + 1e-12 * max(map(abs, offset)):
+            return False
+        normal = exact_vector(support.normal)
+        height = exact_dot(normal, tuple(a - b for a, b in zip(exact_vector(point), exact_vector(origin))))
+        return height ** 2 <= Fraction(tolerance) ** 2 * exact_dot(normal, normal)
+    if type(support) not in (Cylinder, Cone):
+        return False
+    first, last = ((support.radius, support.radius) if type(support) is Cylinder
+                   else (support.radius_start, support.radius_end))
+    height = float(support.height)
+    axial = sum(a * b for a, b in zip(offset, support.axis))
+    radial = math.sqrt(sum((a - axial * b) ** 2 for a, b in zip(offset, support.axis)))
+    slope = (float(last) - float(first)) / height
+    if (abs(radial - float(first) - slope * axial)
+            > 2 * tolerance * math.hypot(1., slope) + 1e-12 * max(1., abs(slope)) * max(map(abs, offset))):
+        return False
+    axis = exact_vector(support.axis)
+    delta = tuple(a - b for a, b in zip(exact_vector(point), exact_vector(origin)))
+    norm = exact_dot(axis, axis)
+    along = exact_dot(delta, axis)
+    radius = Fraction(first) + (Fraction(last) - Fraction(first)) / Fraction(height) * along / norm
+    # The distance to a cone is the radial gap times cos of the half angle: the gap itself is the safe side.
+    band = Fraction(tolerance)
+    square = exact_dot(delta, delta) - along ** 2 / norm
+    return radius > 0 and max(radius - band, 0) ** 2 <= square <= (radius + band) ** 2
 
 
 def _axis_face_step(curve, domain, tolerance, check, arc_vertices):

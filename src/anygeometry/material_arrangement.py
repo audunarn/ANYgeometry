@@ -5204,6 +5204,48 @@ _SEAM_RETRY_REFUSALS = (_UNRESOLVED_BRIDGE, "arrangement failed material conserv
 _SEAM_RETRY_ENABLED = True
 
 
+def _steep_trace_seam(cone, seam, point, paths, tolerance):
+    """The decomposition seam at the interior end ``point`` of a trace on a frustum: the ruling ``seam``, or the trace's
+    own line where that line is not a ruling but lies on the cone within ``tolerance`` from rim to rim.
+
+    Such a trace comes from a plane that just misses the apex (``quadric_supports``). The ruling through its end would
+    follow it at a distance far below any edge length and cut a sliver off; its own extension cuts none.
+    """
+    origin, axis = np.asarray(cone.origin), np.asarray(cone.axis)
+    height, slope = float(cone.height), (float(cone.radius_end) - float(cone.radius_start)) / float(cone.height)
+    base, ruling = np.asarray(seam.start), np.subtract(seam.end, seam.start)
+    ruling = ruling / np.linalg.norm(ruling)
+    for path in paths:
+        if path.decomposition or type(path.curve) is not LinePath:
+            continue
+        ends = np.asarray(path.curve.start), np.asarray(path.curve.end)
+        if not any(np.linalg.norm(end - point) <= tolerance for end in ends):
+            continue
+        if all(np.linalg.norm(np.cross(end - base, ruling)) <= tolerance for end in ends):
+            continue                                                # the trace runs along the ruling
+        stations = [float((end - origin) @ axis) for end in ends]
+        if abs(stations[1] - stations[0]) <= tolerance:
+            continue
+        rate = (ends[1] - ends[0]) / (stations[1] - stations[0])
+
+        def at(station):
+            return ends[0] + (station - stations[0]) * rate
+
+        # Q = |radial|^2 - r^2 is quadratic along the line: its extremes are at the rims and at one station between.
+        def gap(station):
+            offset = at(station) - origin
+            radius = float(cone.radius_start) + slope * station
+            return float(np.linalg.norm(offset - (offset @ axis) * axis)) - radius
+
+        low, middle, high = (gap(z) * (gap(z) + 2 * (float(cone.radius_start) + slope * z)) for z in
+                             (0.0, height / 2, height))
+        bend = low - 2 * middle + high
+        turn = height * (3 * low - 4 * middle + high) / (4 * bend) if bend else 0.0
+        if all(abs(gap(z)) <= tolerance for z in (0.0, height, min(max(turn, 0.0), height))):
+            return LinePath(tuple(at(-height)), tuple(at(2 * height)))
+    return seam
+
+
 def _arrange_material(domain, traces, *, tolerance, cancellation_check=None,
                       max_predicates=None, area_tolerance=None, points=(), seam_policy=None):
     """Return the complete arrangement, or raise without returning partial cells.
@@ -5478,6 +5520,8 @@ def _arrange_material_once(domain, traces, *, tolerance, cancellation_check=None
                 seam = LinePath(tuple(support.evaluate(u, low)), tuple(support.evaluate(u, high)))
                 if high == 1:
                     seam = LinePath(seam.end, seam.start)
+                if type(support) is Cone and support.radius_start and support.radius_end:
+                    seam = _steep_trace_seam(support, seam, point, paths[len(boundaries):], tolerance)
                 paths.extend(ArrangementPath(curve, decomposition=True)
                              for curve in _clip(domain, seam, tolerance, check))
 

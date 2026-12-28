@@ -2942,6 +2942,51 @@ def _witnessed_pair(first, second, model, tolerance, check, plan, point_contacts
         raise _WitnessRefusal() from error
 
 
+def _steep_section_in_both(first, second, tolerance, check):
+    """Whether two faces hold a common part of their plane/cone section, from chords proved to follow all of it.
+
+    The chords keep to a quarter of the tolerance, so what both faces hold of the section they hold of a chord. Two
+    faces that end along one line, tangent to each other, hold a sliver of it there. That is their two edges touching,
+    see :func:`_beside_edge`, and no crossing."""
+    from .quadric_supports import section_chords
+    cone = first.support if isinstance(first.support, Cone) else second.support
+    edges = [[path.curve for loop in face.boundaries for path in loop if type(path.curve) is LinePath]
+             for face in (first, second)]
+    for start, end in section_chords(first.support, second.support, tolerance / 4):
+        chord = LinePath(start, end)
+        if math.dist(start, end) <= tolerance:               # too short to cut: a point
+            parts = (chord,) if all(face.contains(chord, 0., 2 * tolerance) for face in (first, second)) else ()
+        else:
+            parts = (part for whole in _clip(first, chord, tolerance, check)
+                     for part in _clip(second, whole, tolerance, check))
+        if any(not all(any(_beside_edge(part, edge, cone, tolerance) for edge in lines) for lines in edges)
+               for part in parts):
+            return True
+    return False
+
+
+def _beside_edge(part, edge, cone, tolerance):
+    """Whether a plate and a cone coincide within ``tolerance`` all the way from ``part`` to a straight ``edge``.
+
+    ``part`` lies on both supports, ``edge`` on one of them. The plate is straight between two points of one station
+    and the cone leaves that chord ``d`` by at most ``d^2 / (4 r)``; that is convex along ``part``: its ends decide."""
+    axis, origin = np.asarray(cone.axis), np.asarray(cone.origin)
+    start, along = np.asarray(edge.start), np.asarray(edge.end) - edge.start
+    rise = float(along @ axis)
+    if not rise:
+        return False
+    for t in (0., 1.):
+        point = np.asarray(part.evaluate(t))
+        station = float((point - start) @ axis) / rise
+        axial = float((point - origin) @ axis)
+        radius = float(np.linalg.norm(point - origin - axial * axis))
+        gap = float(np.linalg.norm(point - start - station * along))
+        slack = tolerance / float(np.linalg.norm(along))
+        if not (-slack <= station <= 1 + slack and gap <= radius and gap * gap <= 4 * radius * tolerance):
+            return False
+    return True
+
+
 def _pair_paths_exact(first, second, model, tolerance, check, *, point_contacts=None, face_tolerances=None,
                       _shadow=None, _witness=None, cap_events=False):
     """The exact pair stage. With ``_shadow`` (a dict) it runs only the support stage, in full and
@@ -3012,7 +3057,13 @@ def _pair_paths_exact(first, second, model, tolerance, check, *, point_contacts=
         paths = (*result.curves, *(LinePath(start, end) for start, end in result.segments))
     elif isinstance(a, Cone) or isinstance(b, Cone):
         from .quadric_supports import cone_support
-        result = cone_support(a, b, tolerance=tolerance, cancellation_check=lambda: (check() or False))
+        try:
+            result = cone_support(a, b, tolerance=tolerance, cancellation_check=lambda: (check() or False))
+        except GeometryError as error:
+            from .quadric_supports import NEAR_APEX_REFUSAL, SupportIntersection
+            if str(error) != NEAR_APEX_REFUSAL or _steep_section_in_both(first, second, tolerance, check):
+                raise
+            result = SupportIntersection()                   # proved: no part of the section lies in both faces
         if result.coincident:
             _mark_coincident(_shadow)
             return _coplanar_traces(first, second, tolerance, check, model)
@@ -3123,6 +3174,10 @@ def _pair_paths_exact(first, second, model, tolerance, check, *, point_contacts=
     with _timed_phase('intersection_clipping'):
         curves=tuple(part for path in paths for clipped in clip(first,path)
                      for part in clip(second,clipped))
+        if paths and not curves and {type(a), type(b)} == {Plane, Cone}:
+            from .quadric_supports import NEAR_APEX_REFUSAL, rounded_steep_section
+            if rounded_steep_section(a, b, tolerance) and _steep_section_in_both(first, second, tolerance, check):
+                raise GeometryError(NEAR_APEX_REFUSAL)       # the rounded chart lost a crossing: never silence
     if point_contacts is not None:
         for point in candidates:
             check()
