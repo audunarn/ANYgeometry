@@ -1492,3 +1492,23 @@ def test_a_nearly_straight_line_with_a_corner_at_any_angle_is_straight(size, tur
     model = placed(1e-4); a, b, c = model.add_points([(0, 0, 0), (size, 0, 0), (size * math.cos(turn), size * math.sin(turn), 0)])
     model.add_face([bow(model, a, b, -5e-5), model.add_line(b, c), model.add_line(c, a)], surface=FLAT)
     field, = fields(model).fields; assert (field.shape, field.proven, codes(field)) == ("triangle", True, [])
+
+
+@pytest.mark.parametrize("back, proven", [(-.003, False), (.06, True)])
+def test_a_line_that_comes_back_to_a_nearly_straight_one_from_their_corner(back, proven):
+    """The bow of the arc leaves room for a neighbour that a straight line in its place would cross; a place is 10 mm."""
+    model = placed(1e-2); a, b, c, d = model.add_points([(0, 0, 0), (2, 0, 0), (2, .4, 0), (.8, .2, 0)])
+    way = ((.8, .2, 0), (.75, .05, 0), (.65, back, 0), (.25, .03, 0), (0, 0, 0))
+    side = model.add_curve(d, a, NurbsCurve(1, (0, 0, .25, .5, .75, 1, 1), way))
+    model.add_face([bow(model, a, b, -.009), model.add_line(b, c), model.add_line(c, d), side], surface=FLAT)
+    field, = fields(model).fields; assert (field.proven, codes(field)) == (proven, [] if proven else ["straight_side"])
+
+
+def test_many_straight_splines_round_a_plate_are_compared_with_their_neighbours_only(monkeypatch):
+    import anygeometry.plate_fields as module
+    model = GeometryModel(); stops = np.linspace(0., 4., 49); corner = model.add_points([(x, 0, 0) for x in stops] + [(4, 2, 0), (0, 2, 0)])
+    thirds = lambda one, two: model.add_points([((2 * one + two) / 3, 0, 0), ((one + 2 * two) / 3, 0, 0)])
+    edges = [model.add_spline(one, thirds(*ends), two) for one, two, *ends in zip(corner, corner[1:49], stops, stops[1:])]
+    model.add_face([*edges, *(model.add_line(one, two) for one, two in zip(corner[48:], corner[49:] + corner[:1]))], surface=FLAT)
+    calls, real = [], module._near; monkeypatch.setattr(module, "_near", lambda *args: calls.append(1) or real(*args))
+    field, = fields(model).fields; assert (field.shape, field.proven) == ("rectangle", True) and 0 < len(calls) <= 2 * 48

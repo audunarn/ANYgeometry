@@ -40,7 +40,8 @@ What the fields mean, for strength or for a mesh, is for the caller to say. Cont
   rounding of its coordinates; that is the tolerance of its own plate, or a smaller one of a plate that meets it there, so that the
   plates agree. Each line is judged for itself, and one with both ends in one place is not straight. A curve stays one where another line
   of a cell is so near that the two could touch, or a narrow opening vanish, if it were given as a straight line; from a common corner
-  that counts beyond half of its length. ``straight_side`` says so, and also where it cannot be decided whether a line is straight.
+  that counts beyond half of its length, or beyond 32 tolerances if the other one is a curve. ``straight_side`` says so, and also where it
+  cannot be decided whether a line is straight.
   That a line is straight decides only how it is given here, and the shape, sides and lengths: places, contacts
   and the relation of two plates, which is judged at the middle of their line, are those of the line as it is stored.
   Lengths are those of the polylines.
@@ -443,22 +444,36 @@ def _crowded(plates, curves, straight):
         bent = {line.number for line in plate.lines if len(line.points) > 2 and straight[face, line.number]}
         if not bent:
             continue
-        beside = defaultdict(set)
+        beside, size = defaultdict(set), plate.tolerance
         for loops in plate.cells:
             around = {index for loop in loops for index, _ahead in loop}
             for index in bent & around:
                 beside[index] |= around - {index}
+        used = sorted(set().union(*beside.values(), beside))
+        boxes = np.array([_box(plate.lines[index], None if straight[face, index] else curves[face][index]) for index in used])
+        for row, index in enumerate(used):
+            if index in beside:                     # only those can be near whose boxes are
+                near = np.all((boxes[:, 0] <= boxes[row, 1] + 4 * size) & (boxes[:, 1] >= boxes[row, 0] - 4 * size), axis=1)
+                beside[index] &= {used[other] for other in np.flatnonzero(near).tolist()}
         crowded += [(face, index) for index, others in beside.items() if any(
-            _near(plate.lines[index], plate.lines[other], None if straight[face, other] else curves[face][other], plate.tolerance)
+            _near(plate.lines[index], plate.lines[other], None if straight[face, other] else curves[face][other], size)
             for other in sorted(others))]
     return crowded
+
+
+def _box(line, curve):
+    """The least and largest coordinates of the straight line between the ends of a line, or of its ``curve``."""
+    if curve is None:
+        return np.sort((line.points[0], line.points[-1]), axis=0)
+    return np.array(curve.bounds(0., 1.), dtype=float)
 
 
 def _near(line, other, curve, tolerance):
     """Whether two lines could touch if the first, and the other without ``curve``, become the straight lines between their ends.
 
     Neither moves by more than the tolerance. Where the straight lines are further apart than both can move, the lines never touch on
-    the way there. Lines with a common corner go apart from there; it is enough that they have done so after half of the first one.
+    the way there. Lines with a common corner go apart from there. For two straight lines it is enough that they have done so after half
+    of the first one; a curve can come back, and must have done so 32 tolerances from the corner.
     """
     start, end = (np.array(line.points[index]) for index in (0, -1))
     long = math.dist(start, end)
@@ -467,7 +482,8 @@ def _near(line, other, curve, tolerance):
     along = (end - start) / long
     aside = np.array(_unit(_cross(along, np.eye(3)[np.argmin(np.abs(along))])))
     axes = np.array((along, aside, _cross(along, aside)))
-    first, last = (long / 2 if place in other.ends else 0. for place in line.ends)
+    corner = long / 2 if curve is None else min(long / 2, 32 * tolerance)
+    first, last = (corner if place in other.ends else 0. for place in line.ends)
     last = long - last
     if curve is None:
         if len(other.points) > 2:
