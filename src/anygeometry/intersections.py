@@ -2468,36 +2468,46 @@ def _whole_boundary_contact(
         ]
         for handle in (first, second)
     ]
-    # A contact is within the tolerance of each face, since an arrangement has that of its own face, and a line is longer
-    # than the tolerance of the pair, which is at least the larger one.
-    extents = [canonical_extent(*([pick(values) for values in zip(*(point for loop in region for point in loop))]
-                                  for pick in (min, max))) for region in loops]
-    strict = min(geometry.tolerance.effective_length(extent) for extent in extents)
-    corners = [[tuple(ring.coords) for ring in (polygon.exterior, *polygon.interiors)] for polygon in polygons]
-    axes = [tuple(map(float, vector)) for vector in (first_plane.origin, first_plane.u_vector, first_plane.v_vector)]
-    normal = first_plane.normal.tolist()
+    # A contact is within the tolerance of each face, and a line of it is longer than both: an arrangement has the
+    # tolerance of its own face, by its real size. That of the pair is not less, and counts a small face as 1 m.
+    strict = shortest = tolerance
+    if tolerance > geometry.tolerance.length:
+        extents = [canonical_extent(*([pick(values) for values in zip(*(point for loop in region for point in loop))]
+                                      for pick in (min, max))) for region in loops]
+        strict, shortest = sorted(geometry.tolerance.effective_length(extent) for extent in extents)
+    if components:
+        axes = [tuple(map(float, vector)) for vector in (first_plane.origin, first_plane.u_vector, first_plane.v_vector)]
 
-    def moved(point, uv):
-        """How far along the plane the chart moves a stored point when it gives it back."""
-        off = [o + uv[0] * a + uv[1] * b - value for value, o, a, b in zip(point, *axes)]
-        height = sum(map(operator.mul, off, normal))
-        return math.hypot(*(value - height * n for value, n in zip(off, normal)))
+        def moved(point, uv):
+            """Whether the chart moves a stored point along the plane by more than the tolerance when it gives it back."""
+            off = [o + uv[0] * a + uv[1] * b - value for value, o, a, b in zip(point, *axes)]
+            if math.hypot(*off) <= strict:
+                return False
+            normal = first_plane.normal.tolist()
+            height = sum(map(operator.mul, off, normal))
+            return math.hypot(*(value - height * n for value, n in zip(off, normal))) > strict
 
-    if any(moved(point, uv) > strict for region, rings in zip(loops, corners)
-           for loop, ring in zip(region, rings) for point, uv in zip(loop, ring)):
-        # The chart is so skewed that the overlay is of other outlines than the stored ones: it is not used.
-        found = coplanar_contacts(*loops, first_plane, strict, shortest=tolerance) or ((), ())
+        from shapely import get_coordinates
+
+        chart = iter(get_coordinates(polygons).tolist())
+        closed = [point for region in loops for loop in region for point in (*loop, loop[0])]
+        if any(map(moved, closed, chart)):
+            # The chart is so skewed that the overlay is of other outlines than the stored ones: it is not used.
+            found = coplanar_contacts(*loops, first_plane, strict, shortest=shortest) or ((), ())
+        else:
+            found = coplanar_contacts(
+                *loops, first_plane, strict, [component.witnesses for component in components], overlaps, shortest
+            )
     else:
-        found = coplanar_contacts(
-            *loops, first_plane, strict, [component.witnesses for component in components], overlaps, tolerance
-        )
-        if found is None:
-            return None
+        found = coplanar_contacts(*loops, first_plane, strict, shortest=shortest)
+    if found is None:
+        return None
     lines, points = found
+    rings = [(polygon.exterior, *polygon.interiors) for polygon in polygons]
     made = []
     for names in (*lines, *((name,) for name in points)):
         witnesses = tuple(tuple(map(float, loops[side][loop][index])) for side, loop, index in names)
-        path = tuple(tuple(map(float, corners[side][loop][index][:2])) for side, loop, index in names)
+        path = tuple(tuple(map(float, rings[side][loop].coords[index][:2])) for side, loop, index in names)
         other = tuple(tuple(map(float, second_plane.local_uv(np.asarray(point)))) for point in witnesses)
         residual = max(math.dist(point, support.evaluate(*uv).tolist())
                        for support, uvs in ((first_plane, path), (second_plane, other)) for point, uv in zip(witnesses, uvs))

@@ -505,3 +505,14 @@ def test_the_residual_of_the_answer_is_the_distance_of_its_parameters():
     off = max(far(plane.evaluate(*uv), point) for plane, path in zip(planes, (part.first_parameter_path, part.second_parameter_path))
               for uv, point in zip(path, part.witnesses))
     assert .5*T < off <= part.max_residual <= result.tolerance_used
+
+
+@pytest.mark.parametrize('order', [(1, 2), (2, 1)])
+def test_a_short_joint_of_small_plates_is_kept(order):
+    """Half a micrometre long, with a tolerance of 14 nm for plates of 14 mm; the query of a pair counts both as 1 m, and 1e-6 m."""
+    model = GeometryModel(tolerance=TolerancePolicy(relative_length=1e-6))
+    for outline in (box(-.01, 0, 0, .01), box(0, .01, .0099995, .02)):
+        model.add_plate(model.add_points([(x, y, 0.) for x, y in outline]))
+    assert queried(model, *order).kind is IntersectionKind.OVERLAP_CURVE
+    apply_intersections(model, planned(model), policy=IntersectionBatchPolicy())
+    assert len(shared_lines(model)) == 1

@@ -21,14 +21,14 @@ smaller one, as for nearly coplanar plates: each face is divided with its own to
 decided in whole numbers on the stored points, so rounding decides nothing.
 
 1. A corner **touches** an edge if it is at most the tolerance away.
-2. Two edges touch **along a line** if they are side by side for more than the tolerance of the pair (the larger one), at least
+2. Two edges touch **along a line** if they are side by side for more than the tolerance of both plates, at least
    two of their four ends touch the other edge, more than that from each other, and the two plates lie on opposite sides. The
    line goes from the first to the last of these corners.
 3. A corner that touches and is on no such line is a **point** of contact. A plan makes no connection of it, as before.
 
-The overlay is still asked first. Its answer is kept, to the last bit, if every line and point of the rule is in it and all its
-lines are longer than the tolerance of the pair. Otherwise the answer is made of all lines and points of the rule, between the
-stored points themselves; a shorter line is then a point. The overlay is made in the chart of the first face. If that does not
+The overlay is still asked first. Its answer is kept, to the last bit, if every line of the rule is in one line of it, every
+point is in it, and all its lines are longer than the tolerance of both plates. Otherwise the answer is made of all lines and points of the rule, between the
+stored points themselves; a shorter line is then a point, and a line that the overlay has in pieces is one line. The overlay is made in the chart of the first face. If that does not
 give the stored corners back within the tolerance (axes that are parallel but for 1e-8, or an origin some 1e6 m away), the overlay is of
 other outlines than the stored ones, and lines and points are those of the rule alone. An area over the area tolerance is
 refused before that.
