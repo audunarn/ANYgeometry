@@ -264,6 +264,9 @@ def _interior_clear(model, face_id: int, extent, volume: BoxVolume, tolerance: f
         return True
     try:
         if isinstance(surface, CoonsSurface):
+            sides = () if surface.has_boundaries or len(face.corners) != 4 else face.sides()
+            if sides and all(len(side) == 1 and isinstance(model.edges[side[0].edge].curve, Straight) for side in sides):
+                return True                            # a warped plate lies in the hull of its corners
             low, high = extent
             if not surface.has_boundaries and len(face.corners) == 4 and not volume.reaches(
                     (low - (high - low), high + (high - low)), tolerance):

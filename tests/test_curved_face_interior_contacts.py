@@ -923,6 +923,17 @@ def test_a_shell_that_hangs_into_a_wall_with_a_single_rim_is_seen_by_all():
     assert not clear(model, (("face", wall_face), ("face", hanging)), 1e-9)
 
 
+@pytest.mark.parametrize("at", [0., 2. ** 34])
+def test_a_box_just_above_a_warped_plate_with_straight_sides_is_kept(at):
+    """Such a plate lies in the hull of its corners: no enclosure with a margin of its own, also far from the origin."""
+    model = GeometryModel()
+    corner = model.add_points([(at, 0, 0), (at + 2, 0, 0), (at + 2, 2, 1), (at, 2, 0)])
+    model.add_face([model.add_line(corner[i], corner[(i + 1) % 4]) for i in range(4)], surface=CoonsSurface())
+    flat = plate(model, (at + .5, .5, 1.5), (at + 1.5, .5, 1.5), (at + 1.5, 1.5, 1.5), (at + .5, 1.5, 1.5))
+    volume = BoxVolume((at + .25, .25, 1.00005), (at + 1.75, 1.75, 2.))
+    assert plan_volume_cut(model, volume).operand_faces == (flat,)
+
+
 # ---------------------------------------------------------------------- the budget of the caller
 def test_a_pair_whose_edge_boxes_meet_is_charged_once():
     model = GeometryModel()

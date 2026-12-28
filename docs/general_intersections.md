@@ -204,13 +204,15 @@ diagonal to be a number is refused alone. `cancellation_check` is asked before e
 
 ## Curved faces that reach past their edges
 
-A face on a plane, a cylinder, a ruled or an extruded surface lies inside the box of its edges. A NURBS shell can bulge
-past them, and so does a cone face that holds the apex. The same goes for a face on a cylinder, a cone or a closed extruded
+A face on a plane, a cylinder or an extruded surface lies inside the box of its edges. A NURBS shell can bulge past them,
+and so does a cone face that holds the apex. (Closed ruled surfaces and patches between four curves can do so too, but no
+intersection is planned for them; for a volume cut see its contract.) The same goes for a face on a cylinder, a cone or a closed extruded
 surface whose only trim is one rim that goes round: nothing says where it ends, so it counts as the whole stored surface
 (a cylinder or extruded surface as filled). A pipe with two rims, or with a seam, lies inside its edges. Planning with
 members, or with more faces than one plate and one NURBS face, does not cut such a face in its interior. Where another
 face or a member is near the whole face, but not near its edges, the planner therefore has to prove that they are apart;
-otherwise the plan is refused and the error names both. At a face with a single rim that proof is asked near the rim as
+otherwise the plan is refused and the error names both (a member by its edge). Such a proof counts as one candidate pair
+and one predicate where the policy limits them. At a face with a single rim that proof is asked near the rim as
 well. Members at a NURBS face are decided from the box of the whole face, without that proof. Faces that share edges on
 one NURBS surface are proved to need no line between them on that surface, not in space, so a narrow strip between two
 of them is no obstacle.

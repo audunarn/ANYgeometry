@@ -1,11 +1,12 @@
 """Where a whole face can be, for the faces that their edges do not enclose.
 
-On a plane, a cylinder, a ruled or an extruded surface every point of a trimmed face lies on a straight line inside
+On a plane, a cylinder, an open ruled or an extruded surface every point of a trimmed face lies on a straight line inside
 the face between two points of its boundary, so a box or hull of the edges holds the face. That is not so for a NURBS
 surface, which can bulge past its edges, nor for a cone face with the apex inside its trim, nor for a face on a surface
 that goes round when its trim is a single rim that goes round too: the lines then end nowhere. This module knows those
 three (:func:`bulging_body` returns ``None`` for every other face) and proves, with a fixed work limit, that such a face
-keeps a distance from something else.
+keeps a distance from something else. Faces on a closed ruled surface or between four curves, which no plan accepts, are
+judged by :func:`ruled_body` and :func:`coons_extent`.
 
 A face is held by convex cells: a NURBS face by the control nets of its Bezier pieces over the chart box of its trim
 (positive weights), halved where that is needed; a face with a single rim by its whole stored support, see
