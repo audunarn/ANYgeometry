@@ -181,3 +181,20 @@ def test_only_the_stretch_to_the_crossing_is_judged():
     at = lambda a: tuple((1.75 + 5e-10 + 2 * math.sin(a)) * out + (0., 0., .5 + 2 * (1 - math.cos(a))))
     model.add_member([model.add_arc(*model.add_points([at(0.), at(-.05), at(-.1)]))])
     assert len(_plan(model).contacts) == 1
+
+
+def test_the_height_on_a_tall_pipe_does_not_blur_the_distance():
+    """R4-2: 50 m up a 20 mm pipe; the arc stays 5e-10 m from the wall between its end and the crossing."""
+    model, height, radius = GeometryModel(), 100., .02
+    at = lambda a, z: (radius * math.cos(a), radius * math.sin(a), z)
+    half = math.pi / 4
+    p = model.add_points([at(0, 0), at(2 * half, 0), at(2 * half, height), at(0, height), at(half, 0), at(half, height)])
+    model.add_face_from_loop([
+        OrientedEdge(model.add_arc(p[0], p[4], p[1]), True), OrientedEdge(model.add_line(p[1], p[2]), True),
+        OrientedEdge(model.add_arc(p[3], p[5], p[2]), False), OrientedEdge(model.add_line(p[0], p[3]), False)],
+        surface=Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), radius, height, 0., math.pi / 2))
+    shift = 1e-8
+    wide = radius - shift * math.cos(.2) + 5e-10
+    model.add_member([model.add_arc(*model.add_points(
+        [(shift + wide * math.cos(a), wide * math.sin(a), 50.) for a in (.2, .75, 1.3)]))])
+    assert len(_plan(model).contacts) == 1

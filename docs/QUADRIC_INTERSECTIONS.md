@@ -122,11 +122,15 @@ patch the section crosses (`B = c/s + b0`, crossed when `B^2 < A^2`). For each a
 3. a complete chart that is only rounded, where no line is certified, is kept;
 4. anything else is the refusal `NEAR_APEX_REFUSAL`.
 
-**What two faces hold of it.** The refusal is about the supports; the faces may still be clear of the section.
-`_steep_parts_in_both` follows the *whole* section with chords proved to a quarter of the tolerance and clips them to
-both faces: nothing in both is proof of no crossing, otherwise the refusal stands. `_checked_steep_section` makes the
-same comparison for every chart whose rounding is felt along the ruling (a 64th of the tolerance): a part that both
-faces hold and the clipped charts do not is replaced by the certified lines, or refused.
+**What two faces hold of it.** A chart takes `B` from a sum that cancels, so near the ruling direction one rounding, of
+the angle, of the sum or of a coordinate, moves its points along the ruling by `eps * size * |s/c|`: 1e-8 m for a plane
+1e-7 m from tangent. The crossings with a face edge are then lost although the chart holds the section. When eight such
+roundings exceed the tolerance, `_checked_steep_section` follows the *whole* section with chords proved to a quarter of
+the tolerance (`section_chords`) and clips them to both faces. A stretch that no face edge comes near, by the certified
+clearance tests, is judged as a whole, so only the surroundings of edges are refined. The parts that both faces hold must
+be held, from end to end, by the clipped curves of the answer: first the curves as they are, then the ellipse, then the
+certified lines. When none does, the pair is refused. The same check decides when the supports themselves were refused:
+nothing in both faces is proof of no crossing.
 
 **Touching.** A plane that comes within the tolerance of both rims, and cuts them by no more than a few ulp of the
 coordinates, touches the cone along the ruling between the two nearest points. The last digit of a stored corner decides
@@ -136,9 +140,8 @@ touched from outside gives a point (`rim_touches`), and so does a corner of a fa
 that are tangent along the straight edge they both end on, and stay within the tolerance of each other from there to the
 section, share that edge and nothing else (`_beside_edges`): no line is added, as before. Both faces must hold the strip between.
 
-**Points on a steep chart.** `QuadricIntersectionCurve.parameters_of` places a point by its angle about the axis. A few
-ulp of world coordinates 300 m from the origin moved it by more than the tolerance along a steep chart, and the
-crossing with a face edge was lost. The nearest parameter is now taken where the rounding explains the difference.
+**Points on a steep chart.** `QuadricIntersectionCurve.parameters_of` places a point by its angle about the axis. By the
+same measure, where eight roundings exceed the tolerance, it now takes the nearest point of the chart instead.
 
 **A plane parallel to a ruling.** It cuts a parabola; one rounding makes it an ellipse with a far away centre, and
 `_plane_cone_ellipse` found nothing, missed an end or left the cone. `_ellipse_holds` compares its arcs with the cone

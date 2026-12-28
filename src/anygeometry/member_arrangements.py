@@ -380,35 +380,39 @@ def _arc_stays_on_support(arc, start, end, support, tolerance):
     decide them: an arc that runs along the support has small ones, however long it is."""
     offset = np.array([float(a - b) for a, b in zip(exact_vector(arc.center), exact_vector(support.origin))])
     u, v = np.asarray(arc.u_vector, dtype=float), np.asarray(arc.v_vector, dtype=float)
-    # each bound as x^T m x + 2 l.x + c >= 0 with x the point from the origin of the support
+    low, high = (arc.start_angle + t * arc.sweep_angle for t in (start, end))
+    forms = []                                               # constant, cos, sin, cos 2, sin 2 and the size of the rounding
     if type(support) is Plane:
         normal = np.asarray(support.normal, dtype=float) / math.hypot(*support.normal)
-        zero = np.zeros((3, 3))
-        forms = [(zero, sign * normal / 2, tolerance) for sign in (1., -1.)]
+        size = float(np.linalg.norm(offset) + np.linalg.norm(u) + np.linalg.norm(v)) + tolerance
+        forms = [((sign * float(offset @ normal) + tolerance, sign * float(u @ normal), sign * float(v @ normal), 0., 0.),
+                  size) for sign in (1., -1.)]
     else:
         first, last = ((support.radius, support.radius) if type(support) is Cylinder
                        else (support.radius_start, support.radius_end))
         slope = (float(last) - float(first)) / float(support.height)
         band, axis = tolerance * math.hypot(1., slope), np.asarray(support.axis, dtype=float)
-        square = np.eye(3) - np.outer(axis, axis)
         rise, turn = (float(u @ axis), float(v @ axis)), math.atan2(float(v @ axis), float(u @ axis))
-        a, b = sorted(arc.start_angle + t * arc.sweep_angle for t in (start, end))
+        a, b = sorted((low, high))
         # the lowest and the highest point of the stretch: its ends, and the turns of the height inside it
         angles = [a, b, *(turn + k * math.pi for k in range(math.ceil((a - turn) / math.pi),
                                                             math.floor((b - turn) / math.pi) + 1))]
         heights = [float(offset @ axis) + rise[0] * math.cos(t) + rise[1] * math.sin(t) for t in angles]
         if min(float(first) + slope * height for height in heights) <= band:
             return None                                      # a stretch round the apex
-        forms = [(sign * (slope ** 2 * np.outer(axis, axis) - square), sign * (float(first) + sign * band) * slope * axis,
-                  sign * (float(first) + sign * band) ** 2) for sign in (1., -1.)]
-    low, high = (arc.start_angle + t * arc.sweep_angle for t in (start, end))
+        # The distance to the axis against the radius there: the height itself only counts through the slope.
+        o, p, q = (vector - float(vector @ axis) * axis for vector in (offset, u, v))
+        for sign in (1., -1.):
+            r, rp, rq = float(first) + sign * band + slope * float(offset @ axis), slope * rise[0], slope * rise[1]
+            terms = (r * r - float(o @ o) + (rp * rp - float(p @ p) + rq * rq - float(q @ q)) / 2,
+                     2 * (r * rp - float(o @ p)), 2 * (r * rq - float(o @ q)),
+                     (rp * rp - float(p @ p) - rq * rq + float(q @ q)) / 2, rp * rq - float(p @ q))
+            wide = abs(r) + abs(rp) + abs(rq) + sum(float(np.linalg.norm(vector)) for vector in (o, p, q))
+            long = float(np.linalg.norm(offset) + np.linalg.norm(u) + np.linalg.norm(v)) * (1 + abs(slope))
+            forms.append((tuple(sign * term for term in terms), wide * (wide + long)))
     answer = True
-    for m, l, c in forms:
-        linear = m @ offset + l
-        terms = (float(offset @ m @ offset + 2 * l @ offset) + c + float(u @ m @ u + v @ m @ v) / 2,
-                 2 * float(linear @ u), 2 * float(linear @ v), float(u @ m @ u - v @ m @ v) / 2, float(u @ m @ v))
-        size = float(offset @ offset + u @ u + v @ v) + abs(c)
-        error = 64 * np.finfo(float).eps * size
+    for terms, size in forms:
+        error = 16 * np.finfo(float).eps * size
         bend = abs(terms[1]) + abs(terms[2]) + 4 * (abs(terms[3]) + abs(terms[4]))
         angles = np.linspace(low, high, 4097)
         values = (terms[0] + terms[1] * np.cos(angles) + terms[2] * np.sin(angles)

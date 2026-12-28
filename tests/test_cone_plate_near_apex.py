@@ -438,10 +438,10 @@ def test_a_shortened_arm_is_completed():
     plane, cone = sorted((first.support, second.support), key=lambda s: isinstance(s, Cone))
     chart, = [c for c in qs.charts_support(cone, plane, tolerance=1e-9).curves if c.evaluate(.5)[0] > 0]
     for pieces in ([chart.subcurve(.3, .7)], [chart.subcurve(0., .4), chart.subcurve(.6, 1.)], [],
-                   [chart.subcurve(2e-8, 1 - 2e-8)]):            # R3-9
+                   [chart.subcurve(2e-8, 1 - 2e-8)], [chart.subcurve(0., 1 - 4e-8)], [chart.subcurve(4e-8, 1.)]):   # R3-9, R4-3
         whole = original(first, second, tuple(pieces), tolerance, check)
         z = sorted((float(c.evaluate(0.)[2]), float(c.evaluate(1.)[2])) for c in whole)
-        assert min(map(min, z)) < 1e-6 and max(map(max, z)) > 1 - 1e-6 and len(z) == 1
+        assert min(map(min, z)) < 3e-9 and max(map(max, z)) > 1 - 3e-9 and len(z) == 1
 
 
 def test_an_empty_ellipse_on_a_patch_that_ends_in_the_apex_is_not_believed():
@@ -625,3 +625,85 @@ def test_no_chord_follows_a_cancellation():
     stop.append(1)
     with pytest.raises(InterruptedError):
         next(chords)
+
+
+# ---- review round 4
+
+@pytest.mark.parametrize("z0", [.31, .6, .9, 1.])
+@pytest.mark.parametrize("tip", [0., 1e-6, 1e-4, 1e-2])
+def test_a_corner_that_dips_into_the_section_is_seen(z0, tip):
+    """R4-1: 1e-7 m from tangent a chart point is only known to 1e-8 m along the ruling; crossings went missing."""
+    depth, model = 1e-7, GeometryModel()
+    _cone(model, 2., 1.5, 2.)
+    x = lambda z: 2. - z / 4 - depth
+    y = math.sqrt(depth * (2 * (2. - z0 / 4) - depth))
+    model.add_plate(model.add_points([(x(z0), y - tip, z0), (x(z0 - .1), y + .1, z0 - .1), (x(z0 + .1), y + .1, z0 + .1)]))
+    if not tip:
+        contact, = _plan(model).face_contacts
+        assert np.allclose(contact.position, (x(z0), y, z0), rtol=0, atol=2e-9)
+        return
+    try:
+        assert _shared(_plan(model))
+    except GeometryError as error:
+        assert REFUSAL in str(error)
+
+
+def test_the_ellipse_stays_the_answer_where_it_holds_the_section():
+    """Found by comparison with main: next to a tangent plane the arc is a better curve than the chart."""
+    q, lean, depth, dip, z0, side, turn = .2, 1e-7, 1.5e-9, 4e-5, 1.1659, .15, .8
+    model = GeometryModel()
+    _cone(model, 2., 2.4, 2.)
+    r = 2. + q * z0
+    x = lambda z: r + (q + lean) * (z - z0) - depth
+    y = math.sqrt(depth * (2 * r - depth))
+    c, s = math.cos(turn), math.sin(turn)
+    corners = [(x(z0), y - dip, z0), (x(z0 - side), y + .2, z0 - side), (x(z0 + side), y + .2, z0 + side)]
+    model.add_plate(model.add_points([(a * c - b * s, a * s + b * c, z) for a, b, z in corners]))
+    try:
+        curves = _shared(_plan(model))
+    except GeometryError as error:
+        assert REFUSAL in str(error)
+        return
+    assert curves and max(_off_both(model, curve, model.faces[1].surface, model.faces[2].surface) for curve in curves) < 1e-9
+
+
+def test_a_section_followed_far_from_the_origin_stays_cheap(monkeypatch):
+    """The check follows the section in long steps where no edge is near: 9000 chords took half a minute."""
+    count, original = [], qs.section_chords
+    model, far = GeometryModel(), np.array((60., -70., 40.))
+    _cone(model, 2., .5, 2., move=lambda p: p + far)
+    x = lambda z: 2. - .75 * z - 2e-4
+    model.add_plate(model.add_points([tuple(far + p) for p in ((x(.8), .02, .8), (x(.6), .3, .6), (x(1.), .3, 1.))]))
+
+    def counted(*args, **options):
+        for item in original(*args, **options):
+            count.append(item)
+            yield item
+
+    monkeypatch.setattr(qs, "section_chords", counted)
+    _plan(model)
+    assert 0 < len(count) < 200
+
+
+def test_ordinary_junctions_a_kilometre_away_are_unchanged():
+    """R4-4: eight roundings move this chart by less than the tolerance, so its points are placed as before."""
+    from anygeometry.arrangement_geometry import LinePath, curve_junctions
+    cone = Cone((1000., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2., 1.5, 1., 0., math.pi / 2)
+    chart, = qs.charts_support(cone, Plane((1000., .015, 0.), (1., 0., 0.), (0., 0., 1.)), tolerance=1e-9).curves
+    start = np.asarray(chart.evaluate(.5)) + (8e-10, 0., 0.)
+    assert curve_junctions(chart, LinePath(tuple(start), tuple(start + (0., .001, .0001))), tolerance=1e-9) == ()
+
+
+@pytest.mark.parametrize("turns", [0, 2 ** 24])
+@pytest.mark.parametrize("sweep", [.21, -.21])
+def test_both_seams_are_reduced_alike(turns, sweep):
+    """R4-5"""
+    start = turns * math.tau
+    wrap = lambda angle: math.atan2(math.sin(angle), math.cos(angle))
+    inside = wrap(start + sweep) - math.copysign(1e-9, sweep)
+    cone = Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2., 1., 1., start, sweep)
+    out, side = (math.cos(inside), math.sin(inside), 0.), np.array((-math.sin(inside), math.cos(inside), 0.))
+    support = qs.cone_support(Plane(tuple(1e-14 * side), out, (0., 0., 1.)), cone, tolerance=1e-9)
+    z = [float(p[2]) for segment in support.segments for p in segment]
+    z += [float(curve.evaluate(t)[2]) for curve in support.curves for t in (0., 1.)]
+    assert min(z) == pytest.approx(0., abs=1e-8) and max(z) == pytest.approx(1., abs=1e-8)

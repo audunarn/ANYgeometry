@@ -523,28 +523,35 @@ class QuadricIntersectionCurve:
                 parameters.append(tau)
         return tuple(parameters)
 
-    def _steep_section(self):
-        """Whether this is the section of a cone by a plane outside the R4 route, which certifies its own points."""
+    def _nearest_parameter(self, point, tau, tolerance):
+        """The parameter near ``tau`` whose curve point is nearest to ``point``, on a chart that follows the rulings.
+
+        A chart point is placed by its angle. Where the plane of a plane/cone section is nearly parallel to the ruling,
+        one rounding of the coordinates, square to the plane or around the axis, moves the crossing of plane and ruling
+        by more than the tolerance along the ruling, although the point lies on the curve. None where eight roundings
+        do not, and in the R4 route, which certifies its own points."""
         from .r4_angular_patch import angular_patch_enabled
-        return self.second.kind == "plane" and bool(self.first.slope) and not angular_patch_enabled()
-
-    def _unrounded_parameter(self, point, tau):
-        """The parameter of the nearest curve point, if rounding of ``point`` explains its distance to ``tau``.
-
-        On a chart that nearly follows a ruling the angle of a point, rounded by a few ulp of its coordinates, moves
-        the point by more than any tolerance along the curve. None where the angles differ by more than that.
-        """
+        if self.second.kind != "plane" or not self.first.slope or angular_patch_enabled():
+            return None
+        axis, origin = np.asarray(self.first.axis), np.asarray(self.first.origin)
+        rel = point - origin
+        out = rel - (rel @ axis) * axis
+        radial = float(np.linalg.norm(out))
+        size = max(float(np.abs(point).max()), float(np.abs(origin).max()))
         tangent = np.asarray(self.derivative(tau), dtype=float)
-        square = float(tangent @ tangent)
-        if not 0.0 < square < math.inf:
+        if not radial or not self.sweep_angle:
             return None
-        step = float((point - self.evaluate(tau)) @ tangent) / square
-        axis, rel = np.asarray(self.first.axis), point - np.asarray(self.first.origin)
-        radial = float(np.linalg.norm(rel - (rel @ axis) * axis))
-        size = max(float(np.abs(point).max()), float(np.abs(self.first.origin).max()))
-        if not radial or abs(step * self.sweep_angle) > 64 * _EPS * (1.0 + abs(self.start_angle) + size / radial):
+        lean = abs(float(np.asarray(self.second.axis) @ (axis + self.first.slope * out / radial)))
+        turn = float(np.linalg.norm(tangent)) / abs(self.sweep_angle)
+        if not 8 * _EPS * size * (radial * math.hypot(1.0, self.first.slope) + turn * lean) > tolerance * lean * radial:
             return None
-        return min(max(tau + step, 0.0), 1.0)
+        for _ in range(3):
+            square = float(tangent @ tangent)
+            if not 0.0 < square < math.inf:
+                return None
+            tau = min(max(tau + float((point - self.evaluate(tau)) @ tangent) / square, 0.0), 1.0)
+            tangent = np.asarray(self.derivative(tau), dtype=float)
+        return tau
 
     def parameters_of(self, point, *, tolerance=1e-10):
         """Every chart parameter whose curve point lies within ``tolerance`` of ``point``."""
@@ -560,7 +567,7 @@ class QuadricIntersectionCurve:
             tau = float(self.parameter_for_angle(theta0 + turn * TWO_PI))
             gap = np.linalg.norm(self.evaluate(tau) - point)
             if gap > tolerance:
-                tau = self._unrounded_parameter(point, tau) if gap <= 1e-4 and self._steep_section() else None
+                tau = self._nearest_parameter(point, tau, tolerance) if gap <= 1e-3 else None
                 if tau is None or np.linalg.norm(self.evaluate(tau) - point) > tolerance:
                     continue
             for end in (0.0, 1.0):                   # prefer the exact end over a square-root amplified neighbour
