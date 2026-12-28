@@ -502,8 +502,8 @@ def test_a_plate_that_fills_an_opening():
 
 def test_the_same_corner_as_an_arc_or_as_a_spline_or_a_bezier_curve():
     """It is .7 mm deep over a chord of 283 mm, all of it in the triangle between its ends and the corner."""
-    a, b, tip_ = (1., 1.3), (1.2, 1.5), (1.0985, 1.4015); sharp = ((3, 1.5, 0), (3, .5, 0), (1, .5, 0))
-    for weight in (None, "bezier", 1., .9, 2.):
+    a, b, tip_ = (1., 1.3), (1.2, 1.5), (1.099, 1.401); sharp = ((3, 1.5, 0), (3, .5, 0), (1, .5, 0))
+    for weight in (None, "bezier", math.cos(2 * math.atan(.005)), 1., .9, 2.):                      # the third is the arc itself
         model = GeometryModel(); face = field(model, held=(None,) * 4)                              # the planner has no walls beside splines
         if weight is None:
             rim = edges(model, [((*a, 0), (1.0995, 1.4005, 0), (*b, 0)), ((*b, 0), sharp[0]), sharp[:2], sharp[1:], (sharp[2], (*a, 0))])
