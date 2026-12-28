@@ -399,7 +399,7 @@ def _divisions(model, divided, surfaces):
 def same_places(points, tolerance, groups=None):
     """Numbers for points, equal only for points within ``tolerance`` of one of them in every coordinate.
 
-    Points of different ``groups`` are different places; ``tolerance`` may then be a list, with one value per group.
+    Points of different ``groups`` are different places. ``tolerance`` may be a list, with one value per point.
     """
     points = np.asarray(points, dtype=float).reshape(-1, 3)
     tolerance = np.broadcast_to(np.asarray(tolerance, dtype=float), len(points))

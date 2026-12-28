@@ -8,6 +8,8 @@ the parts are good for is for the caller to say. The contract of the fields hold
   field or another opening. The parts are the rectangles between these lines, the outline and the openings. The main direction is
   that of two opposite sides of the field with members on them, when all of the other two has other plates at an angle and no
   member; else that of the longer sides (of the first side, when they agree to 1e-6).
+* **Straight.** A line of the planner as straight, or a curve along the field that is nowhere further than the tolerance from the
+  box round its two ends, when that box is no wider than the tolerance and longer. That is certain, or the curve is no straight line.
 * **Openings.** Every opening of the field is a rectangle along its sides: straight lines on all four sides, which meet in sharp
   corners or are joined by curved lines. Such a curve, of any kind, lies in the triangle between the two ends of the corner and the
   corner of the rectangle. That is decided with the bounds of the curve, never with points on it. What lines of the field enclose is
@@ -199,6 +201,15 @@ def _area(ring):
     return sum((a[0] - ring[0][0]) * (b[1] - ring[0][1]) - (b[0] - ring[0][0]) * (a[1] - ring[0][1]) for a, b in zip(ring, ring[1:])) / 2
 
 
+def _within(low, high, near):
+    """Whether boxes lie in a box, to within ``near``."""
+    def state(least, most):
+        if all(a >= b - near for a, b in zip(least, low)) and all(a <= b + near for a, b in zip(most, high)):
+            return True
+        return False if any(a > b + near for a, b in zip(least, high)) or any(a < b - near for a, b in zip(most, low)) else None
+    return state
+
+
 class _Division:
     """One field in its own directions: along its main direction and across it."""
 
@@ -210,6 +221,7 @@ class _Division:
         if field.shape != "rectangle":
             raise _Undivided("not_a_rectangle", (0,))
         self.field, self.plates, self.faces, self.known = field, plates, sorted({face for face, _number in field.cells}), {}
+        self.flat = {}                          # of the curves: whether they are straight
         self.near = max(min(plates[face].tolerance for face in self.faces), DIRECTION_TOLERANCE * field.length)
         sides = field.sides
         beams = [any(line.members for line in side.lines) for side in sides]
@@ -261,6 +273,17 @@ class _Division:
             self.known[key] = curve, lost
         return self.known[key]
 
+    def straight(self, line):
+        """Whether a line is straight; of curves only those along the field or across it can be."""
+        if len(line.points) == 2:
+            return True
+        key = line.face, line.number
+        if key not in self.flat:
+            low, high = zip(*(sorted(pair) for pair in zip(self.at(line.points[0]), self.at(line.points[-1]))))
+            thin, long = sorted(b - a for a, b in zip(low, high))
+            self.flat[key] = thin <= self.near < long and _undecided(*self.curve(line), _within(low, high, self.near), self.near) == []
+        return self.flat[key]
+
     def reaches(self, line, boxes, margin):
         """Whether a line, or a point, passes through one of the boxes, each made wider by the margin; also when that is not certain."""
         points = line.points if isinstance(line, FieldLine) else (line,)
@@ -292,14 +315,14 @@ class _Division:
         """
         loop, near, other_opening = self.field.loops[number], self.near, _Undivided("other_opening", (number,))
         flat = [(self.at(line.points[0]), self.at(line.points[-1])) for line in loop]
-        straight = [point for line, ends in zip(loop, flat) if len(line.points) == 2 for point in ends]    # their ends are not calculated
+        straight = [point for line, ends in zip(loop, flat) if self.straight(line) for point in ends]      # not of the other curves
         if not straight:
             raise other_opening
         box = tuple((min(values), max(values)) for values in zip(*straight))
         on = []
         for line, (a, b) in zip(loop, flat):
             axis = int(abs(b[1] - a[1]) > abs(b[0] - a[0]))
-            on.append(None if len(line.points) > 2 else next(((axis, end) for end in (0, 1) if all(
+            on.append(None if not self.straight(line) else next(((axis, end) for end in (0, 1) if all(
                 abs(point[1 - axis] - box[1 - axis][end]) <= near for point in (a, b))), "oblique"))
         if "oblique" in on or len({*on} - {None}) < 4:
             raise other_opening
@@ -330,17 +353,8 @@ class _Division:
         axis, near, (curve, lost) = one[0], self.near, self.curve(line)
         corner = [0., 0.]
         corner[axis], corner[1 - axis] = box[axis][two[1]], box[1 - axis][one[1]]
-
-        def within(low, high):
-            """For the bounds of a part of the curve and those that it has to keep."""
-            def state(least, most):
-                if all(a >= b - near for a, b in zip(least, low)) and all(a <= b + near for a, b in zip(most, high)):
-                    return True
-                return False if any(a > b + near for a, b in zip(least, high)) or any(a < b - near for a, b in zip(most, low)) else None
-            return state
-
         ends = [tuple(sorted(pair)) for pair in zip(corner, (begin[0] if axis == 0 else end[0], begin[1] if axis else end[1]))]
-        if curve is None or _undecided(curve, lost, within(*zip(*ends)), near) != []:
+        if curve is None or _undecided(curve, lost, _within(*zip(*ends), near), near) != []:
             return False
         # The third side as an axis, the corner above it: bounds in that direction are close also for a curve that hardly leaves it.
         x, y = end[0] - begin[0], end[1] - begin[1]
@@ -352,7 +366,7 @@ class _Division:
             curve = curve.transformed([(x, y, 0., 0.), (-y, x, 0., y * begin[0] - x * begin[1]), (0., 0., 1., 0.), (0., 0., 0., 1.)])
         except (GeometryError, ArithmeticError, ValueError):
             return False
-        return _undecided(curve, lost, within((-math.inf, 0.), (math.inf, math.inf)), near) == []
+        return _undecided(curve, lost, _within((-math.inf, 0.), (math.inf, math.inf), near), near) == []
 
     def _levels(self, openings):
         """The lines along and across the field, and what lies on them."""
@@ -418,6 +432,8 @@ class _Division:
             points = []
             for line in loop:
                 there = line.points
+                if self.straight(line):
+                    there = there[0], there[-1]
                 if len(there) > 2:
                     on, there = _passes(line, {cell[0]: self.plates[cell[0]]._curves}, place, self.near / 16)
                     if on or on is None:
@@ -437,14 +453,15 @@ class _Division:
             return [(low, high, self.faces[0])]
         near, cuts, found = self.near, [], []
         for line in self.within.values():
-            if len(line.points) > 2:
+            if not self.straight(line):
                 strip = ((low, high), (level, level))[::-1 if axis else 1]
                 there = _undecided(*self.curve(line), _clear(strip, 0.), near)
                 if there is None:
                     raise _Undivided("curved_seam")
                 cuts += [middle[axis] for middle in there]
                 continue
-            (a, p), (b, q) = ((at[axis], level if abs(at[1 - axis] - level) <= near else at[1 - axis]) for at in map(self.at, line.points))
+            ends = map(self.at, (line.points[0], line.points[-1]))
+            (a, p), (b, q) = ((at[axis], level if abs(at[1 - axis] - level) <= near else at[1 - axis]) for at in ends)
             if min(p, q) <= level <= max(p, q):
                 cuts += [a, b] if p == q else [a + (level - p) * (b - a) / (q - p)]
         spots = [low]
@@ -479,7 +496,7 @@ class _Division:
         for line in self.field.inside:
             (a, p), (b, q) = ((at[axis], at[1 - axis]) for at in (self.at(line.points[0]), self.at(line.points[-1])))
             start, end = max(min(a, b), low), min(max(a, b), high)
-            if len(line.points) == 2 and max(abs(p - level), abs(q - level)) <= near and end - start > near:
+            if max(abs(p - level), abs(q - level)) <= near and end - start > near and self.straight(line):
                 there.append((low if start - low <= near else start, high if high - end <= near else end, line))
         for first, last, face in self.owners(axis, level, low, high, ahead):
             spots = [first]
@@ -570,7 +587,7 @@ class _Division:
                 self.reaches(line, inner, 0.) for loop in self.borders[cell] for line in loop) or self.holds(
                     cell, 0, sum(box[1]) / 2, sum(box[0]) / 2, True, 0.) is not False)
             sides, outline = self._sides(box, {face for face, _number in cells})
-            thin = {(item.face, item.line.number) for side in sides for item in side.lines if item.line and len(item.line.points) == 2}
+            thin = {(item.face, item.line.number) for side in sides for item in side.lines if item.line and self.straight(item.line)}
             thin = {key for key in thin if all(face != key[0] for face, _number in cells)}
             if thin:                                # of a plate that has no more here than this line
                 cells = tuple(cell for cell in field.cells if cell in cells or any(

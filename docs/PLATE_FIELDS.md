@@ -64,7 +64,8 @@ for division in round_openings(found):        # one for each field with more tha
 - **The rule.** The two edges of each opening that run in the main direction are extended both ways, until the outline or another
   opening. The main direction is that of two opposite sides with members when the other two have only plates at an angle, else that
   of the longer side. `least_angle` says from which angle on a plate counts for this.
-- **Which openings.** Rectangles along the sides of the field, with sharp or rounded corners. A rounded corner is a curve in the triangle
+- **Which openings.** Rectangles along the sides of the field, with sharp or rounded corners. An edge can be a curve of any kind that
+  is certain to be straight to within the tolerance. A rounded corner is a curve in the triangle
   between its two ends and the corner of the rectangle. That is decided with the bounds of the curve, not with points on it. What lines of
   the field enclose is an opening also when a plate fills it. A plate that fills one with nothing but a seam round it continues the
   field, so that there is no opening.
@@ -76,4 +77,4 @@ for division in round_openings(found):        # one for each field with more tha
   So a member that stops at an opening leaves the field whole.
 - **Known fault of the planner.** The cells are those of the planner. It can list an opening with curved edges in the cell beside its
   own when a line passes within 32 times its tolerance of the opening. The field that has the opening then seems to have none, also
-  when it is `proven`. With the default tolerance that is less than a thousandth of a millimetre.
+  when it is `proven`. With the default tolerance that is less than a thousandth of a millimetre for structures up to 30 km.

@@ -295,6 +295,59 @@ def test_a_line_that_ends_inside_can_lie_on_a_side():
         assert {line.points for line in beyond} <= {line.points for line in part.outline} and not part.inside
 
 
+def spline(model, start, *middle_and_end, nurbs=False):
+    """The edge of a spline through its ends, with control points between them. The planner cuts plates with a Bezier curve only."""
+    first, *middle, last = (tuple(map(float, place)) for place in (start, *middle_and_end))
+    points = {tuple(model.vertex_position(number)): number for number in model.vertices}
+    ends = [points[place] if place in points else model.add_point(*place) for place in (first, last)]
+    if not nurbs:
+        return model.add_spline(ends[0], [model.add_point(*place) for place in middle], ends[1])
+    knots = (0,) * (len(middle) + 2) + (1,) * (len(middle) + 2)
+    return model.add_curve(*ends, NurbsCurve(len(middle) + 1, knots, (first, *middle, last)))
+
+
+@pytest.mark.parametrize("way", WAYS)
+@pytest.mark.parametrize("middle", [(3.25,), (3.1,), (3.4, 3.1)])
+@pytest.mark.parametrize("back", [False, True])
+def test_a_straight_spline_that_ends_inside_can_lie_on_a_side(way, middle, back):
+    at = on(way); model = GeometryModel(); face = field(model, at, held=(None,) * 4); cut(model, face, (1, .5, 1.5, .8, .25), at=at)
+    places = [at(x, 1.3) for x in (3, *middle, 3.5)]; member = model.add_member((spline(model, *places[::-1 if back else 1]),))
+    _whole, found = divided(model, face); there = []
+    assert len(found.parts) == 4 and not any(part.inside for part in found.parts)
+    for part in found.parts:
+        there += [line for side in part.sides for line in side.lines if line.line and line.line.members == (member,)]
+    assert [math.dist(*line.points) for line in there] == pytest.approx([.5, .5])
+
+
+@pytest.mark.parametrize("bow, inside", [(1e-9, 0), (.01, 2)])
+def test_a_spline_that_leaves_the_side_ends_inside(bow, inside):
+    model = GeometryModel(); face = field(model, held=(None,) * 4); cut(model, face, (1, .5, 1.5, .8, .25))
+    model.add_member((spline(model, (3, 1.3, 0), (3.2, 1.3 + bow, 0), (3.3, 1.3 - bow, 0), (3.5, 1.3, 0)),)); _whole, found = divided(model, face)
+    assert sum(bool(part.inside) for part in found.parts) == inside
+
+
+@pytest.mark.parametrize("nurbs", [False, True])
+@pytest.mark.parametrize("number", range(4))
+@pytest.mark.parametrize("bow, reason", [(0., None), (1e-9, None), (.01, "other_opening")])
+def test_an_opening_with_a_straight_spline_as_an_edge(number, bow, reason, nurbs):
+    corner = [(1., .5), (2.5, .5), (2.5, 1.3), (1., 1.3)]; found = []
+    for bent in (True, False):
+        model = GeometryModel(); face = field(model, held=(None,) * 4)
+        steps = [((*a, 0.), (*b, 0.)) for a, b in zip(corner, corner[1:] + corner[:1])]
+        if bent:
+            a, b = steps[number]; side = [.4 * x + .6 * y for x, y in zip(a, b)]; side[1 - number % 2] += bow
+            curve = spline(model, a, side, b, nurbs=nurbs)
+            rim = [curve if step == steps[number] else edges(model, [step])[0] for step in steps]
+        else:
+            rim = edges(model, steps)
+        opened(model, face, rim); found.append(divided(model, face)[1])
+    assert found[0].reason == reason
+    if reason is None:
+        assert [(part.length, part.width) for part in found[0].parts] == pytest.approx([(part.length, part.width) for part in found[1].parts])
+        one, two = ([len(side.lines) for part in item.parts for side in part.sides] for item in found)
+        assert one == two
+
+
 @pytest.mark.parametrize("place, radius, there", [
     ((3, 1), .25, [(1.5, .8)]), ((3, .5), 0., [(1.5, .8), (4., .5)]), ((1.03, .53), .25, [(4., .5)])])  # the last in a rounded corner
 def test_a_contact_is_in_the_parts_that_it_reaches(place, radius, there):
@@ -360,6 +413,19 @@ def test_an_open_line_is_cut_where_the_next_plate_begins(middle):
             (x, y, _), (u, v, _) = sorted(line.points); seam = 3. if middle is None else 3.2 - radius + math.sqrt(radius ** 2 - (y - 1) ** 2)
             assert line.face == (left if (x + u) / 2 < seam else right) and y == v and not x + 1e-6 < seam < u - 1e-6
             assert not 2.6 < x < 3.5 or x == pytest.approx(seam, abs=1e-6)
+
+
+@pytest.mark.parametrize("bent", [False, True])
+def test_a_seam_along_an_open_line_can_be_a_straight_spline(bent):
+    """The seam goes on in line with the upper edge of the opening, to the right of it."""
+    model = GeometryModel(); steps = [((2.5, 1.3, 0), (4, 1.3, 0)), ((4, 1.3, 0), (4, 2, 0)), ((4, 2, 0), (2.5, 2, 0)), ((2.5, 2, 0), (2.5, 1.3, 0))]
+    seam = spline(model, steps[0][0], (3.1, 1.3, 0), steps[0][1]) if bent else edges(model, steps[:1])[0]
+    rest = edges(model, [((2.5, 1.3, 0), (2.5, 0, 0)), ((2.5, 0, 0), (4, 0, 0)), ((4, 0, 0), (4, 1.3, 0))])
+    corner = model.add_face_from_loop([ag.OrientedEdge(edge, True) for edge in (seam, *edges(model, steps[1:]))], surface=FLAT)
+    low = model.add_face_from_loop([*(ag.OrientedEdge(edge, True) for edge in rest), ag.OrientedEdge(seam, False)], surface=FLAT)
+    left = outline(model, ((0, 0, 0), (2.5, 0, 0), (2.5, 2, 0), (0, 2, 0))); cut(model, left, (1, .5, 1, .8, 0.)); whole, found = divided(model, left)
+    assert {face for face, _cell in whole.cells} == {left, low, corner} and found.reason is None and sizes(found.parts) == [
+        (1., .8), (2., .8), (4., .5), (4., .7)]
 
 
 def test_a_seam_that_lies_on_an_open_line_names_one_of_its_plates():
