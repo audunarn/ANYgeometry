@@ -429,6 +429,41 @@ def test_a_seam_along_an_open_line_can_be_a_straight_spline(bent):
         (1., .8), (2., .8), (4., .5), (4., .7)]
 
 
+@pytest.mark.parametrize("tilt", [0., 3e-8, -9.5e-8, 9.5e-8])
+@pytest.mark.parametrize("bend", [.45, -.25])
+def test_a_field_that_is_not_quite_flat_has_the_right_plates_beside_a_curved_seam(tilt, bend):
+    """The left one of three plates leans by less than what makes two planes; the seam of the two others is an arc."""
+    model = GeometryModel(); sag, x = -8 * tilt, 8.3
+    low, high, joint = (8, 0, 0), (8, 4, 0), (8.3 + bend, 2, 0); radius = (bend ** 2 + 4) / (2 * abs(bend))
+    arc, = edges(model, [((x, 0, 0), joint, (x, 4, 0))]); left = outline(model, ((0, 0, sag), low, high, (0, 4, sag)))
+    around = edges(model, [((x, 4, 0), high), (high, low), (low, (x, 0, 0))])
+    middle = model.add_face_from_loop([ag.OrientedEdge(edge, True) for edge in (arc, *around)], surface=FLAT)
+    around = edges(model, [((x, 0, 0), (10, 0, 0)), ((10, 0, 0), (10, 4, 0)), ((10, 4, 0), (x, 4, 0))])
+    right = model.add_face_from_loop([*(ag.OrientedEdge(edge, True) for edge in around), ag.OrientedEdge(arc, False)], surface=FLAT)
+    seam = lambda y: x + math.copysign(math.sqrt(radius ** 2 - (y - 2) ** 2) - radius + abs(bend), bend)                            # noqa: E731
+    box_ = (8.07, 1.3, .39, 1.4) if bend > 0 else (8.01, 1.3, .02, 1.4)
+    cut(model, middle, (*box_, 0.)); whole, found = divided(model, middle)
+    assert {face for face, _cell in whole.cells} == {left, middle, right} and found.reason is None and len(found.parts) == 4
+    for part in found.parts:
+        for line in (line for side in part.sides for line in side.lines if line.line is None):
+            (a, y, _), (b, _, _) = sorted(line.points); at = seam(y)
+            assert line.face == (left if (a + b) / 2 < 8 else middle if (a + b) / 2 < at else right)
+            assert not a + 1e-6 < 8 < b - 1e-6 and not a + 1e-6 < at < b - 1e-6
+
+
+@pytest.mark.parametrize("tilt", [0., 9.5e-8])
+def test_a_part_does_not_have_a_plate_that_it_never_enters(tilt):
+    model = GeometryModel(); arc, = edges(model, [((8.3, 0, 0), (8.75, 2, 0), (8.3, 4, 0))]); left = outline(model, (
+        (0, 0, -8 * tilt), (8, 0, 0), (8, 4, 0), (0, 4, -8 * tilt)))
+    middle = model.add_face_from_loop([ag.OrientedEdge(edge, True) for edge in (arc, *edges(model, [
+        ((8.3, 4, 0), (8, 4, 0)), ((8, 4, 0), (8, 0, 0)), ((8, 0, 0), (8.3, 0, 0))]))], surface=FLAT)
+    right = model.add_face_from_loop([*(ag.OrientedEdge(edge, True) for edge in edges(model, [
+        ((8.3, 0, 0), (10, 0, 0)), ((10, 0, 0), (10, 4, 0)), ((10, 4, 0), (8.3, 4, 0))])), ag.OrientedEdge(arc, False)], surface=FLAT)
+    cut(model, middle, (8.06, 1.3, .33, 1.4, 0.), (8.47, 1.3, .18, 1.4, 0.)); _whole, found = divided(model, middle)
+    web, = (part for part in found.parts if part.width == pytest.approx(.08))
+    assert left and right and {face for face, _cell in web.cells} == {middle} and {face for face, _rings in web.regions} == {middle}
+
+
 def test_a_seam_that_lies_on_an_open_line_names_one_of_its_plates():
     model = GeometryModel(); low, high = (outline(model, ((0, a, 0), (4, a, 0), (4, b, 0), (0, b, 0))) for a, b in ((0, .5), (.5, 2)))
     cut(model, high, (1, .5 + 1e-3, 1.5, .8, 0.)); whole, found = divided(model, low); assert len(whole.cells) == 2
@@ -633,6 +668,13 @@ def test_a_member_on_a_seam_at_a_step_is_on_both_plates_of_a_part():
     assert there == {(1., .8): [], (1.5, .8): [over, under], (4., .5): [under], (4., .7): []}
     for part in found.parts:
         assert sum(line.line is not None and line.line.members == (member,) for line in part.outline) == bool(there[tuple(sizes([part])[0])])
+
+
+def test_little_members_with_little_gaps_count_together():
+    model = GeometryModel(); face = field(model, length=120., width=80., held=(None,) * 4); cut(model, face, (20, 20, 20, 20, 0.))
+    members = [beam(model, (45 + k * 1.1e-5, 20, 0), (45.00001 + k * 1.1e-5, 20, 0)) for k in range(12)]; _whole, found = divided(model, face)
+    assert not any(part.inside for part in found.parts)
+    assert all(sum(bool(along(part, member)) for part in found.parts) == 2 for member in members)
 
 
 def test_a_little_gap_in_the_outline_moves_nothing():

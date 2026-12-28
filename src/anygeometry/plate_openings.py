@@ -215,6 +215,20 @@ def _within(low, high, near):
     return state
 
 
+@dataclass(frozen=True, slots=True)
+class _InPlane:
+    """A curve without its height above the field, by which the plates of one field can differ."""
+    curve: object
+    lost: float
+
+    def bounds(self, lower, upper):
+        low, high = self.curve.bounds(lower, upper)
+        return np.asarray(low[:2], dtype=float) - self.lost, np.asarray(high[:2], dtype=float) + self.lost
+
+    def evaluate(self, stations):
+        return np.asarray(self.curve.evaluate(stations), dtype=float)[:, :2]
+
+
 class _Division:
     """One field in its own directions: along its main direction and across it."""
 
@@ -453,7 +467,7 @@ class _Division:
     def holds(self, cell, axis, level, run, ahead, near):
         """Whether a cell holds the place ``run`` along a line across the field, on the side of the line that is ``ahead``, however near
         the next cell is. The ends of straight lines within ``near`` of the line are on it. None when a curve is too close."""
-        inside, place = False, np.array(self.place(*((run, level) if axis == 0 else (level, run))))
+        inside, place = False, np.array((run, level) if axis == 0 else (level, run), dtype=float)
         for loop in self.borders[cell]:
             points = []
             for line in loop:
@@ -461,10 +475,13 @@ class _Division:
                 if self.straight(line):
                     there = there[0], there[-1]
                 if len(there) > 2:
-                    on, there = _passes(line, {cell[0]: self.plates[cell[0]]._curves}, place, self.near / 16)
+                    curve, lost = self.curve(line)
+                    flat = replace(line, points=tuple(map(self.at, there)))
+                    on, there = (None, ()) if curve is None else _passes(
+                        flat, {line.face: {line.number: _InPlane(curve, lost)}}, place, self.near / 16)
                     if on or on is None:
                         return None
-                    points += [(at[axis], at[1 - axis]) for at in map(self.at, there)]
+                    points += [(at[axis], at[1 - axis]) for at in there]
                 else:
                     points += [(at[axis], level if abs(at[1 - axis] - level) <= near else at[1 - axis]) for at in map(self.at, there)]
             for (a, high), (b, low) in zip(points, points[1:] + points[:1]):        # closed, also where two lines meet with a little gap
@@ -527,8 +544,9 @@ class _Division:
         # Little lines count when they are longer together, end to end.
         runs = []
         for item in sorted(there, key=lambda item: item[:2]):
-            if runs and item[0] - runs[-1][0] <= near / 16:
-                runs[-1][0] = max(runs[-1][0], item[1]); runs[-1][1].append(item)
+            if runs and item[0] - runs[-1][0] <= near:
+                runs[-1][0] = max(runs[-1][0], item[1])
+                runs[-1][1].append(item)
             else:
                 runs.append([item[1], [item]])
         there = [(low if start - low <= near else start, high if high - end <= near else end, line) for last, items in runs
