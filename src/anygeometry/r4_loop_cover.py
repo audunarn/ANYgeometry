@@ -351,6 +351,16 @@ def face_content(model, face):
     return tuple(parts)
 
 
+def walks_plainly(model):
+    """Whether a point query on ``model`` takes the default walk and nothing would notice that a kept answer replaced it:
+    no open transaction, running change hook, active recorder, R4/R3 context or opt-in (``_default_r4_ambient``), other
+    closure distance, replaced helper of the walk (``_setup_native``), changed work limit or subclassed model."""
+    from .model import GeometryModel, _default_r4_ambient
+    return (type(model) is GeometryModel and model._transaction_journal is None and not model._notifying_hooks
+            and _default_r4_ambient() and _loop._CLOSURE.get() is None and _setup_idle() and _setup_native()
+            and (_predicates._MAX_OPERATIONS, _loop._RENEW_OPERATIONS, _loop._CLEARANCE_VISITS) == _LIMITS)
+
+
 class CoverUse:
     """The kept cover of one face for one projection call. ``state``: None (no walk has answered yet), ``LoopParts`` (one
     has: the cover is formed from them at the next query), a ``LoopCover``, or False (none can be formed). A state serves
@@ -368,13 +378,8 @@ class CoverUse:
 
     @classmethod
     def of(cls, model, face_id):
-        """The use of the committed face ``face_id``, or None when its queries go to the walk: an open transaction, a
-        running change hook, an active recorder, any R4/R3 context or opt-in (``_default_r4_ambient``), another closure
-        distance, a replaced helper of the walk (``_setup_native``: a kept answer would hide it), changed work limits or a subclassed model."""
-        from .model import GeometryModel, _default_r4_ambient
-        if (type(model) is not GeometryModel or model._transaction_journal is not None or model._notifying_hooks
-                or not _default_r4_ambient() or _loop._CLOSURE.get() is not None or not _setup_idle() or not _setup_native()
-                or (_predicates._MAX_OPERATIONS, _loop._RENEW_OPERATIONS, _loop._CLEARANCE_VISITS) != _LIMITS):
+        """The use of the committed face ``face_id``, or None when its queries go to the walk (``walks_plainly``)."""
+        if not walks_plainly(model):
             return None
         face = model._faces.get(face_id)
         content = None if face is None else face_content(model, face)
