@@ -6,7 +6,12 @@ plan's ``Work`` only if that very decision observed a denial. Definite verdicts 
 are never counted, so a definite defect keeps the plan's own refusal class at every cap. Structural; no
 message text. Outside a plan (no ``Work`` with counters) both functions are inert.
 """
+from contextvars import ContextVar
+
 from .plane_nurbs import CURRENT_WORK
+
+# The memory of accepted faces of the plan or apply call in progress (``face_check_memory``), or ``None``.
+FACE_CHECKS: ContextVar = ContextVar("anygeometry_face_checks", default=None)
 
 
 def denial_mark():

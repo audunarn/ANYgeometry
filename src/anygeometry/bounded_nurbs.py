@@ -15,6 +15,7 @@ from .definition_binding import definition_checksum
 from .translational_imprint import _checksum, _publish_qualified
 from .native_support_snapshots import capture_native_supports, NURBS_TENSOR, NURBS_TRANSLATION
 from .plane_nurbs import CURRENT_WORK
+from ._budget_provenance import FACE_CHECKS
 
 _PLANS = {}
 ALGORITHM = 'plane_nurbs_bounded_station_graph_v1'
@@ -75,11 +76,15 @@ def _candidate(model, handles, policy, qualification, *, require_cells):
     parents = tuple(h.id for h in handles if h.id not in flat)
     if len(flat) != 1 or not parents:
         raise GeometryError('bounded section currently requires one authored plate and NURBS operands')
+    from .face_check_memory import without_face_memory
     examined = [0]
     def check(*_phase):
         examined[0] += 1
-        if policy.cancellation_check is not None and policy.cancellation_check():
-            raise GeometryError('bounded intersection planning cancelled')
+        if policy.cancellation_check is not None:
+            with without_face_memory():
+                cancelled = policy.cancellation_check()
+            if cancelled:
+                raise GeometryError('bounded intersection planning cancelled')
         if (model.revision != source_revision or _checksum(model) != checksum or capture_native_supports(model) != native
                 or tuple(getattr(policy, f.name) for f in fields(policy)) != original_policy):
             raise GeometryError('bounded intersection source or policy changed during callback')
@@ -159,9 +164,14 @@ def _candidate(model, handles, policy, qualification, *, require_cells):
         CURRENT_WORK.reset(token)
 
 
-def plan_bounded(model, handles, policy, qualification=None, *, stored_policy=None):
+def plan_bounded(model, handles, policy, qualification=None, *, stored_policy=None, check_faces_once=False):
     # ``policy`` is the caller's object (pinned in _candidate); ``stored_policy`` (default the same)
-    # is only what the issued plan stores.
+    # is only what the issued plan stores. ``check_faces_once``: a face found valid is not checked again in this call
+    # (``face_check_memory``), so a call can pass that would use up its work limit by checking it many times.
+    if check_faces_once:
+        from .face_check_memory import checking_faces_once
+        with checking_faces_once(model, handles):
+            return plan_bounded(model, handles, policy, qualification, stored_policy=stored_policy)
     from .batch_intersections import IntersectionPlan, _plan_content, _policy
     from .intersections import _require_ordinary_operands
     _require_ordinary_operands(model, handles)
@@ -190,11 +200,7 @@ def is_bounded_plan(plan):
 
 def apply_bounded(model, plan, policy, *, planning_mode=None):
     # ``policy`` is the caller's object itself; ``planning_mode`` is the separate mode override.
-    from .batch_intersections import IntersectionApplication, _validate_policy, _check_policy_in_place
-    from .transactions import ChangeSet
-    from .preparation_epochs import (_seals, _permits, _consume_epoch, _epoch_plan_required, _native_plan_supports)
-    from .prepared_face_preimages import _publish_application_preimages
-    from .edge_subcurve_preimages import _publish_edge_subcurve_preimages
+    from .batch_intersections import _validate_policy, _check_policy_in_place
     # The caller's object is validated in place (no copy): this route has no policy pin of its own,
     # and _validate_policy compares only four fields, by equality (1 == True).
     _check_policy_in_place(policy)
@@ -202,14 +208,29 @@ def apply_bounded(model, plan, policy, *, planning_mode=None):
     if row is None or row[0]() is not model or _signature(plan) != row[1]:
         raise GeometryError('bounded intersection plan was copied, changed or belongs to another model')
     _validate_policy(plan, policy, planning_mode=planning_mode)
+    from .face_check_memory import checking_faces_once
+    with checking_faces_once(model, plan.operands):
+        return _apply_checked(model, plan, policy, row)
+
+
+def _apply_checked(model, plan, policy, row):
+    from .batch_intersections import IntersectionApplication
+    from .transactions import ChangeSet
+    from .preparation_epochs import (_seals, _permits, _consume_epoch, _epoch_plan_required, _native_plan_supports)
+    from .prepared_face_preimages import _publish_application_preimages
+    from .edge_subcurve_preimages import _publish_edge_subcurve_preimages
+    from .face_check_memory import without_face_memory
     (candidate, checksum, traces, mappings, faces, edges, native, candidate_native, _qualification,
      edge_partition, auxiliary) = row[2:]
     if model.revision != plan.revision or _checksum(model) != plan.source_checksum or capture_native_supports(model) != native:
         raise GeometryError('bounded intersection plan is stale or source definitions changed')
     if _epoch_plan_required(model) and _native_plan_supports(plan) != native:
         raise GeometryError('bounded epoch native source binding changed')
-    if policy.cancellation_check is not None and policy.cancellation_check():
-        raise GeometryError('bounded intersection cancelled before publication')
+    if policy.cancellation_check is not None:
+        with without_face_memory():
+            cancelled = policy.cancellation_check()
+        if cancelled:
+            raise GeometryError('bounded intersection cancelled before publication')
     if (model.revision != plan.revision or _checksum(model) != plan.source_checksum or capture_native_supports(model) != native
             or _signature(plan) != row[1] or _checksum(candidate) != checksum
             or capture_native_supports(candidate) != candidate_native):
@@ -232,6 +253,7 @@ def apply_bounded(model, plan, policy, *, planning_mode=None):
         model._intersection_preparation_receipt = (plan, model.revision, checksum, coverage)
         if faces is not None and edges is not None:
             _consume_epoch(model)
+        FACE_CHECKS.set(None)            # the last check of this call is done; change hooks run next, without its memory
     try:
         _publish_qualified(model, candidate, None, checksum, register=register)
     except BaseException:
