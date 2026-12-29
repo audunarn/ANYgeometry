@@ -22,14 +22,16 @@ the plate everywhere, such as the side that a stiffener stands on. Contract:
   the plate is gentle or steep.
 * **A gentle plate**: neither a boundary nor the middle is steeper than 45 degrees against the mean plane of the boundary (that of its
   vector area). The normal of the map is turned to the side of the middle where the map runs backwards. Where it stands steeper than
-  45 degrees against that plane, or there is none (also where only rounding is left of it, exactly on a fold), the answer is the normal
-  of the middle, whether the map folds there or not. Between gentle boundaries it is mostly the coordinates that stand on edge, as at and
-  near an inward corner. A plate that is itself that steep in a place, as a strongly twisted one in a corner, has the direction of its
-  middle there too.
+  45 degrees against that plane, or there is none, the answer is the normal of the middle, whether the map folds there or not.
+  Between gentle boundaries it is mostly the coordinates that stand on edge, as at and near an inward corner. A plate that is itself that
+  steep in a place, as a strongly twisted one in a corner, has the direction of its middle there too.
 * **A steep plate** is any other. It has the normal of the map as it is if that is within 90.1 degrees of the middle's (with or without
   the finite steps of ``face_normal``, if these agree within 2.6 degrees) and the map does not fold: from each cell of a grid over it to
   the next, and to the place, the normal turns by less than 45 degrees. So a half cylinder has its normals, up to its edges.
   Anything else raises :class:`~anygeometry.GeometryError`: the side is not clear there.
+* **Where the map has no normal.** On a fold and where the coordinates stand still: where a tangent, or its part across the other one, is
+  not longer than the rounding of the coordinates (32 units in the last place of the largest coordinate of the vertices of the face, so
+  7e-9 m at 1000 km); and at an end of a curve that has no tangent there, as some curves of surface intersections.
 * **What is looked at.** The map in ``POINTS`` (65) points along each of its four sides, and in a grid of ``CELLS`` (16) by 16.
   For flatness: the points that define a line, a stored boundary or a NURBS surface, and ``POINTS`` points of each edge with any other
   curve. What lies between them is not seen.
@@ -68,6 +70,7 @@ _ROUNDING = 32.0 * float(np.finfo(float).eps)
 
 
 
+@np.errstate(over="ignore", invalid="ignore")            # a size that overflows is refused, also under strict settings
 def flat_face_normal(model: GeometryModel, face_id: int) -> np.ndarray | None:
     """The one unit normal of a flat face, or ``None``. See the module for the contract."""
 
@@ -79,6 +82,7 @@ def flat_face_normal(model: GeometryModel, face_id: int) -> np.ndarray | None:
     return None
 
 
+@np.errstate(over="ignore", invalid="ignore")            # a size that overflows is refused, also under strict settings
 def oriented_face_normal(model: GeometryModel, face_id: int, u: float, v: float) -> np.ndarray:
     """Unit normal of a face at local coordinates, on the side of its middle. See the module for the contract."""
 
@@ -118,8 +122,7 @@ def _face_and_map(model, face_id):
 
 
 def _middle_normal(model, face_id) -> np.ndarray:
-    with np.errstate(over="ignore", invalid="ignore"):
-        normal = np.asarray(model.face_normal(face_id, 0.5, 0.5), dtype=float)
+    normal = np.asarray(model.face_normal(face_id, 0.5, 0.5), dtype=float)
     if not abs(float(np.linalg.norm(normal)) - 1.0) <= 1.0e-6:
         raise GeometryError(f"face {face_id} has no unit normal in its middle")
     return normal
@@ -130,11 +133,13 @@ def _map_normal(model, face_id, face, u, v) -> np.ndarray | None:
 
     ends = [model.vertices[model.edges[item.edge].start].position for item in face.loop]
     rounding = _ROUNDING * float(np.max(np.abs(ends)))
-    with np.errstate(over="ignore", invalid="ignore"):
+    try:
         du, dv = (tangent[0] for tangent in model.face_derivatives_many(face_id, ((u, v),)))
         if not float(np.linalg.norm(np.cross(du, dv))) > rounding * float(np.linalg.norm(du) + np.linalg.norm(dv)):
             return None
         return model.face_normal_many(face_id, ((u, v),))[0]
+    except GeometryError:                           # some curves have no tangent at an end
+        return None
 
 
 def _defining_points(model, face, surface) -> np.ndarray:
@@ -157,9 +162,8 @@ def _defining_points(model, face, surface) -> np.ndarray:
 
 
 def _about_the_middle(points: np.ndarray) -> np.ndarray:
-    with np.errstate(over="ignore", invalid="ignore"):
-        near = points - points[0]                   # the mean of large coordinates has rounding that all points share
-        return near - near.mean(axis=0)
+    near = points - points[0]                       # the mean of large coordinates has rounding that all points share
+    return near - near.mean(axis=0)
 
 
 def _in_one_plane(points: np.ndarray) -> bool:

@@ -2,12 +2,13 @@
 import math
 import subprocess
 import sys
+from dataclasses import replace
 
 import numpy as np
 import pytest
 
 from anygeometry.errors import GeometryError
-from anygeometry.exact_curves import EllipticArc
+from anygeometry.exact_curves import CylinderIntersectionCurve, EllipticArc
 from anygeometry.model import GeometryModel
 from anygeometry.nurbs import CurveOnSurface, NurbsCurve, NurbsSurface
 from anygeometry import oriented_normals
@@ -358,10 +359,10 @@ def test_near_the_middles_normal_the_map_has_its_own_also_where_it_is_steep_on_a
     np.testing.assert_array_equal(oriented_face_normal(g, face, .7, .7), local)
 
 
-def _creased(profile, breaks, backwards):
-    """A plate 1 wide with this profile along v. The curves can be stored in the opposite direction."""
+def _creased(profile, breaks, backwards, width=1.):
+    """A plate of this width with this profile along v. The curves can be stored in the opposite direction."""
     g, ends, rails = GeometryModel(), [], []
-    for y in (0., 1.):
+    for y in (0., width):
         line = [(x, y, z) for x, z in profile]
         ends.append((g.add_point(*line[0]), g.add_point(*line[-1])))
         curve = NurbsCurve(1, breaks, tuple(line)) if not backwards else NurbsCurve(1, tuple(1. - t for t in breaks[::-1]), tuple(line[::-1]))
@@ -461,6 +462,37 @@ def test_a_normal_whose_length_overflows_is_refused():
         for call in (lambda: flat_face_normal(g, face), lambda: oriented_face_normal(g, face, .5, .5)):
             with pytest.raises(GeometryError):
                 call()
+
+
+def test_at_the_end_of_a_curve_without_a_tangent_a_gentle_plate_has_the_normal_of_the_middle():
+    first = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2., 4.)
+    second = Cylinder((0., 0., 0.), (1., 0., 0.), (0., 1., 0.), 1., 4.)
+    curve = CylinderIntersectionCurve(first, second, math.asin(.5), -.15, 1)
+    flat = np.diag((1., 1., 1e-4, 1.))
+    away = flat.copy()
+    away[2, 3] = 1.
+    g = GeometryModel()
+    ends = []
+    for move in (flat, away):
+        moved = replace(curve, transform=tuple(map(tuple, move.tolist())))
+        ends.append([g.add_point(*map(float, at)) for at in np.reshape(moved.evaluate(np.array((0., 1.))), (2, 3))])
+        ends[-1].append(g.add_curve(*ends[-1], moved))
+    (a, b, low), (d, c, high) = ends
+    face = g.add_face([low, g.add_line(b, c), high, g.add_line(d, a)], corners=(0, 1, 2, 3))
+    with pytest.raises(GeometryError):
+        g.face_normal_many(face, [(0., .25)])
+    np.testing.assert_array_equal(oriented_face_normal(g, face, 0., .25), g.face_normal(face, .5, .5))
+
+
+def test_a_steep_strip_whose_size_overflows_is_refused_also_under_strict_settings():
+    points = np.vstack(((0., 0.), np.cumsum([(math.cos(a), math.sin(a)) for a in np.radians((-60., -25., 10., 45., 80.))], axis=0)))
+    breaks = (0., 0., .2, .4, .6, .8, 1., 1.)
+    g, face = _creased([(float(x), float(z)) for x, z in points], breaks, False)
+    assert float(oriented_face_normal(g, face, .5, .04) @ g.face_normal(face, .5, .5)) < .5
+    g, face = _creased([(1e78 * float(x), 1e78 * float(z)) for x, z in points], breaks, False, width=1e78)
+    with np.errstate(over="raise"):
+        with pytest.raises(GeometryError):
+            oriented_face_normal(g, face, .5, .04)
 
 
 def test_strict_settings_of_numpy_do_not_matter_where_the_local_normal_overflows():
