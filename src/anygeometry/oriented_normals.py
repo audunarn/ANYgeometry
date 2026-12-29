@@ -5,24 +5,29 @@ or from the edges of the face, and ``RuledSurface``) can fold, as it does at an 
 backwards, and its normal turns over although the plate does not. :func:`oriented_face_normal` is for a caller that needs one side of
 the plate everywhere, such as the side that a stiffener stands on. Contract:
 
-* **Side.** The side of a face is that of ``face_normal(face_id, 0.5, 0.5)``.
+* **Side.** The side of a face is that of ``face_normal(face_id, 0.5, 0.5)``. A face that has no normal there is refused with a
+  :class:`~anygeometry.GeometryError`, also a flat one: one without four sides, or so small and so far from the origin that rounding
+  hides it. So is a face trimmed by curves of surface intersections, as in ``face_normal``.
 * **Flat faces** have one normal everywhere, that of the middle, to the last bit; also on a fold and at a corner, where
-  ``face_normal`` has none. Flat are a ``Plane``, and a face of a map between boundaries, or of a ``NurbsSurface``, whose boundaries or
-  control points lie in one plane but for ``FLATNESS`` (1e-9) of its width and the rounding of its coordinates. :func:`flat_face_normal`
-  gives this normal, or ``None`` for any other face, also one of another kind of surface that happens to be flat.
-* **A gentle plate** is one of a map between boundaries that is not flat, where neither a boundary nor the middle is steeper than
-  45 degrees against the mean plane of the boundary (that of its vector area). It has the normal of its map, as in ``face_normal_many``,
-  turned to the side of the middle where the map runs backwards. Beside a fold the map can crumple: where its normal is steeper than
-  45 degrees too, or there is none, the answer is the normal of the middle.
-* **A steeper plate** of such a map has the normal of the map where that is within ``acos(NEAR)`` (about 37 degrees) of that of the
-  middle, and else only if the map does not fold (its normal turns by less than 45 degrees from each point of a grid to the next, and to
-  the place) and the place is within 90 degrees of the middle. So a half cylinder has its normals, up to its edges. Anything else raises
+  ``face_normal`` has none. Flat are a ``Plane``, a ``NurbsSurface`` with its control points in one plane, and a map between boundaries
+  that lie in one plane; but for ``FLATNESS`` (1e-9) of the width and the rounding of the coordinates. A face that is not wider than this
+  rounding is not known to be flat. :func:`flat_face_normal` gives this normal, or ``None`` for any other face, also one of another kind
+  of surface that happens to be flat.
+* **A map between boundaries that is not flat** has the normal of the map, as in ``face_normal_many``, where that is within ``acos(NEAR)``
+  (about 37 degrees) of that of the middle. Elsewhere it depends on whether the plate is gentle or steep.
+* **A gentle plate**: neither a boundary nor the middle is steeper than 45 degrees against the mean plane of the boundary (that of its
+  vector area). The normal of the map is turned to the side of the middle where the map runs backwards. Beside a fold the map can
+  crumple: where its normal stands steeper than 45 degrees against that plane too, or there is none, the answer is the normal of the middle.
+* **A steep plate** is any other. It has the normal of the map as it is if the map does not fold (from each cell of a grid over it to the
+  next, and to the place, the normal turns by less than 45 degrees) and the normal is within 90 degrees (and 0.1 for the finite steps of
+  ``face_normal``) of the middle's. So a half cylinder has its normals, up to its edges. Anything else raises
   :class:`~anygeometry.GeometryError`: the side is not clear there.
-* The boundaries are looked at in ``POINTS`` (65) points on each of the four sides, and the grid has every fourth of them.
+* **What is looked at.** Each of the four sides in ``POINTS`` (65) points, and a grid of every fourth of them. For flatness: the points
+  that define a line, an arc or a spline, and ``POINTS`` points of each edge with another curve. What lies between them is not seen.
 * **All other surfaces** have ``face_normal`` as it is, with its refusals (such as the tip of a cone). The map of a cylinder, a cone or an
   extrusion does not fold. That of a NURBS surface that is not flat can: such a fold is not looked for.
 
-Nothing is changed or kept in the model.
+Nothing in the model is changed; it may keep lengths and corners for later calls, as it does for ``face_normal``.
 """
 
 from __future__ import annotations
@@ -31,9 +36,8 @@ import numpy as np
 
 from .curves import Arc, Spline, Straight
 from .errors import GeometryError
-from .exact_curves import EllipticArc
 from .model import GeometryModel
-from .nurbs import NurbsCurve, NurbsSurface
+from .nurbs import NurbsSurface
 from .surfaces import CoonsSurface, Plane, RuledSurface, _evaluate_surface_many
 
 __all__ = ["FLATNESS", "NEAR", "POINTS", "flat_face_normal", "oriented_face_normal"]
@@ -89,6 +93,7 @@ def _face_and_map(model, face_id):
     face = model.faces.get(face_id)
     if face is None:
         raise GeometryError(f"unknown face {face_id}")
+    model._require_ordinary_trims(face, "a normal")
     return face, face.parameterization if face.parameterization is not None else face.surface
 
 
@@ -112,10 +117,8 @@ def _defining_points(model, face, surface) -> np.ndarray:
             points.append(model.vertices[curve.via_vertex].position)
         elif isinstance(curve, Spline):
             points += [model.vertices[vertex].position for vertex in curve.control_vertices]
-        elif isinstance(curve, NurbsCurve):
-            points += list(np.asarray(curve.controls, dtype=float))
-        else:                                       # an ellipse is given by five points
-            points += list(model.sample_edge(item.edge, np.linspace(0.0, 1.0, 5 if isinstance(curve, EllipticArc) else 33)))
+        else:                                       # not the control points of a NURBS curve: an edge can be a part of it
+            points += list(model.sample_edge(item.edge, np.linspace(0.0, 1.0, POINTS)))
     return np.asarray(points, dtype=float)
 
 
@@ -145,7 +148,8 @@ def _along(model, side, steps) -> np.ndarray:
     points = np.empty((len(steps), 3))
     for index, item in enumerate(chain):
         here = which == index
-        points[here] = model.sample_edge(item.edge, local[here] if item.forward else 1.0 - local[here])
+        if np.any(here):                            # a short edge can lie between two of the points
+            points[here] = model.sample_edge(item.edge, local[here] if item.forward else 1.0 - local[here])
     return points
 
 

@@ -228,12 +228,57 @@ def test_only_flat_faces_have_a_flat_normal():
     assert flat_face_normal(g, face) is None
 
 
+def test_a_short_edge_between_the_points_that_are_looked_at(monkeypatch):
+    """Some curves do not answer with an empty table when they are asked for no points at all."""
+    wall = NurbsSurface(1, 1, (0., 0., 1., 1.), (0., 0., 1., 1.), (((.1, 0., -1.), (.1, 0., 1.)), ((.101, 0., -1.), (.101, 0., 1.))))
+    g = GeometryModel()
+    points = [g.add_point(*at) for at in ((0., 0., 0.), (.1, 0., 0.), (.101, 0., 0.), (4., 0., 0.), (1., 1., .01), (0., 4., 0.))]
+    short = g.add_curve(points[1], points[2], CurveOnSurface(wall, NurbsCurve(1, (0., 0., 1., 1.), ((0., .5), (1., .5)))))
+    edges = [g.add_line(points[0], points[1]), short, *(g.add_line(points[i], points[(i + 1) % 6]) for i in range(2, 6))]
+    face = g.add_face(edges, corners=(0, 3, 4, 5))
+    ask = g.sample_edge
+
+    def sample(edge, parameters):
+        if not np.size(parameters):
+            raise ValueError("no points")
+        return ask(edge, parameters)
+
+    monkeypatch.setattr(g, "sample_edge", sample)
+    assert float(oriented_face_normal(g, face, 1., .8) @ g.face_normal(face, .5, .5)) > .9
+    assert float(g.face_normal_many(face, [(1., .8)])[0] @ g.face_normal(face, .5, .5)) < -.9
+
+
+def _with_first_side(curve):
+    g = GeometryModel()
+    a, b, c, d = (g.add_point(*at) for at in INWARD)
+    return g, g.add_face([g.add_curve(a, b, curve), g.add_line(b, c), g.add_line(c, d), g.add_line(d, a)])
+
+
+def test_a_part_of_a_nurbs_curve_is_judged_by_that_part():
+    g, face = _with_first_side(NurbsCurve(1, (0., 0., .5, 1., 1.), ((0., 0., 1.), (0., 0., 0.), (4., 0., 0.)), domain=(.5, 1.)))
+    np.testing.assert_array_equal(flat_face_normal(g, face), g.face_normal(face, .5, .5))
+
+
+def test_a_small_bend_in_an_edge_is_seen_in_as_many_points_as_the_text_says():
+    stations = ((0., 0.), (4. / 128., 0.), (4. / 64., .002), (4. * 3. / 128., 0.), (4., 0.))
+    knots = (0., 0., 1. / 128., 1. / 64., 3. / 128., 1., 1.)
+    wall = NurbsSurface(1, 1, knots, (0., 0., 1., 1.), tuple(((x, 0., z), (x, -1., z)) for x, z in stations))
+    g, face = _with_first_side(CurveOnSurface(wall, NurbsCurve(1, (0., 0., 1., 1.), ((0., 0.), (1., 0.)))))
+    assert flat_face_normal(g, face) is None
+
+
 def test_wrong_input_is_refused():
     g, face, _edges = _plate(INWARD)
     with pytest.raises(GeometryError, match="unknown face"):
         oriented_face_normal(g, face + 1, .5, .5)
     with pytest.raises(GeometryError, match="unknown face"):
         flat_face_normal(g, face + 1)
+    triangle = GeometryModel()
+    points = [triangle.add_point(*at) for at in ((0., 0., 0.), (4., 0., 0.), (0., 4., 0.))]
+    three = triangle.add_face([triangle.add_line(points[i], points[(i + 1) % 3]) for i in range(3)])
+    for call in (lambda: flat_face_normal(triangle, three), lambda: oriented_face_normal(triangle, three, .5, .5)):
+        with pytest.raises(GeometryError):
+            call()
     for uv in ((-.1, .5), (.5, 1.1), (float("nan"), .5)):
         with pytest.raises(GeometryError, match="between 0 and 1"):
             oriented_face_normal(g, face, *uv)
