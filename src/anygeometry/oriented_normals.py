@@ -27,7 +27,8 @@ the plate everywhere, such as the side that a stiffener stands on. Contract:
   steep in a place, as a strongly twisted one in a corner, has the direction of its middle there too.
 * **A steep plate** is any other. It has the normal of the map as it is if that is within 90.1 degrees of the middle's (with or without
   the finite steps of ``face_normal``, if these agree within 2.6 degrees) and the map does not fold: from each cell of a grid over it to
-  the next, and to the place, the normal turns by less than 45 degrees. So a half cylinder has its normals, up to its edges.
+  the next, and to the place, the normal turns by less than 45 degrees. So a half cylinder has its normals, up to its edges,
+  unless it is so small and so far from the origin that the finite steps are off by more.
   Anything else raises :class:`~anygeometry.GeometryError`: the side is not clear there.
 * **Where the map has no normal.** On a fold and where the coordinates stand still: where a tangent, or its part across the other one, is
   not longer than the rounding of the coordinates (32 units in the last place of the largest coordinate of the vertices of the face, so
@@ -131,11 +132,12 @@ def _middle_normal(model, face_id) -> np.ndarray:
 def _map_normal(model, face_id, face, u, v) -> np.ndarray | None:
     """As in ``face_normal_many``, or ``None`` on a fold, where only rounding is left of a tangent or of the angle between the two."""
 
-    ends = [model.vertices[model.edges[item.edge].start].position for item in face.loop]
+    edges = [model.edges[item.edge] for item in face.loop]
+    ends = [model.vertices[vertex].position for edge in edges for vertex in (edge.start, edge.end)]
     rounding = _ROUNDING * float(np.max(np.abs(ends)))
     try:
         du, dv = (tangent[0] for tangent in model.face_derivatives_many(face_id, ((u, v),)))
-        if not float(np.linalg.norm(np.cross(du, dv))) > rounding * float(np.linalg.norm(du) + np.linalg.norm(dv)):
+        if not float(np.linalg.norm(np.cross(du, dv))) > rounding * float(max(np.linalg.norm(du), np.linalg.norm(dv))):
             return None
         return model.face_normal_many(face_id, ((u, v),))[0]
     except GeometryError:                           # some curves have no tangent at an end

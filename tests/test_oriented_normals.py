@@ -325,6 +325,36 @@ def test_exactly_on_a_fold_the_rounding_of_the_tangents_is_no_normal(bottom, top
     np.testing.assert_array_equal(oriented_face_normal(g, face, *uv), g.face_normal(face, .5, .5))
 
 
+def _coming_to_a_fold(length, shift):
+    """A flat map in x and y that folds along u + v = 4/3, lifted a little."""
+    w = np.linspace(0., 1., 5)
+    height = np.array((0., .1, .2, 0., 0.))
+    corners = ((shift, 0., 0.), (shift + length, 0., 0.), (shift + length / 4., 1., 0.), (shift, 4., 0.))
+    rails = (np.column_stack((shift + length * w, 0. * w, height)), np.column_stack((shift + length / 4. * w, 4. - 3. * w, height)))
+    return corners, RuledSurface(*rails)
+
+
+@pytest.mark.parametrize("length, shift, before, turned", ((4., 7e6, 2e-8, False), (400., 0., 3.5e-13, False), (400., 0., 3.5e-13, True)))
+def test_the_measure_for_no_normal_is_that_of_the_text(length, shift, before, turned):
+    """The part of the shorter tangent across the longer, against the coordinates of all vertices however the edges are stored."""
+    corners, surface = _coming_to_a_fold(length, shift)
+    g = GeometryModel()
+    points = [g.add_point(*at) for at in corners]
+    ends = [(points[i], points[(i + 1) % 4]) for i in range(4)]
+    if turned:
+        ends[1] = ends[1][::-1]
+    face = g.add_face([g.add_line(*pair) for pair in ends], corners=(0, 1, 2, 3))
+    g.set_face_parameterization(face, surface)
+    uv = (.85, 4. / 3. - .85 - before)
+    du, dv = (tangent[0] for tangent in g.face_derivatives_many(face, [uv]))
+    across = np.linalg.norm(np.cross(du, dv)) / max(np.linalg.norm(du), np.linalg.norm(dv))
+    has_one = across > 32. * np.finfo(float).eps * (shift + length)
+    answer, middle = oriented_face_normal(g, face, *uv), g.face_normal(face, .5, .5)
+    local = g.face_normal_many(face, [uv])[0]
+    assert abs(float(local @ middle)) < .9999
+    np.testing.assert_array_equal(answer, (local if float(local @ middle) > 0. else -local) if has_one else middle)
+
+
 def test_tangents_of_very_different_speed_are_no_fold():
     """Half of two sides lies in 2e-13 of the parameter."""
     s = 2. ** -42
