@@ -288,7 +288,8 @@ def _interior_clear(model, face_id: int, extent, volume: BoxVolume, tolerance: f
             return body is not None and reach.apart(body, _volume_body(volume), tolerance)
         if not isinstance(surface, (Cylinder, Cone, ExtrudedSurface, NurbsSurface, RuledSurface)):
             return False
-        joined = model.tolerance.effective_length(float(np.linalg.norm(extent[1] - extent[0])))
+        size = float(np.linalg.norm(extent[1] - extent[0]))
+        joined = max(model.tolerance.effective_length(size), model.tolerance.effective_surface_residual(size))
         body = reach.ruled_body(surface, reach.model_loops(model, face), joined) if isinstance(surface, RuledSurface) else reach.bulging_body(
             surface, reach.model_loops(model, face), joined, boxed=False)
         if body is None:

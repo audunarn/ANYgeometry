@@ -21,7 +21,9 @@ the projection and the products). The only answers are "proved apart" and "not p
 Known limits. A model may hold edges that lie off their surface by the effective surface residual of its tolerance (by
 default 1e-8 m, or 1e-12 of the size of the face where that is more). A face taken as enclosed is held by its edges alone,
 so its surface can be that much outside, twice that in the middle of a flat four-sided patch with sampled sides; that is
-not counted. A profile or rail that touches itself between its ends counts as open.
+not counted. What a profile closes within a thousand tolerances counts as a point of it. A flat four-sided patch with straight
+sides whose samples are uneven can go beyond its outline: :func:`clear` looks at that only beside a face that is held by more
+than its edges, and :func:`unproved_contacts` never does, as the planner takes such a patch for its outline.
 """
 from __future__ import annotations
 
@@ -278,23 +280,24 @@ def _blended(controls, at):
 def beyond_edges(support, loops, tolerance, *, boxed=True, corners=()):
     """``(ends, tip)``: what holds a face together with its edges when they do not enclose it; ``None`` when they do.
 
-    A cylinder, a cone, a closed extruded surface and a closed ruled one with parallel lines go round. A rim that goes
-    round encloses nothing without its partner, and the kernel does not say on which side of it the face lies. So when an
-    odd number of loops goes round, the face is held by the whole stored support: its ``ends`` (curves) and the ``tip`` of
-    a cone. A cone that is stored up to its tip is different: on that side the rims are the whole border of the face, on
+    A cylinder and a cone go round, and so do an extruded surface and a ruled one with parallel lines where the profile comes
+    back to a place, at its ends or between them, whatever part of it the surface is stored with. A rim that goes round
+    encloses nothing without its partner, and the kernel does not say on which side of it the face lies. So when an odd number
+    of loops goes round, the face is held by the whole stored support (of a profile the part that is closed): its ``ends``
+    (curves) and the ``tip`` of a cone. A cone that is stored up to its tip is different: on that side the rims are the whole border of the face, on
     the other side the end of the stored cone would have to be an edge too. So the edges and the tip hold it. One that is
     stored less far can close at its tip as well: its ends and the tip, past the stored height, hold it.
     What cannot be decided counts as odd, held by all of it; when the edges of a cone face then reach as far as the tip,
     one passes there, and the tip is enough.
 
-    ``loops``: per loop its ``(curve, forward)``. ``tolerance``: a profile whose ends are no further apart is closed.
+    ``loops``: per loop its ``(curve, forward)``. ``tolerance``: two places of a profile that are no further apart are one.
     ``boxed``: ``None`` too when that is undecided and the world box of the edges holds the whole face anyway. ``corners``:
     where a neighbour may start; the ends are divided there, so that the hull of their pieces touches the wall there."""
     found = _closed_support(support, tolerance)
     if found is None:
         return None
-    centre, frame, turns, ends, tip = found
-    odd = _odd_loops(loops, centre, frame, turns) if turns else None
+    centres, frame, ends, tip, _part = found
+    odd = _odd_loops(loops, centres, frame) if centres else None
     if odd is False:
         return None
     if odd and tip is not None and 0. in (support.radius_start, support.radius_end):
@@ -315,8 +318,11 @@ def _curves_box(curves, tip=None):
 
 
 def _closed_support(support, tolerance):
-    """``(centre, frame, turns, ends(), tip)`` of a support that goes round, else ``None``: seen along its axis or its
-    lines (``frame``: two directions across them) its profile goes ``turns`` times round ``centre`` (0: not known)."""
+    """``(centres, frame, ends(), tip, part)`` of a support that goes round, else ``None``: seen along its axis or its lines
+    (``frame``: two directions across them) a loop that goes round it goes round one of the ``centres`` (none: not known).
+    ``part``: the two places of a profile between which it does, ``None`` for all of it.
+
+    The range that an extruded surface is stored with does not count: the model takes a face anywhere on the profile."""
     if isinstance(support, (Cylinder, Cone)):
         frame, tip = np.array((support.radial_direction, support.circumferential_direction)), None
         radii = (support.radius,) * 2 if isinstance(support, Cylinder) else (support.radius_start, support.radius_end)
@@ -325,9 +331,9 @@ def _closed_support(support, tolerance):
             start = Fraction(float(radii[0]))
             along = Fraction(float(support.height)) * start / (start - Fraction(float(radii[1])))
             tip = np.array([float(Fraction(float(a)) + along * Fraction(float(b))) for a, b in zip(support.origin, support.axis)])
-        return support.origin, frame, 1, lambda corners: [
+        return [support.origin], frame, lambda corners: [
             part for radius, way in zip(radii, (0., support.height)) if radius
-            for part in _quarters(support.origin + way * support.axis, *(radius * frame), corners)], tip
+            for part in _quarters(support.origin + way * support.axis, *(radius * frame), corners)], tip, None
     if not isinstance(support, (ExtrudedSurface, RuledSurface)):
         return None
     ruled = isinstance(support, RuledSurface)                                   # the caller has found its lines parallel
@@ -335,31 +341,144 @@ def _closed_support(support, tolerance):
     first = np.cross(line, np.eye(3)[np.argmin(np.abs(line))])
     frame = np.array([way / np.linalg.norm(way) for way in (first, np.cross(line, first))])
     if ruled:
-        rail, other = support.first_boundary, support.second_boundary
-        sides = [[LinePath(tuple(a), tuple(b)) for a, b in zip(side, side[1:]) if np.any(a != b)] for side in (rail, other)]
-        centre, turns = _centre(rail[np.any(np.diff(rail, axis=0, prepend=np.inf), axis=1)], sides[0], frame)
-        return centre, frame, turns, lambda _corners: sides[0] + sides[1], None
+        rail = support.first_boundary[np.any(np.diff(support.first_boundary, axis=0, prepend=np.inf), axis=1)]
+        rail = rail if len(rail) > 1 else np.repeat(rail, 2, axis=0)
+        sides = [[LinePath(tuple(a), tuple(b)) for a, b in zip(side, side[1:]) if np.any(a != b)]
+                 for side in (support.first_boundary, support.second_boundary)]
+
+        def points(a, b):
+            ends = [rail[i] + (mark - i) * (rail[i + 1] - rail[i]) for mark in (a, b) for i in (min(int(mark), len(rail) - 2),)]
+            return np.array([ends[0], *rail[int(a) + 1:math.ceil(b)], ends[1]])
+        found = _closed_parts(np.stack((rail[:-1], rail[1:]), axis=1), points, lambda a, b: [
+            LinePath(tuple(p), tuple(q)) for some in (points(a, b),) for p, q in zip(some, some[1:])], frame, tolerance)
+        return None if found == ([], None) else (found[0], frame, lambda _corners: sides[0] + sides[1], None, None)
     profile, rises = support.directrix, [way * line for way in support.v_range]
     if isinstance(profile, EllipseDirectrix):
-        return np.asarray(profile.center), frame, 1, lambda corners: [part for rise in rises for part in _quarters(
-            np.asarray(profile.center) + rise, profile.u_vector, profile.v_vector, corners, line)], None
-    controls = np.asarray(profile.controls)
-    if np.linalg.norm(controls[-1] - controls[0]) > tolerance:
+        return [np.asarray(profile.center)], frame, lambda corners: [part for rise in rises for part in _quarters(
+            np.asarray(profile.center) + rise, profile.u_vector, profile.v_vector, corners, line)], None, None
+    controls, marks = np.asarray(profile.controls), np.linspace(0., 1., _FINE + 1)
+
+    def piece(curve, a, b):
+        return curve if (a, b) == (0., 1.) else curve.subcurve(a, b)
+    centres, part = _closed_parts(
+        _parts(controls - controls[0], marks[:-1], marks[1:]) + controls[0], lambda a, b: profile.point(np.linspace(a / _FINE, b / _FINE, 65)),
+        lambda a, b: [piece(BezierPath(profile.controls), a / _FINE, b / _FINE)], frame, tolerance)
+    if part is None:
         return None
-    centre, turns = _centre(profile.point(np.linspace(0., 1., 65)), [BezierPath(profile.controls)], frame)
-    return centre, frame, turns, lambda corners: [
-        part for rise in rises for part in _divided(BezierPath(tuple(map(tuple, controls + rise))), corners, frame)], None
+    part = part[0] / _FINE, part[1] / _FINE
+    return centres, frame, lambda corners: [some for rise in rises for some in _divided(piece(BezierPath(tuple(map(
+        tuple, controls + rise))), *part), corners, frame)], None, None if part == (0., 1.) else part
 
 
-def _centre(points, profile, frame):
-    """``(centre, turns)``: a place that a closed profile through ``points`` goes round, and how often; else 0 turns.
-    The middle, or for a hollow profile the middle of three points in a row: at an ear of the polygon it is inside."""
-    flat = points - points[0]
-    for place in (flat.mean(axis=0), *(flat[:-2] + flat[1:-1] + flat[2:]) / 3):
-        around = [_turn(curve, points[0] + place, frame) for curve in profile]
-        if None not in around and round(sum(around) / math.tau):
-            return points[0] + place, round(sum(around) / math.tau)
-    return points[0], 0
+def _closed_parts(pieces, points, curves, frame, tolerance):
+    """``(centres, part)`` of a profile, given by the Bezier controls ``(n, k, 3)`` of its pieces and counted in them: the two
+    places between which it is closed, ``None`` when it comes back to no place, and :func:`_centres`. ``points(a, b)``,
+    ``curves(a, b)``: the profile between two places.
+
+    Two places on pieces that go on in one direction are different, and so are two in boxes that are apart. All other pairs of
+    pieces are halved down to twice the ``tolerance``, as far as an edge can be off both; what is left then is one place, what is left of too many is not told apart."""
+    flat = (pieces - pieces[0, 0]) @ frame.T
+    near, count = max(2 * tolerance, 64 * _EPS * float(np.max(np.abs(pieces)))), len(flat)
+    if _one_way(np.diff(flat, axis=1).reshape(1, -1, 2))[0]:
+        return [], None
+    low, high = flat.min(axis=1), flat.max(axis=1)
+    pairs = [(rows + start, others) for start in range(0, count, _FINE) for rows, others in [np.nonzero(np.all(
+        (low[start:start + _FINE, None] <= high + near) & (high[start:start + _FINE, None] >= low - near), axis=2))]]
+    one, two = (np.concatenate(some) for some in zip(*pairs))
+    one, two = one[one <= two], two[one <= two]
+    first, second, a, b, width = flat[one], flat[two], one.astype(float), two.astype(float), 1.
+    for _ in range(48):
+        beside = np.flatnonzero(b - a <= width)                                 # the same piece, or the next one
+        gone = beside[_one_way(np.concatenate((np.diff(first[beside], axis=1), np.diff(second[beside], axis=1)), axis=1))]
+        first, second, a, b = (np.delete(some, gone, axis=0) for some in (first, second, a, b))
+        if not len(a):
+            return [], None
+        if max(np.max(np.ptp(first, axis=1)), np.max(np.ptp(second, axis=1))) <= near:
+            break
+        if 4 * len(a) > _STRIPS:
+            return [], (0., float(count))
+        width /= 2
+        halves = [_two_halves(some) for some in (first, second)]
+        first, second = (np.concatenate([halves[k][pick[k]] for pick in ((0, 0), (0, 1), (1, 0), (1, 1))]) for k in (0, 1))
+        a, b = np.concatenate((a, a, a + width, a + width)), np.concatenate((b, b + width, b, b + width))
+        met = (a <= b) & np.all((first.min(axis=1) <= second.max(axis=1) + near) & (first.max(axis=1) >= second.min(axis=1) - near), axis=1)
+        first, second, a, b = first[met], second[met], a[met], b[met]
+    groups = [np.arange(len(a))]                                                # what hangs together is one place
+    for marks in (a, b, a, b):
+        groups = [group[order][some] for group in groups for order in [np.argsort(marks[group])] for some in np.split(
+            np.arange(len(group)), np.flatnonzero(np.diff(marks[group][order]) > 1.5 * width) + 1)]
+    # Not told apart, as anywhere at a corner: places so near to each other along the profile.
+    joint = lambda a, b: a == b or bool(np.max(np.ptp(points(min(a, b), max(a, b)), axis=0)) <= _CORNER * near)
+    parts = []
+    for low, high in sorted((float(a[group].min()), float(b[group].max()) + width) for group in groups):
+        same = next((i for i, part in enumerate(parts) if joint(part[0], low) and joint(part[1], high)), None)
+        if same is not None:
+            parts[same] = parts[same][0], max(parts[same][1], high)
+        elif not joint(low, high):
+            parts.append((low, high))
+    if not parts:
+        return [], None
+    marks = [mark for part in parts for mark in part]
+    # Most of a part can go round another one too: then the places are found in what it has besides that.
+    rests = [np.concatenate([points(*pair) for pair in ((a, c), (d, b)) if pair[0] < pair[1]])
+             for a, b in parts for c, d in parts if (a, b) != (c, d) and a <= c and d <= b]
+    return _centres(rests, [(points(*part), curves(*part)) for part in parts], frame), (min(marks), max(marks))
+
+
+def _one_way(steps):
+    """Per row, whether some steps ``(n, k, 2)`` go on in one direction, with some room: less than half a turn between them."""
+    size = np.sum(steps ** 2, axis=2)
+    ahead = steps[np.arange(len(steps)), np.argmax(size, axis=1)][:, None]
+    turn = np.arctan2(ahead[..., 0] * steps[..., 1] - ahead[..., 1] * steps[..., 0], np.sum(ahead * steps, axis=2))
+    return (np.ptp(turn, axis=1) < 3.) & (np.max(size, axis=1) > 0)
+
+
+def _two_halves(controls):
+    """The controls ``(n, k, 2)`` of the first and of the second half of some Bezier curves."""
+    rows, left, right = controls, [controls[:, 0]], [controls[:, -1]]
+    while rows.shape[1] > 1:
+        rows = (rows[:, 1:] + rows[:, :-1]) / 2
+        left.append(rows[:, 0]), right.append(rows[:, -1])
+    return np.stack(left, axis=1), np.stack(right[::-1], axis=1)
+
+
+def _centres(rests, parts, frame):
+    """Places of which every loop on a profile that does not close in its chart goes round one; none when that is not known.
+    Such a loop is a sum of the closed ``parts``, given as points and curves, so that holds when these go round the places in
+    independent ways. Proposed are the middle of each part, or of one of the ``rests``, and for a hollow one the middle of three
+    points in a row (at an ear of the polygon it is inside), those first that are farthest from the profile."""
+    origin, proposed = parts[0][0][0], []
+    for points in (*(points for points, _curves in parts), *rests):
+        flat = points - origin
+        ears = (flat[:-2] + flat[1:-1] + flat[2:]) / 3
+        proposed.extend((flat.mean(axis=0), *ears[::max(1, len(ears) // _FINE)]))
+    around, room = [], np.full(len(proposed), np.inf)
+    seen = np.array(proposed) @ frame.T
+    for points, _curves in parts:
+        start = ((points - origin) @ frame.T)[None] - seen[:, None]
+        end = np.roll(start, -1, axis=1)
+        step = end - start
+        along = np.clip(-np.sum(start * step, axis=2) / np.maximum(np.sum(step ** 2, axis=2), _LEAST), 0., 1.)
+        room = np.minimum(room, np.min(np.linalg.norm(start + along[..., None] * step, axis=2), axis=1))
+        around.append(np.rint(np.sum(np.arctan2(start[..., 0] * end[..., 1] - start[..., 1] * end[..., 0], np.sum(
+            start * end, axis=2)), axis=1) / math.tau))
+    places, rows, known, failed = [], [], {}, {}
+    for i in np.argsort(-room, kind="stable").tolist():
+        guess = tuple(float(turns[i]) for turns in around)
+        if guess not in known:                                                  # whether it tells more than the places so far
+            known[guess] = np.linalg.matrix_rank([*rows, guess]) > len(rows)
+        if not known[guess]:
+            continue
+        found = [[_turn(curve, origin + proposed[i], frame) for curve in curves] for _points, curves in parts]
+        if any(None in one for one in found) or tuple(float(round(sum(one) / math.tau)) for one in found) != guess:
+            failed[guess] = failed.get(guess, 0) + 1                            # the others are nearer still
+            known[guess] = failed[guess] < 16
+            continue
+        places.append(origin + proposed[i]), rows.append(guess)
+        if len(rows) == len(parts):
+            return places
+        known = {}
+    return []
 
 
 def _quarters(centre, u, v, corners=(), line=None):
@@ -393,24 +512,23 @@ def _divided(curve, corners, frame):
     return [curve] if len(marks) == 2 else [curve.subcurve(a, b) for a, b in zip(marks, marks[1:])]
 
 
-def _odd_loops(loops, centre, frame, turns):
-    """Whether an odd number of loops goes round; ``None`` when that cannot be told."""
-    round_ = [_goes_round(loop, centre, frame, turns) for loop in loops]
-    return None if None in round_ else sum(round_) % 2 == 1
+def _odd_loops(loops, centres, frame):
+    """Whether an odd number of loops goes round one of the ``centres``; ``None`` when that cannot be told."""
+    per = [None if None in round_ else sum(round_) % 2 == 1
+           for round_ in zip(*(_goes_round(loop, centres, frame) for loop in loops))]
+    return True if True in per else None if None in per else False
 
 
-def _goes_round(loop, centre, frame, turns):
-    """Whether one loop goes round; ``None`` when that cannot be told."""
-    if _one_side(np.concatenate([corners for curve, _forward in loop for _a, _b, corners in _pieces(curve)])[None],
-                 centre, frame, max(float(np.max(np.abs(frame) @ _corner_moves(curve))) for curve, _forward in loop)):
-        return False
-    total = 0.
-    for curve, forward in loop:
-        turn = _turn(curve, centre, frame)
-        if turn is None:
-            return None
-        total += turn if forward else -turn
-    return round(total / math.tau / turns) != 0
+def _goes_round(loop, centres, frame):
+    """Per centre whether one loop goes round it; ``None`` when that cannot be told."""
+    corners = np.concatenate([corners for curve, _forward in loop for _a, _b, corners in _pieces(curve)])[None]
+    moved = max(float(np.max(np.abs(frame) @ _corner_moves(curve))) for curve, _forward in loop)
+    found = []
+    for centre in centres:
+        turns = [0.] if _one_side(corners, centre, frame, moved) else [_turn(curve, centre, frame) for curve, _forward in loop]
+        found.append(None if None in turns else round(sum(
+            turn if forward else -turn for turn, (_curve, forward) in zip(turns, loop)) / math.tau) != 0)
+    return found
 
 
 def _one_side(corners, origin, frame, moved):
@@ -593,11 +711,11 @@ def face_body(model, face_id, distance):
 
 def ruled_body(surface, loops, tolerance):
     """The whole :class:`Body` of a sampled ruled surface when a face on it can end on something else than its edges,
-    else ``None``. A boundary whose ends are no further apart than ``tolerance`` is closed.
+    else ``None``. ``tolerance``: see :func:`beyond_edges`.
 
     Every line of a face ends on its edges when the loops are closed on the surface too, not only in space. That is so in
-    a plane, along parallel lines from an open boundary (as on an extruded surface) or between the edges that
-    :func:`beyond_edges` finds to enclose the face, and where no point of the surface is met twice. The last is proved in a
+    a plane, along parallel lines (as on an extruded surface) between the edges that :func:`beyond_edges` finds to enclose the
+    face, and where no point of the surface is met twice. The last is proved in a
     plane ``(g, h)``: a map of a convex region whose derivative has a positive definite symmetric part takes no value
     twice. A closed surface, one with a tip or a ridge, or one that meets itself fails."""
     first, second = (np.asarray(side, dtype=float) for side in (surface.first_boundary, surface.second_boundary))
@@ -611,8 +729,7 @@ def ruled_body(surface, loops, tolerance):
     way = lines.sum(axis=0) / (np.linalg.norm(lines.sum(axis=0)) or 1.)
     lengths = lines @ way
     parallel = np.all(lengths > 0) and np.max(np.abs(lines - lengths[:, None] * way)) <= small
-    if parallel and (np.linalg.norm(np.cross(first[-1] - first[0], way)) > max(small, tolerance)
-                     or beyond_edges(surface, loops, tolerance, boxed=False) is None):
+    if parallel and beyond_edges(surface, loops, max(small, tolerance), boxed=False) is None:
         return None
     normal = np.linalg.svd(points, full_matrices=False)[2][2]
     if not parallel and np.max(np.abs(points @ normal)) <= 1e-12 * size + 2 * float(np.abs(normal) @ far):
@@ -912,16 +1029,18 @@ class _Lines:
         size = float(np.max(np.abs(places)))
         return places, local[..., 2], (max(slip[:2]) + size * (abs(self.taper) * slip[2] + 16 * _EPS)) / least, slip[2]
 
-    def strips(self, corners, places, off, count):
+    def strips(self, corners, places, off, count, more=()):
         """``(marks, profile, line)``: where the strips end, per strip the places whose hull holds its part of the profile, and the
         place of one line in it. At the ``corners`` of the face, seen at ``places`` that are ``off`` by so much, there are very
-        narrow strips. ``None`` when that leaves no room for others: a round profile is held for a quarter turn at most."""
+        narrow strips, and at ``more`` places of the profile. ``None`` when that leaves no room for others: a round profile is held
+        for a quarter turn at most."""
         narrow = max(_NARROW, 64 * off / (1. if self.controls is None else float(np.max(np.ptp(self.controls, axis=0)))))
         if self.controls is None:
             at = np.sort(np.arctan2(places[:, 1], places[:, 0]))
             start, turn = at[0] - narrow, math.tau
         else:
-            at = np.sort([_nearest(BezierPath(tuple(map(tuple, self.controls))), place - self.base, self.frame) for place in corners])
+            curve = BezierPath(tuple(map(tuple, self.controls)))
+            at = np.sort([*more, *(_nearest(curve, place - self.base, self.frame) for place in corners)])
             start, turn, at = 0., 1., np.concatenate(((0.,), at, (1.,)))
         marks = [start]
         for low, high in zip(at, (*at[1:], at[0] + turn)):
@@ -966,34 +1085,37 @@ def _nearest(curve, corner, frame):
 def _with_strips(body, support, loops, moved, whole=None):
     """The same body, which has the strips of :func:`_strips` for its material. ``whole``: the heights between which a face counts
     that its edges do not enclose."""
-    boxes, made, round_ = [_curves_box([curve for curve, _forward in loop]) for loop in loops], {}, []
+    boxes, made, round_, part = [_curves_box([curve for curve, _forward in loop]) for loop in loops], {}, [], []
 
     def material(box):
         if not round_:
             found = _closed_support(support, moved)
-            round_.extend([False] * len(loops) if found is None else [
-                _goes_round(loop, *found[:3]) if found[2] else None for loop in loops])
+            around = [[False]] * len(loops) if found is None else [_goes_round(loop, *found[:2]) or [None] for loop in loops]
+            round_.extend(True if True in one else None if None in one else False for one in around)
+            part.append(found and found[4])
         near = tuple(not number or turns is not False or box is None
                      or bool(np.all(low <= box[1]) and np.all(high >= box[0]))
                      for number, (turns, (low, high)) in enumerate(zip(round_, boxes)))
         if not any(turns is False for turns, close in zip(round_, near) if close) and body.across is not None:
             return None                                                         # a cone: its own cells say as much
         if near not in made:
-            made[near] = _strips(support, [(loop, turns) for loop, turns, close in zip(loops, round_, near) if close], moved, whole)
+            made[near] = _strips(support, [(loop, turns) for loop, turns, close in zip(loops, round_, near) if close], moved, whole,
+                                 closed=part[0])
         return made[near]
     body.material = material
     return body
 
 
-def _strips(support, loops, moved, whole=None, count=_TURN):
+def _strips(support, loops, moved, whole=None, count=_TURN, closed=None):
     """The material of a face on a cylinder, a cone or an extruded surface, in narrow strips along the lines of the surface; ``None``
-    when that cannot be decided. ``loops``: each with whether it goes round.
+    when that cannot be decided. ``loops``: each with whether it goes round. ``closed``: the ``part`` of :func:`_closed_support`;
+    what edges do not enclose is there, everywhere else a line ends on them.
 
     A strip holds the surface over a part of the profile. Where no piece of an edge comes into it, the face fills all of it or
     nothing; where some do, that is so between the heights that they reach. On one line of the surface the edges that cross it
     tell which: that is looked at on one of them, and only when each piece there is seen to pass or not to pass; else it counts
     as filled. An enclosed face ends on edges along every line, so it is between the lowest and the highest of them."""
-    asked, given = loops, moved
+    asked, given, closed = loops, moved, None if whole is None else closed
     chart, pieces, loop_of, corners, gap = _Lines(support), [], [], [], 0.
     openings = {number for number, (_loop, turns) in enumerate(loops) if turns is False}
     if whole is not None and 0 in openings:                                     # the first loop is the outline, not an opening
@@ -1005,7 +1127,8 @@ def _strips(support, loops, moved, whole=None, count=_TURN):
                            moved + _hull_error(curves))
         if found is None:
             return None
-        floor, roof, loops = min(floor, float(found[1].min()) - found[3]), max(roof, float(found[1].max()) + found[3]), []
+        floor, roof = min(floor, float(found[1].min()) - found[3]), max(roof, float(found[1].max()) + found[3])
+        loops = loops if closed else []
         if chart.controls is not None:
             rises = np.sum(np.abs(chart.rise)) * 64 * _EPS * np.max(np.abs(chart.controls)) + np.array((0., np.ptp(chart.controls @ chart.rise)))
             floor, roof = floor - rises[1], roof + rises[1]
@@ -1031,7 +1154,7 @@ def _strips(support, loops, moved, whole=None, count=_TURN):
     else:
         places = np.zeros((0, 2, 2))
         ends, corners, off = (np.array([[1., 0.]]),), [], 0.
-    laid = chart.strips(corners if len(corners) <= _FINE else [], ends[0], off, count)
+    laid = chart.strips(corners if len(corners) <= _FINE else [], ends[0], off, count, closed or ())
     if laid is None:
         return None
     marks, profile, middle = laid
@@ -1056,6 +1179,10 @@ def _strips(support, loops, moved, whole=None, count=_TURN):
     found = []
     for number in per if whole is None else range(len(middle)):
         rows = per.get(number, ())
+        if closed and not (marks[number + 1] > closed[0] and marks[number] < closed[1]):
+            if rows:
+                found.append((number, rows[0][0], max(row[1] for row in rows)))
+            continue
         start = end = min(floor, rows[0][0] if rows else math.inf)
         turns = [0] * len(loops)
         for _low, _high, loop, _sure, way in rows:
@@ -1080,7 +1207,7 @@ def _strips(support, loops, moved, whole=None, count=_TURN):
         return None
     points, error, ways = chart.cells(profile[number], low, high)
     body = Body(points, error, (tuple(chart.line),), ways=ways, finer=(
-        lambda: _strips(support, asked, given, whole, 4 * count)) if count == _TURN else None)
+        lambda: _strips(support, asked, given, whole, 4 * count, closed)) if count == _TURN else None)
     body.strict = True
     return body
 
@@ -1695,13 +1822,16 @@ def unproved_contacts(domains, corners, boxes, axes, tolerance, *, faces=True, n
     in common: the edge of the model and its curve from start to end."""
     with np.errstate(over="ignore"):                    # infinite then, as with the caller
         length = {face: float(np.linalg.norm(high - low)) for face, (low, high) in boxes.items()}
+    def limit(*extents):
+        extent = max((value for value in extents if math.isfinite(value)), default=0.)
+        return max(tolerance.effective_length(extent), tolerance.effective_surface_residual(extent))
     bulging = {}
     for face, domain in sorted(domains.items(), key=lambda item: isinstance(item[1].support, NurbsSurface)):
         if isinstance(domain.support, Plane):
             continue
         if not nurbs and isinstance(domain.support, NurbsSurface) and not bulging:
             break
-        body = bulging_body(domain.support, _loops(domain), tolerance.effective_length(length[face]))
+        body = bulging_body(domain.support, _loops(domain), limit(length[face]))
         if body is not None:
             bulging[face] = body
     if not bulging:
@@ -1716,9 +1846,6 @@ def unproved_contacts(domains, corners, boxes, axes, tolerance, *, faces=True, n
                 np.full(3, -np.inf), np.full(3, np.inf))
         whole[face] = low, high
 
-    def limit(*extents):
-        extent = max((value for value in extents if math.isfinite(value)), default=0.)
-        return max(tolerance.effective_length(extent), tolerance.effective_surface_residual(extent))
     extent = {face: float(np.linalg.norm(high - low)) for face, (low, high) in whole.items()}
     lows, highs = (np.array([whole[face][side] for face in order]) for side in (0, 1))
     widest = limit(*extent.values())
@@ -1732,7 +1859,7 @@ def unproved_contacts(domains, corners, boxes, axes, tolerance, *, faces=True, n
             if domain is None:
                 hulls[face] = corners_body(corners[face])
             else:                                       # the box of the edges can hold the apex of a cone, their hull not
-                hulls[face] = bulging_body(domain.support, _loops(domain), tolerance.effective_length(length[face]),
+                hulls[face] = bulging_body(domain.support, _loops(domain), limit(length[face]),
                                            boxed=False) or edges_body(
                                                domain.support, _loops(domain), limit(extent[face]))
         return hulls[face]

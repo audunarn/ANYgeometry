@@ -206,9 +206,11 @@ diagonal to be a number is refused alone. `cancellation_check` is asked before e
 
 A face on a plane, a cylinder or an extruded surface lies inside the box of its edges. A NURBS shell can bulge past them,
 and so does a cone face that holds the apex. (Closed ruled surfaces and patches between four curves can do so too, but no
-intersection is planned for them; for a volume cut see its contract.) The same goes for a face on a cylinder, a cone or a closed extruded
+intersection is planned for them; for a volume cut see its contract.) The same goes for a face on a cylinder, a cone or an extruded
 surface whose only trim is one rim that goes round: nothing says where it ends, so it counts as the whole stored surface,
-from one end to the other. A cone that is stored up to its apex is taken from the rim to the apex: that
+from one end to the other. A profile goes round where it comes back to a place, at its ends or between them, also when the
+surface is stored with another part of it (`u_range`): the model takes a face anywhere on the profile. The face counts as the part that
+closes then, not as the rest of the profile. A cone that is stored up to its apex is taken from the rim to the apex: that
 side has no other border. A cone that is stored only as far as a second radius counts from one end of the stored cone to
 the other and on to the place of its apex, because such a trim can close there; so a deck above a cone band with one rim is
 refused, with a second rim it is not. A pipe with two rims, or with a seam, lies inside its edges. Planning with
@@ -270,7 +272,11 @@ edges, so a contact within that strip only is not noticed.
 
 Known limit: the planner takes a flat four-sided patch for the plate within its outline. A stated surface with straight sides that
 are run through unevenly (samples at other distances along a side than evenly) can go beyond that outline, by decimetres on a plate of 3 m. What
-meets it only there is not in the plan. `strict_audit` and `plan_volume_cut` count that part of it.
+meets it only there is not in the plan, and `survey_intersections` does not name it. `strict_audit` finds it only beside a face that itself
+reaches past its edges (a wall with one rim, a cone with its apex, a closed ruled surface), and is clean otherwise. `plan_volume_cut` refuses only when the
+box round all edges of the patch misses the volume; when that box meets it, also where no edge does, the patch is cut or left out as
+the plate within its outline. Only a surface that is given with its samples, by a caller or in a stored document, can be so: a patch
+that takes its sides from its edges runs evenly along straight ones.
 
 Known limit of the volume cut: a warped plate with two sides that meet both split into several straight pieces can be
 refused when the box comes near it at extreme distance from the origin (seen 0.05 mm above a 2 m plate at 1.7e10 m; at

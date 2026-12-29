@@ -27,9 +27,10 @@ All notable user-visible changes to ANYgeometry are documented here.
   that crosses a NURBS shell in its bulge, and a plate or beam that crosses a cone face with its apex above the rim, was
   left out without a word: the plan was made and applied, nothing was cut. Such a plan is now refused and the error names
   both faces, or the face and the edge of the beam. (Two NURBS shells alone have a route of their own, which cut such a
-  crossing correctly in the pairs tried, before as now.) The same goes for a face on a cylinder, a cone or a closed
+  crossing correctly in the pairs tried, before as now.) The same goes for a face on a cylinder, a cone or an
   extruded surface with one rim that goes round and no second one: it counts as the whole stored surface (a cone stored up
-  to its apex as the part from the rim to the apex, another cone also on to the place of its apex).
+  to its apex as the part from the rim to the apex, another cone also on to the place of its apex; on a profile that closes only
+  in a part of it that part, whatever `u_range` the surface is stored with).
   Neighbours that only come near are still planned when they are proved apart: a flat plate down to 0.001 mm, also one that
   goes round the curved face with a notch or an opening, a curved panel, sleeve or skirt round it, two shells
   beside each other down to about 3 mm (4 m shells) or 10 mm (12 m) when they rise by 20 % of their width, and 7 or 20 mm
@@ -42,11 +43,13 @@ All notable user-visible changes to ANYgeometry are documented here.
 - **Changed result, was silently wrong:** `plan_volume_cut` left a curved face out of a submodel when only its interior
   reaches the box. It is now refused with `VOLUME_SURFACE_UNSUPPORTED`. A box that a curved patch between four
   curves, or a closed ruled surface beyond its trim, only comes near can be refused as well. So is a flat four-sided patch
-  whose samples are so uneven that it goes beyond its straight edges and into the box. A cylinder, cone or closed
+  whose samples are so uneven that it goes beyond its straight edges and into the box, when the box round all its edges misses the
+  volume. Not corrected: when that box meets it, such a patch still counts as the plate within its outline. A cylinder, cone or
   extruded face with a single rim was left out too.
 - **Fixed:** `strict_audit` called a model clean when a cone face was crossed between its rim and its apex, or a cylinder
   or extruded surface with a single rim beyond that rim, also by a curved patch between four curves, and when a flat four-sided patch with uneven
-  samples meets such a face beyond its own straight edges. The component partition called two parts independent then, for
+  samples meets such a face beyond its own straight edges. (Beside any other face that part of such a patch is still not seen, nor is it by the
+  planner: a known limit, see [General intersection contract](docs/general_intersections.md).) The component partition called two parts independent then, for
   the cone and the cylinder (it refuses extruded surfaces, as before).
 - **Fixed:** faces that lie side by side on one NURBS surface can be planned and applied together with members, also
   when faces of other surfaces are among the operands (`plan_intersections`, `apply_intersections`), so a plate that is divided along its stiffeners can

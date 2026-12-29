@@ -1995,6 +1995,130 @@ def test_a_neighbour_without_openings_counts_whichever_way_its_edges_are_stored(
             assert clear(model, (("face", wall_), ("face", made)), 1e-8) is kept, (aside, back, first)
 
 
+# ---- review round 17: a profile can close in a part of it, whatever part the surface is stored with
+
+
+LOOPED = ((9., -18., 0.), (-7., 26., 0.), (-7., -26., 0.), (9., 18., 0.))        # the same place at 1/4 and 3/4, goes on at both ends
+
+
+def looped_wall(model, stored=(.25, .75), low=0., heights=(0., 1.), gap=0.):
+    """A wall round the closed part of ``LOOPED`` with one rim, its bottom. ``gap``: how far the two ends of that part are from each
+    other; the rim closes in the middle between them."""
+    controls = np.array(LOOPED)
+    controls[3, 1] += 64 / 26 * gap                                              # moves the place at 3/4 by 27/64 of it, at 1/4 by 1/64
+    path, up = BezierPath(tuple(map(tuple, controls))), np.array((0., 0., low))
+    parts = [np.array(path.subcurve(a, a + .125).controls) + up for a in (.25, .375, .5, .625)]
+    middle = (parts[0][0] + parts[3][-1]) / 2
+    corner = model.add_points([tuple(map(float, point)) for point in (middle, *(part[0] for part in parts[1:]))])
+    return model.add_face([model.add_spline(corner[i], model.add_points([tuple(map(float, point)) for point in part[1:-1]]), corner[
+        (i + 1) % 4]) for i, part in enumerate(parts)], surface=ExtrudedSurface(BezierDirectrix(path.controls), (0., 0., 2.), stored, heights))
+
+
+def noticed(model, first, second, box):
+    """Whether a pair is seen by the planner, the survey, the strict audit and (the first face) by the volume cut."""
+    found = []
+    try:
+        found.append(bool(plan_intersections(model, operands(model), policy=POLICY).arrangements))
+    except GeometryError as error:
+        found.append(INTERIOR in str(error))
+    found.append({("face", first), ("face", second)} in [set(item.operands) for item in survey_intersections(
+        model, operands(model), policy=POLICY).refused])
+    found.append(not strict_audit(model).clean)
+    try:
+        found.append(first in plan_volume_cut(model, box).operand_faces)
+    except VolumeCutError as error:
+        found.append(error.code == "VOLUME_SURFACE_UNSUPPORTED")
+    return found
+
+
+@pytest.mark.parametrize("stored, low, heights", [
+    ((.25, .75), 0., (0., 1.)), ((.75, .25), 0., (1., 0.)), ((0., 1.), 0., (0., 1.)), ((.2, .8), 0., (0., 1.)), ((.4, .6), 0., (0., 1.)),
+    ((.25, .75), 4., (0., 1.))], ids=["that part", "turned round", "all", "more", "less than the face", "below the rim"])
+def test_a_wall_on_the_closed_part_of_a_profile_is_seen_by_all(stored, low, heights):
+    """Finding 1. Not the ends of the whole spline decide, nor those of the stored part: the face can lie anywhere on the profile."""
+    model = GeometryModel()
+    wall_, z = looped_wall(model, stored, low, heights), 1. + .5 * low
+    through = plate(model, (-3.2, -.3, z - .3), (-2.8, -.3, z - .3), (-2.8, .3, z + .3), (-3.2, .3, z + .3))
+    far_beam(model)
+    assert noticed(model, wall_, through, BoxVolume((-3.1, -.1, z - .1), (-2.9, .1, z + .1))) == [True] * 4
+
+
+def test_a_profile_closes_when_one_edge_can_be_at_both_of_its_ends():
+    """The model takes an edge that is 1e-8 m off the surface: the rim closes where the profile is 1.5e-8 m short of it."""
+    model = GeometryModel()
+    wall_ = looped_wall(model, gap=1.5e-8)
+    through = plate(model, (-3.2, -.3, .7), (-2.8, -.3, .7), (-2.8, .3, 1.3), (-3.2, .3, 1.3))
+    far_beam(model)
+    assert noticed(model, wall_, through, BoxVolume((-3.1, -.1, .9), (-2.9, .1, 1.1))) == [True] * 4
+
+
+@pytest.mark.parametrize("corners, center", [
+    (((-1.8, -.3, .8), (-1.2, -.3, .8), (-1.2, .3, 1.2), (-1.8, .3, 1.2)), (-1.5, 0., 1.)),                   # inside the wall
+    (((-3.6, -.3, .8), (-3.05, -.3, .8), (-3.05, .3, 1.2), (-3.6, .3, 1.2)), (-3.3, 0., 1.)),                 # beside it
+    (((1., -1.5, .8), (3., -1.5, .8), (3., 1.5, 1.2), (1., 1.5, 1.2)), (2., 0., 1.))],                      # across the ends of the profile
+    ids=["inside", "beside", "across the rest of the profile"])
+@pytest.mark.parametrize("stored", [(.25, .75), (0., 1.)])
+def test_the_rest_of_the_profile_is_no_wall(stored, corners, center):
+    model = GeometryModel()
+    looped_wall(model, stored)
+    other = plate(model, *corners)
+    far_beam(model)
+    assert plan_intersections(model, operands(model), policy=POLICY).arrangements == ()
+    assert survey_intersections(model, operands(model), policy=POLICY).refused == ()
+    assert strict_audit(model).clean
+    box = BoxVolume(tuple(np.subtract(center, .05)), tuple(np.add(center, .05)))
+    assert plan_volume_cut(model, box).operand_faces == (other,)
+
+
+@pytest.mark.parametrize("stored", [(.25, .75), (0., 1.), (.4, .6)])
+def test_a_wall_with_two_rims_on_the_closed_part_of_a_profile_is_enclosed(stored):
+    from anygeometry._whole_face_reach import beyond_edges
+    surface = ExtrudedSurface(BezierDirectrix(LOOPED), (0., 0., 2.), stored)
+    path = BezierPath(LOOPED)
+    ring_ = lambda z, a=.25, b=.75: [(BezierPath(tuple((x, y, z) for x, y, _z in path.subcurve(a + i * (b - a) / 4, a + (i + 1) * (
+        b - a) / 4).controls)), True) for i in range(4)]
+    low, high = ring_(0., .1, .6), ring_(1., .1, .6)
+    side = lambda one, other: (LinePath(tuple(map(float, one)), tuple(map(float, other))), True)
+    panel = [*low, side(low[-1][0].evaluate(1.), high[-1][0].evaluate(1.)), *[(curve, False) for curve, _f in reversed(high)],
+             side(high[0][0].evaluate(0.), low[0][0].evaluate(0.))]
+    assert beyond_edges(surface, [ring_(0.)], 1e-9, boxed=False) is not None
+    assert beyond_edges(surface, [ring_(0.), ring_(1.)], 1e-9, boxed=False) is None
+    assert beyond_edges(surface, [panel], 1e-9, boxed=False) is None
+
+
+@pytest.mark.parametrize("turned", [False, True])
+def test_a_sampled_wall_on_the_closed_part_of_its_rail_counts_as_a_whole(turned):
+    """The same for a ruled surface with parallel lines, which the strict audit and the volume cut hold with this body."""
+    from anygeometry._whole_face_reach import ruled_body
+    rail = np.array(((2., -2, 0), (0, 0, 0), (-1, 1, 0), (-3, 1, 0), (-3, -1, 0), (-1, -1, 0), (0, 0, 0), (2, 2, 0)))[::-1 if turned else 1]
+    surface = RuledSurface(rail, rail + (0, 0, 2.))
+    rim = lambda z: straight(*((x, y, z) for x, y, _z in rail[1:-2]))
+    panel = straight((-1, 1, 0), (-3, 1, 0), (-3, 1, 1), (-1, 1, 1))
+    assert ruled_body(surface, [rim(0.)], 1e-9) is not None
+    assert ruled_body(surface, [rim(0.), rim(1.)], 1e-9) is None and ruled_body(surface, [panel], 1e-9) is None
+
+
+def test_what_a_profile_closes_is_found_wherever_it_is():
+    """Against the crossings of a fine polygon, for random profiles; and every closed part has a place that it goes round."""
+    from anygeometry._whole_face_reach import _closed_support
+    rng, seen = np.random.default_rng(4), [0, 0]
+    for number in range(60):
+        controls = rng.normal(size=(int(rng.integers(3, 7)), 2)) * (1., (1., .1)[number % 2])
+        path = BezierPath(tuple((float(x), float(y), 0.) for x, y in controls))
+        points = path.evaluate(np.linspace(0., 1., 401))[:, :2]
+        start, step = points[:-1], np.diff(points, axis=0)
+        one, two = np.triu_indices(400, 2)
+        cross = lambda a, b: a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]
+        met = (cross(step[one], start[two] - start[one]) * cross(step[one], start[two] + step[two] - start[one]) < 0) & (
+            cross(step[two], start[one] - start[two]) * cross(step[two], start[one] + step[one] - start[two]) < 0)
+        found = _closed_support(ExtrudedSurface(BezierDirectrix(path.controls), (0., .2, 1.), (.3, .4)), 1e-9)
+        assert (found is not None) == bool(np.any(met)), number
+        seen[bool(np.any(met))] += 1
+        if found is not None:
+            assert found[4] == pytest.approx((one[met].min() / 400, two[met].max() / 400), abs=.01), number
+    assert min(seen) > 10
+
+
 # ---- an independent look: a place that the model counts to a face lies in the body that a proof uses for it
 
 
@@ -2072,7 +2196,7 @@ def in_loops(loops, s, t):
 
 
 MATERIAL = ["cylinder", "cone", "ellipse", "spline", "nurbs", "plane", "ruled", "flat patch", "warped", "bent patch",
-            "cylinder wall", "cone wall", "ellipse wall", "spline wall", "cone with its point"]
+            "cylinder wall", "cone wall", "ellipse wall", "spline wall", "cone with its point", "spline part", "spline part wall", "nurbs part"]
 
 SEEDS = {"ellipse": (0, 2, 15, 18), "nurbs": (0, 101, 146), "flat patch": (0, 93, 97), "ruled": (0, 1, 2, 3)}  # with those that found something
 
@@ -2083,16 +2207,18 @@ class Sheet:
 
     def __init__(self, kind, seed):
         self.rng = rng = np.random.default_rng((29, seed, MATERIAL.index(kind)))
-        self.kind, self.whole = kind, kind.endswith("wall") or kind == "cone with its point"
+        self.kind, self.whole, self.part = kind, kind.endswith("wall") or kind == "cone with its point", " part" in kind
         self.family = {"cone with its point": "cone"}.get(kind, kind.split()[0])
         turn = np.linalg.qr(rng.normal(size=(3, 3)))[0]
         turn = turn * np.linalg.det(turn) if seed % 3 else np.eye(3)
         moved = rng.normal(size=3) * (0. if seed % 3 == 0 else 600. if seed % 3 == 1 else 1.)
+        if self.part and seed % 3 == 1:
+            moved *= 1000. / np.linalg.norm(moved)
         self.place = lambda point: np.asarray(point, dtype=float) @ turn.T + moved
         self.way = lambda point: np.asarray(point, dtype=float) @ turn.T
         self.size, self.high = 10 ** rng.uniform(-.7, 1.), 10 ** rng.uniform(-.7, 1.)
         self.start, self.sweep = rng.uniform(0., 6.), math.tau if self.whole else rng.uniform(.3, 5.5)
-        self.model, self.surface = GeometryModel(), None
+        self.model, self.surface, self.less = GeometryModel(), None, False
         self.stations = [np.linspace(0., 1., 5).tolist() if self.family in ("cylinder", "cone", "ellipse") else [], []]
         getattr(self, "_" + self.family)()
 
@@ -2128,6 +2254,8 @@ class Sheet:
         self.surface = ExtrudedSurface(EllipseDirectrix(tuple(self.place((0., 0, 0))), tuple(u), tuple(v), self.start, self.sweep), tuple(up))
 
     def _spline(self):
+        if self.part:
+            return self._spline_part()
         count = int(self.rng.integers(4, 8))
         if self.whole:
             angle = np.linspace(0., math.tau, count + 1)
@@ -2143,6 +2271,41 @@ class Sheet:
         self.at = lambda s, t: np.asarray(curve(t).evaluate(float(s)))
         self.along = lambda s0, s1, t: curve(t).subcurve(s0, s1)
 
+    def _spline_part(self):
+        """A part of a profile, for a wall one that closes while the profile goes on at both ends; the surface is stored with that
+        part, with more, with less, or the other way round. Some parts go through their own middle."""
+        rng, count = self.rng, int(self.rng.integers(4, 7))
+        if self.whole:
+            angle = np.linspace(0., math.tau, count + 1)
+            flat = rng.uniform(.7, 1.5, (count + 1, 1)) * np.stack((np.cos(angle), np.sin(angle)), axis=1)
+            flat[-1] = flat[0]
+            before, after = rng.uniform(.02, .25, 2) * (rng.random(2) < .8)
+            if rng.random() < .3:                                                # the third control is moved until it does
+                share = [math.comb(count, i) * .5 ** count - 1 / (count + 1) for i in range(count + 1)]
+                flat[2] -= np.array(share) @ flat / share[2]
+        else:
+            flat = np.stack((np.linspace(0., 2., count + 1), rng.uniform(-1., 1., count + 1)), axis=1)
+            before, after = -rng.uniform(0., .45, 2) * (rng.random(2) < .8)
+        ends, steps = (-before, 1. + after), []
+        for last in range(count + 1):                                            # the profile from the one end to the other
+            rows = self.size * flat
+            for step in range(count):
+                rows = rows[:-1] + ends[step < last] * (rows[1:] - rows[:-1])
+            steps.append(rows[0])
+        low, high = (0., 1.) if not self.whole else (before / (1. + before + after), (1. + before) / (1. + before + after))
+        if not self.whole:                                                       # the profile is all of it, the face a part
+            steps, low, high = self.size * flat, -before, 1. + after
+        flat, rise = np.array(steps), np.array(steps) @ rng.uniform(-.7, .7, 2)
+        up, controls = self.way((0., 0, self.high)), self.place(np.column_stack((flat, rise)))
+        a, b = rng.uniform(0., low) if low else 0., rng.uniform(high, 1.) if high < 1. else 1.
+        stored = [(low, high), (0., 1.), (a, b), (low + .3 * (high - low), low + .6 * (high - low))][int(rng.integers(0, 4))]
+        self.less = min(stored) > low or max(stored) < high
+        self.surface = ExtrudedSurface(BezierDirectrix(tuple(map(tuple, controls.tolist()))), tuple(up), stored[::int(rng.choice((1, -1)))],
+                                       (0., 1.)[::int(rng.choice((1, -1)))])
+        curve = lambda t: BezierPath(tuple(map(tuple, (controls + t * up).tolist())))
+        self.at = lambda s, t: np.asarray(curve(t).evaluate(float(low + s * (high - low))))
+        self.along = lambda s0, s1, t: curve(t).subcurve(low + s0 * (high - low), low + s1 * (high - low))
+
     def _nurbs(self):
         def knots(degree):
             inner = sorted(10 ** self.rng.uniform(-12., -.1, int(self.rng.integers(0, 3))))
@@ -2154,7 +2317,8 @@ class Sheet:
         x, y = np.meshgrid(*(np.linspace(0., self.size, n) for n in count), indexing="ij")
         net = self.place(np.stack((x, y, self.rng.uniform(-.4, .4, x.shape) * self.size), axis=-1))
         weights = None if self.rng.random() < .5 else tuple(map(tuple, self.rng.uniform(.3, 3., x.shape).tolist()))
-        self.surface = NurbsSurface(*degrees, *rows, tuple(tuple(map(tuple, row)) for row in net.tolist()), weights)
+        stored = [tuple(self.rng.random(2).tolist()) for _ in range(2)] if self.part else ()
+        self.surface = NurbsSurface(*degrees, *rows, tuple(tuple(map(tuple, row)) for row in net.tolist()), weights, *stored)
         self.at = lambda s, t: np.asarray(self.surface.evaluate(float(s), float(t)))
 
     def _plane(self):
@@ -2327,7 +2491,7 @@ class Sheet:
         found = [self.at(*place) for place in zip(s[kept], t[kept])][:count]
         model, asked = self.model, 0
         for place in zip(s[:count // 8], t[:count // 8]):                        # and what the model itself says
-            if self.whole:
+            if self.whole or self.less:                                          # it takes places outside the stored range for its ends
                 break
             try:
                 own = model.face_local_uv(self.face, self.at(*place))
