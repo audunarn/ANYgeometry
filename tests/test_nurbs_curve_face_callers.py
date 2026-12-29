@@ -886,7 +886,8 @@ MODULE_KNOWN = names("""
 MODULE_REFUSES = names("""
     bounded_nurbs.plan_bounded edge_attachment_remapping.split_edge_attachments face_measures.face_area_centroid
     hydrostatics.float_at hydrostatics.hydrostatics material_pair.domains_for_pair
-    material_pair.query_exact_pair separating_plane_certificate.face_record_from_model shell_volume.closed_shell
+    material_pair.query_exact_pair oriented_normals.flat_face_normal oriented_normals.oriented_face_normal
+    separating_plane_certificate.face_record_from_model shell_volume.closed_shell
     shell_volume.enclosed_volume
     """)
 # They need a plan, a domain, a proof or another object that a refused function makes, or refuse the twin with these
@@ -1049,7 +1050,7 @@ def call_module(name, case):
     values.update(qualification=None, first_id=case.face, second_id=case.plate, vertex_id=1,
                   edge_id=model.faces[case.face].loop[0].edge,
                   policy=IntersectionBatchPolicy(), faces=[case.face], handles=values['operands'],
-                  volume=1.)
+                  volume=1., u=.5, v=.5)
     kinds = {case.face}, {model.faces[case.face]}, {values['handle']}
     for (face,) in kinds:                                 # an id, a record or a handle: each module has its own way
         given = {**values, **dict.fromkeys(('face', 'first', 'face_id'), face)}

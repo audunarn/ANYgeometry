@@ -22,6 +22,11 @@ All notable user-visible changes to ANYgeometry are documented here.
   has a cusp or a fold. **Not found, as before:** touches in a point
   and lines under 1e-6 m at the edge of the tolerance, and the rest of a line of which a part was found.
   See [Plates that the search by angle misses](docs/QUADRIC_INTERSECTIONS.md#plates-that-the-search-by-angle-misses-and-member-ends).
+- **Added:** `anygeometry.oriented_normals`, a module imported by its own name. `oriented_face_normal` gives the normal of a face at local
+  coordinates, on the side that the face has in its middle. It is for plates between four sides, whose map can fold at an inward corner:
+  there `face_normal` turns over although the plate does not. `flat_face_normal` tells whether a face is flat and gives its one normal.
+  Both raise `GeometryError` for some faces and places. What they answer, when they refuse and what they do not look for is in the text
+  of the module. `face_normal` is unchanged.
 - **Added:** `anygeometry.plate_fields`: the fields of the plates between the lines where other plates and members meet them, from an
   intersection plan or survey. Each field has its cells, outline, openings, sides, shape and size, what ends inside it, and codes for
   what is not known. Helper cuts and seams within one surface are removed. The module is imported by its own name;
