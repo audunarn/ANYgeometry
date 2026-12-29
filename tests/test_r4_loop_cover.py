@@ -84,8 +84,10 @@ def outcome(model, face, point):
 
 def walked(monkeypatch, model, face, points):
     """The outcomes of the exact walk."""
+    from anygeometry.r4_walk_tree import TreeUse
     with monkeypatch.context() as patch:
-        patch.setattr(lc.CoverUse, "of", classmethod(lambda cls, model, face_id: None))
+        for kept in (lc.CoverUse, TreeUse):
+            patch.setattr(kept, "of", classmethod(lambda cls, model, face_id: None))
         return [outcome(model, face, point) for point in points]
 
 
@@ -201,6 +203,7 @@ def test_every_answer_is_the_exact_walks_bit_for_bit(monkeypatch, name):
 
 @pytest.mark.parametrize("seed", range(6))
 def test_random_panels_and_points(monkeypatch, seed):
+    from anygeometry.r4_walk_tree import TreeUse
     random = np.random.default_rng(seed)
     first = random.uniform(-3, 3)
     shape = dict(first=first, last=first+random.uniform(.05, 2.5), slopes=tuple(random.uniform(-.2, .2, 2)),
@@ -214,7 +217,8 @@ def test_random_panels_and_points(monkeypatch, seed):
     assert [outcome(model, face, point) for point in points] == reference
     many = model.project_to_face_many(face, np.array(points))
     with monkeypatch.context() as patch:
-        patch.setattr(lc.CoverUse, "of", classmethod(lambda cls, model, face_id: None))
+        for kept in (lc.CoverUse, TreeUse):
+            patch.setattr(kept, "of", classmethod(lambda cls, model, face_id: None))
         exact = model.project_to_face_many(face, np.array(points))
     assert all(a.tobytes() == b.tobytes() for a, b in zip(many, exact))
 
@@ -280,7 +284,11 @@ def test_the_cover_replaces_the_second_walk():
         assert len(walks) == 1
 
 
-def test_an_outside_or_boundary_answer_serves_edge_points_only():
+def test_an_outside_or_boundary_answer_serves_edge_points_only(monkeypatch):
+    # The boxes by themselves: the kept pieces of the walk would answer the points inside before a second walk
+    # (tests/test_r4_walk_tree.py: ``test_the_boxes_of_a_full_turn_face_are_proved_as_by_walks``).
+    from anygeometry.r4_walk_tree import TreeUse
+    monkeypatch.setattr(TreeUse, "of", classmethod(lambda cls, model, face_id: None))
     model, face, world = panel()
     for point in (world(2.5, 1.), world(.3, 1.), world(.9, 1.9)):
         model.project_to_face(face, point)

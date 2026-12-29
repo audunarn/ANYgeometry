@@ -8496,7 +8496,8 @@ class GeometryModel:
 
         uv, inside_domain = self._builtin_projection_uv_many(surface, targets)
         projected = _evaluate_surface_many(surface, uv).reshape((-1, 3))
-        cover = None
+        cover = pieces = None
+        known = [None]*len(uv)
         if trim_loops is None:
             if type(surface) is Cylinder and _default_r4_ambient():
                 from .r4_loop_cover import CoverUse
@@ -8504,10 +8505,17 @@ class GeometryModel:
                 if cover is not None and all(cover.inside(float(u), float(v)) for u, v in uv):
                     # Every foot is proved inside by the boxes an earlier walk on the same bits left.
                     return projected, uv, np.linalg.norm(projected - targets, axis=1)
+            if type(surface) in (Cylinder, Cone):
+                from .r4_walk_tree import TreeUse
+                pieces = TreeUse.of(self, face_id)
+                if pieces is not None:
+                    # The walk's own answers, from the boundary pieces kept for this content of the face.
+                    known = pieces.known(uv, cover)
+        if trim_loops is None and None in known:
             from .material_arrangement import MaterialDomain
             from .r4_trim_membership import TrimMembershipRefusal
 
-            domain = self._material_domain(face_id)
+            domain = self._material_domain(face_id) if pieces is None or pieces.domain is None else pieces.domain
             if domain.support is not surface and not _r4_model_contexts_on():
                 # An equal copy of the chart (document round trip, replace())
                 # is unsupported here; with both R4 contexts off it keeps
@@ -8526,9 +8534,16 @@ class GeometryModel:
                 if cover is not None and cover.on_edge(float(candidate[0]), float(candidate[1])):
                     inside_trim[index] = False
                     continue
+                if known[index] is not None:
+                    inside_trim[index] = known[index]
+                    if known[index] and cover is not None:
+                        cover.walked(True, None, self.tolerance.length)     # as after the walk, in the order of the points
+                    continue
                 inside_trim[index] = domain.contains_uv(candidate, self.tolerance.length, boundary=False)
                 if cover is not None:
                     cover.walked(bool(inside_trim[index]), domain, self.tolerance.length)
+                if pieces is not None:
+                    pieces.walked(domain)
         else:
             inside_trim = self._points_in_face_trim(uv, trim_loops)
         boundary_indices = np.flatnonzero(~(inside_domain & inside_trim))
