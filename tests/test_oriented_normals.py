@@ -400,8 +400,9 @@ def test_a_flat_plate_with_many_points_is_flat_also_far_away():
 def test_a_face_whose_size_overflows_is_refused():
     g, face, _edges = _plate(((0., 0., 0.), (4., 0., 0.), (4., 4., 0.), (0., 4., 0.)))
     g.set_face_parameterization(face, RuledSurface(*(np.array(((-1e308, y, 0.), (1e308, y, 0.))) for y in (0., 1.))))
-    with np.errstate(all="ignore"):
+    with np.errstate(over="raise"):
         assert flat_face_normal(g, face) is None
+    with np.errstate(all="ignore"):
         with pytest.raises(GeometryError):
             oriented_face_normal(g, face, .2, .5)
 
