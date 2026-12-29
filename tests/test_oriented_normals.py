@@ -386,6 +386,35 @@ def test_a_flat_plate_with_its_middle_on_a_fold_has_one_side():
         np.testing.assert_array_equal(oriented_face_normal(g, face, *uv), g.face_normal(face, .5, .5))
 
 
+def test_a_flat_plate_with_many_points_is_flat_also_far_away():
+    """The mean of many large coordinates is off by more than the rounding of each."""
+    x, t = 100000.1, tuple(np.linspace(0., 1., 1025))
+    g = GeometryModel()
+    face = g.add_plate(g.add_points(((x, 0., 0.), (x, 4., 0.), (x, 1., 1.), (x, 0., 4.))))
+    controls = tuple(((x, 4. * u, 0.), (x, u, 4. - 3. * u)) for u in t)
+    g.set_face_parameterization(face, NurbsSurface(1, 1, (0., *t, 1.), (0., 0., 1., 1.), controls))
+    np.testing.assert_array_equal(flat_face_normal(g, face), g.face_normal(face, .5, .5))
+    np.testing.assert_array_equal(oriented_face_normal(g, face, 1., .8), g.face_normal(face, .5, .5))
+
+
+def test_the_coordinates_on_a_plane_have_no_limits():
+    g = GeometryModel()
+    points = [g.add_point(*at) for at in ((0., 0., 0.), (4., 0., 0.), (4., 4., 0.), (0., 4., 0.))]
+    face = g.add_face([g.add_line(points[i], points[(i + 1) % 4]) for i in range(4)], surface=Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.)))
+    np.testing.assert_array_equal(oriented_face_normal(g, face, 2., 2.), g.face_normal(face, .5, .5))
+
+
+def test_a_plate_that_is_not_flat_and_has_no_normal_in_its_middle():
+    g = GeometryModel()
+    points = [g.add_point(*at) for at in ((0., 0., 0.), (2., 0., 0.), (2., 1., 1.), (0., 1., 0.))]
+    face = g.add_face([g.add_line(points[i], points[(i + 1) % 4]) for i in range(4)])
+    g.set_face_parameterization(face, RuledSurface(
+        np.array(((0., 0., 0.), (1., 0., 0.), (1., 0., 0.), (2., 0., 0.))), np.array(((0., 1., 0.), (1., 1., .5), (1., 1., .5), (2., 1., 1.)))))
+    assert flat_face_normal(g, face) is None
+    with pytest.raises(GeometryError):
+        oriented_face_normal(g, face, .2, .5)
+
+
 def test_a_normal_whose_length_overflows_is_refused():
     g, face, _edges = _plate(tuple(tuple(1e85 * x for x in at) for at in INWARD))
     with np.errstate(all="ignore"):
@@ -417,7 +446,7 @@ def test_wrong_input_is_refused():
         with pytest.raises(GeometryError):
             call()
     for uv in ((-.1, .5), (.5, 1.1), (float("nan"), .5), (None, .5), (.5, "x"), (10 ** 400, .5)):
-        with pytest.raises(GeometryError, match="between 0 and 1"):
+        with pytest.raises(GeometryError, match="between 0 and 1|two finite numbers"):
             oriented_face_normal(g, face, *uv)
 
 

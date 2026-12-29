@@ -14,7 +14,7 @@ the plate everywhere, such as the side that a stiffener stands on. Contract:
   ``face_normal`` has none. Flat are a ``Plane``, a ``NurbsSurface`` with its control points in one plane, and a map between boundaries
   that lie in one plane; but for ``FLATNESS`` (1e-9) of the width and the rounding of the coordinates. A face that is not wider than this
   rounding is not known to be flat. :func:`flat_face_normal` gives this normal, or ``None`` for any other face, also one of another kind
-  of surface that happens to be flat.
+  of surface that happens to be flat, and one that has no normal in its middle.
 * **A map between boundaries that is not flat** has the normal of the map, as in ``face_normal_many``, where that is within ``acos(NEAR)``
   (about 37 degrees) of that of the middle. This comes first, on every such plate. Only elsewhere it depends on whether
   the plate is gentle or steep.
@@ -79,11 +79,13 @@ def oriented_face_normal(model: GeometryModel, face_id: int, u: float, v: float)
 
     face, surface = _face_and_map(model, face_id)
     try:
-        inside = 0.0 <= float(u) <= 1.0 and 0.0 <= float(v) <= 1.0
+        at = np.array((float(u), float(v)))
     except (TypeError, ValueError, OverflowError):
-        inside = False
-    if not inside:
-        raise GeometryError("local coordinates of a face are between 0 and 1")
+        at = np.full(2, np.nan)
+    if not np.all(np.isfinite(at)):
+        raise GeometryError("local coordinates of a face are two finite numbers")
+    if (surface is None or isinstance(surface, (CoonsSurface, RuledSurface, NurbsSurface))) and not np.all((at >= 0.0) & (at <= 1.0)):
+        raise GeometryError("local coordinates of this face are between 0 and 1")
     flat = flat_face_normal(model, face_id)
     if flat is not None:
         return flat
@@ -139,8 +141,13 @@ def _defining_points(model, face, surface) -> np.ndarray:
     return np.asarray(points, dtype=float)
 
 
+def _about_the_middle(points: np.ndarray) -> np.ndarray:
+    near = points - points[0]                       # the mean of large coordinates has rounding that all points share
+    return near - near.mean(axis=0)
+
+
 def _in_one_plane(points: np.ndarray) -> bool:
-    offsets = points - points.mean(axis=0)
+    offsets = _about_the_middle(points)
     _left, _sizes, axes = np.linalg.svd(offsets, full_matrices=False)
     reach = np.max(np.abs(offsets @ axes.T), axis=0)
     rounding = _ROUNDING * float(np.max(np.abs(points)))
@@ -177,8 +184,7 @@ def _along(model, side, steps) -> np.ndarray:
 def _mean_normal(loop) -> np.ndarray | None:
     """Direction of the vector area of the boundary, if no part of it is steeper than 45 degrees against the plane of that area."""
 
-    loop = loop - loop[0]
-    loop = loop - loop.mean(axis=0)
+    loop = _about_the_middle(loop)
     loop = loop / max(float(np.max(np.abs(loop))), np.finfo(float).tiny)
     area, steps = np.sum(np.cross(loop[:-1], loop[1:]), axis=0), np.diff(loop, axis=0)
     size = float(np.linalg.norm(area))
