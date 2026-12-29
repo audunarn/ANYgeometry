@@ -7,8 +7,8 @@ import pytest
 
 from anygeometry import (ConnectionIntent, GeometryModel, IntersectionBatchPolicy, OrientedEdge, apply_intersections,
                          plan_intersections, survey_intersections)
-from anygeometry._whole_face_reach import (WORK_LIMIT, Body, _run, _turned, apart, clear, coons_body, coons_extent, curves_body, flat_body,
-                                           nurbs_body)
+from anygeometry._whole_face_reach import (WORK_LIMIT, Body, _run, _turned, apart, clear, coons_body, coons_extent, curves_body,
+                                           edges_body, flat_body, model_loops, nurbs_body)
 from anygeometry.arrangement_geometry import BezierPath, LinePath, freeze_edge
 from anygeometry.component_partition import _certified_face_bound
 from anygeometry.errors import GeometryError
@@ -1163,7 +1163,7 @@ def corner_at(model, face, place):
                 if np.allclose(model.vertex_position(vertex), place))
 
 
-@pytest.mark.parametrize("end, clean", [((2, 0, 1.5), True), ((1.02, 0, 1.5), True), ((-.5, 0, 1.), False), ((-3., 0, 1.), False)])
+@pytest.mark.parametrize("end, clean", [((2, 0, 1.5), True), ((1.02, 0, 1.5), True), ((-.5, 0, 1.), True), ((-3., 0, 1.), False)])
 def test_a_beam_from_a_corner_of_a_rim_meets_the_wall_there_only(end, clean):
     model = GeometryModel()
     _face, corner = ellipse_wall(model)
@@ -1571,3 +1571,230 @@ def test_a_patch_without_a_stored_surface_counts_as_the_patch_between_its_sides(
         wall = model.add_face([model.add_arc(at[i], at[i + 1], at[(i + 2) % 8]) for i in (0, 2, 4, 6)],
                               surface=Cylinder((.5, .5, low), (0, 0, 1), (1, 0, 0), .1, .5))
         assert clear(model, (("face", face), ("face", wall)), 1e-8) is kept
+
+
+# ---- neighbours that curve round a face held as a whole, or have an opening round it: they count with their material
+
+
+def hoop(theta, radius):
+    return np.stack((radius * np.cos(theta), radius * np.sin(theta)), axis=-1)
+
+
+def spline_hoop(start, sweep, radius):
+    """The controls of one Bezier curve that goes round at ``radius`` at least."""
+    at = np.linspace(0., 1., 60)
+    net = np.stack([math.comb(6, i) * at ** i * (1 - at) ** (6 - i) for i in range(7)], axis=1)
+    controls = np.linalg.lstsq(net, hoop(start + at * sweep, 1.), rcond=None)[0]
+    return radius * controls / np.min(np.linalg.norm(net @ controls, axis=1))
+
+
+def round_panel(model, kind, radius, start, sweep, low, high, *, opening=None, top=None, place=lambda point: point):
+    """A panel round the z axis from ``radius`` at ``low`` to ``top`` at ``high``. ``opening``: ``(s0, s1, t0, t1)`` of its chart.
+    ``place``: a rigid map of the panel."""
+    top = top or radius
+    place_ = lambda point: tuple(map(float, place(np.asarray(point, dtype=float))))
+    way = lambda *point: tuple(np.subtract(place_(point), place_((0, 0, 0))))
+    turn = lambda s: start + s * sweep
+    flat = spline_hoop(start, sweep, 1.) if kind in ("spline", "nurbs") else None
+    size = lambda t: radius + t * (top - radius)
+    if kind == "nurbs":
+        surface = NurbsSurface(6, 2, (0.,) * 7 + (1.,) * 7, (0.,) * 3 + (1.,) * 3, tuple(tuple(
+            place_((*(size(t) * point), low + t * (high - low))) for t in (0., .5, 1.)) for point in flat))
+        at = lambda s, t: tuple(map(float, surface.evaluate(s, t)))
+    elif kind == "spline":
+        curve = lambda t: BezierPath(tuple(place_((*(radius * point), low + t * (high - low))) for point in flat))
+        surface = ExtrudedSurface(BezierDirectrix(curve(0.).controls), way(0, 0, high - low))
+        at = lambda s, t: tuple(map(float, curve(t).evaluate(s)))
+    else:
+        at = lambda s, t: place_((*hoop(turn(s), size(t)), low + t * (high - low)))
+        first = way(*hoop(start - .2, 1.), 0)                       # its seam is beside the panel
+        surface = {"cylinder": lambda: Cylinder(place_((0, 0, low)), way(0, 0, 1), first, radius, high - low),
+                   "cone": lambda: Cone(place_((0, 0, low)), way(0, 0, 1), first, radius, top, high - low),
+                   "ellipse": lambda: ExtrudedSurface(EllipseDirectrix(place_((0, 0, low)), way(radius, 0, 0), way(0, radius, 0), start - .2, sweep + .4),
+                                                      way(0, 0, high - low))}[kind]()
+
+    def side(a, b, corners):
+        if kind == "nurbs":
+            return model.add_curve(*corners, CurveOnSurface(surface, NurbsCurve(1, (0., 0., 1., 1.), (a, b))))
+        if a[0] == b[0]:
+            return model.add_line(*corners)
+        if kind == "spline":
+            inner = curve(a[1]).subcurve(a[0], b[0]).controls[1:-1]
+            return model.add_spline(corners[0], model.add_points([tuple(map(float, point)) for point in inner]), corners[1])
+        if kind == "ellipse":
+            return model.add_curve(*corners, EllipticArc(place_((0, 0, low + a[1] * (high - low))), way(radius, 0, 0), way(0, radius, 0),
+                                                         turn(a[0]), (b[0] - a[0]) * sweep))
+        return model.add_arc(corners[0], *model.add_points([at((a[0] + b[0]) / 2, a[1])]), corners[1])
+
+    def loop(s0, s1, t0, t1):
+        chart = [(s0, t0), (s1, t0), (s1, t1), (s0, t1)]
+        corner = model.add_points([at(*point) for point in chart])
+        return tuple(OrientedEdge(side(chart[i], chart[(i + 1) % 4], (corner[i], corner[(i + 1) % 4])), True) for i in range(4))
+    face = model.add_face_from_loop(list(loop(0., 1., 0., 1.)), surface=surface)
+    if opening:
+        with model.transaction():
+            model._put_entity("face", replace(model.faces[face], holes=(loop(*opening),)))
+    return face, at
+
+
+def lone_wall(model, radius=1., height=4., place=lambda point: point):
+    """A pipe wall with one rim, at the bottom."""
+    place_ = lambda *point: tuple(map(float, place(np.array(point, dtype=float))))
+    way = lambda *point: tuple(np.subtract(place_(*point), place_(0, 0, 0)))
+    corner, middle = ([place_(*hoop((i + off) * math.pi / 2, radius), 0) for i in range(4)] for off in (0., .5))
+    corner, middle = model.add_points(corner), model.add_points(middle)
+    return model.add_face([model.add_arc(corner[i], middle[i], corner[(i + 1) % 4]) for i in range(4)],
+                          surface=Cylinder(place_(0, 0, 0), way(0, 0, 1), way(1, 0, 0), radius, height))
+
+
+def cut_or_refused(model):
+    try:
+        return bool(plan_intersections(model, operands(model), policy=POLICY).arrangements)
+    except GeometryError:
+        return True
+
+
+def turned_away(point):
+    """Turned freely and 1 km from the origin."""
+    a, b = .7, 1.9
+    first = np.array(((math.cos(a), -math.sin(a), 0), (math.sin(a), math.cos(a), 0), (0, 0, 1.)))
+    return np.array(((1., 0, 0), (0, math.cos(b), -math.sin(b)), (0, math.sin(b), math.cos(b)))) @ first @ point + (600., -700., 300.)
+
+
+PANELS = ["cylinder", "cone", "ellipse", "spline", "nurbs"]
+
+
+def test_a_quarter_panel_round_a_wall_with_a_single_rim_is_kept_by_all():
+    """Review round 15: .5 m clear, but the hull of the panel reaches into the wall."""
+    model = GeometryModel()
+    wall_, (panel, _at) = lone_wall(model, 2.), round_panel(model, "cylinder", 2.5, .3, math.pi / 2, 1., 3.)
+    assert clear(model, (("face", wall_), ("face", panel)), 1e-8)
+    assert plan_intersections(model, operands(model), policy=POLICY).arrangements == ()
+    assert survey_intersections(model, operands(model), policy=POLICY).refused == ()
+    assert strict_audit(model).clean
+
+
+@pytest.mark.parametrize("surface", [CoonsSurface, lambda: CoonsSurface(*(np.array(side, dtype=float) for side in (
+    ((-3, -3, 2), (3, -3, 2)), ((3, -3, 2), (3, 3, 2)), ((-3, 3, 2), (3, 3, 2)), ((-3, -3, 2), (-3, 3, 2))))), lambda: None])
+@pytest.mark.parametrize("half, kept", [(1.5, True), (1.001, True), (.999, False)])
+def test_the_opening_of_a_flat_patch_is_open_to_the_audit(surface, half, kept):
+    """Review round 15: the deck is stored as a patch between its sides, not as a plane."""
+    model = GeometryModel()
+    wall_ = lone_wall(model)
+    square = lambda size: [model.add_line(corner[i], corner[(i + 1) % 4]) for corner in [
+        model.add_points([(-size, -size, 2), (size, -size, 2), (size, size, 2), (-size, size, 2)])] for i in range(4)]
+    face = model.add_face(square(3.))
+    hole = tuple(OrientedEdge(edge, True) for edge in square(half))
+    with model.transaction():
+        model._put_entity("face", replace(model.faces[face], surface=surface(), holes=(hole,)))
+    assert clear(model, (("face", wall_), ("face", face)), 1e-8) is kept
+    assert strict_audit(model).clean is kept
+
+
+def from_the_axis(at, place):
+    """How far the places of a panel are from the axis of the wall, by samples."""
+    foot, tip = place(np.zeros(3)), place(np.array((0., 0, 1)))
+    share = np.linspace(0., 1., 41)
+    return np.array([np.linalg.norm(np.cross(np.subtract(at(s, t), foot), tip - foot)) for s in share for t in share])
+
+
+@pytest.mark.parametrize("place", [lambda point: point, turned_away], ids=["here", "far and turned"])
+@pytest.mark.parametrize("sweep", [math.pi / 2, math.pi, 3.9], ids=["quarter", "half", "most"])
+@pytest.mark.parametrize("kind", PANELS)
+def test_a_panel_round_a_wall_with_a_single_rim_counts_with_its_material(kind, sweep, place):
+    top = {"cone": 1.4, "nurbs": 1.2}.get(kind)
+    for radius, aside in ((1.002, 0.), (1.5, 0.), (1.2, .3)):                  # the last one is moved into the wall
+        model, middle = GeometryModel(), .3 + sweep / 2
+        moved = lambda point: place(point - aside * np.array((math.cos(middle), math.sin(middle), 0.)))
+        wall_ = lone_wall(model, place=place)
+        panel, at = round_panel(model, kind, radius, .3, sweep, 1., 3., top=top and radius * top, place=moved)
+        far = from_the_axis(at, place)
+        pair = ("face", wall_), ("face", panel)
+        if aside:
+            assert far.min() < .95 and far.max() > 1.005
+            assert not clear(model, pair, 1e-8)
+            assert cut_or_refused(model)
+        else:
+            assert far.min() > 1.0015
+            assert clear(model, pair, 1e-8)
+            assert plan_intersections(model, operands(model), policy=POLICY).arrangements == ()
+
+
+@pytest.mark.parametrize("place", [lambda point: point, turned_away], ids=["here", "far and turned"])
+@pytest.mark.parametrize("kind", PANELS)
+def test_the_opening_of_a_curved_panel_is_open(kind, place):
+    """A wall with one rim goes through an opening of a panel that stands across it."""
+    across = lambda point: place(np.array((point[2], point[1], point[0] + (-1. if kind == "cone" else 0.))))   # its axis along x
+    top = {"cone": 3.4, "nurbs": 3.1}.get(kind)
+    for half, kept in ((.22, True), (.12, False)):                              # of the opening, in the chart of the panel
+        model = GeometryModel()
+        wall_ = lone_wall(model, .4, 6., place)
+        panel, _at = round_panel(model, kind, 3., -1., 2., -1.5, 1.5, opening=(.5 - half, .5 + half, .5 - half, .5 + half),
+                                 top=top, place=across)
+        assert clear(model, (("face", wall_), ("face", panel)), 1e-8) is kept
+        if not kept:
+            assert cut_or_refused(model)
+        elif kind != "cone" or place is not turned_away:                        # that one is refused for its rim, with or without a proof
+            assert plan_intersections(model, operands(model), policy=POLICY).arrangements == ()
+
+
+@pytest.mark.parametrize("low, kept", [(1.2, True), (1.05, False)])
+def test_a_warped_plate_beside_a_wall_with_a_single_rim_counts_with_its_surface(low, kept):
+    """The hull of its corners reaches into the wall, its surface does not."""
+    model = GeometryModel()
+    lone_wall(model)
+    corner = model.add_points([(low + 1, -2, 1), (low - 1, 2, 1), (low + 1, 2, 3), (low - 1, -2, 3)])
+    model.add_face([model.add_line(corner[i], corner[(i + 1) % 4]) for i in range(4)], surface=CoonsSurface())
+    share = np.linspace(0., 1., 201)
+    s, t = np.meshgrid(share, share)
+    x = low + (1 - s) * (1 - t) - s * (1 - t) + s * t - (1 - s) * t
+    assert bool(np.hypot(x, -2 + 4 * (s + t - 2 * s * t)).min() > 1.) is kept
+    if kept:
+        assert plan_intersections(model, operands(model), policy=POLICY).arrangements == ()
+    else:
+        assert cut_or_refused(model)
+
+
+@pytest.mark.parametrize("radii, kept", [((1.5, 1.5), True), ((1.9, 1.3), True), ((1.1, .8), False)])
+def test_a_ruled_half_shell_round_a_wall_with_a_single_rim_is_clear_in_the_audit(radii, kept):
+    model = GeometryModel()
+    lone_wall(model)
+    rails = [np.column_stack((hoop(np.linspace(0., 3., 33), radius), np.full(33, z))) for radius, z in zip(radii, (1., 3.))]
+    ends = [model.add_points([tuple(map(float, rail[i])) for i in (0, 16, 32)]) for rail in rails]
+    model.add_face([model.add_arc(*ends[0]), model.add_line(ends[0][2], ends[1][2]), model.add_arc(*ends[1][::-1]),
+                    model.add_line(ends[1][0], ends[0][0])], surface=RuledSurface(*rails))
+    assert strict_audit(model).clean is kept
+
+
+def test_what_stands_inside_a_wall_with_a_single_rim_is_apart_from_it():
+    for name, put, kept in (("plate", lambda model: plate(model, (-.5, 0, 1), (.5, 0, 1), (.5, 0, 2), (-.5, 0, 2)), True),
+                            ("beam", lambda model: beam(model, (0, 0, 1), (.5, .5, 3)), True),
+                            ("dome", lambda model: patch(model, shell(1., .8, 1., corner=(-.5, -.5))), True),
+                            ("deck below", lambda model: plate(model, (-3, -3, -.01), (3, -3, -.01), (3, 3, -.01), (-3, 3, -.01)), True),
+                            ("plate through it", lambda model: plate(model, (-.5, 0, 1), (1.5, 0, 1), (1.5, 0, 2), (-.5, 0, 2)), False),
+                            ("beam through it", lambda model: beam(model, (0, 0, 1), (.9, .9, 3)), False)):
+        model = GeometryModel()
+        lone_wall(model)
+        put(model)
+        if kept:
+            assert plan_intersections(model, operands(model), policy=POLICY).arrangements == (), name
+        else:
+            assert cut_or_refused(model), name
+
+
+@pytest.mark.parametrize("kind", PANELS)
+def test_the_cells_of_a_curved_panel_hold_its_material_and_no_more(kind):
+    """With an opening: every place of the material is in a cell, no place well inside the opening is."""
+    model = GeometryModel()
+    panel, at = round_panel(model, kind, 2., .4, 2.6, 1., 3., opening=(.3, .6, .25, .7), top={"cone": 1., "nurbs": 1.5}.get(kind),
+                            place=lambda point: turned_away(point) - (600., -700., 300.))
+    face = model.faces[panel]
+    body = edges_body(face.surface, model_loops(model, face), 1e-8)
+    rng = np.random.default_rng(3)
+    s, t = rng.random((2, 400))
+    hole = (s > .3) & (s < .6) & (t > .25) & (t < .7)
+    deep = (s > .34) & (s < .56) & (t > .29) & (t < .66)
+    material, opening = (np.array([at(*place) for place in np.stack((s, t), axis=1)[chosen]]) for chosen in (~hole, deep))
+    for cells in (body.parts(), body.parts().finer()):
+        assert not any(apart(Body([[place]]), cells, 0.) for place in material[:4 if kind == "nurbs" else 25])
+        assert all(apart(Body([[place]]), cells, 1e-3) for place in opening[:10])

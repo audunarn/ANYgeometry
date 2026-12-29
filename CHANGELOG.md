@@ -31,11 +31,10 @@ All notable user-visible changes to ANYgeometry are documented here.
   extruded surface with one rim that goes round and no second one: it counts as the whole stored surface (a cone stored up
   to its apex as the part from the rim to the apex, another cone also on to the place of its apex).
   Neighbours that only come near are still planned when they are proved apart: a flat plate down to 0.001 mm, also one that
-  goes round the curved face with a notch or an opening, two shells
+  goes round the curved face with a notch or an opening, a curved panel, sleeve or skirt round it, two shells
   beside each other down to about 3 mm (4 m shells) or 10 mm (12 m) when they rise by 20 % of their width, and 7 or 20 mm
-  at 40 %. **Refused although nothing touches:** what comes nearer than that, a shell that reaches into the end of a pipe,
-  anything inside the stored length of a pipe wall or closed extruded surface with one rim, on either side of it, and
-  anything between a cone band with one rim and the place of its apex.
+  at 40 %. **Refused although nothing touches:** what comes nearer than that, what touches the stored length of a pipe wall or closed
+  extruded surface with one rim on the side of the rim where the face is not, and anything between a cone band with one rim and the place of its apex.
   A proof counts as one candidate pair and one predicate, if the policy limits them. `survey_intersections` named the
   pairs of NURBS faces already and now names those of the other faces too. Models of planes, ruled surfaces, and
   pipes, cones without their apex and extruded surfaces that have two rims or a seam are planned exactly as before. See

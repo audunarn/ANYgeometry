@@ -207,8 +207,8 @@ diagonal to be a number is refused alone. `cancellation_check` is asked before e
 A face on a plane, a cylinder or an extruded surface lies inside the box of its edges. A NURBS shell can bulge past them,
 and so does a cone face that holds the apex. (Closed ruled surfaces and patches between four curves can do so too, but no
 intersection is planned for them; for a volume cut see its contract.) The same goes for a face on a cylinder, a cone or a closed extruded
-surface whose only trim is one rim that goes round: nothing says where it ends, so it counts as the whole stored surface
-(a cylinder or extruded surface as filled). A cone that is stored up to its apex is taken from the rim to the apex: that
+surface whose only trim is one rim that goes round: nothing says where it ends, so it counts as the whole stored surface,
+from one end to the other. A cone that is stored up to its apex is taken from the rim to the apex: that
 side has no other border. A cone that is stored only as far as a second radius counts from one end of the stored cone to
 the other and on to the place of its apex, because such a trim can close there; so a deck above a cone band with one rim is
 refused, with a second rim it is not. A pipe with two rims, or with a seam, lies inside its edges. Planning with
@@ -233,8 +233,24 @@ exactly into strips, with bent edges in the hulls of 64 pieces per edge (of an a
 a curved face with a notch or an opening. An outline that crosses itself stays filled. An edge or beam that is bent is
 compared by such pieces too. For a flat plate or a member beside a shell of 4 or 12 m it holds down to 0.001 mm in the measured cases.
 Two curved shells that run beside each other need about 3 mm at 4 m and 10 mm at 12 m when they rise by 20 % of their
-width, 7 and 20 mm at 40 %. A panel of a pipe, and every other neighbour that is not flat and that its edges enclose, counts as filled
-between them: a dome that reaches into the end of a pipe without touching it is refused. A
+width, 7 and 20 mm at 40 %.
+
+A curved neighbour counts with its material as well, once the hull of its edges is too near. So a sleeve, a panel, a half shell or
+a skirt may go round the curved face, a pipe may stand round the top of a dome, and the face may pass through an opening of a
+curved neighbour. How each kind is held then:
+
+| Neighbour | Held by | Openings |
+| --- | --- | --- |
+| Cylinder, cone, extruded surface | strips along its lines, 64 (then 256) per quarter turn or per spline, from edge to edge | open |
+| NURBS surface | the cells of a grid of 16 by 16 in the chart that the edges come into or go round, halved as needed | open; filled in a face trimmed by an intersection curve |
+| Warped plate with four straight sides | halves of the surface between the sides | has none |
+| Sampled ruled surface (strict audit only) | the surface between its samples, within the box of the edges | filled |
+| Patch between four curves (strict audit only) | 32 by 32 cells or more | filled; open in a flat one with straight sides |
+
+An opening is left out only where it is certain which side of its edges the material is on. A wall with a single rim is held by the
+same strips over its whole stored length, so what stands inside it and does not touch it is apart from it.
+
+A
 cone with its apex needs a distance of about 0.01 mm per metre of rim radius on its outer side, a pipe wall with one rim
 about 0.1 mm per metre of its radius, one on a closed spline about 0.2 mm per metre of its width; beyond that the proof holds for flat and other convex neighbours outside, however
 they are turned. A round opening or notch that goes round such a wall needs as much again for its own radius. For a

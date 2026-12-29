@@ -99,7 +99,7 @@ An O-grid on an explicit `Plane` surface works. Both failures are flagged separa
 - **A face counts as a whole, not only its edges.** Edges enclose a face on a plane, a cylinder, an extruded or an open
   ruled surface, and a patch with two opposite straight sides. A NURBS plate, a cone with its apex, a face on a closed
   ruled surface (judged by the whole surface), a face on a cylinder, cone or closed extruded surface with a single rim that
-  goes round (judged by the whole stored surface, filled; a cone stored up to its apex from the rim to the
+  goes round (judged by the whole stored surface; a cone stored up to its apex from the rim to the
   apex, another cone also on to where its apex would be) and a patch between four curves can reach the box with their edges outside it: then the plan is refused with `VOLUME_SURFACE_UNSUPPORTED`, unless the face is proved clear of the box.
   Known limit: where the edges enclose the face, a surface that lies off its edges within the effective surface
   residual of the model's tolerance (by default 1e-8 m, or 1e-12 of the size of the face where that is more; twice that in the middle of a flat patch with sampled sides) is not seen in that
