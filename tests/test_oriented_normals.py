@@ -306,15 +306,34 @@ def test_the_sides_and_the_grid_have_the_points_of_the_map(kind, monkeypatch):
     np.testing.assert_allclose(seen[0][1], at[:-1, 1:] - at[1:, :-1], rtol=0., atol=1e-14)
 
 
-def test_exactly_on_a_fold_the_rounding_of_the_tangents_is_no_normal():
-    bottom = ((.0625, .45, .5), (.5625, .45, .5), (2.1, .8, .45), (4.65, .45, .85))
-    top = ((.0625, 4.2, 1.2), (-1.4375, 4.2, 1.2), (-.1, 5.2, 1.9), (4.45, 4.1, 1.2))
+FOLDED = ((((.0625, .45, .5), (.5625, .45, .5), (2.1, .8, .45), (4.65, .45, .85)),
+           ((.0625, 4.2, 1.2), (-1.4375, 4.2, 1.2), (-.1, 5.2, 1.9), (4.45, 4.1, 1.2)), (.1, .25)),
+          (((0., 0., 0.), (.5, 0., 0.), (1.5, .1, .1), (4.625, .375, .375)),
+           ((0., 3.75, .6875), (-1., 3.75, .6875), (1., 3.9, .8), (4.4375, 4.1875, 1.1875)), (.1, 1. / 3.)))
+
+
+@pytest.mark.parametrize("bottom, top, uv", FOLDED)
+@pytest.mark.parametrize("shift", ((0., 0., 0.), (500000.1, 500000.1, 40.1), (-7000000.3, 400000.7, 12.3)))
+def test_exactly_on_a_fold_the_rounding_of_the_tangents_is_no_normal(bottom, top, uv, shift):
+    bottom, top = (tuple(tuple(float(x + s) for x, s in zip(at, shift)) for at in side) for side in (bottom, top))
     g = GeometryModel()
     points = [g.add_point(*at) for at in bottom + top[::-1]]
     face = g.add_face([g.add_line(points[i], points[(i + 1) % 8]) for i in range(8)], corners=(0, 3, 4, 7))
     g.set_face_parameterization(face, CoonsSurface(*map(np.array, (bottom, (bottom[-1], top[-1]), top, (bottom[0], top[0])))))
-    assert np.linalg.norm(g.face_derivatives_many(face, [(.1, .25)])[0]) < 1e-14
-    np.testing.assert_array_equal(oriented_face_normal(g, face, .1, .25), g.face_normal(face, .5, .5))
+    assert np.linalg.norm(g.face_derivatives_many(face, [uv])[0]) < 1e-14 * max(1., abs(shift[0]))
+    np.testing.assert_array_equal(oriented_face_normal(g, face, *uv), g.face_normal(face, .5, .5))
+
+
+def test_tangents_of_very_different_speed_are_no_fold():
+    """Half of two sides lies in 2e-13 of the parameter."""
+    s = 2. ** -42
+    a, b, c, d = ((0., 0., 0.), (1., 0., 0.), (1., 1., 1.), (0., 1., 0.))
+    lines = [NurbsCurve(1, (0., 0., s, 1., 1.), (p, tuple((np.array(p) + q) / 2.), q)) for p, q in ((a, b), (d, c))]
+    g = GeometryModel()
+    points = [g.add_point(*at) for at in (a, b, c, d)]
+    face = g.add_face([g.add_curve(points[0], points[1], lines[0]), g.add_line(points[1], points[2]), g.add_curve(points[3], points[2], lines[1]),
+                       g.add_line(points[3], points[0])], corners=(0, 1, 2, 3))
+    np.testing.assert_array_equal(oriented_face_normal(g, face, s / 2., .25), g.face_normal_many(face, [(s / 2., .25)])[0])
 
 
 def test_between_gentle_sides_a_steep_corner_has_the_normal_of_the_middle_also_without_a_fold():
@@ -442,6 +461,12 @@ def test_a_normal_whose_length_overflows_is_refused():
         for call in (lambda: flat_face_normal(g, face), lambda: oriented_face_normal(g, face, .5, .5)):
             with pytest.raises(GeometryError):
                 call()
+
+
+def test_strict_settings_of_numpy_do_not_matter_where_the_local_normal_overflows():
+    g, face, _edges = _plate(tuple(tuple(1e78 * x for x in at) for at in ((0., 0., 0.), (1., 0., 0.), (1., 1., .5), (0., 1., 0.))))
+    with np.errstate(over="raise"):
+        assert float(oriented_face_normal(g, face, .2, .25) @ g.face_normal(face, .5, .5)) > 0.
 
 
 def test_faces_are_named_as_in_the_model():

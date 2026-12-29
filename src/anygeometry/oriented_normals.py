@@ -22,9 +22,10 @@ the plate everywhere, such as the side that a stiffener stands on. Contract:
   the plate is gentle or steep.
 * **A gentle plate**: neither a boundary nor the middle is steeper than 45 degrees against the mean plane of the boundary (that of its
   vector area). The normal of the map is turned to the side of the middle where the map runs backwards. Where it stands steeper than
-  45 degrees against that plane, or there is none (also where only rounding is left of it, exactly on a fold), the answer is the normal of the middle, whether the map folds there or not. Between
-  gentle boundaries it is mostly the coordinates that stand on edge, as at and near an inward corner. A plate that is itself that steep in
-  a place, as a strongly twisted one in a corner, has the direction of its middle there too.
+  45 degrees against that plane, or there is none (also where only rounding is left of it, exactly on a fold), the answer is the normal
+  of the middle, whether the map folds there or not. Between gentle boundaries it is mostly the coordinates that stand on edge, as at and
+  near an inward corner. A plate that is itself that steep in a place, as a strongly twisted one in a corner, has the direction of its
+  middle there too.
 * **A steep plate** is any other. It has the normal of the map as it is if that is within 90.1 degrees of the middle's (with or without
   the finite steps of ``face_normal``, if these agree within 2.6 degrees) and the map does not fold: from each cell of a grid over it to
   the next, and to the place, the normal turns by less than 45 degrees. So a half cylinder has its normals, up to its edges.
@@ -60,7 +61,6 @@ NEAR = 0.8
 POINTS = 65
 CELLS = 16
 _SINE, _COSINE = 0.7072, 0.7070             # of 45 degrees, with room for rounding and for the finite steps of ``face_normal``
-_FOLD = 1.0e-12
 _SAME = 0.999                               # 2.6 degrees
 _BEYOND = -0.0017453                        # the cosine of 90.1 degrees
 _ROUNDING = 32.0 * float(np.finfo(float).eps)
@@ -97,7 +97,7 @@ def oriented_face_normal(model: GeometryModel, face_id: int, u: float, v: float)
     if surface is not None and not isinstance(surface, (CoonsSurface, RuledSurface)):
         return model.face_normal(face_id, u, v)
     middle = _middle_normal(model, face_id)
-    normal = _map_normal(model, face_id, u, v)
+    normal = _map_normal(model, face_id, face, u, v)
     if normal is not None and float(normal @ middle) >= NEAR:
         return normal
     around = _around(model, face_id, face, surface)
@@ -125,13 +125,16 @@ def _middle_normal(model, face_id) -> np.ndarray:
     return normal
 
 
-def _map_normal(model, face_id, u, v) -> np.ndarray | None:
-    """As in ``face_normal_many``, or ``None`` on a fold, where only rounding is left of the two tangents or of the angle between them."""
+def _map_normal(model, face_id, face, u, v) -> np.ndarray | None:
+    """As in ``face_normal_many``, or ``None`` on a fold, where only rounding is left of a tangent or of the angle between the two."""
 
-    du, dv = (tangent[0] for tangent in model.face_derivatives_many(face_id, ((u, v),)))
-    if not float(np.linalg.norm(np.cross(du, dv))) > _FOLD * max(float(du @ du), float(dv @ dv)):
-        return None
-    return model.face_normal_many(face_id, ((u, v),))[0]
+    ends = [model.vertices[model.edges[item.edge].start].position for item in face.loop]
+    rounding = _ROUNDING * float(np.max(np.abs(ends)))
+    with np.errstate(over="ignore", invalid="ignore"):
+        du, dv = (tangent[0] for tangent in model.face_derivatives_many(face_id, ((u, v),)))
+        if not float(np.linalg.norm(np.cross(du, dv))) > rounding * float(np.linalg.norm(du) + np.linalg.norm(dv)):
+            return None
+        return model.face_normal_many(face_id, ((u, v),))[0]
 
 
 def _defining_points(model, face, surface) -> np.ndarray:
