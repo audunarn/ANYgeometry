@@ -1,0 +1,244 @@
+"""The normal of a face on the side of its middle, also where the map of the face folds."""
+import math
+import subprocess
+import sys
+
+import numpy as np
+import pytest
+
+from anygeometry.errors import GeometryError
+from anygeometry.exact_curves import EllipticArc
+from anygeometry.model import GeometryModel
+from anygeometry.nurbs import CurveOnSurface, NurbsCurve, NurbsSurface
+from anygeometry.oriented_normals import _boundaries, flat_face_normal, oriented_face_normal
+from anygeometry.surfaces import Cone, CoonsSurface, Cylinder, Plane, RuledSurface
+
+INWARD = ((0., 0., 0.), (4., 0., 0.), (1., 1., 0.), (0., 4., 0.))
+
+
+def _turned(seed):
+    return np.linalg.qr(np.random.default_rng(seed).normal(size=(3, 3)))[0]
+
+
+def _plate(corners, via=None, turn=None, shift=(0., 0., 0.), backwards=False):
+    """A plate by its four corners; the first side is an arc through ``via`` if that is given."""
+    g = GeometryModel()
+    turn = np.eye(3) if turn is None else turn
+
+    def point(at):
+        return g.add_point(*map(float, turn @ np.asarray(at, dtype=float) + shift))
+
+    a, b, c, d = map(point, corners)
+    edges = [g.add_line(a, b) if via is None else g.add_arc(a, point(via), b), g.add_line(b, c), g.add_line(c, d), g.add_line(d, a)]
+    return g, g.add_face(edges[::-1] if backwards else edges), edges
+
+
+def _places(g, face, edges):
+    """The local coordinates of points along the edges of a face."""
+    return [g.face_local_uv(face, at) for edge in edges for at in g.sample_edge(edge, np.array((.1, .5, .9)))]
+
+
+@pytest.mark.parametrize("place", range(4))
+@pytest.mark.parametrize("backwards", (False, True))
+@pytest.mark.parametrize("far", (0., 1000.))
+def test_a_flat_plate_with_an_inward_corner_has_one_normal(place, backwards, far):
+    corners = INWARD[place:] + INWARD[:place]
+    turn = _turned(place)
+    g, face, edges = _plate(corners, turn=turn, shift=(far, far, -far), backwards=backwards)
+    middle = g.face_normal(face, .5, .5)
+    assert abs(float(middle @ turn[:, 2])) == pytest.approx(1., abs=1e-6)
+    for uv in [*_places(g, face, edges), *((u, v) for u in (0., .5, 1.) for v in (0., .5, 1.)), (.2, .9)]:
+        np.testing.assert_array_equal(oriented_face_normal(g, face, *uv), middle)
+
+
+def test_the_map_of_such_a_plate_turns_over():
+    """The reason for this module: an ordinary flat plate, and a stiffener on its edge from (4, 0) to (1, 1)."""
+    g, face, edges = _plate(INWARD, via=(2., -.2, 0.))
+    uv = g.face_local_uv(face, (2.5, .5, 0.))
+    np.testing.assert_allclose(g.face_normal(face, .5, .5), (0., 0., 1.), atol=1e-9)
+    np.testing.assert_allclose(g.face_normal_many(face, [uv])[0], (0., 0., -1.), atol=1e-9)
+    np.testing.assert_allclose(oriented_face_normal(g, face, *uv), (0., 0., 1.), atol=1e-9)
+
+
+def test_an_arc_deep_into_a_flat_plate_or_far_out_of_it_changes_nothing():
+    for depth in np.linspace(-1.5, 3.25, 20):
+        g, face, edges = _plate(((0., 0., 0.), (4., 0., 0.), (4., 4., 0.), (0., 4., 0.)), via=(2., depth, 0.) if depth else None)
+        middle = g.face_normal(face, .5, .5)
+        for uv in _places(g, face, edges):
+            np.testing.assert_array_equal(oriented_face_normal(g, face, *uv), middle)
+
+
+@pytest.mark.parametrize("bow, twist", ((0., 1e-6), (0., .001), (0., .1), (.1, 0.), (-.5, 0.), (.5, 0.)))
+@pytest.mark.parametrize("far", (0., 1000.))
+def test_gentle_plates_that_are_not_flat_stay_on_one_side(bow, twist, far):
+    random = np.random.default_rng(5)
+    for number in range(15):
+        corner = (*random.uniform(.6, 4.5, 2), twist)
+        turn = _turned(number)
+        g, face, edges = _plate(((0., 0., 0.), (4., 0., 0.), corner, (0., 4., 0.)), None if twist else (2., random.uniform(-.6, .6), bow),
+                                turn, (far, -far, far), backwards=bool(number % 2))
+        middle = g.face_normal(face, .5, .5)
+        for uv in _places(g, face, edges):
+            given = oriented_face_normal(g, face, *uv)
+            assert float(np.linalg.norm(given)) == pytest.approx(1., abs=1e-12)
+            assert float(given @ middle) > .3
+            local = g.face_normal_many(face, [uv])[0]
+            if abs(float(local @ middle)) > .95:            # it is the normal of the map, up to its sign
+                np.testing.assert_allclose(np.abs(given @ local), 1., atol=1e-12)
+
+
+def test_beside_the_fold_of_a_gentle_plate_the_normal_is_that_of_the_middle():
+    """There the map of a plate with a slightly lifted inward corner stands on edge, and turns over beyond it."""
+    g, face, _edges = _plate(((0., 0., 0.), (4., 0., 0.), (1., 1., 1e-3), (0., 4., 0.)))
+    middle = g.face_normal(face, .5, .5)
+    ways = {"map": 0, "turned": 0, "steep": 0}
+    for u in (*np.linspace(0., 1., 101), *(1. / 3. + np.linspace(-1e-3, 1e-3, 201))):
+        given, local = oriented_face_normal(g, face, u, 1.), g.face_normal_many(face, [(u, 1.)])[0]
+        if .69 < abs(float(local @ middle)) < .72:          # 45 degrees, but for the difference between the middle and the mean plane
+            continue
+        kind = "steep" if abs(float(local @ middle)) < .7 else "map" if float(local @ middle) > 0. else "turned"
+        ways[kind] += 1
+        if kind != "steep":
+            np.testing.assert_array_equal(given, local if kind == "map" else -local)
+        else:
+            np.testing.assert_array_equal(given, middle)
+    assert min(ways.values()) > 0, ways
+
+
+def _wall(sweep, radius=3.):
+    """A plate between two arcs and two straight lines, given by its edges only."""
+    g = GeometryModel()
+
+    def at(angle, z):
+        return g.add_point(radius * math.cos(angle), radius * math.sin(angle), z)
+
+    a, b, c, d = at(0., 0.), at(sweep, 0.), at(sweep, 2.), at(0., 2.)
+    return g, g.add_face([g.add_arc(a, at(sweep / 2, 0.), b), g.add_line(b, c), g.add_arc(c, at(sweep / 2, 2.), d), g.add_line(d, a)])
+
+
+@pytest.mark.parametrize("degrees", (30., 90., 135., 180.))
+def test_a_wall_between_arcs_has_its_own_normals_up_to_its_edges(degrees):
+    g, face = _wall(math.radians(degrees))
+    side = None
+    for u in np.linspace(0., 1., 9):
+        normal, point = oriented_face_normal(g, face, u, .3), g.face_point(face, u, .3)
+        outwards = float(normal[:2] @ point[:2]) / 3.
+        side = outwards if side is None else side
+        assert outwards == pytest.approx(math.copysign(1., side), abs=1e-6)
+
+
+def test_a_place_more_than_a_right_angle_from_the_middle_is_refused():
+    g, face = _wall(math.radians(270.))
+    with pytest.raises(GeometryError, match="not clear which side"):
+        oriented_face_normal(g, face, 0., .3)
+    assert abs(float(oriented_face_normal(g, face, .3, .3) @ g.face_normal(face, .3, .3))) == pytest.approx(1., abs=1e-6)
+
+
+def test_sides_of_several_edges_are_followed():
+    g = GeometryModel()
+    points = [g.add_point(*at) for at in ((0., 0., 0.), (1., 0., .2), (4., 0., 0.), (4., 3., .1), (1.5, 3.3, 0.), (0., 3., 0.))]
+    edges = [g.add_line(points[i], points[(i + 1) % 6]) for i in range(6)]
+    face = g.add_face(edges, corners=(0, 2, 3, 5))
+    sides = _boundaries(g, g.faces[face], None)
+    steps = np.linspace(0., 1., 65)
+    for k, uv in enumerate((lambda t: (t, 0.), lambda t: (1., t), lambda t: (t, 1.), lambda t: (0., t))):
+        for index in (0, 5, 16, 17, 40, 64):
+            np.testing.assert_allclose(sides[k][index], g.face_point(face, *uv(float(steps[index]))), atol=1e-12)
+    middle = g.face_normal(face, .5, .5)
+    assert all(float(oriented_face_normal(g, face, *uv) @ middle) > .9 for uv in _places(g, face, edges))
+
+
+@pytest.mark.parametrize("kind", ("coons", "ruled"))
+@pytest.mark.parametrize("corner", ((1., 1., 0.), (3., 3., .5)))
+def test_stored_boundaries(kind, corner):
+    """Flat with an inward corner, where the map folds, and twisted without a fold. (The model refuses a plate that is both.)"""
+    a, b, c, d = np.array(((0., 0., 0.), (4., 0., 0.), corner, (0., 4., 0.)))
+    surface = CoonsSurface(np.array((a, b)), np.array((b, c)), np.array((d, c)), np.array((a, d))) if kind == "coons" else RuledSurface(
+        np.array((a, b)), np.array((d, c)))
+    g = GeometryModel()
+    points = [g.add_point(*at) for at in (a, b, c, d)]
+    face = g.add_face([g.add_line(points[i], points[(i + 1) % 4]) for i in range(4)], surface=surface)
+    middle, local = g.face_normal(face, .5, .5), g.face_normal_many(face, [(1., .8)])[0]
+    assert (float(local @ middle) < 0.) == (corner[2] == 0.)
+    np.testing.assert_array_equal(oriented_face_normal(g, face, 1., .8), middle if corner[2] == 0. else local)
+    for side, uv in zip(_boundaries(g, g.faces[face], surface), ((.25, 0.), (1., .25), (.25, 1.), (0., .25))):
+        np.testing.assert_allclose(side[16], g.face_point(face, *uv), atol=1e-12)
+
+
+def test_other_surfaces_keep_their_own_normals():
+    cylinder = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2., 3., start_angle=0., sweep_angle=1.5 * math.pi)
+    cone = Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2., 1., 3., start_angle=0., sweep_angle=1.5 * math.pi)
+    for surface in (cylinder, cone):
+        g = GeometryModel()
+        corners = [surface.evaluate(*uv) for uv in ((0., 0.), (1., 0.), (1., 1.), (0., 1.))]
+        points = [g.add_point(*at) for at in corners]
+
+        def arc(v, start, end, first, sweep):
+            centre = np.array((0., 0., 3. * v))
+            reach = float(np.linalg.norm(surface.evaluate(0., v) - centre))
+            return g.add_curve(start, end, EllipticArc(tuple(centre), (reach, 0., 0.), (0., reach, 0.), first, sweep))
+
+        face = g.add_face([arc(0., points[0], points[1], 0., 1.5 * math.pi), g.add_line(points[1], points[2]),
+                           arc(1., points[2], points[3], 1.5 * math.pi, -1.5 * math.pi), g.add_line(points[3], points[0])], surface=surface)
+        for uv in ((0., .2), (.5, .5), (.9, 1.)):
+            np.testing.assert_array_equal(oriented_face_normal(g, face, *uv), g.face_normal(face, *uv))
+
+
+def test_the_tip_of_a_cone_is_refused_as_before():
+    g = GeometryModel()
+    cone = Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 0., 2., 2., start_angle=0., sweep_angle=math.pi / 2)
+    tip, a, b = (g.add_point(*at) for at in ((0., 0., 0.), (2., 0., 2.), (0., 2., 2.)))
+    face = g.add_face([g.add_line(tip, a), g.add_curve(a, b, EllipticArc((0., 0., 2.), (2., 0., 0.), (0., 2., 0.), 0., math.pi / 2)),
+                       g.add_line(b, tip)], surface=cone)
+    with pytest.raises(GeometryError, match="degenerate normal"):
+        oriented_face_normal(g, face, .5, 0.)
+
+
+@pytest.mark.parametrize("height", (0., .3))
+def test_a_nurbs_plate(height):
+    """Flat: one normal, also where its map folds. Not flat: the normal of its map, as it is."""
+    a, b, c, d = (0., 0., 0.), (4., 0., 0.), (1., 1., height), (0., 4., 0.)
+    surface = NurbsSurface(1, 1, (0., 0., 1., 1.), (0., 0., 1., 1.), ((a, d), (b, c)))
+    g = GeometryModel()
+    chart = ((0., 0.), (1., 0.), (1., 1.), (0., 1.))
+    points = [g.add_point(*map(float, surface.exact_point(*at))) for at in chart]
+    face = g.add_face([g.add_curve(points[i], points[(i + 1) % 4], CurveOnSurface(
+        surface, NurbsCurve(1, (0., 0., 1., 1.), (chart[i], chart[(i + 1) % 4])))) for i in range(4)], surface=surface)
+    given = oriented_face_normal(g, face, 1., .8)
+    np.testing.assert_array_equal(given, g.face_normal(face, .5, .5) if height == 0. else g.face_normal(face, 1., .8))
+
+
+def test_a_plane_has_one_normal():
+    g = GeometryModel()
+    points = [g.add_point(*at) for at in INWARD]
+    face = g.add_face([g.add_line(points[i], points[(i + 1) % 4]) for i in range(4)], surface=Plane((0., 0., 0.), (4., 0., 0.), (0., 4., 0.)))
+    for uv in ((0., 0.), (.3, .9), (1., 1.)):
+        np.testing.assert_array_equal(oriented_face_normal(g, face, *uv), g.face_normal(face, .5, .5))
+
+
+def test_only_flat_faces_have_a_flat_normal():
+    for corners, via, flat in ((INWARD, None, True), (INWARD, (2., -.2, 0.), True), (INWARD, (2., -.2, 1e-4), False),
+                               (((0., 0., 0.), (4., 0., 0.), (3., 3., 1e-4), (0., 4., 0.)), None, False)):
+        g, face, _edges = _plate(corners, via, _turned(1), (50., 20., 10.))
+        given = flat_face_normal(g, face)
+        assert (given is not None) == flat
+        if flat:
+            np.testing.assert_array_equal(given, g.face_normal(face, .5, .5))
+    g, face = _wall(1.)
+    assert flat_face_normal(g, face) is None
+
+
+def test_wrong_input_is_refused():
+    g, face, _edges = _plate(INWARD)
+    with pytest.raises(GeometryError, match="unknown face"):
+        oriented_face_normal(g, face + 1, .5, .5)
+    with pytest.raises(GeometryError, match="unknown face"):
+        flat_face_normal(g, face + 1)
+    for uv in ((-.1, .5), (.5, 1.1), (float("nan"), .5)):
+        with pytest.raises(GeometryError, match="between 0 and 1"):
+            oriented_face_normal(g, face, *uv)
+
+
+def test_the_package_does_not_load_the_module():
+    code = "import sys, anygeometry; assert 'anygeometry.oriented_normals' not in sys.modules"
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
