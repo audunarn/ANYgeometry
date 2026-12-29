@@ -23,9 +23,9 @@ All notable user-visible changes to ANYgeometry are documented here.
   and lines under 1e-6 m at the edge of the tolerance, and the rest of a line of which a part was found.
   See [Plates that the search by angle misses](docs/QUADRIC_INTERSECTIONS.md#plates-that-the-search-by-angle-misses-and-member-ends).
 - **Added:** `anygeometry.oriented_normals.oriented_face_normal`: the normal of a face at local coordinates, on the side that the face
-  has in its middle. The map of a plate between four edges can fold at an inward corner, where `face_normal` turns over although the
-  plate does not. A flat plate has one normal everywhere. One between four edges that is not flat has the normal of its map, turned back where
-  that runs backwards; beside a fold, where the map stands on edge, that of the middle; and a `GeometryError` where the side is not
+  has in its middle. The map of a plate between four sides can fold at an inward corner, where `face_normal` turns over although the
+  plate does not. A flat plate has one normal everywhere. One between four sides that is not flat has the normal of its map, turned back where
+  that runs backwards; where the map stands on edge between gentle sides, that of the middle; and a `GeometryError` where the side is not
   clear. Other surfaces have `face_normal`; a fold of a NURBS surface that is not flat is not looked for. `flat_face_normal` in
   the same module gives the one normal of a flat face, or `None`.
   `face_normal` is unchanged. The module is imported by its own name.

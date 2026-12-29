@@ -280,6 +280,41 @@ def test_a_half_cylinder_far_away_has_its_normals_up_to_its_edges():
     np.testing.assert_array_equal(oriented_face_normal(g, face, 0., .3), g.face_normal_many(face, [(0., .3)])[0])
 
 
+def test_a_small_half_cylinder_at_map_coordinates_has_its_normals_up_to_its_edges():
+    g, face = _wall(math.pi, radius=.05, start=.2, centre=5e6)
+    for u in (0., 1.):
+        np.testing.assert_array_equal(oriented_face_normal(g, face, u, .3), g.face_normal_many(face, [(u, .3)])[0])
+
+
+def test_between_gentle_sides_a_steep_corner_has_the_normal_of_the_middle_also_without_a_fold():
+    """z = 2xy: the corner stands at 55 degrees to the middle and to the mean plane, the sides at less than 45."""
+    g, face, _edges = _plate(((0., 0., 0.), (1., 0., 0.), (1., 1., 2.), (0., 1., 0.)))
+    middle = g.face_normal(face, .5, .5)
+    assert float(g.face_normal_many(face, [(0., 0.)])[0] @ middle) == pytest.approx(1. / math.sqrt(3.), abs=1e-5)
+    np.testing.assert_array_equal(oriented_face_normal(g, face, 0., 0.), middle)
+
+
+def test_a_vertex_beside_the_end_of_its_curves_does_not_bend_a_flat_plate():
+    """The model takes a vertex within its tolerance of the curves. The surface runs between the curves."""
+    g = GeometryModel()
+    points = [g.add_point(*at[:2], 8e-9 * (i == 2)) for i, at in enumerate(INWARD)]
+    lines = [NurbsCurve(1, (0., 0., 1., 1.), (INWARD[i], INWARD[(i + 1) % 4])) for i in range(4)]
+    face = g.add_face([g.add_curve(points[i], points[(i + 1) % 4], lines[i]) for i in range(4)])
+    np.testing.assert_array_equal(flat_face_normal(g, face), g.face_normal(face, .5, .5))
+
+
+def test_a_flat_plate_with_its_middle_on_a_fold_has_one_side():
+    """The one that face_normal takes there."""
+    left = np.array(((0., 0., 0.), (-.25, 1.25, 0.), (.25, .25, 0.), (0., 1., 0.)))
+    knots, shift = (0., 0., 0., 0., 1., 1., 1., 1.), np.array((4., 0., 0.))
+    g = GeometryModel()
+    a, b, c, d = (g.add_point(*at) for at in (left[0], left[0] + shift, left[-1] + shift, left[-1]))
+    right, back = (NurbsCurve(3, knots, tuple(map(tuple, at))) for at in (left + shift, left[::-1]))
+    face = g.add_face([g.add_line(a, b), g.add_curve(b, c, right), g.add_line(c, d), g.add_curve(d, a, back)], corners=(0, 1, 2, 3))
+    for uv in ((.5, .2), (.5, .5), (.5, .8)):
+        np.testing.assert_array_equal(oriented_face_normal(g, face, *uv), g.face_normal(face, .5, .5))
+
+
 def test_a_normal_whose_length_overflows_is_refused():
     g, face, _edges = _plate(tuple(tuple(1e85 * x for x in at) for at in INWARD))
     with np.errstate(all="ignore"):

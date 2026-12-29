@@ -9,6 +9,7 @@ the plate everywhere, such as the side that a stiffener stands on. Contract:
   there, or for which the length of the normal overflows, is refused with a
   :class:`~anygeometry.GeometryError`, such as one without four sides, or so small and so far from the origin that rounding
   hides it. So is a face trimmed by curves of surface intersections, as in ``face_normal``.
+  Where the middle itself is on a fold, ``face_normal`` takes one of the two sides, by its finite steps, and that is the side.
 * **Flat faces** have one normal everywhere, that of the middle, to the last bit; also on a fold and at a corner, where
   ``face_normal`` has none. Flat are a ``Plane``, a ``NurbsSurface`` with its control points in one plane, and a map between boundaries
   that lie in one plane; but for ``FLATNESS`` (1e-9) of the width and the rounding of the coordinates. A face that is not wider than this
@@ -17,12 +18,12 @@ the plate everywhere, such as the side that a stiffener stands on. Contract:
 * **A map between boundaries that is not flat** has the normal of the map, as in ``face_normal_many``, where that is within ``acos(NEAR)``
   (about 37 degrees) of that of the middle. Elsewhere it depends on whether the plate is gentle or steep.
 * **A gentle plate**: neither a boundary nor the middle is steeper than 45 degrees against the mean plane of the boundary (that of its
-  vector area). The normal of the map is turned to the side of the middle where the map runs backwards. Beside a fold the map can
-  crumple: where its normal stands steeper than 45 degrees against that plane too, or there is none, the answer is the normal of the middle.
-* **A steep plate** is any other. It has the normal of the map as it is if the map does not fold (from each cell of a grid over it to the
-  next, and to the place, the normal turns by less than 45 degrees) and the normal is within 90 degrees (and 0.1 for the finite steps of
-  ``face_normal``) of the middle's. So a half cylinder has its normals, up to its edges. Anything else raises
-  :class:`~anygeometry.GeometryError`: the side is not clear there.
+  vector area). The normal of the map is turned to the side of the middle where the map runs backwards. Where it stands steeper than
+  45 degrees against that plane, or there is none, the answer is the normal of the middle, whether the map folds there or not: between
+  gentle boundaries it is the coordinates that stand on edge, as at and near an inward corner, and not the plate.
+* **A steep plate** is any other. It has the normal of the map as it is if that is within 90.1 degrees of the middle's and the map does
+  not fold: from each cell of a grid over it to the next, and to the place, the normal turns by less than 45 degrees. So a half cylinder
+  has its normals, up to its edges. Anything else raises :class:`~anygeometry.GeometryError`: the side is not clear there.
 * **What is looked at.** Each of the four sides in ``POINTS`` (65) points, and a grid of every fourth of them. For flatness: the points
   that define a line, a stored boundary or a NURBS surface, and ``POINTS`` points of each edge with any other curve.
   What lies between them is not seen.
@@ -48,7 +49,7 @@ FLATNESS = 1.0e-9
 NEAR = 0.8
 POINTS = 65
 _SINE, _COSINE = 0.7072, 0.7070             # of 45 degrees, with room for rounding and for the finite steps of ``face_normal``
-_BEYOND = -1.75e-3                          # the cosine of 90.1 degrees
+_BEYOND = -0.0017453                        # the cosine of 90.1 degrees
 _ROUNDING = 32.0 * float(np.finfo(float).eps)
 
 
@@ -74,7 +75,12 @@ def oriented_face_normal(model: GeometryModel, face_id: int, u: float, v: float)
         return flat
     if surface is not None and not isinstance(surface, (CoonsSurface, RuledSurface)):
         return model.face_normal(face_id, u, v)
-    middle = _middle_normal(model, face_id)
+    given = middle = _middle_normal(model, face_id)
+    try:                                            # the same without finite steps, which are rough far from the origin
+        middle = model.face_normal_many(face_id, ((0.5, 0.5),))[0]
+        middle = middle if float(middle @ given) >= 0.0 else -middle
+    except GeometryError:                           # the middle is on a fold
+        pass
     try:
         normal = model.face_normal_many(face_id, ((u, v),))[0]
     except GeometryError:                           # on a fold
@@ -85,7 +91,7 @@ def oriented_face_normal(model: GeometryModel, face_id: int, u: float, v: float)
     mean = _mean_normal(sides)
     if mean is not None and abs(float(mean @ middle)) >= _COSINE:
         if normal is None or not abs(float(mean @ normal)) >= _COSINE:
-            return middle
+            return given
         return normal if (float(mean @ normal) > 0.0) == (float(mean @ middle) > 0.0) else -normal
     if normal is not None and float(normal @ middle) >= _BEYOND and _does_not_fold(sides, (float(u), float(v)), normal):
         return normal
@@ -117,8 +123,9 @@ def _defining_points(model, face, surface) -> np.ndarray:
     points = []
     for item in face.loop:
         edge = model.edges[item.edge]
-        points += [model.vertices[edge.start].position, model.vertices[edge.end].position]
-        if not isinstance(edge.curve, Straight):    # not what defines the curve: an arc can bow far out of three points that are close
+        if isinstance(edge.curve, Straight):
+            points += [model.vertices[edge.start].position, model.vertices[edge.end].position]
+        else:                                       # not what defines the curve: an arc can bow far out of three points that are close
             points += list(model.sample_edge(item.edge, np.linspace(0.0, 1.0, POINTS)))
     return np.asarray(points, dtype=float)
 
