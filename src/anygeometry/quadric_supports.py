@@ -14,6 +14,7 @@ dictionary lookup and a handful of midpoint tests each.
 """
 from __future__ import annotations
 
+from fractions import Fraction
 import math
 import threading
 
@@ -23,7 +24,7 @@ from .analytic_supports import SupportIntersection
 from .definition_binding import definition_checksum
 from .errors import GeometryError
 from .exact_curves import EllipticArc
-from .exact_predicates import exact, exact_vector
+from .exact_predicates import exact, exact_dot, exact_vector
 from .extrusions import BezierDirectrix, EllipseDirectrix
 from .quadric_algebra import QuadricSupport, RuledSupport, TWO_PI, circle_angles, get_plan, ruled_support
 from .quadric_curves import IDENTITY, QuadricIntersectionCurve
@@ -447,6 +448,377 @@ def plane_cone_support(plane, cone, *, tolerance=1e-10, cancellation_check=None)
     if not plan.pole_roots():
         return _plane_cone_ellipse(plane, cone, plan, tolerance, cancellation_check)
     return charts_support(cone, plane, tolerance=tolerance, cancellation_check=cancellation_check)
+
+
+NEAR_APEX_REFUSAL = ("a plane that passes close to the apex of a cone meets it in a curve that is not certified at "
+                     "this tolerance")
+
+
+def steep_section(plane, cone, tolerance, edges=()):
+    """The :class:`SteepSection` of a plane with a cone patch with some edges, for the pairs in which
+    :func:`plane_cone_support` finds nothing."""
+    if angular_patch_enabled():
+        return None
+    numbers = np.array((*plane.normal, *cone.axis, *cone.origin, *plane.origin, cone.radius_start, cone.radius_end,
+                        cone.height, cone.start_angle, cone.sweep_angle), dtype=float)
+    if not np.isfinite(numbers).all() or not cone.height or not np.any(numbers[:3]) or not np.any(numbers[3:6]):
+        raise GeometryError(NEAR_APEX_REFUSAL)
+    return SteepSection(plane, cone, tolerance, edges) if cone.radius_start != cone.radius_end else None
+
+
+class SteepSection:
+    """The section ``B(t) s + c = 0`` of a plane with a cone, ``B = b0 + b1 cos t + b2 sin t``, ``s`` from the apex.
+
+    The numbers are exact. With ``A^2 = b1^2 + b2^2`` and ``t = phi + tau`` a ruling station ``s`` is met where
+    ``cos(tau) = -(c/s + b0)/A``: at ``tau`` and ``-tau``, the two arms, or not at all. ``s cos(tau)`` is affine in
+    ``s`` and ``A s |sin(tau)|`` is the root of ``Q(s) = A^2 s^2 - (c + b0 s)^2``, so a stretch of an arm differs from
+    the straight line between its ends by the interpolation error of ``sqrt(Q)`` alone.
+    """
+
+    def __init__(self, plane, cone, tolerance, edges=()):
+        self.cone = cone
+        self.first = first = RuledSupport.from_surface(cone)
+        normal, slope = exact_vector(plane.normal), exact(first.slope)
+        axis, radial, transverse = map(exact_vector, (first.axis, first.radial_direction,
+                                                      first.circumferential_direction))
+        self.apex_z = exact(first.radius) / slope
+        offset = tuple(o - self.apex_z * a - p for o, a, p in zip(exact_vector(first.origin), axis,
+                                                                  exact_vector(plane.origin), strict=True))
+        self.slope, self.b0, self.c = slope, exact_dot(normal, axis), exact_dot(normal, offset)
+        b1, b2 = slope * exact_dot(normal, radial), slope * exact_dot(normal, transverse)
+        self.a2, self.phi = b1 * b1 + b2 * b2, math.atan2(float(b2), float(b1))
+        self.lean, self.normal = math.hypot(1.0, first.slope), np.asarray(plane.normal, dtype=float)
+        self.tolerance = tolerance
+        self.rounding = 32 * _EPS * (max(abs(float(value)) for value in first.origin) + _max_radius(cone)
+                                     + abs(float(cone.height)))             # of the coordinates of a point
+        # the edges of the face as they were drawn may reach beyond the nominal patch
+        before, after, below, above = self._beyond(edges) if edges else (0, 0, 0, 0)
+        self.angles = cone.start_angle - before, cone.start_angle + cone.sweep_angle + after
+        low, high = map(first.exact_station, _axial_range(cone))
+        self.ends = [low - below, high + above]
+        self.tangent = self._tangent()
+
+    def q(self, s):
+        return self.a2 * s * s - (self.c + self.b0 * s) ** 2
+
+    def at_tip(self, s):
+        return abs(float(s)) * self.lean <= self.tolerance
+
+    def point(self, side, s):
+        """The point of the arm on one ``side`` of ``phi`` at the station ``s``; at a turn both sides are one."""
+        return self._on_cone(self.phi + side * self._tau(s), s)
+
+    def _tau(self, s):
+        # cos(tau) = -(c/s + b0)/A; the sine is taken from Q, which does not cancel next to phi
+        return math.atan2(math.sqrt(max(0.0, float(self.q(s)))), -float((self.c + self.b0 * s) * (1 if s > 0 else -1)))
+
+    def _on_cone(self, angle, s):
+        first = self.first
+        out = math.cos(angle) * np.asarray(first.radial_direction) + math.sin(angle) * np.asarray(
+            first.circumferential_direction)
+        return tuple(map(float, np.asarray(first.origin) + float(s - self.apex_z) * np.asarray(first.axis)
+                         + float(self.slope * s) * out))
+
+    def _gap(self, s):
+        """How far the rim at the station ``s`` stays clear of the plane; negative, its depth, where it is crossed."""
+        level, reach = abs(self.c + self.b0 * s), self.a2 * s * s
+        size = float(level) + math.sqrt(float(reach))
+        return float(level * level - reach) / size if size else 0.0
+
+    def _lowest(self, s):
+        """The angle of the point of that rim nearest to the plane."""
+        return self.phi + (math.pi if (self.c + self.b0 * s) * s > 0 else 0.0)
+
+    def _tangent(self):
+        """The ruling along which the plane touches the cone, or None.
+
+        Both rims come within the tolerance of the plane, at the same angle, and cross it by no more than a few ulp of
+        their coordinates. The ruling through the two nearest points then lies within the tolerance of both surfaces. A
+        last digit of the stored corners decides whether the plane cuts the cone, touches it or misses it, so the
+        ruling is the answer in all three cases. A deeper plane has two arms of its own beside it."""
+        # a small rim has no angle to compare: all of it has to lie within the tolerance of the plane
+        reach = math.sqrt(float(self.a2))
+        wide = [s for s in self.ends if reach * abs(float(s)) > 4 * self.tolerance]
+        if not wide or any(abs(float(self.c + self.b0 * s)) + reach * abs(float(s)) > self.tolerance
+                           for s in self.ends if s not in wide):
+            return None
+        if any(not -self.rounding / 4 <= self._gap(s) <= self.tolerance for s in wide):
+            return None
+        angles = {self._lowest(s) for s in wide}
+        return tuple(self._on_cone(angle, s) for angle in angles for s in self.ends) if len(angles) == 1 else None
+
+    def width(self):
+        """The largest distance of the section from the ruling ``tangent``."""
+        stations = [*self.ends]
+        if self.a2 != self.b0 * self.b0:                          # where Q has its extreme value
+            top = self.b0 * self.c / (self.a2 - self.b0 * self.b0)
+            stations += [top] if min(self.ends) < top < max(self.ends) else []
+        return abs(float(self.slope)) * math.sqrt(max(0.0, *(float(self.q(s) / self.a2) for s in stations)))
+
+    def heights(self, begin, end, s0, s1):
+        """The least and the largest height above the plane of the points of the cone between two angles and stations,
+        and how much of it each of the two makes."""
+        turns = [(angle - self.phi) / math.pi for angle in (begin, end)]
+        cosines = [math.cos(math.pi * turn) for turn in turns]
+        inner = range(math.ceil(min(turns)), math.floor(max(turns)) + 1)
+        cosines += [1.0] * any(k % 2 == 0 for k in inner) + [-1.0] * any(k % 2 for k in inner)
+        size = math.sqrt(float(self.a2))
+        ends = [[float(self.c + self.b0 * s) + size * float(s) * c for c in (min(cosines), max(cosines))] for s in (s0, s1)]
+        return (min(map(min, ends)), max(map(max, ends)), max(abs(a - b) for a, b in ends),
+                max(abs(a - b) for a, b in zip(*ends)))
+
+    def _beyond(self, curves):
+        """How far some curves on the cone reach beyond its nominal patch: before and after its angles, below and above its
+        stations, or 0 within the rounding of the coordinates.
+
+        A line and an arc are extreme at an end or where the slope of the angle or of the station is zero, a sinusoid along
+        an arc. A Bezier curve is sampled, and what it can bend between two samples by its controls is added. Any other
+        curve is taken by the boxes that it gives for its pieces, halved where they reach beyond the patch."""
+        from .arrangement_geometry import BezierPath, LinePath
+        first, cone = self.first, self.cone
+        axis, rows, sags = np.asarray(first.axis, dtype=float), [], []
+        for curve in curves:
+            stations, sag = (0., 1.), np.zeros(3)
+            if type(curve) is EllipticArc:
+                centre = np.asarray(curve.center) - np.asarray(first.origin)
+                u, v, start, sweep = np.asarray(curve.u_vector), np.asarray(curve.v_vector), curve.start_angle, curve.sweep_angle
+                turn = lambda a, b: float(np.cross(a, b) @ axis)
+                level = math.hypot(turn(centre, u), turn(centre, v))
+                angles = [math.atan2(float(v @ axis), float(u @ axis)) + k * math.pi for k in (0, 1)]
+                if level and abs(turn(u, v)) <= level:       # turn(centre, v) cos - turn(centre, u) sin + turn(u, v) = 0
+                    middle, half = math.atan2(-turn(centre, u), turn(centre, v)), math.acos(-turn(u, v) / level)
+                    angles += [middle - half, middle + half]
+                stations += tuple(t for angle in angles for t in [(angle - start) % math.copysign(math.tau, sweep) / sweep] if t < 1)
+            elif type(curve) is BezierPath:
+                stations = np.linspace(0., 1., 65)
+                controls = np.asarray(curve.controls, dtype=float)
+                n = len(controls) - 1
+                sag = n * (n - 1) * np.abs(np.diff(controls, 2, axis=0)).max(axis=0, initial=0.) / (8 * 64 ** 2)
+            elif type(curve) is not LinePath:
+                centres, halves = self._boxes_beyond(curve)
+                rows += centres
+                sags += halves
+                continue
+            rows += [curve.evaluate(t) for t in stations]
+            sags += [sag] * len(stations)
+        before, after, below, above = self._excess(rows, sags)
+        return ((before, after) if cone.sweep_angle > 0 else (-after, -before)) + tuple(
+            Fraction(excess) if excess > self.rounding else 0 for excess in (below, above))
+
+    def _boxes_beyond(self, curve):
+        """Boxes, as centres and halves, that together hold a curve, small where it is beyond the patch."""
+        todo, centres, halves = [(0., 1.)], [], []
+        while todo:
+            lower, upper = todo.pop(0)
+            low, high = (np.asarray(end, dtype=float) for end in curve.bounds(lower, upper))
+            centre, half = (low + high) / 2, (high - low) / 2
+            if len(todo) + len(centres) < 256 and lower < (lower + upper) / 2 < upper and half.max() > self.rounding and max(
+                    self._excess([centre], [half])) > 0:
+                todo += [(lower, (lower + upper) / 2), ((lower + upper) / 2, upper)]
+            else:
+                centres.append(centre)
+                halves.append(half)
+        return centres, halves
+
+    def _excess(self, rows, sags):
+        """How far points with a box around each reach beyond the patch: before and after its angles in the direction of the
+        sweep, below and above its stations.
+
+        The angles of a box whose centre is within 4 tolerances of the axis are counted from its half-size alone: with a
+        half-size under 2 tolerances it may then count less than the angles it holds, also where it holds the axis."""
+        first, cone = self.first, self.cone
+        axis = np.asarray(first.axis, dtype=float)
+        rows, sags = np.asarray(rows, dtype=float) - np.asarray(first.origin, dtype=float), np.asarray(sags)
+        z, x, y = (rows @ np.asarray(v, dtype=float) for v in (first.axis, first.radial_direction, first.circumferential_direction))
+        low, high = _axial_range(cone)
+        middle, half = cone.start_angle + cone.sweep_angle / 2, abs(cone.sweep_angle) / 2
+        wide = np.hypot(x, y)
+        turns = (np.arctan2(y, x) - middle + math.pi) % (2 * math.pi) - math.pi
+        turns = np.where(wide > 4 * self.tolerance, turns, 0.)
+        wide = np.maximum(wide, 4 * self.tolerance)
+        bent, sagged = 2 * np.linalg.norm(sags, axis=1) / wide, sags @ np.abs(axis)
+        bent = np.where(bent < 1, bent, math.pi)             # every angle from a half-size of half ``wide`` on
+        before, after = (float(max(0., np.max(side * turns + bent - half - self.rounding / wide))) for side in (-1, 1))
+        return before, after, max(0., float(low - (z - sagged).min())), max(0., float((z + sagged).max() - high))
+
+    def strip(self, begin, end, s0, s1):
+        """Where the cone between two angles and stations is within the tolerance of the plane: the ends of a chord, a
+        point of the cone beside its middle, and how far from the chord a point of that strip can be. None where the
+        strip is not followed by one angle at each station.
+
+        With ``u = t - phi`` the height ``h`` is met at ``cos(u) = -b0/A + (h - c)/(A s)``. So ``u`` is monotone in ``s``,
+        ``|u'| <= U = |h - c|/(A s^2 |sin(u)|)`` and ``|u''| <= U (2/s + U/|sin(u)|)``, which bounds its distance from the
+        line between its ends; and the point of the cone at an angle linear in ``s`` has a second derivative of at most
+        ``r' (2 |u'| + s u'^2)``."""
+        size, tolerance = math.sqrt(float(self.a2)), self.tolerance + self.rounding
+        # From the station ``at``: that of a cone that is nearly a cylinder is so large that its rounding is metres
+        at = (Fraction(s0) + Fraction(s1)) / 2
+        level, base = float(self.c + self.b0 * at), size * float(at)
+        s0, s1 = float(s0 - at), float(s1 - at)
+        branch = math.floor(min(begin - self.phi, end - self.phi) / math.pi)
+        turned = [min(max(angle - self.phi, branch * math.pi), (branch + 1) * math.pi) for angle in (begin, end)]
+        if max(begin - self.phi, end - self.phi) > (branch + 1) * math.pi or not size or s0 == s1:
+            return None
+        rows = [(level + base * math.cos(u), float(self.b0) + size * math.cos(u)) for u in turned]   # height at an end: p + q s
+        held = [s for s in (s0, s1) if min(p + q * s for p, q in rows) <= tolerance
+                and max(p + q * s for p, q in rows) >= -tolerance]
+        held += [s for p, q in rows if q for h in (-tolerance, tolerance) for s in [(h - p) / q]
+                 if min(s0, s1) < s < max(s0, s1)]
+        if len(held) < 2 or max(held) == min(held) or (float(at) + s0) * (float(at) + s1) <= 0:
+            return None
+        a, b = min(held), max(held)
+        cosines = [[(h - level - float(self.b0) * s) / (base + size * s) for h in (-tolerance, tolerance)] for s in (a, b)]
+        if any(abs(value) >= 1 for row in cosines for value in row):
+            return None
+        turns = [[math.pi * branch + math.acos(value) if branch % 2 == 0 else math.pi * (branch + 1) - math.acos(value)
+                  for value in row] for row in cosines]
+        sine = min(math.sqrt((1 - value) * (1 + value)) for row in cosines for value in row)
+        near, wide, long = *sorted((abs(float(at) + a), abs(float(at) + b))), b - a
+        most = (abs(float(self.c)) + tolerance) / (size * near * near * sine)
+        ends = [self.phi + sum(row) / 2 for row in turns]
+        off = max(abs(row[0] - row[1]) / 2 for row in turns) + most * (2 / near + most / sine) * long * long / 8
+        turn, rim = abs(ends[1] - ends[0]), abs(float(self.slope))
+        return (*(self._on_cone(angle, at + Fraction(s)) for angle, s in zip((*ends, sum(ends) / 2), (a, b, (a + b) / 2))),
+                rim * wide * off + rim * (2 * turn * long + wide * turn * turn) / 8)
+
+    def lowest_ruling(self):
+        """The ruling of the cone nearest to the plane."""
+        wide = max(self.ends, key=abs)
+        return tuple(self._on_cone(self._lowest(wide), s) for s in self.ends)
+
+    def level(self):
+        """Whether both rims lie in the direction of the plane to four times the tolerance: a plate square to the axis.
+        :func:`plane_cone_support` finds the circle of such a plate, and drops less than the tolerance of it."""
+        return math.sqrt(float(self.a2)) * max(abs(float(s)) for s in self.ends) <= 4 * self.tolerance
+
+    def touches(self):
+        """The points where the plane touches a rim from outside, or the tip of the cone, within the tolerance."""
+        for s in () if self.tangent else self.ends:
+            if self.at_tip(s):
+                if abs(float(self.c + self.b0 * s)) <= self.tolerance:
+                    yield self._on_cone(0.0, s)
+            elif not self.level() and 0 <= self._gap(s) <= self.tolerance:
+                yield self._on_cone(self._lowest(s), s)
+
+    def lines(self):
+        """Segments proved to lie within the tolerance of the whole section between the two ends of the cone, and the
+        section within it of them; empty where the plane is proved to miss the cone there; None without a proof."""
+        if self.tangent:
+            return (self.tangent,)
+        crossed = [s for s in self.ends if self.q(s) > 0 and not self.at_tip(s)]
+        if not crossed:
+            return None if self._reaches(*self.ends) else ()
+        budget = self.tolerance - self.rounding
+        if len(crossed) == 2:
+            return (tuple(tuple(self.point(side, s) for s in self.ends) for side in (-1.0, 1.0))
+                    if budget > 0 and self.straight(*self.ends, budget) else None)
+        tip, = (s for s in self.ends if s not in crossed)
+        if not self.at_tip(tip) or not self._straight_to_tip(budget):
+            return None
+        return tuple((self.point(side, crossed[0]), self._on_cone(0.0, exact(0.0))) for side in (-1.0, 1.0))
+
+    def _reaches(self, s0, s1):
+        """Whether the section has a point between two stations of one nappe, at any angle; one may be the apex."""
+        if not self.c:
+            return self.b0 * self.b0 < self.a2
+        if not s0 or not s1:
+            far = s0 or s1                                   # B runs from its value there to c/0, with the sign of c far
+            value = self.c / far + self.b0
+            return value * (1 if self.c * far > 0 else -1) < 0 or value * value < self.a2
+        low, high = sorted(self.c / s + self.b0 for s in (s0, s1))
+        return low < 0 < high or min(low * low, high * high) < self.a2
+
+    def straight(self, s0, s1, tolerance):
+        """Whether the arm between two crossed stations is proved to lie within ``tolerance`` of its chord.
+
+        ``sqrt(Q)'' = -c^2 A^2 / Q^(3/2)`` and ``Q`` is smallest at an end, so the error of the chord is at most
+        ``slope A c^2 (s1-s0)^2 / (8 min(Q)^(3/2))``. Points of the same station are compared: the bound holds both
+        ways. Decided exactly, squared."""
+        q = min(self.q(s0), self.q(s1))
+        return self.slope ** 2 * self.a2 * self.c ** 4 * (s1 - s0) ** 4 <= 64 * q ** 3 * exact(tolerance) ** 2
+
+    def _bend(self, s0, s1):
+        """The bound of :meth:`straight` in metres, rounded up."""
+        q = float(min(self.q(s0), self.q(s1)))
+        rise = abs(float(self.slope)) * math.sqrt(float(self.a2)) * float(self.c * (s1 - s0)) ** 2
+        return rise / (8 * q ** 1.5) * (1 + 1e-9) if q > 0 else math.inf
+
+    def _straight_to_tip(self, tolerance):
+        """Whether the section near the apex is proved to lie within ``tolerance`` of the two chords to the apex.
+
+        A point at distance ``x`` in angle from the pole has the station ``|c|/|B| <= pi |c| / (B' x)`` with
+        ``B'^2 = A^2 - b0^2``, so it is at most ``pi slope |c| / B'`` from the chord; the arms turn round within
+        ``2 |c| A / B'^2`` of the apex."""
+        pole2 = float(self.a2 - self.b0 * self.b0)
+        if pole2 <= 0.0:
+            return False
+        c, a = abs(float(self.c)), math.sqrt(float(self.a2))
+        return (math.pi * abs(float(self.slope)) * c / math.sqrt(pole2) + 2 * c * a / pole2 * self.lean) * (1 + 1e-9) <= tolerance
+
+    def _turns(self):
+        """The stations where the two arms meet: at ``phi`` and opposite to it."""
+        a = _exact_root(self.a2)
+        return tuple(-self.c / value if value else None for value in (self.b0 + a, self.b0 - a))
+
+    def chords(self, tolerance, check, judge):
+        """Chords that follow the whole section between the two ends of the cone, at any angle.
+
+        Each is proved to lie within ``tolerance`` of the section, and the section within ``tolerance`` of them: two
+        faces that hold no part of a chord have no crossing. ``judge(start, end, middle, bound)`` may settle a longer
+        stretch, which lies within ``bound`` of its chord and holds the point ``middle``: True yields it as it is, with
+        a third item, False drops it, None has it refined."""
+        low, high = sorted(self.ends)
+        reach, bound = exact(self.lean * (1 + 1e-9)), exact(tolerance)
+
+        def small(s, end):
+            """Whether the section from ``s`` to its turn at ``end`` lies within the tolerance of the chord across it."""
+            room = bound - abs(end - s) * reach
+            return room > 0 and 4 * self.slope ** 2 * self.q(s) <= self.a2 * room * room      # the width, squared
+
+        turns = self._turns()
+        stops = [low, *sorted(t for t in turns if t is not None and low < t < high), high]
+        for u, v in zip(stops, stops[1:]):
+            if self.q((u + v) / 2) <= 0:
+                continue                                          # no section between these stations
+            ends = []
+            for end, inner in ((u, v), (v, u)):
+                if self.q(end) > 0 and end not in turns:
+                    ends.append(end)
+                    continue
+                s = (end + inner) / 2
+                while not (self.q(s) > 0 and small(s, end)):
+                    _poll(check)
+                    s = (end + s) / 2
+                    if abs(end - s) * (1 << 160) < abs(end - inner):
+                        raise GeometryError(NEAR_APEX_REFUSAL)
+                _poll(check)
+                yield self.point(-1.0, s), self.point(1.0, s)
+                ends.append(s)
+            todo = [(*ends, side) for side in (-1.0, 1.0)]
+            while todo:
+                _poll(check)
+                s0, s1, side = todo.pop()
+                start, end = self.point(side, s0), self.point(side, s1)
+                if self.straight(s0, s1, tolerance):
+                    yield start, end
+                    continue
+                middle = (s0 + s1) / 2
+                verdict = judge(start, end, self.point(side, middle), self._bend(s0, s1))
+                if verdict:
+                    yield start, end, True
+                elif verdict is None:                             # ends: the bound falls with the square of the length
+                    todo += [(s0, middle, side), (middle, s1, side)]
+
+    def beside(self, point):
+        """The point of the section at the station of ``point``, on the arm that is nearer to it."""
+        s = exact(float(self.first.axial(np.asarray(point)))) + self.apex_z
+        return min((self.point(side, s) for side in (-1.0, 1.0)), key=lambda other: math.dist(other, point))
+
+
+def _exact_root(value):
+    """The square root of a non-negative Fraction to 200 bits below the leading one of its numerator."""
+    shift = 200 + max(0, value.denominator.bit_length() - value.numerator.bit_length())
+    return Fraction(math.isqrt((value.numerator * value.denominator) << (2 * shift)), value.denominator << shift)
 
 
 def _plane_through_apex(plane, cone, plan, tolerance, check):

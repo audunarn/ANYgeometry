@@ -13,7 +13,7 @@ from dataclasses import replace
 from ._planning_executor import freeze_model,thaw_model,pack,unpack
 from ._planning_qualification import QualificationDecline
 from ._planning_values import encode_value,decode_value,same
-from .material_arrangement import MaterialDomain,arrange_material
+from .material_arrangement import MaterialDomain,arrange_material,plan_trace_seams
 from .batch_intersections import _pair_paths,_domain_bounds
 
 
@@ -82,7 +82,7 @@ def stage_task(context,task):
         traces,points=decode_value(task['inputs'],limit=context.limits['walk_limit'],codec=context.value_codec,payload_limit=context.limits['payload_limit'])
         seam={} if task['seam']=='baseline' else {'seam_policy':task['seam']}
         result=arrange_material(domain,traces,points=points,tolerance=task['tolerance'],
-            area_tolerance=task['area_tolerance'],cancellation_check=lambda:False,**seam)
+            area_tolerance=task['area_tolerance'],cancellation_check=lambda:False,**seam,**plan_trace_seams(domain))
     else:raise QualificationDecline('unknown stage task')
     return json.dumps(encode_value(result,limit=context.limits['walk_limit'],codec=context.value_codec,payload_limit=context.limits['payload_limit']),sort_keys=True,separators=(',',':'),allow_nan=False)
 

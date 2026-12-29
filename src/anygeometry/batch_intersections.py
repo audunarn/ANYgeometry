@@ -61,7 +61,9 @@ from ._imprint_surface_check import quadric_edges, require_new_edges_on_supports
 from .identity import EntityHandle
 from . import r3_source_stations
 from .material_arrangement import (ArrangementPath, ArrangementPoint, ArrangementCell, MaterialDomain,
-                                   MaterialArrangement, arrange_material, _clip, _clip_intervals)
+                                   MaterialArrangement, arrange_material, on_face, plan_trace_seams, segment_on_support,
+                                   _beside, _chord_bound, _clear_of, _clip, _clip_intervals, _closest, _foot,
+                                   _inside_edges, _nearest_on)
 from .member_arrangements import (MemberAxisArrangement, MemberPointContact,
                                   plan_member_arrangements)
 from .predicates import IntersectionDimension, IntersectionKind, qualified_plane_plane
@@ -2942,6 +2944,379 @@ def _witnessed_pair(first, second, model, tolerance, check, plan, point_contacts
         raise _WitnessRefusal() from error
 
 
+def _steep_curves(first, second, clip, candidates, tolerance, check, shared=()):
+    """The curves of a plate and a cone patch for which the ordinary route found nothing at all.
+
+    That route looks for the section and its ends by the angle about the axis. Where the section runs along the rulings
+    (a plane past the apex at a rounding, or parallel to a ruling) it can miss all of it. This one answers with lines
+    or charts proved to be all that both faces hold of the section, with nothing where the faces are proved to be apart
+    (:func:`_apart`), or with a typed refusal. Point contacts are added to ``candidates``. ``shared`` are the corners
+    that the two faces have in common."""
+    from .quadric_supports import NEAR_APEX_REFUSAL, charts_support, steep_section
+    plane, cone = (first, second) if isinstance(first.support, Plane) else (second, first)
+    section = steep_section(plane.support, cone.support, tolerance, [path.curve for loop in cone.boundaries for path in loop])
+    if section is None:
+        return ()
+    touches = list(section.touches())
+    edges = [[path for loop in face.boundaries for path in loop] for face in (plane, cone)]
+    common = {path.source_edge for path in edges[0]} - {None}
+    joints = [path.curve for path in edges[1] if path.source_edge in common]
+
+    def clipped(curves):
+        return tuple(part for curve in curves for whole in clip(first, curve) for part in clip(second, whole))
+
+    def published(curves, points=(), known=(), followed=None):
+        """The answer, where every curve from end to end and every contact lies on both finite faces by one distance in
+        space, and the faces are proved to be apart away from it, from the curves ``known`` and from what they have in
+        common. Not so where chords have ``followed`` the section, up to a quarter of the tolerance from it, and have found
+        all of it that both faces hold: then those stand for the curves."""
+        faces = first, second
+        held = (all(_held_throughout(face, curve, tolerance, check) for curve in curves for face in faces) if followed is None
+                else all(on_face(face, curve.evaluate(t), tolerance) for curve in curves for t in (0., 1.) for face in faces)
+                and all(_held_throughout(face, part, .75 * tolerance, check) for part in followed for face in faces))
+        if not held:
+            raise GeometryError(NEAR_APEX_REFUSAL)
+        candidates[:] = [point for point in (*touches, *candidates, *points)
+                         if all(on_face(face, point, tolerance) for face in faces)]
+        near = [*curves, *known, *joints, *(LinePath(tuple(point), tuple(point)) for point in (*shared, *candidates))]
+        if candidates and not section.level():
+            near.append(LinePath(*section.lowest_ruling()))
+        if followed is None and not _apart(section, plane, cone, near, tolerance, check):
+            raise GeometryError(NEAR_APEX_REFUSAL)
+        return tuple(curves)
+
+    if section.level():
+        # No circle was found. A rim within the tolerance of the plate all the way stands for it.
+        return published([held for path in edges[1] if path.source_edge not in common and type(path.curve) is not LinePath
+                          and _off_plane(path.curve, plane.support) <= tolerance
+                          for held in _clip(plane, path.curve, tolerance, check)])
+    lines = section.lines()
+    if lines is not None:
+        curves = clipped(LinePath(start, end) for start, end in lines)
+        # Two faces that have an edge in common are joined there already. So are two that are tangent to each other along
+        # the straight edge they both end on: they do not cross.
+        joined = [[one.curve, other.curve] for one in edges[0] for other in edges[1]
+                  if type(one.curve) is LinePath and type(other.curve) is LinePath and (
+                      section.tangent or one.source_edge is not None and one.source_edge == other.source_edge)]
+        free = lambda curves: [curve for curve in curves if not any(
+            all(point_parameters(edge, curve.evaluate(t), tolerance=2 * tolerance) for edge in pair for t in (0., 1.))
+            for pair in joined)]
+        kept = free(curves)
+        if section.tangent and (kept or curves and not joints) and section.width() > tolerance and not _ruling_holds(
+                section, curves, kept, free(_parts_in_both(section, first, second, tolerance, check)[0]), tolerance):
+            raise GeometryError(NEAR_APEX_REFUSAL)
+        return published(kept, known=curves)
+    parts, corners, cut = _parts_in_both(section, first, second, tolerance, check)
+    if not parts:                                            # at most corners of a face that touch the section
+        return published((), corners)
+    candidates.clear()
+    curves = clipped(charts_support(cone.support, plane.support, tolerance=tolerance,
+                                    cancellation_check=lambda: (check() or False)).curves)
+    if _same_stretches(section, curves, parts, tolerance) and all(
+            any(math.dist(corner, point) <= tolerance for point in candidates)
+            or any(point_parameters(curve, corner, tolerance=tolerance) for curve in curves) for corner in corners):
+        return published(curves, followed=cut)
+    raise GeometryError(NEAR_APEX_REFUSAL)
+
+
+def _off_plane(curve, plane):
+    """How far a curve can be from a plane at most, from its coefficients; infinite where it gives none."""
+    normal = np.asarray(plane.normal) / np.linalg.norm(plane.normal)
+    height = lambda point: float((np.asarray(point) - np.asarray(plane.origin)) @ normal)
+    if type(curve) is EllipticArc:
+        level, p, q = height(curve.center), float(normal @ curve.u_vector), float(normal @ curve.v_vector)
+        angles = [curve.start_angle, curve.start_angle + curve.sweep_angle]
+        low, high = min(angles), max(angles)
+        angles += [t for k in (0, 1) for t in [low + (math.atan2(q, p) + k * math.pi - low) % math.tau] if t < high]
+        return max(abs(level + p * math.cos(t) + q * math.sin(t)) for t in angles)
+    if type(curve) in (LinePath, BezierPath):
+        return max(abs(height(point)) for point in (curve.controls if type(curve) is BezierPath else (curve.start, curve.end)))
+    return math.inf
+
+
+def _held_throughout(face, curve, tolerance, check):
+    """Whether a curve is proved to lie within the tolerance of a trimmed face from end to end, by one distance in space.
+
+    A piece of it does so where no edge comes nearer to it than twice its distance from the support, so that it is inside
+    the edges as its middle is; or where it stays beside one edge; or where its middle lies on the face with half its length
+    to spare. Else it is halved, down to a small part of the tolerance."""
+    support, edges = face.support, [path.curve for loop in face.boundaries for path in loop]
+    near_support = ((lambda slack: segment_on_support(support, curve.start, curve.end, slack)) if type(curve) is LinePath
+                    else (lambda slack: type(support) is Plane and _off_plane(curve, support) <= slack))
+    slack = next((slack for slack in (tolerance / 64, tolerance / 4, tolerance) if near_support(slack)), None)
+    tip = min(.25, tolerance / 4 / max(tolerance, float(np.linalg.norm(np.subtract(curve.evaluate(1.), curve.evaluate(0.))))))
+    todo = [(0., tip), (tip, 1 - tip), (1 - tip, 1.)]        # most lines end on an edge and are clear of all in between
+    for _ in range(1024):
+        if not todo:
+            return True
+        check()
+        lower, upper = todo.pop()
+        a, b, off = _chord_bound(curve, lower, upper)
+        middle, half = (lower + upper) / 2, float(np.linalg.norm(b - a)) / 2
+        point, close = np.asarray(curve.evaluate(middle), dtype=float), edges
+        if slack is not None:
+            chord = LinePath(tuple(a), tuple(b))
+            close = [edge for edge in edges if not _clear_of(chord, edge, off + 2 * slack)]
+            if not close:                                    # all of it is inside, or all of it outside beside an edge
+                if _inside_edges(face, _foot(support, point), tolerance):
+                    continue
+                close = edges
+        if any(_beside(curve, lower, upper, edge, tolerance) for edge in close):
+            continue
+        room = tolerance - half - 2 * off
+        try:
+            if room > 0 and on_face(face, point, room):
+                continue
+        except GeometryError:                                # a band under the rounding of the face decides nothing
+            pass
+        if half + off <= tolerance / 256 or not lower < middle < upper or not on_face(face, point, tolerance):
+            return False
+        todo += [(lower, middle), (middle, upper)]
+    return False
+
+
+def _apart(section, plane, cone, known, tolerance, check):
+    """Whether a plate and a cone patch are proved to come no nearer to each other than the tolerance.
+
+    Not counted is what lies beside a curve or a point that is ``known``: up to twice as far as the
+    plane stays within the tolerance of a rim beside the point where it touches it (1e-4 m on a radius of 2 m for a plate
+    along the wall, more for one that is nearly square to the axis).
+
+    The patch is halved, in angle or along its rulings, until each cell is clear: all of it is further than the tolerance
+    from the plane, or it is off one of the two faces, because no edge of that face comes near and one point is off it. For
+    a slanted cell it is enough that the strip of it near the plane is off (:meth:`SteepSection.strip`). A cell that both
+    faces hold ends it, and so does a cell that stays open."""
+    support, rim = cone.support, abs(float(section.slope))
+    steep = 1 / section.lean if section.level() else math.sqrt(float(section.a2)) / rim
+    beside = 2 * math.sqrt(2 * tolerance * rim * max(abs(float(s)) for s in section.ends) / steep)
+    margin = 2 * max(tolerance, section.rounding)
+    normal, origin = np.asarray(plane.support.normal), np.asarray(plane.support.origin)
+    normal = normal / np.linalg.norm(normal)
+    curves = [[path.curve for loop in face.boundaries for path in loop] for face in (plane, cone)]
+    # a ball around a straight edge or a Bezier curve; nothing is known so fast of the others
+    middles = [np.array([curve.evaluate(.5) for curve in own], dtype=float) for own in curves]
+    halves = [np.array([math.dist(curve.start, curve.end) / 2 if type(curve) is LinePath
+                        else max(math.dist(point, middle) for point in curve.controls) if type(curve) is BezierPath
+                        else math.inf for curve, middle in zip(own, centres)]) for own, centres in zip(curves, middles)]
+    edges = [np.arange(len(own)) for own in curves]
+
+    def close(i, chord, reach, own):
+        """The edges among ``own`` that may be as near to a chord as ``reach``."""
+        centre, half = np.asarray(chord.evaluate(.5)), math.dist(chord.start, chord.end) / 2
+        far = reach * (1 + 1e-9) + half + 1e-12 * float(np.abs(centre).max() + half)
+        return [k for k in np.asarray(own)[np.linalg.norm(middles[i][own] - centre, axis=1) - halves[i][own] <= far]
+                if not _clear_of(chord, curves[i][k], reach)]
+
+    def clear(chord, point, bound):
+        """Whether the points of the cone within ``bound`` of a chord and within the tolerance of the plane are all off one
+        of the faces, as ``point`` is. On the way from it to them no foot on the plane passes an edge that is further from
+        the chord than ``bound`` and the height of that way."""
+        height = float((point - origin) @ normal)
+        for i, face, foot, reach in ((0, plane, point - height * normal, bound + max(abs(height), tolerance)),
+                                     (1, cone, point, bound)):
+            if edges[i] is not None and not close(i, chord, reach + 2 * section.rounding, everything[i]) and not (
+                    face.contains(LinePath(tuple(foot), tuple(foot)), 0., tolerance)):
+                return True
+        return False
+
+    everything = edges
+    todo = [(*section.angles, *section.ends, edges)]
+    for _ in range(1024):
+        if not todo:
+            return True
+        check()
+        begin, end, s0, s1, edges = todo.pop()
+        least, most, turning, along = section.heights(begin, end, s0, s1)
+        if least > tolerance + section.rounding or most < -tolerance - section.rounding:
+            continue
+        angle, station = (begin + end) / 2, (s0 + s1) / 2
+        radius, wide = rim * float(max(abs(s0), abs(s1))), abs(end - begin)
+        length, middle = abs(float(s1 - s0)) * section.lean, np.asarray(section._on_cone(angle, station))
+        if wide > 2:                                         # no chord stands for so much of a turn
+            todo += [(begin, angle, s0, s1, edges), (angle, end, s0, s1, edges)]
+            continue
+        split = None                                         # in angle, or along the rulings
+        if radius * wide <= beside or length <= beside:
+            around = [np.asarray(section._on_cone(t, s)) for t in (begin, angle, end) for s in (s0, station, s1)]
+            by = [np.reshape([np.linalg.norm(_nearest_on(curve, p) - p) <= beside for p in around], (3, 3)) for curve in known]
+            passed = [around[k] for k in ((1, 4, 7) if radius * wide > length else (3, 4, 5))]
+            if any(own.all() and _runs_along(curve, passed, beside) for curve, own in zip(known, by)):
+                continue
+            if any(own.all(axis=1).any() for own in by) and radius * wide > beside / 4:           # up to some angle
+                split = True
+            elif any(own.all(axis=0).any() for own in by) and length > beside / 4:                # up to some station
+                split = False
+        if radius * wide <= length:
+            chord, bound = LinePath(section._on_cone(angle, s0), section._on_cone(angle, s1)), radius * wide / 2
+        else:
+            chord = LinePath(section._on_cone(begin, station), section._on_cone(end, station))
+            bound = radius * wide * wide / 8 + length / 2
+        # an edge that is twice as far as the cell reaches is no matter for its halves either
+        reach = 2 * bound + margin
+        edges = [own if own is None else close(i, chord, reach, own) for i, own in enumerate(edges)]
+        height, off = float((middle - origin) @ normal), False
+        for i, (face, point) in enumerate(((plane, middle - height * normal), (cone, middle))):
+            if not off and edges[i] == [] and (face is cone or abs(height) <= bound + margin):
+                edges[i] = None                              # held, and so are its halves
+                off = not face.contains(LinePath(tuple(point), tuple(point)), 0., tolerance)
+        strip = None if off or not any(edges) else section.strip(begin, end, s0, s1)
+        if off or strip is not None and clear(LinePath(*strip[:2]), np.asarray(strip[2]), strip[3]) or (
+                bound <= tolerance and any(edges) and clear(chord, middle, bound)):
+            continue
+        if edges == [None, None] and max(turning, along) <= tolerance:
+            return False
+        fine = [size <= tolerance / 16 for size in (radius * wide, length)]
+        if all(fine):
+            return False
+        # an edge along the cell needs a narrower one, an edge across it a shorter
+        outer = [chord.subcurve(0., .25), chord.subcurve(.75, 1.)]
+        across = lambda: any(_clear_of(part, curves[i][k], reach) for i in (0, 1) for k in edges[i] or () for part in outer)
+        if split is not None:
+            pass
+        elif radius * wide <= min(beside / 4, length) and known and across() or strip is not None and not known:
+            split = False                                    # the strip gets shorter
+        elif (least < -tolerance or most > tolerance) and not turning / 2 <= along <= 2 * turning:
+            split = turning > along
+        else:
+            split = (radius * wide > length) == (not any(edges) or across())
+        if fine[0 if split else 1]:
+            split = not split
+        todo += ([(begin, angle, s0, s1, edges), (angle, end, s0, s1, edges)] if split
+                 else [(begin, end, s0, station, edges), (begin, end, station, s1, edges)])
+    return False
+
+
+def _runs_along(curve, points, beside):
+    """Whether a curve that passes near the start, the middle and the end of a cell does so without leaving in between.
+
+    A line does. Any other could reach the next point round the other side of the cone: so each part of it is proved to
+    stay in a ball that has no room for that."""
+    if type(curve) is LinePath:
+        return True
+    stations = [_closest(curve, point)[0] for point in points]
+    for p, q, lower, upper in zip(points, points[1:], stations, stations[1:]):
+        centre, reach = (p + q) / 2, float(np.linalg.norm(q - p)) + 2 * beside
+        todo = [(min(lower, upper), max(lower, upper))]
+        for _ in range(64):
+            if not todo:
+                break
+            low, high = todo.pop()
+            a, b, off = _chord_bound(curve, low, high)
+            ends = max(float(np.linalg.norm(a - centre)), float(np.linalg.norm(b - centre)))
+            if ends + off > reach:
+                if low == high or ends - off > reach:
+                    return False
+                todo += [(low, (low + high) / 2), ((low + high) / 2, high)]
+        if todo:
+            return False
+    return True
+
+
+def _parts_in_both(section, first, second, tolerance, check):
+    """What both faces hold of a :class:`SteepSection`: the parts of chords proved to follow all of it within a quarter
+    of the tolerance, the points where a corner of a face only touches it, and those of the parts that end at an edge."""
+    from .quadric_supports import NEAR_APEX_REFUSAL
+    faces = first, second
+    edges = [[path.curve for loop in face.boundaries for path in loop] for face in faces]
+    fine = tolerance / 4 - section.rounding
+    coarse = fine <= 0                                       # chords can then only prove that the faces are apart
+
+    def judge(start, end, middle, bound):
+        """Whether both faces hold a stretch. Where no edge of a face comes near, all of it is like its middle there."""
+        chord, reach, held = LinePath(start, end), bound + 2 * max(tolerance, section.rounding), True
+        if not bound < math.dist(start, end):
+            return None
+        for face, own in zip(faces, edges):
+            if not all(_clear_of(chord, edge, reach) for edge in own):
+                held = None
+            elif not face.contains(LinePath(middle, middle), 0., tolerance):
+                return False
+        return held
+
+    parts, touches, cut = [], [], []
+    for start, end, *whole in section.chords(4 * section.rounding if coarse else fine, lambda: (check() or False), judge):
+        chord = LinePath(start, end)
+        if coarse:
+            if whole or judge(start, end, start, 0.) is not False:
+                raise GeometryError(NEAR_APEX_REFUSAL)
+        elif whole:
+            parts.append(chord)
+        elif math.dist(start, end) <= tolerance:             # too short to cut: a point
+            touches.append(start)
+        else:
+            for a, b in _clip_intervals(first, chord, tolerance, check, isolated_contacts=touches):
+                piece = chord.subcurve(a, b)
+                held = [piece.subcurve(u, v) for u, v in _clip_intervals(
+                    second, piece, tolerance, check, isolated_contacts=touches)]
+                parts += held
+                cut += held
+    # a part too short for a curve is a point, and an end that two chords share is none of its own
+    touches += [part.evaluate(.5) for part in parts if math.dist(part.start, part.end) <= tolerance]
+    parts = [part for part in parts if math.dist(part.start, part.end) > tolerance]
+    corners = []
+    for point in touches:
+        if (not any(math.dist(point, corner) <= 4 * tolerance for corner in corners)
+                and not any(point_parameters(part, point, tolerance=2 * tolerance) for part in parts)
+                and all(on_face(face, point, tolerance) for face in faces)):
+            corners.append(tuple(map(float, point)))
+    return parts, corners, [part for part in cut if math.dist(part.start, part.end) > tolerance]
+
+
+def _ruling_holds(section, curves, kept, parts, tolerance):
+    """Whether the ruling along which a plate is tangent stands for ``parts``: what both faces hold of the section.
+
+    A plate deeper by a last digit has two arms beside that ruling, up to 1e-7 m or so from it. What both faces hold of
+    an arm they must hold of the ruling, up to that distance at an end. An edge of a face that runs between the two
+    fails that. A ruling that is not ``kept``, because it runs along an edge of both, stands for no arm."""
+    ends = lambda pieces: [sorted(float(section.first.axial(np.asarray(piece.evaluate(t)))) for t in (0., 1.))
+                           for piece in pieces]
+    slack, held, arms = 2 * section.width() + 4 * tolerance, ends(curves), ends(parts)
+    return not (arms and len(kept) < len(curves)) and all(
+        any(low - slack <= a and b <= high + slack for low, high in held) for a, b in arms)
+
+
+def _same_stretches(section, curves, parts, tolerance):
+    """Whether charts and chords hold the same stretches of a :class:`SteepSection`, by the ends of each in metres.
+
+    Angles do not tell: along a ruling a step in angle of one rounding can be a step of any length. A chord may be a
+    quarter of the tolerance off the section, so three quarters are left for each end and gap."""
+    near = .75 * tolerance
+
+    def chained(items):
+        chains = []
+        for item in items:
+            chain = [*(tuple(map(float, item.evaluate(t))) for t in (0., 1.)), [item]]
+            for other in chains[:]:
+                for a, b in ((0, 0), (0, 1), (1, 0), (1, 1)):
+                    if math.dist(chain[a], other[b]) <= near:
+                        chain = [chain[1 - a], other[1 - b], chain[2] + other[2]]
+                        chains = [kept for kept in chains if kept is not other]
+                        break
+            chains.append(chain)
+        return chains
+
+    def holds(part, point):
+        """Whether a chord follows the section past ``point``. A stretch taken as a whole is no close chord: by station."""
+        low, high, station = (float(section.first.axial(np.asarray(p))) for p in (part.start, part.end, point))
+        return bool(point_parameters(part, point, tolerance=tolerance)) or (
+            min(low, high) < station < max(low, high) and math.dist(section.beside(point), section.beside(
+                part.evaluate((station - low) / (high - low)))) <= tolerance)
+
+    charts, stretches = chained(curves), chained(parts)
+    if len(charts) != len(stretches):
+        return False
+    for start, end, own in charts:
+        middle = max(own, key=lambda curve: math.dist(curve.evaluate(0.), curve.evaluate(1.))).evaluate(.5)
+        for stretch in stretches:
+            if any(holds(part, middle) for part in stretch[2]) and any(
+                    math.dist(start, stretch[a]) <= near and math.dist(end, stretch[1 - a]) <= near for a in (0, 1)):
+                stretches = [kept for kept in stretches if kept is not stretch]
+                break
+        else:
+            return False
+    return True
+
+
 def _pair_paths_exact(first, second, model, tolerance, check, *, point_contacts=None, face_tolerances=None,
                       _shadow=None, _witness=None, cap_events=False):
     """The exact pair stage. With ``_shadow`` (a dict) it runs only the support stage, in full and
@@ -3011,8 +3386,13 @@ def _pair_paths_exact(first, second, model, tolerance, check, *, point_contacts=
             return _coplanar_traces(first, second, tolerance, check, model)
         paths = (*result.curves, *(LinePath(start, end) for start, end in result.segments))
     elif isinstance(a, Cone) or isinstance(b, Cone):
-        from .quadric_supports import cone_support
-        result = cone_support(a, b, tolerance=tolerance, cancellation_check=lambda: (check() or False))
+        from .quadric_supports import SupportIntersection, cone_support
+        try:
+            result = cone_support(a, b, tolerance=tolerance, cancellation_check=lambda: (check() or False))
+        except (np.linalg.LinAlgError, ZeroDivisionError):
+            if not isinstance(a, Plane) and not isinstance(b, Plane):
+                raise
+            result = SupportIntersection()                   # a parabola to rounding has no ellipse: ``_steep_curves``
         if result.coincident:
             _mark_coincident(_shadow)
             return _coplanar_traces(first, second, tolerance, check, model)
@@ -3123,14 +3503,30 @@ def _pair_paths_exact(first, second, model, tolerance, check, *, point_contacts=
     with _timed_phase('intersection_clipping'):
         curves=tuple(part for path in paths for clipped in clip(first,path)
                      for part in clip(second,clipped))
-    if point_contacts is not None:
-        for point in candidates:
+    def record(proved=False):
+        """Add the points that both faces hold, or are ``proved`` to hold; whether there are any."""
+        held=False
+        for point in () if point_contacts is None else candidates:
             check()
             station=LinePath(tuple(point),tuple(point))
-            if (first.contains(station,0.,tolerance) and second.contains(station,0.,tolerance)
-                    and not any(point_parameters(curve,point,tolerance=tolerance) for curve in curves)
-                    and not any(np.linalg.norm(np.asarray(point)-old)<=tolerance for old in point_contacts)):
-                point_contacts.append(tuple(point))
+            if proved or first.contains(station,0.,tolerance) and second.contains(station,0.,tolerance):
+                held=True
+                if (not any(point_parameters(curve,point,tolerance=tolerance) for curve in curves)
+                        and not any(np.linalg.norm(np.asarray(point)-old)<=tolerance for old in point_contacts)):
+                    point_contacts.append(tuple(point))
+        return held
+    # (without a list for contacts the ordinary answer stands: a contact in it could not be told)
+    if not record() and not curves and point_contacts is not None and {type(a), type(b)} == {Plane, Cone}:
+        candidates.clear()
+        with _timed_phase('intersection_clipping'):
+            used=[{vertex for loop in face.boundaries for path in loop if path.source_edge is not None
+                   for vertex in (model.edges[path.source_edge].start,model.edges[path.source_edge].end)}
+                  for face in (first,second)]
+            shared=[tuple(map(float,model.vertices[vertex].position)) for vertex in used[0] & used[1]]
+            curves=_steep_curves(first,second,clip,candidates,tolerance,check,shared)
+        # a corner that the two faces share is no contact of its own
+        candidates[:]=[point for point in candidates if not any(math.dist(point,corner)<=2*tolerance for corner in shared)]
+        record(proved=True)
     return curves
 
 
@@ -3702,7 +4098,8 @@ def _prepare_intersections(model, operands, *, policy, route,
                 def face_step():
                     return arrange_material(domain, traces[face_id], tolerance=face_tolerance,
                                             area_tolerance=area_tolerance, points=points[face_id],
-                                            cancellation_check=lambda: (check() or False), **seam_options)
+                                            cancellation_check=lambda: (check() or False), **seam_options,
+                                            **plan_trace_seams(domain))
                 arrangement = face_step() if _reuse is None else _reuse.arrangement(
                     domain, traces[face_id], points[face_id], face_tolerance, area_tolerance, _seam_policy, check,
                     face_step)
@@ -3716,7 +4113,7 @@ def _prepare_intersections(model, operands, *, policy, route,
             face_id=task['face']
             value=arrange_material(domains[face_id],traces[face_id],points=points[face_id],
                 tolerance=task['tolerance'],area_tolerance=task['area_tolerance'],
-                cancellation_check=lambda:(check() or False),**seam_options)
+                cancellation_check=lambda:(check() or False),**seam_options,**plan_trace_seams(domains[face_id]))
             # Same-process stage: normalise inside the task, directly after this face's arrangement as in
             # serial (its diagnostics are then published in task order with the arrangement's).
             return _normalise_cells(value) if in_process else value
