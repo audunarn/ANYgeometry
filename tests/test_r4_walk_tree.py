@@ -1181,7 +1181,7 @@ def test_a_value_of_another_type_or_only_equal_goes_to_the_walks_own_route(monke
             except Exception as error:
                 return type(error).__name__, re.sub("0x[0-9A-Fa-f]+", "", str(error))
         whole = [ask(), ask()][0]
-        held = tree_of(model, face)
+        held, record = tree_of(model, face), model.faces[face]
         assert type(held) is wt.WalkTree
         for key, (holder, name) in _rows(model, face).items():
             old = holder[name] if type(holder) is dict else getattr(holder, name)
@@ -1195,7 +1195,8 @@ def test_a_value_of_another_type_or_only_equal_goes_to_the_walks_own_route(monke
             for kept in (True, False):
                 _put(holder, name, WRONG[wrong](old))
                 del _Foreign.used[:]
-                key_now = wt.content(model, model._faces[face])
+                # The store and the view of the faces are asked one step before the key.
+                key_now = wt.TreeUse.of(model, face) if name in ("faces", "_faces") else wt.content(model, record)
                 assert not _Foreign.used and not wt._same(key_now, model._material_domain_cache["tree", face][0]), key
                 with monkeypatch.context() as patch:
                     if not kept:

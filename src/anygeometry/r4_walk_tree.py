@@ -236,7 +236,9 @@ def content(model, face):
 def _content(model, face):
     surface = _exact(face, Face).surface
     scalars = _CYLINDER if type(surface) is Cylinder else _CONE if type(surface) is Cone else None
-    if (scalars is None or face.parameterization is not None and face.parameterization is not surface
+    if scalars is None:
+        return None
+    if (face.parameterization is not None and face.parameterization is not surface
             or len(vars(surface)) != len(scalars)+len(_VECTORS)):
         raise _NotStored
     edges, vertices = _shown(model.edges, model._edges), _shown(model.vertices, model._vertices)
