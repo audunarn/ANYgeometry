@@ -312,6 +312,106 @@ def test_a_plain_sector_pays_nothing_after_its_first_query(monkeypatch, make):
     assert [outcome(model, face, point) for point in points] == expected
 
 
+class _Shut(GeometryModel):
+    """A subclass that lets nothing private be read while it is shut."""
+    shut = ()
+
+    def __getattribute__(self, name):
+        if name in _Shut.shut:
+            raise AttributeError(f"{name} is unavailable in this scope")
+        return super().__getattribute__(name)
+
+
+@pytest.mark.parametrize("make", ["sector", "panel"])
+def test_nothing_of_a_model_is_read_before_its_type_is_known(monkeypatch, make):
+    """Main's route reads the private cache of a subclass only where it keeps a domain: not inside a transaction."""
+    quick_edges(monkeypatch)
+    model, face, world = sector() if make == "sector" else panel()
+    expected = outcome(model, face, world(.8, 1.))
+    model.__class__ = _Shut
+    try:
+        with model.transaction():
+            _Shut.shut = "_material_domain_cache",
+            assert outcome(model, face, world(.8, 1.)) == expected
+        _Shut.shut = tuple(vars(model))
+        assert wt.TreeUse.of(model, face) is None
+    finally:
+        _Shut.shut = ()
+
+
+def test_a_face_noted_as_not_walked_is_asked_again_under_another_tolerance(monkeypatch):
+    """The note holds the tolerance it was made under, and no domain that main's route has replaced since."""
+    from anygeometry.generators import cylinder
+    quick_edges(monkeypatch)
+    model, face, world = sector(radius=100., height=200., levels=(50., 150.), slopes=(20., -20.))
+    policy, point = model.tolerance, world(.8, 100.)
+    model.set_document_settings(tolerance=dataclasses.replace(policy, length=1.))
+    outcome(model, face, point)
+    assert tree_of(model, face) is False                    # no pieces under so wide a band
+    model.set_document_settings(tolerance=policy)
+    assert [outcome(model, face, point) for _ in range(2)] == walked(monkeypatch, model, face, [point]*2)
+    assert type(tree_of(model, face)) is wt.WalkTree
+    plain = cylinder(1., 3., circumferential_segments=8)
+    face = next(iter(plain.faces))
+    plain.project_to_face(face, plain.faces[face].surface.evaluate(.5, .5))
+    entry = plain._material_domain_cache["tree", face]
+    assert entry[0] is plain.tolerance and entry[1] is False and entry[3] is None
+
+
+@pytest.mark.parametrize("change", ["nothing", "other tag", "point of A", "point of B", "radius of A", "radius of B", "remove B",
+                                    "slot of A on B"])
+def test_a_saved_setup_left_on_another_face_costs_only_time(monkeypatch, change):
+    """The kept pieces answer without a domain, so the model's one saved setup (key -1) stays where main's route would have moved
+    it. It is used only for the very face, revision and tolerance it was made for, and only when a bitwise fingerprint of every
+    stored input agrees: the walk after it gives main's answers."""
+    quick_edges(monkeypatch)
+
+    def two():
+        model, first, world = panel()
+        other, _, _ = panel()
+        before, up = set(model.faces), np.eye(4)
+        up[2, 3] = 4.
+        model.insert_model(other, matrix=up)
+        return model, first, next(iter(set(model.faces)-before)), world
+
+    def run(pieces):
+        model, first, second, world = two()
+        moved = [0., 0., 4.]
+        found = [outcome(model, first, world(.8, 1.)), outcome(model, first, world(.8, 1.)),
+                 outcome(model, second, np.add(world(.8, 1.), moved)), outcome(model, first, world(1.6, 1.))]
+        held = model._material_domain_cache[-1][2]
+        assert held is model.faces[second if pieces else first]        # what this test is about
+        if change == "other tag":
+            model.tag(EntityRef("edge", model.faces[first].loop[0].edge), "some tag")
+        elif change.startswith("point"):
+            face = first if change[-1] == "A" else second
+            edge = model.edges[model.faces[face].loop[0].edge]
+            position = model.vertices[edge.start].position
+            model.move_point(edge.start, *(position+(0., 0., 5e-10)))
+        elif change.startswith("radius"):
+            _surface_radius(model, first if change[-1] == "A" else second)          # in place: the cache is not cleared
+        elif change == "remove B":
+            model.remove_face(second)
+        elif change == "slot of A on B":
+            revision, policy, _, slot = model._material_domain_cache[-1]
+            model._material_domain_cache[-1] = revision, policy, model.faces[second if held is model.faces[first] else first], slot
+        for face, up in ((first, 0.), (second, 4.)):
+            if face not in model.faces:
+                continue
+            for angle, height in ((.300001, 1.), (.8, .701), (1.2, 1.4), (.9, 1.)):    # near an edge and clear, walked
+                model._material_domain_cache.pop(("tree", face), None)
+                model._material_domain_cache.pop(("cover", face), None)
+                try:
+                    found.append(outcome(model, face, np.add(world(angle, height), (0., 0., up))))
+                except GeometryError as error:
+                    found.append((type(error).__name__, str(error)))
+        return found
+    branch = run(True)
+    with monkeypatch.context() as patch:
+        patch.setattr(wt.TreeUse, "of", classmethod(lambda cls, model, face_id: None))
+        assert run(False) == branch
+
+
 def test_the_boxes_of_a_full_turn_face_are_proved_as_by_walks():
     # ``closest_point_normals`` waits for a cover that an answer "inside" has proved: the pieces must not hide it.
     model, face, world = panel()

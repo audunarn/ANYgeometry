@@ -537,7 +537,7 @@ class WalkTree:
 
 class TreeUse:
     """The kept tree of one face for one projection call. ``tree``: None (no walk has answered yet), a ``WalkTree``, or
-    False (the face is not walked by ``AngularLoop.classify``; kept so that it is not looked at again).
+    False (the face is not walked by ``AngularLoop.classify``; noted with the tolerance, so that it is not looked at again).
 
     Kept in the model's own cache, which every transaction, rollback and clone clears, under the face's content, and only when
     that reads the same after the walk. No lock: two threads can only repeat work.
@@ -554,10 +554,14 @@ class TreeUse:
     def of(cls, model, face_id):
         """The use of the committed face, or None when its queries go to the walk (``walks_plainly``; also while the caller
         has NumPy report underflow, which a walk may meet). Raises what ``_material_domain`` raises."""
+        from .model import GeometryModel
+        if type(model) is not GeometryModel:            # before anything of it is read
+            return None
         key = "tree", int(face_id)
         held = model._material_domain_cache.get(key)
-        # First what costs nothing: a face noted as not walked this way goes to the walk's own route, whatever else holds.
-        if (held is not None and held[1] is False and type(model._faces) is dict and held[2] is model._faces.get(face_id)
+        # Then what costs nothing: a face noted as not walked this way goes to the walk's own route, whatever else holds.
+        if (held is not None and held[1] is False and held[0] is model.tolerance
+                and type(model._faces) is dict and held[2] is model._faces.get(face_id)
                 or not walks_plainly(model) or np.geterr()["under"] != "ignore"):
             return None
         try:
@@ -571,12 +575,12 @@ class TreeUse:
         if not found.cut:
             domain = model._material_domain(face_id)
             if not WalkTree.fits(domain, face.surface):
-                model._material_domain_cache[key] = None, False, face, domain
+                model._material_domain_cache[key] = model.tolerance, False, face, None
                 return cls(model, face, key, None, None, domain)
             before, found = found, content(model, face)
             if not _resolved(before, found):
                 return cls(model, face, key, None, None, domain)
-        tree = held[1] if held is not None and held[2] is face and held[3] is domain and _same(held[0], found) else None
+        tree = held[1] if held is not None and held[1] and held[2] is face and held[3] is domain and _same(held[0], found) else None
         return cls(model, face, key, found, None if tree and tree.support is not face.surface else tree, domain)
 
     def known(self, uv, cover=None):
@@ -605,7 +609,8 @@ class TreeUse:
         if (_resolved(self.content, found) and found.immutable() and model._transaction_journal is None
                 and model._faces.get(self.key[1]) is self.face):
             self.content, self.tree = found, tree or False
-            model._material_domain_cache[self.key] = found if tree else None, self.tree, self.face, self.domain
+            model._material_domain_cache[self.key] = ((found, tree, self.face, self.domain) if tree else
+                                                      (model.tolerance, False, self.face, None))
             if tree:
                 self._limit(tree)
 
