@@ -8,6 +8,7 @@ import copy
 import dataclasses
 import gc
 import json
+import os
 import math
 import pickle
 import weakref
@@ -1092,6 +1093,10 @@ def _put(holder, name, value):
         object.__setattr__(holder, name, value)
 
 
+#: What a model holds that a key reads: the public views beside the stores that they show.
+STORES = ("_tolerance", "_edges", "edges", "_vertices", "vertices", "_faces", "faces", "_tags", "_arc_cache")
+
+
 def _rows(model, face):
     """``{"class.attribute": (holder, attribute)}`` of everything a key on the face reads."""
     record, rows = model.faces[face], {}
@@ -1099,7 +1104,7 @@ def _rows(model, face):
     def add(holder, names, title=None):
         for name in names:
             rows.setdefault(f"{title or type(holder).__name__}.{name}", (holder, name))
-    add(model, ("_tolerance", "_edges", "_vertices", "_tags", "_arc_cache"))
+    add(model, STORES)
     add(record, ("surface", "parameterization", "loop", "holes"))
     for holder in (model._tolerance, record.surface):
         add(holder, [name for name in vars(holder)] if hasattr(holder, "__dict__") else
@@ -1156,7 +1161,8 @@ def test_every_attribute_that_is_read_has_a_row(documents):
         read |= {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
         read |= {node.args[1].value for node in ast.walk(tree) if isinstance(node, ast.Call)
                  and getattr(node.func, "id", "") == "getattr" and isinstance(node.args[1], ast.Constant)}
-    own = {"take", "read", "curve", "circles", "bits", "append", "get", "cut", "pack"}
+    read |= {"faces", "_faces"}                         # ``TreeUse.of``
+    own = {"tolerance", "take", "read", "curve", "circles", "bits", "append", "get", "cut", "pack"}
     assert read-own <= {key.split(".")[1] for key in rows}, read-own-{key.split(".")[1] for key in rows}
     assert wt._LONGEST == 4 and wt._REVERSALS == 4
 
@@ -1203,6 +1209,169 @@ def test_a_value_of_another_type_or_only_equal_goes_to_the_walks_own_route(monke
             assert found[0] == found[1], key
         assert ask() == whole and tree_of(model, face) is held
     assert count > (20 if wrong in ("text", "float", "bool", "whole") else 100)
+
+
+def _reads(model, call):
+    """The names of the attributes of the model that the call reads, methods and class properties aside."""
+    kind, names = type(model), set()
+
+    def reading(self, name):
+        names.add(name)
+        return object.__getattribute__(self, name)
+    kind.__getattribute__ = reading
+    try:
+        call()
+    finally:
+        del kind.__getattribute__
+    return {name for name in names if name in vars(model)}
+
+
+def test_the_key_reads_every_attribute_that_the_walks_own_route_reads(monkeypatch, documents):
+    """Recorded on the model itself: what the route without pieces reads, the public views included, is what the key reads,
+    but for the state that ``walks_plainly`` asks and the private cache itself."""
+    quick_edges(monkeypatch)
+    main, key = set(), set()
+    for model, face, points in _faces_of_every_kind(documents):
+        with monkeypatch.context() as patch:
+            patch.setattr(wt.TreeUse, "of", classmethod(lambda cls, model, face_id: None))
+            main |= _reads(model, lambda: [outcome(model, face, point) for point in points])
+        outcome(model, face, points[0])
+        reads = _reads(model, lambda: wt.TreeUse.of(model, face))
+        assert {"edges", "vertices", "faces", "_edges", "_vertices", "_faces", "_tolerance", "_tags", "_arc_cache"} <= reads
+        key |= reads
+    assert main-key <= {"_revision"}                    # only ``_material_domain``'s own key: it clears no answer
+    assert main-{"_revision", "_transaction_journal", "_notifying_hooks", "_material_domain_cache"} <= set(STORES)
+
+
+@pytest.mark.parametrize("name", ["edges", "vertices", "faces"])
+@pytest.mark.parametrize("make", ["empty", "less", "other record", "plain dictionary", "foreign"])
+@pytest.mark.parametrize("kind", ["sector", "arcs", "full"])
+def test_another_public_view_is_what_the_walks_own_route_reads(monkeypatch, name, make, kind):
+    """``edges``, ``vertices`` and ``faces`` are plain attributes and the ones main's route reads: a kept tree of what the
+    private stores hold must not answer for another view."""
+    from collections import UserDict
+    from types import MappingProxyType
+    quick_edges(monkeypatch)
+    model, face, *_ = sector() if kind == "sector" else _notch(True) if kind == "arcs" else panel()
+    points = [model.faces[face].surface.evaluate(*q) for q in ((.5, .5), (.02, .97))]
+
+    def ask():
+        found = []
+        for point in points:
+            for call in (lambda: outcome(model, face, point), lambda: model.project_to_face_many(face, [point])):
+                try:
+                    found.append(repr(call()))
+                except Exception as error:
+                    found.append((type(error).__name__, str(error)))
+        return found
+    whole = [ask(), ask(), ask()][0]
+    store, view = getattr(model, "_"+name), getattr(model, name)
+    use = model.faces[face].loop[0]
+    chosen = {"edges": use.edge, "vertices": model.edges[use.edge].start, "faces": face}[name]
+    other = dict(store)
+    if make == "less":
+        del other[chosen]
+    elif make == "other record":
+        record = store[chosen]
+        other[chosen] = dataclasses.replace(record, **(
+            dict(position=record.position*1.5) if name == "vertices" else dict(start=record.end, end=record.start)
+            if name == "edges" else dict(loop=record.loop[::-1])))
+    shown = {"empty": lambda: MappingProxyType({}), "plain dictionary": lambda: other,
+             "foreign": lambda: MappingProxyType(UserDict(other))}.get(make, lambda: MappingProxyType(other))()
+    setattr(model, name, shown)
+    found = [ask(), ask()]
+    with monkeypatch.context() as patch:
+        patch.setattr(wt.TreeUse, "of", classmethod(lambda cls, model, face_id: None))
+        assert found == [ask()]*2
+    setattr(model, name, view)
+    assert ask() == whole
+
+
+def test_no_stand_in_for_a_model_reaches_the_pieces(monkeypatch, documents):
+    """The pieces are asked by a method of ``GeometryModel`` for a model of exactly that type. A stand-in that sets a public
+    ``edges`` of its own and hands the rest on (as in ``same_support_material_relation``) hands on the bound method of its
+    source: the source is asked. Called with the stand-in itself, or with a subclass, every query is walked."""
+    import ast
+    quick_edges(monkeypatch)
+    source = Path(wt.__file__).resolve().parent
+    callers = {}
+    for path in source.rglob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        if "TreeUse" in text or "_project_builtin_face_many" in text:
+            callers[path.name] = sum(isinstance(node, ast.Attribute) and node.attr == "_project_builtin_face_many"
+                                     and not (isinstance(node.value, ast.Name) and node.value.id == "self")
+                                     for node in ast.walk(ast.parse(text)))
+    assert callers == {"model.py": 0, "r4_walk_tree.py": 0}
+    model, face, *_ = sector()
+    point = model.faces[face].surface.evaluate(.5, .5)
+    whole = [outcome(model, face, point) for _ in range(3)][0]
+
+    class ProofView:
+        def __init__(self, source, face_id):
+            self.source, self.faces = source, {face_id: source.faces[face_id]}
+            self.edges = {}
+
+        def __getattr__(self, name):
+            return getattr(self.source, name)
+    view, asked = ProofView(model, face), []
+    of = wt.TreeUse.of.__func__
+    monkeypatch.setattr(wt.TreeUse, "of", classmethod(lambda cls, model, face_id: asked.append((model, use := of(
+        cls, model, face_id))) or use))
+    assert outcome(view, face, point) == whole and asked[-1][0] is model and asked[-1][1].tree
+    # The method run on the stand-in itself: the walk's own route.
+    GeometryModel._project_builtin_face_many(view, face, model.faces[face].surface, np.array([point]), None)
+    assert asked[-1] == (view, None)
+
+
+def test_the_planners_view_of_a_model_answers_as_the_walk(monkeypatch):
+    """The planner's disposable view is a ``GeometryModel`` with new faces over the stores of its source."""
+    from anygeometry._planning_stages import WorkerModel
+    quick_edges(monkeypatch)
+    model, face, *_ = sector()
+    points = scatter(model, face, np.random.default_rng(3), 6)
+    worker = object.__new__(WorkerModel)
+    worker.model, worker.pid = model, os.getpid()
+    view = worker.view((face,))
+    found = [outcome(view, face, point) for point in points*3]
+    assert type(tree_of(view, face)) is wt.WalkTree and view._faces is not model._faces
+    assert found == walked(monkeypatch, view, face, points*3)
+
+
+def test_a_loop_whose_whole_spans_pass_the_visit_limit_is_not_kept(monkeypatch):
+    """Every query visits every whole span and connector: beyond the limit no answer can come from the pieces."""
+    quick_edges(monkeypatch)
+    for pieces, kept in (((255, 255), True), ((256, 255), False)):
+        model, face, *_ = sector(pieces=pieces)
+        spans = len(model.faces[face].loop)
+        assert (2*spans <= wt._VISITS) is kept
+        point = model.faces[face].surface.evaluate(.5, .5)
+        found = [outcome(model, face, point) for _ in range(2)]
+        assert found[0] == found[1] and bool(tree_of(model, face)) is kept
+
+
+def test_threads_do_not_pass_the_limit_of_a_face_together(monkeypatch):
+    """Two threads that both see room for two more pieces before either has added them."""
+    import threading
+    model, face, *_ = sector()
+    surface = model.faces[face].surface
+    tree = wt.WalkTree.of(model._material_domain(face), surface, model.tolerance.length)
+    roots = tree._roots(tree.bounds[0])
+    monkeypatch.setattr(wt, "_PIECES", tree.count+2)
+    gate, halved = threading.Barrier(2, timeout=20), wt.WalkTree._halved
+
+    def both(self, piece):
+        made = halved(self, piece)                      # each has formed its halves before either is counted
+        gate.wait()
+        return made
+    monkeypatch.setattr(wt.WalkTree, "_halved", both)
+    curved = [piece for piece in roots if piece.span is not None][:2]
+    kept = []
+    threads = [threading.Thread(target=lambda piece=piece: kept.append(tree._parted(piece))) for piece in curved]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert tree.count == wt._PIECES and len(kept) == 2 and kept.count(None) == 1
 
 
 def test_a_hole_list_that_can_be_read_once_is_left_to_the_walk(monkeypatch):

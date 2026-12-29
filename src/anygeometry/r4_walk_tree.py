@@ -47,11 +47,14 @@ bounds in angle, and the sector is less than a full turn by a margin, so no quer
 """
 from __future__ import annotations
 
+import gc
 import math
 import struct
+import threading
 from dataclasses import replace
 from fractions import Fraction
 from operator import is_
+from types import MappingProxyType
 
 import numpy as np
 
@@ -199,6 +202,14 @@ class _Content:
                         for bits in part if type(bits) is bytes for number in struct.unpack("<%dd" % (len(bits)//8), bits)))
 
 
+def _shown(view, store):
+    """The public view of a store of the model. The walk's own route reads records through the view (a plain attribute) and, for
+    its own keys, from the store: served only while the view shows that very store."""
+    if type(view) is not MappingProxyType or gc.get_referents(view)[0] is not _exact(store, dict):
+        raise _NotStored
+    return view
+
+
 def _circle(kept):
     """The bits of the circle that the model keeps for an arc, which the domain reads and whose arrays are public, or None: the
     model has none yet. Only read: a circle resolved here would let ``_material_domain`` keep a domain a call earlier."""
@@ -228,10 +239,10 @@ def _content(model, face):
     if (scalars is None or face.parameterization is not None and face.parameterization is not surface
             or len(vars(surface)) != len(scalars)+len(_VECTORS)):
         raise _NotStored
-    edges, vertices = _exact(model._edges, dict), _exact(model._vertices, dict)
+    edges, vertices = _shown(model.edges, model._edges), _shown(model.vertices, model._vertices)
     tags, arcs = _exact(model._tags, dict), _exact(model._arc_cache, dict)
     found = _Content()
-    found.read(_exact(model._tolerance, TolerancePolicy), _POLICY)
+    found.read(_exact(model.tolerance, TolerancePolicy), _POLICY)
     found.read(surface, scalars)
     found.bits += [_row(getattr(surface, name)) for name in _VECTORS]
 
@@ -317,13 +328,15 @@ def _hulled(*boxes):
 class WalkTree:
     """The kept pieces of the loops of one face (module docstring). ``loops``: per loop that a query has
     reached its whole spans and connectors, or False when its queries are left to the walk. ``halved``: the halves of a piece, by the
-    piece. Only added to, each by one step that no other thread can divide: a race repeats work, and the first one stays."""
-    __slots__ = ("support", "bounds", "loops", "tolerance", "copies", "halved", "whole")
+    piece. Only added to, each by one step that no other thread can divide: a race repeats work, and the first one stays.
+    ``adding`` keeps two threads from passing the limit of a face together."""
+    __slots__ = ("support", "bounds", "loops", "tolerance", "copies", "halved", "whole", "adding")
 
     def __init__(self, support, bounds, tolerance):
         self.support, self.bounds, self.tolerance = support, bounds, tolerance
         self.copies = _COPIES if abs(bounds[0].chart.sweep) >= exact(math.tau) else _COPIES[:1]
         self.loops, self.halved, self.whole = {}, {}, 2*sum(len(bound.spans) for bound in bounds)
+        self.adding = threading.Lock()              # held for the count and the one step that adds, never while computing
 
     @property
     def count(self):
@@ -349,6 +362,7 @@ class WalkTree:
         if (not 0 < tolerance < 1 or chart.support is not surface or not chart.height
                 or not (abs(chart.sweep) < Fraction(628, 100) or abs(chart.sweep) >= exact(math.tau))
                 or 2*sum(len(bound.spans) for bound in bounds) > _PIECES
+                or 2*max(len(bound.spans) for bound in bounds) > _VISITS        # no query could visit them all
                 or any(bound.metric_error > _METRIC for bound in bounds)):
             return None
         # Copies without the enclosures and bindings of the walk: they hold the support and the curves, no domain.
@@ -389,12 +403,9 @@ class WalkTree:
             if any(left <= u <= right for left, right in piece.sides):
                 halves = piece.halves
                 if halves is None:
-                    halves = self._halved(piece)
+                    halves = self._parted(piece)
                     if halves is None:
                         return None
-                    if halves:
-                        halves = self.halved.setdefault(piece, halves)
-                    piece.halves = halves
                 if not halves:
                     return None
                 todo += halves
@@ -419,12 +430,25 @@ class WalkTree:
             return False
         return tuple(pieces)
 
-    def _halved(self, piece):
-        """The two halves of a piece; None: there are too many pieces now; False: it cannot be halved."""
+    def _parted(self, piece):
+        """The two halves of a piece, kept; None: there are too many pieces now; False: it cannot be halved."""
         if piece.span is None or piece.depth >= _DEPTH:
-            return False
-        if self.count+2 > _PIECES:
+            piece.halves = False
+        elif self.count+2 > _PIECES:
             return None
+        else:
+            halves = self._halved(piece)
+            with self.adding:
+                if halves:
+                    kept = self.halved.get(piece)       # another thread has been faster
+                    if kept is None and self.count+2 > _PIECES:
+                        return None
+                    halves = self.halved.setdefault(piece, halves)
+                piece.halves = halves
+        return piece.halves
+
+    def _halved(self, piece):
+        """The two halves of a piece, or False when it cannot be halved."""
         middle = (piece.lower+piece.upper)/2
         try:
             with np.errstate(divide="raise", over="raise", invalid="raise"):
@@ -521,10 +545,15 @@ class TreeUse:
     def of(cls, model, face_id):
         """The use of the committed face, or None when its queries go to the walk (``walks_plainly``; also while the caller
         has NumPy report underflow, which a walk may meet). Raises what ``_material_domain`` raises."""
+        if not walks_plainly(model) or np.geterr()["under"] != "ignore":
+            return None
+        try:
+            face = _shown(model.faces, model._faces).get(face_id)
+        except Exception:
+            return None
         key = "tree", int(face_id)
-        face, held = model._faces.get(face_id), model._material_domain_cache.get(key)
-        if (face is None or held is not None and held[1] is False and held[2] is face or not walks_plainly(model)
-                or np.geterr()["under"] != "ignore"):
+        held = model._material_domain_cache.get(key)
+        if face is None or held is not None and held[1] is False and held[2] is face:
             return None
         found = content(model, face)
         if found is None:
@@ -555,7 +584,7 @@ class TreeUse:
         """Keep the tree of the domain on which a walk has just answered."""
         if self.tree is not None or self.content is None:
             return
-        model, tolerance = self.model, self.model._tolerance.length
+        model, tolerance = self.model, self.model.tolerance.length
         try:
             tree = WalkTree.of(domain, self.face.surface, tolerance) if type(tolerance) is float else None
         except Exception:                           # a loop that is not bound: its answers come from another route
