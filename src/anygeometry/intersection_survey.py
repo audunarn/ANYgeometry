@@ -165,7 +165,8 @@ def _survey(model, faces, members, policy, seam_policy, session):
         FacePointContact, _domain_bounds, _normalise_cells, _pair_paths, _synchronize_boundary_events)
     from .boundary_contacts import bilinear_boundary, plane_boundary_contacts
     from .intersection_candidates import swept_face_pairs
-    from .material_arrangement import ArrangementPath, ArrangementPoint, MaterialDomain, arrange_material
+    from .material_arrangement import (ArrangementPath, ArrangementPoint, MaterialDomain, arrange_material,
+                                       plan_trace_seams)
     from .serialization import _decision_document as to_dict
     from .nurbs import NurbsSurface
     from .surfaces import CoonsSurface, Plane
@@ -383,7 +384,8 @@ def _survey(model, faces, members, policy, seam_policy, session):
     def arranged(face, domain, tolerance, area_tolerance):
         def step():
             return arrange_material(domain, traces[face], tolerance=tolerance, area_tolerance=area_tolerance,
-                                    points=points[face], cancellation_check=lambda: (check() or False), **options)
+                                    points=points[face], cancellation_check=lambda: (check() or False), **options,
+                                    **plan_trace_seams(domain))
         return step() if session is None else session.arrangement(
             domain, traces[face], points[face], tolerance, area_tolerance, seam_policy, check, step)
 

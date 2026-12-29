@@ -18,7 +18,8 @@ import numpy as np
 from ._fixed_sums import weighted_sum
 
 from .arrangement_geometry import (LinePath, BezierPath, curve_junctions,
-                                   plane_roots, point_parameters, freeze_edge, _junction_bounds_policy)
+                                   plane_roots, point_parameters, freeze_edge, _junction_bounds_policy,
+                                   _curve_pair_clear, _line_clear_of_branch)
 from .exact_curves import EllipticArc, CylinderIntersectionCurve, authored_reading, reading
 from .branch_curves import BezierQuadricCurve
 from .quadric_curves import QuadricIntersectionCurve
@@ -5129,18 +5130,21 @@ _PREDICATE_LEDGER = ContextVar("arrangement_predicate_ledger", default=None)
 
 
 def arrange_material(domain, traces, *, tolerance, cancellation_check=None,
-                     max_predicates=None, area_tolerance=None, points=(), seam_policy=None):
+                     max_predicates=None, area_tolerance=None, points=(), seam_policy=None, trace_seams=False):
     """Return complete cells, preserving explicit predicate-budget semantics.
 
     ``seam_policy`` (RING-SPLIT, opt-in): ``None``/``"baseline"`` keeps main's decomposition seams;
     ``"ring_split"`` asks for the ring_split seams on an exact planar face (see
     :func:`_arrange_material`); an explicit ``max_predicates`` budget keeps baseline. No environment
     variable is read here: the planner resolves the policy once per planning call.
+    ``trace_seams`` is set by plans only (:func:`plan_trace_seams`, :func:`_steep_trace_seam`).
     """
     if not any(seam_policy is value or (type(seam_policy) is str and seam_policy == value)
                for value in ARRANGEMENT_SEAM_POLICIES):
         raise GeometryError(f"arrangement seam_policy must be one of {ARRANGEMENT_SEAM_POLICIES}")
     options = {} if seam_policy in (None, "baseline") else {"seam_policy": seam_policy}
+    if trace_seams:
+        options["trace_seams"] = True
     traces = tuple(traces)
 
     def run():
@@ -5204,8 +5208,395 @@ _SEAM_RETRY_REFUSALS = (_UNRESOLVED_BRIDGE, "arrangement failed material conserv
 _SEAM_RETRY_ENABLED = True
 
 
+def segment_on_support(support, start, end, tolerance):
+    """Whether a segment is proved to lie within ``tolerance`` of a Plane, Cylinder or Cone all the way.
+
+    Decided from the stored numbers in rational arithmetic. With the radial distance ``rho``, the radius ``r`` at the
+    same height and the band ``w = tolerance / cos(half angle)``, both ``(r + w)^2 - rho^2`` and ``rho^2 - (r - w)^2``
+    are quadratic along the segment: their ends and their lowest point decide. The second one only counts where
+    ``r > w``; nearer to the apex every point below the first bound is close enough.
+    """
+    points = [exact_vector(tuple(map(float, point))) for point in (start, end)]
+    origin, band = exact_vector(support.origin), Fraction(tolerance)
+    offsets = [tuple(a - b for a, b in zip(point, origin)) for point in points]
+    if type(support) is Plane:
+        normal = exact_vector(support.normal)
+        return all(exact_dot(normal, offset) ** 2 <= band ** 2 * exact_dot(normal, normal) for offset in offsets)
+    if type(support) not in (Cylinder, Cone):
+        return False
+    first, last = ((support.radius, support.radius) if type(support) is Cylinder
+                   else (support.radius_start, support.radius_end))
+    slope = (Fraction(last) - Fraction(first)) / Fraction(support.height)
+    if slope:
+        band *= Fraction(math.hypot(1.0, float(slope)) * (1 - 1e-15))
+    axis = exact_vector(support.axis)
+    norm = exact_dot(axis, axis)
+    heights = [exact_dot(offset, axis) / norm for offset in offsets]
+    first_radius = Fraction(first)
+    radii = [first_radius + slope * height for height in heights]
+    apex = tuple(-first_radius / slope * a for a in axis) if slope else None
+    for offset, height, radius in zip(offsets, heights, radii):
+        # beyond the height of the apex: near the apex itself, or beside a ruling with its foot on the cone
+        out = exact_dot(offset, offset) - height ** 2 * norm
+        if (radius < 0 and sum((a - b) ** 2 for a, b in zip(offset, apex)) > Fraction(tolerance) ** 2
+                and not (radius + band >= 0 and radius ** 2 <= out * slope ** 4 and out <= (radius + band) ** 2)):
+            return False
+    if max(radii) < 0:
+        return True
+    delta = tuple(b - a for a, b in zip(*offsets))
+    rise, growth = heights[1] - heights[0], radii[1] - radii[0]
+    # rho^2 = square + 2 cross t + grow t^2
+    square = exact_dot(offsets[0], offsets[0]) - heights[0] ** 2 * norm
+    cross = exact_dot(offsets[0], delta) - heights[0] * rise * norm
+    grow = exact_dot(delta, delta) - rise ** 2 * norm
+    # Between an end beyond the apex and the height of the apex the distance to the cone is convex: those two decide.
+    begin = -radii[0] / growth if radii[0] < 0 else Fraction(0)
+    finish = -radii[0] / growth if radii[1] < 0 else Fraction(1)
+    for sign in (1, -1):
+        edge, low, high = radii[0] + sign * band, begin, finish
+        if sign < 0 and min(edge, edge + growth) < 0:
+            if max(edge, edge + growth) <= 0:
+                continue
+            if growth > 0:
+                low = max(low, -edge / growth)
+            else:
+                high = min(high, -edge / growth)
+        a, b, c = (sign * (growth ** 2 - grow), sign * (edge * growth - cross), sign * (edge ** 2 - square))
+        stops = [low, high] + ([-b / a] if a > 0 and low < -b / a < high else [])
+        if any((a * t + 2 * b) * t + c < 0 for t in stops):
+            return False
+    return True
+
+
+def on_face(domain, point, tolerance):
+    """Whether ``point`` is proved to lie within ``tolerance`` of a trimmed Plane, Cylinder or Cone: one distance in space.
+
+    That is so within the tolerance of an edge, or of the support where the nearest point of the support is inside the
+    edges. ``domain.contains`` allows its tolerance beyond an edge, next to the distance from the support. So it gets less
+    than the distance of that point from every edge. A cone's nearest point is taken on its ruling."""
+    support, point = domain.support, np.asarray(point, dtype=float)
+    curves = [path.curve for loop in domain.boundaries for path in loop]
+    if any(np.linalg.norm(_nearest_on(curve, point) - point) <= tolerance for curve in curves):
+        return True
+    if not segment_on_support(support, point, point, tolerance):
+        return False
+    return _inside_edges(domain, _foot(support, point), tolerance)
+
+
+def _inside_edges(domain, foot, tolerance):
+    """Whether a point of the support is inside the edges of a trimmed face, and not on one."""
+    away = min(_closest(path.curve, foot)[1] for loop in domain.boundaries for path in loop)   # proved, not only seen
+    if away <= 1e-14 * float(np.abs(foot).max()) + tolerance / 1024:                       # then an edge is as near as the foot
+        return False
+    return domain.contains(LinePath(tuple(foot), tuple(foot)), 0., min(tolerance, away / 4))
+
+
+def _foot(support, point):
+    """The nearest point of a Plane, Cylinder or Cone, to the rounding of the coordinates."""
+    away = point - np.asarray(support.origin)
+    if type(support) is Plane:
+        normal = np.asarray(support.normal)
+        return point - float(away @ normal) / float(normal @ normal) * normal
+    axis = np.asarray(support.axis)
+    first, last = ((support.radius, support.radius) if type(support) is Cylinder
+                   else (support.radius_start, support.radius_end))
+    slope, height = (float(last) - float(first)) / float(support.height), float(away @ axis)
+    out = away - height * axis
+    radial = float(np.linalg.norm(out))
+    if not radial:
+        return point
+    gap = (radial - float(first) - slope * height) / (1 + slope * slope)
+    return point - gap * (out / radial - slope * axis)
+
+
+def _slope_step(u, v, offset, angle):
+    """Newton's step to where the distance from ``offset`` to an ellipse is least; none where that is not a minimum."""
+    c, s = math.cos(angle), math.sin(angle)
+    away, along = u * c + v * s - offset, v * c - u * s
+    bend = float(along @ along - away @ (u * c + v * s))
+    return min(.1, max(-.1, float(away @ along) / bend)) if bend > 0 else 0.
+
+
+def _nearest_on(curve, point):
+    """The point of a boundary curve nearest to ``point``: a point of the curve always, the nearest to rounding."""
+    if type(curve) is LinePath:
+        return _nearest_on_line(np.asarray(curve.start), np.asarray(curve.end), point)[0]
+    return np.asarray(curve.evaluate(_closest(curve, point)[0]))
+
+
+def _nearest_on_line(start, end, point):
+    """The point of a segment nearest to ``point`` and its parameter; the segment may be a point."""
+    along = end - start
+    size = float(along @ along)
+    t = min(1., max(0., float((point - start) @ along) / size)) if size else 0.
+    return start + t * along, t
+
+
+def _chord_bound(curve, lower, upper):
+    """Two points and a length: a curve between two parameters lies within that length of the segment between them.
+
+    A line is its segment. An arc and a Bezier curve leave theirs by at most an eighth of the largest second derivative
+    times the square of the step. Any other curve lies in the box that it gives for itself, taken as a ball."""
+    if type(curve) in (LinePath, EllipticArc, BezierPath):
+        a, b = np.asarray(curve.evaluate(np.array([lower, upper])), dtype=float)
+        bend, rounding = _bend(curve)
+        return a, b, bend * (upper - lower) ** 2 / 8 + rounding
+    low, high = (np.asarray(end, dtype=float) for end in curve.bounds(lower, upper))
+    middle = (low + high) / 2
+    return middle, middle, float(np.linalg.norm(high - low)) / 2 * (1 + 1e-12)
+
+
+def _bend(curve):
+    """The largest second derivative of a line, an arc or a Bezier curve, rounded up, and the rounding of its points."""
+    if type(curve) is LinePath:
+        return 0., 0.
+    if type(curve) is EllipticArc:
+        u, v = np.asarray(curve.u_vector), np.asarray(curve.v_vector)
+        size = float(np.abs(curve.center).max() + np.abs(u).max() + np.abs(v).max())
+        bend, terms = math.sqrt(float(u @ u + v @ v)) * float(curve.sweep_angle) ** 2, 4
+    else:
+        controls = np.asarray(curve.controls, dtype=float)
+        terms, size = len(controls), float(np.abs(controls).max())
+        turns = controls[2:] - 2 * controls[1:-1] + controls[:-2]
+        bend = (terms - 1) * (terms - 2) * float(np.linalg.norm(turns, axis=1).max(initial=0.))
+    return bend * (1 + 1e-12), 4 * terms * np.finfo(float).eps * size
+
+
+def _closest(curve, point):
+    """The parameter where a boundary curve is nearest to ``point``, and a length that it is proved to stay away.
+
+    That length is the distance itself for a line and a circle. For a Bezier curve it is within a thousandth of the
+    distance, or its rounding: the curve is halved, and only what cannot be nearer than the nearest point found is left
+    out, however sharp a turn it makes. For an ellipse, whose nearest point has a formula, and for any other curve it is
+    at least half of the distance, or less where that needs too many pieces."""
+    point = np.asarray(point, dtype=float)
+    if type(curve) is LinePath:
+        near, t = _nearest_on_line(np.asarray(curve.start), np.asarray(curve.end), point)
+        return t, float(np.linalg.norm(near - point))
+    far = lambda t: float(np.linalg.norm(np.asarray(curve.evaluate(t)) - point))
+    enough = 1 - 2 ** -10
+    if type(curve) is EllipticArc:
+        u, v = np.asarray(curve.u_vector), np.asarray(curve.v_vector)
+        size = float(u @ u)
+        offset = point - np.asarray(curve.center)
+        circle = abs(float(v @ v) - size) <= 1e-13 * size and abs(float(u @ v)) <= 1e-13 * size
+        if circle:
+            angles = [math.atan2(float(offset @ v), float(offset @ u))]
+        else:                                                # the slope of the distance is a quartic in exp(i angle)
+            first, second = complex(-offset @ v, -offset @ u), complex(u @ v, -(v @ v - u @ u) / 2)
+            angles = [float(np.angle(root)) for root in np.roots([second, first, 0., first.conjugate(), second.conjugate()])]
+            for _ in range(3):                               # rounding, by steps on the slope itself
+                angles = [a - _slope_step(u, v, offset, a) for a in angles]
+        turns = [(angle - curve.start_angle) / curve.sweep_angle % (math.tau / abs(curve.sweep_angle)) for angle in angles]
+        best, found = min((far(t), t) for t in (0., 1., *(t for t in turns if t < 1.)))
+        if circle:
+            return found, best
+        enough = .5
+    elif type(curve) is BezierPath:
+        best, found = min((far(t), t) for t in (0., 1.))
+    else:
+        best, found = _seen_nearest(curve, point)
+        enough = .5
+
+    known = _bend(curve) if type(curve) in (EllipticArc, BezierPath) else None
+
+    def piece(lower, upper, a=None, b=None):
+        a, b, off = (_chord_bound(curve, lower, upper) if known is None or a is None
+                     else (a, b, known[0] * (upper - lower) ** 2 / 8 + known[1]))
+        near, t = _nearest_on_line(a, b, point)
+        return max(0., math.dist(near, point) - off), lower, upper, lower + t * (upper - lower), a, b
+
+    noise = 64 * np.finfo(float).eps * float(np.abs(point).max() + best)
+    todo = [piece(0., 1.)]
+    for _ in range(1024):
+        least, lower, upper, guess, a, b = todo[0]
+        if least >= best * enough or best <= noise:
+            break
+        middle = (lower + upper) / 2
+        if not lower < middle < upper:
+            break
+        m, other = np.asarray(curve.evaluate(np.array([middle, guess])), dtype=float)
+        best, found = min((best, found), (math.dist(m, point), middle), (math.dist(other, point), guess))
+        heapq.heapreplace(todo, piece(lower, middle, a, m))
+        heapq.heappush(todo, piece(middle, upper, m, b))
+    return found, min(best, todo[0][0])
+
+
+def _seen_nearest(curve, point):
+    """The distance and the parameter of the nearest point of a curve, by samples and bisection beside each low one."""
+    stations, found = np.linspace(0., 1., 65), [0., 1.]
+    points = np.asarray(curve.evaluate(stations))
+    away, longest = np.linalg.norm(points - point, axis=1), float(np.linalg.norm(np.diff(points, axis=0), axis=1).max())
+    # each sample that is nearer than its neighbours, if the curve beside it can be the nearest
+    for best in np.flatnonzero((away <= np.append(np.inf, away[:-1])) & (away <= np.append(away[1:], np.inf))
+                               & (away <= away.min() + 2 * longest)):
+        low, high = stations[max(0, best - 1)], stations[min(64, best + 1)]
+        # the squared distance is flat to its rounding at the nearest point: the slope of it is not
+        for _ in range(60):
+            middle = (low + high) / 2
+            step = max(1e-7 * (high - low), 1e-9)
+            a, b = (np.asarray(curve.evaluate(min(1., max(0., middle + sign * step)))) for sign in (-1, 1))
+            if float((a + b - 2 * point) @ (b - a)) > 0:
+                high = middle
+            else:
+                low = middle
+        found.append(float(low))
+    return min((float(np.linalg.norm(np.asarray(curve.evaluate(t)) - point)), t) for t in found)
+
+
+def _clear_of(chord, edge, reach):
+    """Whether a boundary curve is certified to stay further than ``reach`` from a chord.
+
+    For two segments: between the planes square to the line that joins their nearest points. That is proof for any
+    direction, so the nearest points need not be exact. A curve is halved until its pieces are clear, or one is not."""
+    if type(edge) is not LinePath:
+        middle, half = np.asarray(chord.evaluate(.5)), math.dist(chord.start, chord.end) / 2
+        if type(edge) is EllipticArc:                        # a ball around the chord, where that is enough
+            if _closest(edge, middle)[1] > (reach + half) * (1 + 1e-9) + 1e-12 * np.abs(middle).max():
+                return True
+        if _curve_pair_clear(chord, edge, reach) or _line_clear_of_branch(chord, edge, reach):
+            return True
+        return type(edge) is not EllipticArc and _pieces_clear(chord, edge, reach)
+    p, q = np.asarray(chord.start), np.asarray(edge.start)
+    u, v, w = np.asarray(chord.end) - p, np.asarray(edge.end) - q, p - q
+    a, b, c, d, e = (float(x @ y) for x, y in ((u, u), (u, v), (v, v), (u, w), (v, w)))
+    if not a or not c:
+        return False
+    # The distance is convex in both parameters: its least value over the square is inside it or on one of its sides.
+    det = a * c - b * b
+    pairs = [(s, min(max((b * s + e) / c, 0.), 1.)) for s in (0., 1.)]
+    pairs += [(min(max((b * t - d) / a, 0.), 1.), t) for t in (0., 1.)]
+    if det > 0 and 0 <= b * e - c * d <= det and 0 <= a * e - b * d <= det:
+        pairs.append(((b * e - c * d) / det, (a * e - b * d) / det))
+    across = min((w + s * u - t * v for s, t in pairs), key=np.linalg.norm)
+    need = reach * (1 + 1e-9) + 1e-12 * max(map(abs, (*chord.start, *chord.end, *edge.start, *edge.end)))
+    gaps = (w, w + u, w - v, w + u - v)
+    # The rounding of a short distance turns it too much for a long segment: so also square to the one or the other.
+    for square in (across, across - v * float(across @ v) / c, across - u * float(across @ u) / a):
+        length = float(np.linalg.norm(square))
+        if length > 0 and min(float(square @ gap) for gap in gaps) / length > need:
+            return True
+    return False
+
+
+def _pieces_clear(chord, edge, reach):
+    """:func:`_clear_of` for a curve by the :func:`_chord_bound` of its pieces, at most 128 of them, the nearer first."""
+    start, end = np.asarray(chord.start), np.asarray(chord.end)
+    known = _bend(edge) if type(edge) in (EllipticArc, BezierPath) else None
+    gap = lambda point: math.dist(_nearest_on_line(start, end, point)[0], point)
+
+    def piece(lower, upper, a=None, b=None):
+        a, b, off = (_chord_bound(edge, lower, upper) if known is None or a is None
+                     else (a, b, known[0] * (upper - lower) ** 2 / 8 + known[1]))
+        middle, half = (a + b) / 2, math.dist(a, b) / 2
+        need = (reach + off) * (1 + 1e-9) + 1e-12 * float(max(np.abs(middle).max() + half, np.abs(start).max(), np.abs(end).max()))
+        far = gap(middle)
+        if far - half <= need and not (half and far > need and _clear_of(chord, LinePath(tuple(a), tuple(b)), reach + off)):
+            todo.append((far, lower, upper, a, b))
+        return far + half + off > reach
+
+    todo = []
+    going = piece(0., 1.)
+    if known is not None and todo and min(gap(todo[0][3]), gap(todo[0][4])) <= reach:
+        return False
+    for _ in range(64):
+        if not todo or not going:
+            break
+        _, lower, upper, a, b = todo.pop()
+        middle = (lower + upper) / 2
+        if not lower < middle < upper:
+            return False
+        m = None if known is None else np.asarray(edge.evaluate(middle), dtype=float)
+        if m is not None and gap(m) <= reach:
+            return False
+        before = len(todo)
+        going = piece(lower, middle, a if known else None, m) and piece(middle, upper, m, b if known else None)
+        todo[before:] = sorted(todo[before:], key=lambda item: -item[0])
+    return going and not todo
+
+
+def _beside(curve, lower, upper, edge, limit):
+    """Whether a curve between two parameters is proved to stay within ``limit`` of a boundary curve.
+
+    Two segments: their distance is convex, so the ends decide. Two arcs, compared at angles that run alike: the
+    difference is a sinusoid, so the ends and its size decide. Two Bezier curves: the distances of their controls. Else
+    both are compared by their chords."""
+    a, b = (np.asarray(curve.evaluate(t), dtype=float) for t in (lower, upper))
+    ends = [_closest(edge, point)[0] for point in (a, b)]
+    off = max(float(np.linalg.norm(np.asarray(edge.evaluate(t)) - point)) for t, point in zip(ends, (a, b)))
+    if off > limit:
+        return False
+    if type(curve) is type(edge) is LinePath:
+        return True
+    if ends[0] != ends[1] and type(curve) is type(edge) is EllipticArc:
+        angles = [curve.start_angle + t * curve.sweep_angle for t in (lower, upper)]
+        begin = edge.start_angle + ends[0] * edge.sweep_angle
+        turn = angles[1] - angles[0]
+        sign = math.copysign(1., (ends[1] - ends[0]) * edge.sweep_angle * turn)
+        last = (begin + sign * turn - edge.start_angle) / edge.sweep_angle
+        if -1e-9 <= last <= 1 + 1e-9:
+            beyond, last = last, min(1., max(0., last))
+            u, v = np.asarray(edge.u_vector), np.asarray(edge.v_vector)
+            # so far the point that runs alike is beyond the end of the edge: to it, and from it back to the edge
+            beyond = 2 * abs(beyond - last) * abs(edge.sweep_angle) * math.hypot(*u, *v)
+            apart = float(np.linalg.norm(np.asarray(edge.evaluate(last)) - b))
+            ahead = begin - sign * angles[0]                 # the angle on the edge is ``ahead + sign * angle``
+            c, s = math.cos(ahead), math.sin(ahead)
+            size = math.hypot(*(np.asarray(curve.u_vector) - u * c - v * s), *(np.asarray(curve.v_vector) - sign * (v * c - u * s)))
+            if max(off, apart) + beyond + size * turn * turn / 8 <= limit:
+                return True
+    if ends[0] != ends[1] and type(curve) is type(edge) is BezierPath and len(curve.controls) == len(edge.controls):
+        own, other = (np.asarray(path.subcurve(*pair).controls) for path, pair in ((curve, (lower, upper)), (edge, ends)))
+        if float(np.linalg.norm(own - other, axis=1).max()) <= limit:
+            return True
+    away = _chord_bound(curve, lower, upper)[2]              # from its chord, or from the middle of the box that holds it:
+    if type(curve) not in (LinePath, EllipticArc, BezierPath):                    # then twice that from the ends
+        away *= 2
+    return off + away + _chord_bound(edge, *sorted(ends))[2] <= limit
+
+
+def plan_trace_seams(domain):
+    """The option of a plan's arrangement: every straight trace of two faces on a cone comes from a plane that cuts it."""
+    return {"trace_seams": True} if type(domain.support) is Cone else {}
+
+
+def _steep_trace_seam(cone, seam, point, paths, tolerance):
+    """The decomposition seam at the interior end ``point`` of a trace on a frustum: the ruling ``seam``, or the trace's
+    own line where that line is not a ruling but lies on the cone within ``tolerance`` from rim to rim.
+
+    Such a trace comes from a plane that just misses the apex (``quadric_supports``). The ruling through its end would
+    follow it at a distance far below any edge length and cut a sliver off; its own extension cuts none.
+    """
+    origin, axis = np.asarray(cone.origin), np.asarray(cone.axis)
+    height = float(cone.height)
+    base, ruling = np.asarray(seam.start), np.subtract(seam.end, seam.start)
+    ruling = ruling / np.linalg.norm(ruling)
+    rounding = 64 * np.finfo(float).eps * max(1.0, float(np.abs(base).max()), float(np.abs(point).max()))
+    for path in paths:
+        # a crossing of two faces; a member along the wall keeps the ruling
+        if (path.decomposition or path.source_edge is not None or path.member_ids or len(path.owners) < 2
+                or type(path.curve) is not LinePath):
+            continue
+        ends = np.asarray(path.curve.start), np.asarray(path.curve.end)
+        if not any(np.linalg.norm(end - point) <= tolerance for end in ends):
+            continue
+        if all(np.linalg.norm(np.cross(end - base, ruling)) <= rounding for end in ends):
+            continue                                                # the trace is the ruling
+        stations = [float((end - origin) @ axis) for end in ends]
+        if abs(stations[1] - stations[0]) <= tolerance:
+            continue
+        rate = (ends[1] - ends[0]) / (stations[1] - stations[0])
+
+        def at(station):
+            return ends[0] + (station - stations[0]) * rate
+
+        if segment_on_support(cone, at(0.0), at(height), tolerance):
+            return LinePath(tuple(at(-height)), tuple(at(2 * height)))
+    return seam
+
+
 def _arrange_material(domain, traces, *, tolerance, cancellation_check=None,
-                      max_predicates=None, area_tolerance=None, points=(), seam_policy=None):
+                      max_predicates=None, area_tolerance=None, points=(), seam_policy=None, trace_seams=False):
     """Return the complete arrangement, or raise without returning partial cells.
 
     ``max_predicates`` is an explicit optional resource budget; default planning
@@ -5225,7 +5616,7 @@ def _arrange_material(domain, traces, *, tolerance, cancellation_check=None,
     """
     traces = tuple(traces)
     options = dict(tolerance=tolerance, cancellation_check=cancellation_check, max_predicates=max_predicates,
-                   area_tolerance=area_tolerance, points=points)
+                   area_tolerance=area_tolerance, points=points, **({"trace_seams": True} if trace_seams else {}))
     if seam_policy == "ring_split" and max_predicates is None:
         arrangement = _ring_split_attempt(domain, traces, options)
         if arrangement is not None:
@@ -5319,7 +5710,7 @@ def _scoped_arrangement(domain, traces, **options):
 
 def _arrange_material_once(domain, traces, *, tolerance, cancellation_check=None,
                            max_predicates=None, area_tolerance=None, points=(), seam_rotation=None, record=None,
-                           seam_policy=None):
+                           seam_policy=None, trace_seams=False):
     """One arrangement attempt; ``seam_rotation`` and ``record`` (receives ``seams``, the number of
     Plane seam ends) serve the retry of :func:`_arrange_material`. ``seam_policy="ring_split"`` asks
     :func:`_add_exact_planar_seams` for the ring_split seams (``record["ring_split"]`` is then True
@@ -5478,6 +5869,8 @@ def _arrange_material_once(domain, traces, *, tolerance, cancellation_check=None
                 seam = LinePath(tuple(support.evaluate(u, low)), tuple(support.evaluate(u, high)))
                 if high == 1:
                     seam = LinePath(seam.end, seam.start)
+                if trace_seams and support.radius_start and support.radius_end:
+                    seam = _steep_trace_seam(support, seam, point, paths[len(boundaries):], tolerance)
                 paths.extend(ArrangementPath(curve, decomposition=True)
                              for curve in _clip(domain, seam, tolerance, check))
 
