@@ -210,7 +210,8 @@ intersection is planned for them; for a volume cut see its contract.) The same g
 surface whose only trim is one rim that goes round: nothing says where it ends, so it counts as the whole stored surface,
 from one end to the other. A profile goes round where it comes back to a place, at its ends or between them, also when the
 surface is stored with another part of it (`u_range`): the model takes a face anywhere on the profile. The face counts as the part that
-closes then, not as the rest of the profile. A cone that is stored up to its apex is taken from the rim to the apex: that
+closes then, not as the rest of the profile. Known limit: this does not hold for a profile with two separate loops. A wall
+round one loop counts from the first loop to the last, so a plate on the other loop or on the stretch between can be refused although it is clear. A cone that is stored up to its apex is taken from the rim to the apex: that
 side has no other border. A cone that is stored only as far as a second radius counts from one end of the stored cone to
 the other and on to the place of its apex, because such a trim can close there; so a deck above a cone band with one rim is
 refused, with a second rim it is not. A pipe with two rims, or with a seam, lies inside its edges. Planning with

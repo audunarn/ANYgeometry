@@ -101,6 +101,8 @@ An O-grid on an explicit `Plane` surface works. Both failures are flagged separa
   ruled surface (judged by the whole surface), a face on a cylinder, cone or extruded surface with a single rim that
   goes round (judged by the whole stored surface, on a profile that closes only in a part by that part; a cone stored up to its apex from the rim to the
   apex, another cone also on to where its apex would be) and a patch between four curves can reach the box with their edges outside it: then the plan is refused with `VOLUME_SURFACE_UNSUPPORTED`, unless the face is proved clear of the box.
+  Known limit, as before: this does not hold for a completely flat ring stored as a closed ruled surface with only its inner rim as edge. It can still be left out of the cut,
+  and `strict_audit` can call the model clean. The planner and the survey refuse such surfaces.
   Known limit: where the edges enclose the face, a surface that lies off its edges within the effective surface
   residual of the model's tolerance (by default 1e-8 m, or 1e-12 of the size of the face where that is more; twice that in the middle of a flat patch with sampled sides) is not seen in that
   strip. For NURBS the proof holds down to about 0.001 mm, for a cone to about 0.01 and a wall with one rim to about 0.1 mm per metre of the radius; for a patch

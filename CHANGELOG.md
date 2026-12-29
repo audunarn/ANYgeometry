@@ -52,13 +52,16 @@ All notable user-visible changes to ANYgeometry are documented here.
   A proof counts as one candidate pair and one predicate, if the policy limits them. `survey_intersections` named the
   pairs of NURBS faces already and now names those of the other faces too. Models of planes, ruled surfaces, and
   pipes, cones without their apex and extruded surfaces that have two rims or a seam are planned exactly as before. See
-  [General intersection contract](docs/general_intersections.md).
+  [General intersection contract](docs/general_intersections.md). **Known limit:** for a wall whose spline profile has two
+  separate loops, a plate on the other loop or on the stretch between can be refused although it is clear.
 - **Changed result, was silently wrong:** `plan_volume_cut` left a curved face out of a submodel when only its interior
   reaches the box. It is now refused with `VOLUME_SURFACE_UNSUPPORTED`. A box that a curved patch between four
   curves, or a closed ruled surface beyond its trim, only comes near can be refused as well. So is a flat four-sided patch
   whose samples are so uneven that it goes beyond its straight edges and into the box, when the box round all its edges misses the
   volume. Not corrected: when that box meets it, such a patch still counts as the plate within its outline. A cylinder, cone or
-  extruded face with a single rim was left out too.
+  extruded face with a single rim was left out too. **Known limit:** a completely flat ring stored as a closed ruled surface
+  with only its inner rim as edge can still be left out by the volume cut and counted clean by the strict audit, as before;
+  the planner and the survey refuse such surfaces.
 - **Fixed:** `strict_audit` called a model clean when a cone face was crossed between its rim and its apex, or a cylinder
   or extruded surface with a single rim beyond that rim, also by a curved patch between four curves, and when a flat four-sided patch with uneven
   samples meets such a face beyond its own straight edges. (Beside any other face that part of such a patch is still not seen, nor is it by the
