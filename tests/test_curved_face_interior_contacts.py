@@ -7,7 +7,8 @@ import pytest
 
 from anygeometry import (ConnectionIntent, GeometryModel, IntersectionBatchPolicy, OrientedEdge, apply_intersections,
                          plan_intersections, survey_intersections)
-from anygeometry._whole_face_reach import WORK_LIMIT, Body, apart, clear, coons_extent, curves_body, flat_body, nurbs_body
+from anygeometry._whole_face_reach import (WORK_LIMIT, Body, _run, _turned, apart, clear, coons_body, coons_extent, curves_body, flat_body,
+                                           nurbs_body)
 from anygeometry.arrangement_geometry import BezierPath, LinePath, freeze_edge
 from anygeometry.component_partition import _certified_face_bound
 from anygeometry.errors import GeometryError
@@ -1480,3 +1481,77 @@ def test_the_audit_holds_a_patch_between_four_curves_by_more_than_its_edges(up, 
     model.add_face([model.add_arc(ends[i], between[i], ends[(i + 1) % 4]) for i in range(4)],
                    surface=Cylinder((-.5, .5, .35 + up), (0, 0, 1), (1, 0, 0), 1., .25))
     assert strict_audit(model).clean == clean
+
+
+@pytest.mark.parametrize("around", [False, True])
+@pytest.mark.parametrize("back", [(), (0,), (1,), (2,), (3,), (4,), (5,), (6,), (7,), (0, 3, 4), (1, 2, 5, 7)])
+def test_a_notch_counts_whichever_way_its_edges_are_stored(back, around):
+    outline = [(0, 0), (6, 0), (6, 6), (4, 6), (4, 2), (2, 2), (2, 6), (0, 6)]
+    outline = [(1.2 * (x - 3), 1.2 * (y - 4)) for x, y in (outline[::-1] if around else outline)]
+    model = GeometryModel()
+    rim_at(model, (.1, 1.7, 3.3, 4.9), PIPE)
+    corner = model.add_points([(x, y, 1.) for x, y in outline])
+    uses = []
+    for i in range(8):
+        a, b = corner[i], corner[(i + 1) % 8]
+        uses.append(OrientedEdge(model.add_line(b, a), False) if i in back else OrientedEdge(model.add_line(a, b), True))
+    notch = model.add_face_from_loop(tuple(uses), surface=Plane((0, 0, 1.), (1, 0, 0), (0, 1, 0)))
+    assert clear(model, (("face", min(model.faces)), ("face", notch)), 1e-8)                 # what the audit asks
+    far_beam(model)
+    assert plan_intersections(model, operands(model), policy=POLICY).arrangements == ()
+
+
+def bent_patch(model, place=lambda *point: point, rise=.2, ways=(True, True, True, True)):
+    """A unit square between four arcs that rise ``rise``: its middle is twice as high."""
+    corner = model.add_points([place(*point) for point in ((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0))])
+    middle = model.add_points([place(*point) for point in ((.5, 0, rise), (1, .5, rise), (.5, 1, rise), (0, .5, rise))])
+    arcs = [model.add_arc(corner[i], middle[i], corner[(i + 1) % 4]) if way else model.add_arc(corner[(i + 1) % 4], middle[i], corner[i])
+            for i, way in enumerate(ways)]
+    return model.add_face(arcs, surface=CoonsSurface())
+
+
+@pytest.mark.parametrize("ways", [(True,) * 4, (False, True, True, False)])
+@pytest.mark.parametrize("x, z, apart_", [(1.12, .2, True), (1.09, .2, False), (.5, .41, True), (.5, .39, False)])
+def test_a_patch_between_four_curves_beside_a_wall(x, z, apart_, ways):
+    """A wall of radius .1 from ``z`` up to its rim: beside the patch, or over its middle at .4."""
+    model = GeometryModel()
+    face = bent_patch(model, ways=ways)
+    ring_ = [(x + .1 * math.cos(i * math.pi / 4), .5 + .1 * math.sin(i * math.pi / 4), z + .5) for i in range(8)]
+    at = model.add_points(ring_)
+    wall = model.add_face([model.add_arc(at[i], at[i + 1], at[(i + 2) % 8]) for i in (0, 2, 4, 6)],
+                          surface=Cylinder((x, .5, z), (0, 0, 1), (1, 0, 0), .1, .5))
+    assert clear(model, (("face", face), ("face", wall)), 1e-8) is apart_
+    if apart_ and x > 1:
+        assert strict_audit(model).clean
+
+
+@pytest.mark.parametrize("sampled", [False, True])
+def test_the_cells_of_a_patch_between_four_curves_hold_it(sampled):
+    rng = np.random.default_rng(5)
+    model = GeometryModel()
+    if sampled:
+        side = lambda a, b, count: np.linspace(a, b, count) + np.sin(math.pi * np.linspace(0., 1., count))[:, None] * (.1, -.05, .3)
+        surface = CoonsSurface(side((0, 0, 0), (1, 0, 0), 7), side((1, 0, 0), (1, 1, .2), 50), side((0, 1, 0), (1, 1, .2), 3),
+                               side((0, 0, 0), (0, 1, 0), 2))
+        face, point = replace(model.faces[bent_patch(model)], surface=surface), surface.evaluate
+    else:
+        corner = model.add_points([(0, 0, 0), (1, 0, 0), (1, 1, .3), (0, 1, 0), (.3, 0, 0)])
+        middle = model.add_points([(.6, .1, .3), (.9, .4, .4), (1.2, .8, -.2), (.5, 1.1, .2)])
+        edges = [model.add_line(corner[4], corner[0]), model.add_arc(corner[4], middle[0], corner[1]),
+                 model.add_spline(corner[1], middle[1:3], corner[2]), model.add_arc(corner[3], middle[3], corner[2]),
+                 model.add_line(corner[3], corner[0])]
+        number = model.add_face(edges, surface=CoonsSurface())
+        face, point = model.faces[number], lambda u, v: model.face_point(number, u, v)
+    body = coons_body(model, face)
+    assert body.error < .01
+    marks = [np.linspace(0., 1., 33)] * 2
+    if not sampled:
+        bottom, right, top, left = face.sides()
+        marks = [np.unique(np.concatenate((_run(model, one)[1], _run(model, _turned(other))[1], np.linspace(0., 1., 33))))
+                 for one, other in ((bottom, top), (right, left))]
+    cells = body.points.reshape(len(marks[0]) - 1, len(marks[1]) - 1, 2, 2, 3)
+    for u, v in rng.random((60, 2)):
+        i, j = (int(np.searchsorted(mark, at)) - 1 for mark, at in zip(marks, (u, v)))
+        a, b = ((at - mark[k]) / (mark[k + 1] - mark[k]) for mark, at, k in zip(marks, (u, v), (i, j)))
+        near = np.einsum("i,j,ijk->k", (1 - a, a), (1 - b, b), cells[i, j])
+        assert np.all(np.abs(np.asarray(point(float(u), float(v))) - near) <= body.error)

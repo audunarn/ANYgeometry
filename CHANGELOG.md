@@ -34,11 +34,11 @@ All notable user-visible changes to ANYgeometry are documented here.
   goes round the curved face with a notch or an opening, two shells
   beside each other down to about 3 mm (4 m shells) or 10 mm (12 m) when they rise by 20 % of their width, and 7 or 20 mm
   at 40 %. **Refused although nothing touches:** what comes nearer than that, a shell that reaches into the end of a pipe,
-  anything inside the stored length of a pipe wall with one rim, on either side of it, and
+  anything inside the stored length of a pipe wall or closed extruded surface with one rim, on either side of it, and
   anything between a cone band with one rim and the place of its apex.
   A proof counts as one candidate pair and one predicate, if the policy limits them. `survey_intersections` named the
-  pairs of NURBS faces already and now names those of the other faces too. Models of planes, pipes with two rims or a
-  seam, cones without their apex, ruled and extruded surfaces are planned exactly as before. See
+  pairs of NURBS faces already and now names those of the other faces too. Models of planes, ruled surfaces, and
+  pipes, cones without their apex and extruded surfaces that have two rims or a seam are planned exactly as before. See
   [General intersection contract](docs/general_intersections.md).
 - **Changed result, was silently wrong:** `plan_volume_cut` left a curved face out of a submodel when only its interior
   reaches the box. It is now refused with `VOLUME_SURFACE_UNSUPPORTED`. A box that a curved patch between four

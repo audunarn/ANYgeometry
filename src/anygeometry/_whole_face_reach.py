@@ -6,19 +6,20 @@ surface, which can bulge past its edges, nor for a cone face with the apex insid
 that goes round when its trim is a single rim that goes round too: the lines then end nowhere. This module knows those
 three (:func:`bulging_body` returns ``None`` for every other face) and proves, with a fixed work limit, that such a face
 keeps a distance from something else. Faces on a closed ruled surface or between four curves, which no plan accepts, are
-judged by :func:`ruled_body` and :func:`coons_extent` (:func:`coons_body`).
+judged by :func:`ruled_body` and by :func:`coons_body` in the strict audit, :func:`coons_extent` in the volume cut.
 
 A face is held by convex cells: a NURBS face by the control nets of its Bezier pieces over the chart box of its trim
 (positive weights), halved where that is needed; a face with a single rim by its whole stored support, see
 :func:`beyond_edges`, on a cone by the hulls of the apex with one piece of an edge or an end each; everything else by the
 hull of its edges, and a flat face or a bent edge also without what that hull adds, see :func:`_material`. Two cells are
-apart when all points of one lie beyond all points of the other along some direction. The search is float64 and only proposes directions; each decision counts an outward bound of every rounding error (of the knot
-insertion, the halving, the projection and the products). The only answers are "proved apart" and "not proved".
+apart when all points of one lie beyond all points of the other along some direction. The search is float64 and only
+proposes directions; each decision counts an outward bound of every rounding error (of the knot insertion, the halving,
+the projection and the products). The only answers are "proved apart" and "not proved".
 
 Known limits. A model may hold edges that lie off their surface by the effective surface residual of its tolerance (by
 default 1e-8 m, or 1e-12 of the size of the face where that is more). A face taken as enclosed is held by its edges alone,
-so its surface can be that much outside, twice that in the middle of a flat four-sided patch with sampled sides; that is not counted. A profile or rail that touches itself between
-its ends counts as open.
+so its surface can be that much outside, twice that in the middle of a flat four-sided patch with sampled sides; that is
+not counted. A profile or rail that touches itself between its ends counts as open.
 """
 from __future__ import annotations
 
@@ -48,6 +49,7 @@ _LEAST = 1e-140                                         # directions shorter tha
 _CORNER = 1000.                                         # tolerances round a common corner that count as the joint
 _QUICK = 512                                            # cell pairs for the hull of a flat face that has less material
 _FEW = 1024                                             # parts of a flat face that need no more work than its hull
+_PATCH = 32                                             # cells each way of a patch between four curves
 _STRIPS = 1 << 16                                       # parts of edges between two corners of a flat face
 _CLOSEST = 64                                           # pairs of cells that no halving helps, looked at one by one
 _CHUNK = 256
@@ -587,7 +589,7 @@ def flat_body(support, loops):
     body = curves_body([curve for loop, (low, high) in zip(loops, around)
                         if loop is loops[0] or np.any(low < around[0][0]) or np.any(high > around[0][1])
                         for curve, _forward in loop], support)
-    if len(loops) > 1 or body._finer is not None or not _convex([curve for curve, _forward in loops[0]], support.normal):
+    if len(loops) > 1 or body._finer is not None or not _convex(loops[0], support.normal):
         made = {}
 
         def material(box):
@@ -602,9 +604,10 @@ def flat_body(support, loops):
     return body
 
 
-def _convex(lines, normal):
-    """Whether straight edges in a row seem to turn one way: then the hull is the face and nothing is left out."""
-    ways = np.array([np.subtract(line.end, line.start) for line in lines])
+def _convex(loop, normal):
+    """Whether straight edges in a row, each as the loop goes along it, seem to turn one way: then the hull is the face and
+    nothing is left out."""
+    ways = np.array([np.subtract(*(line.end, line.start)[::1 if forward else -1]) for line, forward in loop])
     turns = np.cross(ways, np.roll(ways, -1, axis=0)) @ np.asarray(normal)
     return bool(np.all(turns >= 0) or np.all(turns <= 0))
 
@@ -1014,21 +1017,105 @@ def model_loops(model, face):
 
 
 def coons_body(model, face):
-    """The :class:`Body` of a four-sided Coons face: the box of :func:`coons_extent`, turned with the patch, or the hull of
-    its corners when all sides are straight; ``None`` when there is none."""
-    loops = model_loops(model, face)
-    if not face.surface.has_boundaries and len(loops) == 1 and len(loops[0]) == len(face.corners) == 4 and all(
-            isinstance(curve, LinePath) for curve, _forward in loops[0]):
-        return curves_body([curve for curve, _forward in loops[0]])
-    corners = np.array([model.vertex_position(corner) for corner in face.corners[:4]], dtype=float)
-    normal = np.cross(corners[2] - corners[0], corners[-1] - corners[1])
-    turned = np.linalg.qr(np.array([normal, corners[1] - corners[0], corners[2] - corners[1]]).T)[0]
-    extent = coons_extent(model, face, lambda points: (points - corners[0]) @ turned)
-    if extent is None:
+    """The :class:`Body` of a four-sided Coons face; ``None`` when there is none.
+
+    The point at ``(u, v)`` is ``(1-v) b(u) + v t(u) + (1-u) l(v) + u r(v)`` less the same of the four corners. In a cell
+    where no side has a corner, with the chords of the sides for the sides that is a bilinear patch, in the hull of its
+    corners. The face is no further from it than the larger of ``b`` and ``t`` is off its chord there and the larger of
+    ``l`` and ``r``."""
+    surface = face.surface
+    if surface.has_boundaries:
+        across, along = (np.linspace(0., 1., _PATCH + 1),) * 2
+        sides = [_sampled_chords(np.asarray(side), marks) for side, marks in (
+            (surface.bottom, across), (surface.top, across), (surface.left, along), (surface.right, along))]
+    elif len(face.corners) == 4:
+        bottom, right, top, left = face.sides()
+        runs = [_run(model, uses) for uses in (bottom, _turned(top), _turned(left), right)]
+        across, along = (np.unique(np.concatenate((one[1], other[1], np.linspace(0., 1., _PATCH + 1)))) if len(one[0]) + len(
+            other[0]) > 2 or not all(isinstance(curve, LinePath) for curve, _f in one[0] + other[0]) else np.array((0., 1.))
+            for one, other in (runs[:2], runs[2:]))
+        if len(across) * len(along) > _STRIPS:
+            return None
+        sides = [_chords(*run, marks) for run, marks in zip(runs, (across, across, along, along))]
+    else:
         return None
-    own = np.array([[extent[j >> k & 1][k] for k in range(3)] for j in range(8)])
-    points = corners[0] + own @ turned.T
-    return Body([points], 64 * _EPS * float(np.max(np.abs(own)) + np.max(np.abs(corners))), map(tuple, turned.T))
+    (b, _, _), (t, _, _), (l, _, _), (r, _, _) = sides                          # (cells, 2 ends, 3)
+    corners = np.array([[b[0, 0], t[0, 0]], [b[-1, 1], t[-1, 1]]])              # at u, v
+    others = np.array([[l[0, 0], l[-1, 1]], [r[0, 0], r[-1, 1]]])
+    cells = []
+    for x in (0, 1):
+        for y in (0, 1):
+            u, v = across[x:len(across) - 1 + x, None, None], along[None, y:len(along) - 1 + y, None]
+            cells.append((1 - v) * b[:, None, x] + v * t[:, None, x] + (1 - u) * l[None, :, y] + u * r[None, :, y]
+                         - (1 - u) * ((1 - v) * corners[0, 0] + v * corners[0, 1]) - u * ((1 - v) * corners[1, 0] + v * corners[1, 1]))
+    points = np.stack([cell.reshape(-1, 3) for cell in cells], axis=1)
+    off = sum(max(float(np.max(one[1])), float(np.max(other[1]))) for one, other in (sides[:2], sides[2:]))
+    size = max(float(np.max(np.abs(side[0]))) for side in sides)
+    error = off + 2 * max(side[2] for side in sides) + float(np.max(np.abs(corners - others))) + 64 * _EPS * size
+    return Body(points, error, ways=np.cross(points[:, 3] - points[:, 0], points[:, 2] - points[:, 1])[:, None])
+
+
+def _turned(uses):
+    return tuple((use.edge, not use.forward) for use in reversed(uses))
+
+
+def _run(model, uses):
+    """The curves ``(curve, forward)`` of a side and where they end along it: the surface runs through them at one speed."""
+    uses = [use if isinstance(use, tuple) else (use.edge, use.forward) for use in uses]
+    lengths = np.cumsum([0., *(model.edge_length(edge) for edge, _forward in uses)])
+    return [(freeze_edge(model, edge), forward) for edge, forward in uses], lengths / lengths[-1]
+
+
+def _chords(curves, stops, marks):
+    """``(ends, off, error)`` of a side between ``marks``, where its curves end or closer: the two ends of each part, how
+    far it is off its chord there per coordinate, and how far the ends can be wrong."""
+    ends, off, error = np.zeros((len(marks) - 1, 2, 3)), np.zeros((len(marks) - 1, 3)), 0.
+    which = np.clip(np.searchsorted(stops, (marks[1:] + marks[:-1]) / 2) - 1, 0, len(curves) - 1)
+    for number, (curve, forward) in enumerate(curves):
+        parts = np.flatnonzero(which == number)
+        if not len(parts):
+            continue
+        at = np.clip((np.stack((marks[parts], marks[parts + 1]), axis=1) - stops[number]) / (stops[number + 1] - stops[number]), 0., 1.)
+        at = at if forward else 1. - at
+        ends[parts] = np.array([[curve.evaluate(float(place)) for place in pair] for pair in at], dtype=float)
+        slip = 16 * _EPS / (stops[number + 1] - stops[number])                  # of the place along the curve
+        step = np.abs(at[:, 1] - at[:, 0])[:, None] + 2 * slip
+        bends = _bends(curve)
+        if bends is None:                                                       # both the part and its chord are in its box
+            for part, pair in zip(parts, at):
+                low, high = curve.bounds(max(0., float(min(pair)) - slip), min(1., float(max(pair)) + slip))
+                off[part] = np.asarray(high) - np.asarray(low)
+        else:                                                                   # at most h^2/8 of the second derivative
+            speed, bend = bends
+            off[parts] = step ** 2 / 8 * bend
+            error = max(error, slip * float(np.max(speed)))
+        error = max(error, _hull_error([curve]))
+    return ends, off, error
+
+
+def _bends(curve):
+    """How large the first and the second derivative of a curve get at most, per coordinate; ``None`` when not known."""
+    if isinstance(curve, LinePath):
+        return np.abs(np.subtract(curve.end, curve.start)), np.zeros(3)
+    if isinstance(curve, EllipticArc):
+        size = np.abs(curve.u_vector) + np.abs(curve.v_vector)
+        return abs(curve.sweep_angle) * size, curve.sweep_angle ** 2 * size
+    if isinstance(curve, BezierPath) and len(curve.controls) > 1:
+        steps = np.diff(np.asarray(curve.controls, dtype=float), axis=0)
+        degree, turns = len(steps), np.diff(steps, axis=0)
+        return degree * np.max(np.abs(steps), axis=0), degree * (degree - 1) * np.max(np.abs(turns), axis=0, initial=0.)
+    return None
+
+
+def _sampled_chords(points, marks):
+    """The same of a side given by equally spaced samples, straight between them."""
+    share = np.linspace(0., 1., len(points))
+    values = np.stack([np.interp(marks, share, points[:, k]) for k in range(3)], axis=1)
+    ends, off = np.stack((values[:-1], values[1:]), axis=1), np.zeros((len(marks) - 1, 3))
+    for part in (np.clip(np.searchsorted(marks, share, side) - 1, 0, len(marks) - 2) for side in ("left", "right")):
+        at = ((share - marks[part]) / (marks[part + 1] - marks[part]))[:, None]
+        np.maximum.at(off, part, np.abs(points - (1 - at) * ends[part, 0] - at * ends[part, 1]))
+    return ends, off, 0.
 
 
 def coons_extent(model, face, local):
