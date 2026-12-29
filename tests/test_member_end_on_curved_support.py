@@ -571,3 +571,21 @@ def test_a_piece_there_and_back_is_as_far_as_its_box_is_long():
     assert _chord_bound(loop, 0., 1.)[2] == pytest.approx(3e-9)
     assert not _beside(loop, 0., 1., edge, 4e-9)
     assert _beside(loop, 0., 1., edge, 6.1e-9)
+
+
+@pytest.mark.parametrize("radius, sweep, turn, over", [(2., 6., .5, 1.1e-8), (100., 6., .01, 5.5e-7), (5., 1.5, .5, 7e-9)])
+def test_an_arc_whose_partner_runs_past_the_end_of_the_edge_is_not_beside_it(radius, sweep, turn, over):
+    """R17: compared at angles that run alike, the last point belongs to one ``over`` beyond the end of the edge."""
+    from anygeometry.exact_curves import EllipticArc
+    from anygeometry.material_arrangement import _beside, _closest
+    out, along = lambda t: np.array((math.cos(t), math.sin(t), 0.)), lambda t: np.array((-math.sin(t), math.cos(t), 0.))
+    last = sweep + over / radius
+    first, middle = last - turn, last - turn / 2
+    one, other = 3e-10 * out(first), 3e-10 * out(last) - over * along(last)
+    bow = (other - one) / (2 * math.sin(turn / 2))
+    edge = EllipticArc((0., 0., 0.), (radius, 0., 0.), (0., radius, 0.), 0., sweep)
+    arc = EllipticArc((one + other) / 2, np.array((radius, 0., 0.)) - bow * math.sin(middle),
+                      np.array((0., radius, 0.)) + bow * math.cos(middle), first, turn)
+    away = [_closest(edge, point)[1] for point in arc.evaluate(np.linspace(0., 1., 41))]
+    assert max(away[0], away[-1]) < 1e-9 < 1.1e-9 < max(away)
+    assert not _beside(arc, 0., 1., edge, 1e-9)

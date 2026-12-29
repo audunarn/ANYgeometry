@@ -13,7 +13,8 @@ All notable user-visible changes to ANYgeometry are documented here.
   missing when the stored end was a rounding short of the wall. No tolerance is new. What was found before for a plate and a cone
   is unchanged. **Changed result:** a member with both ends on a curved wall has two contacts where it often had one. **Newly refused:** some
   models that got no line or contact before, when a later check does not accept the new one (more often 1 km from the
-  origin), and plates that come within 1e-6 m of a cone without a crossing. **Not found, as before:** touches in a point
+  origin), plates that come within 1e-6 m of a cone without a crossing, and some crossings of plates whose spline edge
+  has a cusp or a fold. **Not found, as before:** touches in a point
   and lines under 1e-6 m at the edge of the tolerance, and the rest of a line of which a part was found.
   See [Plates that the search by angle misses](docs/QUADRIC_INTERSECTIONS.md#plates-that-the-search-by-angle-misses-and-member-ends).
 - **Added:** `anygeometry.plate_fields`: the fields of the plates between the lines where other plates and members meet them, from an

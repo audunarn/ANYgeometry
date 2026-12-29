@@ -368,7 +368,7 @@ def _passes_an_edge(curve, start, end, domain, tolerance):
             return True
         a, b, off = _chord_bound(curve, first, last)
         long = float(np.linalg.norm(b - a))
-        if long + 2 * off <= 4 * tolerance:
+        if long + 4 * off <= 6 * tolerance:                  # its middle is within the tolerance: the rest within 4 times
             continue
         near = [edge for edge in edges if _closest(edge, point)[1] <= long / 2 + 2 * off + 2 * tolerance and not (
             long and _clear_of(LinePath(tuple(a), tuple(b)), edge, off + 2 * tolerance))]
@@ -380,6 +380,7 @@ def _passes_an_edge(curve, start, end, domain, tolerance):
 def _stays_on_support(curve, start, end, support, tolerance):
     """Whether ``curve`` stays within ``tolerance`` of ``support`` between two parameters.
 
+    Beyond the height of an apex of a cone, Bezier curves and arcs may be up to 1.5 times ``tolerance`` away.
     Lines and Bezier curves are decided in exact numbers, arcs to the rounding of their evaluation. Any other curve is
     decided by the boxes it gives for its pieces, to twice the tolerance. That proves short pieces only: a long one
     counts as leaving, so its end is a contact of its own."""

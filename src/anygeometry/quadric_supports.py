@@ -622,7 +622,10 @@ class SteepSection:
 
     def _excess(self, rows, sags):
         """How far points with a box around each reach beyond the patch: before and after its angles in the direction of the
-        sweep, below and above its stations."""
+        sweep, below and above its stations.
+
+        The angles of a box whose centre is within 4 tolerances of the axis are counted from its half-size alone: with a
+        half-size under 2 tolerances it may then count less than the angles it holds, also where it holds the axis."""
         first, cone = self.first, self.cone
         axis = np.asarray(first.axis, dtype=float)
         rows, sags = np.asarray(rows, dtype=float) - np.asarray(first.origin, dtype=float), np.asarray(sags)
@@ -634,7 +637,7 @@ class SteepSection:
         turns = np.where(wide > 4 * self.tolerance, turns, 0.)
         wide = np.maximum(wide, 4 * self.tolerance)
         bent, sagged = 2 * np.linalg.norm(sags, axis=1) / wide, sags @ np.abs(axis)
-        bent = np.where(bent < 1, bent, math.pi)             # a box that may hold the axis has every angle
+        bent = np.where(bent < 1, bent, math.pi)             # every angle from a half-size of half ``wide`` on
         before, after = (float(max(0., np.max(side * turns + bent - half - self.rounding / wide))) for side in (-1, 1))
         return before, after, max(0., float(low - (z - sagged).min())), max(0., float((z + sagged).max() - high))
 

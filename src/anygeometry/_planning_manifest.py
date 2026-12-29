@@ -143,7 +143,7 @@ _MODEL_OPERATION_METHODS = {'common': ('_angle_on_arc_sweep', '_arc_frame', '_ca
 _VIEW_OPERATION_METHODS=frozenset(('__init__','__getattr__','chart_face','chart_edge','_connector_edge'))
 
 
-_MODEL_CALLER_SOURCE_PINS = {'anygeometry.arrangement_geometry': '96363eee47d30e113c2730e95c5ace1d5fd9766c1467d258942fbc769b1a687b', 'anygeometry.batch_intersections': 'ae78b73f749cb329e82698acb9447cc1d0aabf17dac85bacecf60cdae116374f', 'anygeometry.intersections': '94aed90fa39cdc80382e29f76ee7727be125da4bdf17eff6019330f7e0ac2c8a', 'anygeometry.material_arrangement': '7a145a6d13350b16649b4ad6718fd3088dce221cbc269e5d3623ee9664762732', 'anygeometry.model': 'acb3713ea5f3d25901acb68dccc177d0f6d985b3d7ef070abc4eb63d6b99eb9f', 'anygeometry.nurbs_sweep_chart': 'b89ff25198bab5cab66a3b0b9b8cc91fa7544f548d52a47cf9da06ef770c6f8a', 'anygeometry._translational_pairs': 'c92f8149fe6b742ad010a84b36bddedb252e0139618051171d4ed438366fa896', 'anygeometry': '702bd7e30e4cb2109648f51974366c413fc70585bb96e3eaf9cf85e98a3b65ab'}
+_MODEL_CALLER_SOURCE_PINS = {'anygeometry.arrangement_geometry': '96363eee47d30e113c2730e95c5ace1d5fd9766c1467d258942fbc769b1a687b', 'anygeometry.batch_intersections': 'ae78b73f749cb329e82698acb9447cc1d0aabf17dac85bacecf60cdae116374f', 'anygeometry.intersections': '94aed90fa39cdc80382e29f76ee7727be125da4bdf17eff6019330f7e0ac2c8a', 'anygeometry.material_arrangement': '349d20ece8ade128611483956e1a67ef9c83d980f37a1131949ad3f23357452c', 'anygeometry.model': 'acb3713ea5f3d25901acb68dccc177d0f6d985b3d7ef070abc4eb63d6b99eb9f', 'anygeometry.nurbs_sweep_chart': 'b89ff25198bab5cab66a3b0b9b8cc91fa7544f548d52a47cf9da06ef770c6f8a', 'anygeometry._translational_pairs': 'c92f8149fe6b742ad010a84b36bddedb252e0139618051171d4ed438366fa896', 'anygeometry': '702bd7e30e4cb2109648f51974366c413fc70585bb96e3eaf9cf85e98a3b65ab'}
 # Whole-file pins, looked up by the name of the module each binder reads;
 # tools/planning_source_pins.py checks every row against that module's source.
 _FILE_SOURCE_PINS = {
@@ -478,7 +478,7 @@ def _bind_dormant_r4_entry(function, checks, evidence):
     """Bind guarded geometry entries under the captured dormant R3 and R4 contexts."""
     registered = {
         'anygeometry.member_arrangements': (
-            '69d5bbf2cb737b5d150b707a2bcfea68f22bc3d8319df5aedba08a6ce40a1299', ('_authored_member_arc_vertices',),
+            '6ae23ed27fc26fb68e26809fa73ce68c0e1ffd5c7d53ae03968019c31f14a3e6', ('_authored_member_arc_vertices',),
         ),
         'anygeometry.r4_support_events': (
             'd258828825656d78c679b97e27b68265e802a5b006d64c495b88121527fbb389', ('arc_member_roots','cone_polynomial_member_face_hits'),

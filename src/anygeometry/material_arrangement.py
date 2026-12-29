@@ -5535,13 +5535,15 @@ def _beside(curve, lower, upper, edge, limit):
         sign = math.copysign(1., (ends[1] - ends[0]) * edge.sweep_angle * turn)
         last = (begin + sign * turn - edge.start_angle) / edge.sweep_angle
         if -1e-9 <= last <= 1 + 1e-9:
-            last = min(1., max(0., last))
+            beyond, last = last, min(1., max(0., last))
+            u, v = np.asarray(edge.u_vector), np.asarray(edge.v_vector)
+            # so far the point that runs alike is beyond the end of the edge: to it, and from it back to the edge
+            beyond = 2 * abs(beyond - last) * abs(edge.sweep_angle) * math.hypot(*u, *v)
             apart = float(np.linalg.norm(np.asarray(edge.evaluate(last)) - b))
             ahead = begin - sign * angles[0]                 # the angle on the edge is ``ahead + sign * angle``
             c, s = math.cos(ahead), math.sin(ahead)
-            u, v = np.asarray(edge.u_vector), np.asarray(edge.v_vector)
             size = math.hypot(*(np.asarray(curve.u_vector) - u * c - v * s), *(np.asarray(curve.v_vector) - sign * (v * c - u * s)))
-            if max(off, apart) + size * turn * turn / 8 <= limit:
+            if max(off, apart) + beyond + size * turn * turn / 8 <= limit:
                 return True
     if ends[0] != ends[1] and type(curve) is type(edge) is BezierPath and len(curve.controls) == len(edge.controls):
         own, other = (np.asarray(path.subcurve(*pair).controls) for path, pair in ((curve, (lower, upper)), (edge, ends)))

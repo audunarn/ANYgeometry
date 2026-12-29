@@ -115,9 +115,10 @@ one of three ways: curves proved to be all that both faces hold of the section, 
 apart, or a refusal (`NEAR_APEX_REFUSAL`). Where the ordinary route finds a part of the section, that part stays the whole answer.
 
 **No pair is taken for ordinary.** Whether an empty answer of the ordinary route is proof depends on what its smallest angle
-means in metres on that section, so every such pair takes the exact search. That costs a few milliseconds, and in
-ordinary models no pair comes here: the faces have a crossing, or their boxes are apart. A plate square to the axis is
-the exception (`level`): it cuts a circle, on which the ordinary route drops less than the tolerance. Where rounding puts
+means in metres on that section, so every such pair takes the exact search. For such a pair that costs about 107 ms
+(median of 35 models), up to 3.5 s where a spline edge has a cusp or a fold, and once 14 s in a model 1 km from the
+origin. In ordinary models no pair comes here: the faces have a crossing, or their boxes are apart. A plate square to the
+axis is the exception (`level`): it cuts a circle, on which the ordinary route drops less than the tolerance. Where rounding puts
 a deck just outside the end of the cone there is no circle; a rim that is within the tolerance of the deck all the way,
 by the largest and the smallest height of the drawn arc, is then the answer, as far as the deck holds it.
 
@@ -166,7 +167,9 @@ trimmed face. The distance to the support and the distance beyond an edge, each 
 **Distances to curved edges are proved** (`_closest`, `_clear_of`, `_beside`). An edge can have a cusp or a fold between any two
 samples. So a distance to an edge is a bound from below: an arc or a Bezier curve lies within an eighth of its largest second
 derivative times the square of the step from its chord, any other curve in the box that it gives for itself, and it is
-halved until what is left cannot be nearer. Samples only choose where to look first.
+halved until what is left cannot be nearer. Samples only choose where to look first. Some crossings of plates
+whose spline edge has a cusp or a fold are refused as not certified (`NEAR_APEX_REFUSAL`), more often 1 km from the
+origin; the ordinary route finds nothing for them.
 
 **A trace that is no ruling.** `_steep_trace_seam` extends such a line itself where the decomposition of a cone face would
 draw a ruling beside it, far closer than any edge is long. Only plans ask for it (`plan_trace_seams`): there a straight
