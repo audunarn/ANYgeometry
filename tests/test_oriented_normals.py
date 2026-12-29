@@ -105,12 +105,12 @@ def test_beside_the_fold_of_a_gentle_plate_the_normal_is_that_of_the_middle():
     assert min(ways.values()) > 0, ways
 
 
-def _wall(sweep, radius=3.):
+def _wall(sweep, radius=3., start=0., centre=0.):
     """A plate between two arcs and two straight lines, given by its edges only."""
     g = GeometryModel()
 
     def at(angle, z):
-        return g.add_point(radius * math.cos(angle), radius * math.sin(angle), z)
+        return g.add_point(centre + radius * math.cos(angle + start), centre + radius * math.sin(angle + start), z)
 
     a, b, c, d = at(0., 0.), at(sweep, 0.), at(sweep, 2.), at(0., 2.)
     return g, g.add_face([g.add_arc(a, at(sweep / 2, 0.), b), g.add_line(b, c), g.add_arc(c, at(sweep / 2, 2.), d), g.add_line(d, a)])
@@ -267,11 +267,42 @@ def test_a_small_bend_in_an_edge_is_seen_in_as_many_points_as_the_text_says():
     assert flat_face_normal(g, face) is None
 
 
+@pytest.mark.parametrize("via", ((4e-9, 0., 1e-9), (-5e-10, 0., 1e-9)))
+def test_an_arc_is_judged_by_its_points_and_not_by_the_three_that_define_it(via):
+    g, face, edges = _plate(((0., 0., 0.), (4., 0., 0.), (4., 4., 0.), (0., 4., 0.)), via)
+    assert np.max(np.abs(g.sample_edge(edges[0], np.linspace(0., 1., 9))[:, 2])) > .1
+    assert flat_face_normal(g, face) is None
+
+
+def test_a_half_cylinder_far_away_has_its_normals_up_to_its_edges():
+    """The finite steps of the normal in the middle put the edge at 90.09 degrees from it."""
+    g, face = _wall(math.pi, start=.4, centre=3e8)
+    np.testing.assert_array_equal(oriented_face_normal(g, face, 0., .3), g.face_normal_many(face, [(0., .3)])[0])
+
+
+def test_a_normal_whose_length_overflows_is_refused():
+    g, face, _edges = _plate(tuple(tuple(1e85 * x for x in at) for at in INWARD))
+    with np.errstate(all="ignore"):
+        for call in (lambda: flat_face_normal(g, face), lambda: oriented_face_normal(g, face, .5, .5)):
+            with pytest.raises(GeometryError):
+                call()
+
+
+def test_faces_are_named_as_in_the_model():
+    g, face = _wall(1.)
+    np.testing.assert_array_equal(oriented_face_normal(g, np.array(face), .5, .5), oriented_face_normal(g, face, .5, .5))
+    for wrong in (True, "1", None):
+        with pytest.raises(GeometryError):
+            g.face_normal(wrong, .5, .5)
+        with pytest.raises(GeometryError):
+            flat_face_normal(g, wrong)
+
+
 def test_wrong_input_is_refused():
     g, face, _edges = _plate(INWARD)
-    with pytest.raises(GeometryError, match="unknown face"):
+    with pytest.raises(GeometryError, match="no face"):
         oriented_face_normal(g, face + 1, .5, .5)
-    with pytest.raises(GeometryError, match="unknown face"):
+    with pytest.raises(GeometryError, match="no face"):
         flat_face_normal(g, face + 1)
     triangle = GeometryModel()
     points = [triangle.add_point(*at) for at in ((0., 0., 0.), (4., 0., 0.), (0., 4., 0.))]

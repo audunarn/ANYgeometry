@@ -5,8 +5,9 @@ or from the edges of the face, and ``RuledSurface``) can fold, as it does at an 
 backwards, and its normal turns over although the plate does not. :func:`oriented_face_normal` is for a caller that needs one side of
 the plate everywhere, such as the side that a stiffener stands on. Contract:
 
-* **Side.** The side of a face is that of ``face_normal(face_id, 0.5, 0.5)``. A face that has no normal there is refused with a
-  :class:`~anygeometry.GeometryError`, also a flat one: one without four sides, or so small and so far from the origin that rounding
+* **Side.** The side of a face is that of ``face_normal(face_id, 0.5, 0.5)``. A flat face or a map between boundaries that has no normal
+  there, or for which the length of the normal overflows, is refused with a
+  :class:`~anygeometry.GeometryError`, such as one without four sides, or so small and so far from the origin that rounding
   hides it. So is a face trimmed by curves of surface intersections, as in ``face_normal``.
 * **Flat faces** have one normal everywhere, that of the middle, to the last bit; also on a fold and at a corner, where
   ``face_normal`` has none. Flat are a ``Plane``, a ``NurbsSurface`` with its control points in one plane, and a map between boundaries
@@ -23,9 +24,10 @@ the plate everywhere, such as the side that a stiffener stands on. Contract:
   ``face_normal``) of the middle's. So a half cylinder has its normals, up to its edges. Anything else raises
   :class:`~anygeometry.GeometryError`: the side is not clear there.
 * **What is looked at.** Each of the four sides in ``POINTS`` (65) points, and a grid of every fourth of them. For flatness: the points
-  that define a line, an arc or a spline, and ``POINTS`` points of each edge with another curve. What lies between them is not seen.
-* **All other surfaces** have ``face_normal`` as it is, with its refusals (such as the tip of a cone). The map of a cylinder, a cone or an
-  extrusion does not fold. That of a NURBS surface that is not flat can: such a fold is not looked for.
+  that define a line, a stored boundary or a NURBS surface, and ``POINTS`` points of each edge with any other curve.
+  What lies between them is not seen.
+* **All other surfaces** have ``face_normal`` as it is, with its refusals (such as the tip of a cone). The map of a cylinder or a
+  cone does not fold. That of an extrusion or a NURBS surface that is not flat can: such a fold is not looked for.
 
 Nothing in the model is changed; it may keep lengths and corners for later calls, as it does for ``face_normal``.
 """
@@ -34,7 +36,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .curves import Arc, Spline, Straight
+from .curves import Straight
 from .errors import GeometryError
 from .model import GeometryModel
 from .nurbs import NurbsSurface
@@ -46,6 +48,7 @@ FLATNESS = 1.0e-9
 NEAR = 0.8
 POINTS = 65
 _SINE, _COSINE = 0.7072, 0.7070             # of 45 degrees, with room for rounding and for the finite steps of ``face_normal``
+_BEYOND = -1.75e-3                          # the cosine of 90.1 degrees
 _ROUNDING = 32.0 * float(np.finfo(float).eps)
 
 
@@ -56,7 +59,7 @@ def flat_face_normal(model: GeometryModel, face_id: int) -> np.ndarray | None:
     if surface is not None and not isinstance(surface, (Plane, CoonsSurface, RuledSurface, NurbsSurface)):
         return None
     if isinstance(surface, Plane) or _in_one_plane(_defining_points(model, face, surface)):
-        return np.asarray(model.face_normal(face_id, 0.5, 0.5), dtype=float)
+        return _middle_normal(model, face_id)
     return None
 
 
@@ -71,7 +74,7 @@ def oriented_face_normal(model: GeometryModel, face_id: int, u: float, v: float)
         return flat
     if surface is not None and not isinstance(surface, (CoonsSurface, RuledSurface)):
         return model.face_normal(face_id, u, v)
-    middle = np.asarray(model.face_normal(face_id, 0.5, 0.5), dtype=float)
+    middle = _middle_normal(model, face_id)
     try:
         normal = model.face_normal_many(face_id, ((u, v),))[0]
     except GeometryError:                           # on a fold
@@ -84,17 +87,22 @@ def oriented_face_normal(model: GeometryModel, face_id: int, u: float, v: float)
         if normal is None or not abs(float(mean @ normal)) >= _COSINE:
             return middle
         return normal if (float(mean @ normal) > 0.0) == (float(mean @ middle) > 0.0) else -normal
-    if normal is not None and float(normal @ middle) >= -1.0e-3 and _does_not_fold(sides, (float(u), float(v)), normal):
+    if normal is not None and float(normal @ middle) >= _BEYOND and _does_not_fold(sides, (float(u), float(v)), normal):
         return normal
     raise GeometryError(f"face {face_id}: it is not clear which side of the face the normal there is on")
 
 
 def _face_and_map(model, face_id):
-    face = model.faces.get(face_id)
-    if face is None:
-        raise GeometryError(f"unknown face {face_id}")
+    face = model._require_face(face_id)
     model._require_ordinary_trims(face, "a normal")
     return face, face.parameterization if face.parameterization is not None else face.surface
+
+
+def _middle_normal(model, face_id) -> np.ndarray:
+    normal = np.asarray(model.face_normal(face_id, 0.5, 0.5), dtype=float)
+    if not abs(float(np.linalg.norm(normal)) - 1.0) <= 1.0e-6:
+        raise GeometryError(f"face {face_id} has no unit normal in its middle")
+    return normal
 
 
 def _defining_points(model, face, surface) -> np.ndarray:
@@ -110,14 +118,7 @@ def _defining_points(model, face, surface) -> np.ndarray:
     for item in face.loop:
         edge = model.edges[item.edge]
         points += [model.vertices[edge.start].position, model.vertices[edge.end].position]
-        curve = edge.curve
-        if isinstance(curve, Straight):
-            continue
-        if isinstance(curve, Arc):
-            points.append(model.vertices[curve.via_vertex].position)
-        elif isinstance(curve, Spline):
-            points += [model.vertices[vertex].position for vertex in curve.control_vertices]
-        else:                                       # not the control points of a NURBS curve: an edge can be a part of it
+        if not isinstance(edge.curve, Straight):    # not what defines the curve: an arc can bow far out of three points that are close
             points += list(model.sample_edge(item.edge, np.linspace(0.0, 1.0, POINTS)))
     return np.asarray(points, dtype=float)
 
