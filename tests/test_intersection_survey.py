@@ -3112,6 +3112,30 @@ def test_what_is_found_of_a_pair_that_is_given_up_halfway_is_marked(monkeypatch,
     assert near == [(bent, (bent, deck))] and not exact and at_near == [bent] and at_exact == [deck]
 
 
+def test_a_contact_that_fails_leaves_no_mark(monkeypatch):
+    """The next one is exact then, in the place that the failed one would have had."""
+    from anygeometry import member_arrangements
+    model = GeometryModel()
+    ring = model.add_points([(-1, -1, .5), (1, -1, -.5), (1, 1, .5), (-1, 1, -.5)])               # z = x y / 2
+    saddle = model.add_face([model.add_line(a, b) for a, b in zip(ring, ring[1:] + ring[:1])])
+    beam(model, (-.9, -.9, .1), (.9, .9, .1))                                                     # it meets the saddle twice
+    deck = plate(model, (5, 5, 0), (1, 0, 0), (0, 1, 0))
+    beam(model, (5, 5, -1), (5, 5, 1))
+    whole = survey_intersections(model, operands(model), policy=POLICY)
+    assert [contact.face_id for contact in whole.contacts] == [saddle, saddle, deck] and whole.approximate_contacts == (0, 1)
+    parameters, calls = member_arrangements._member_parameters, []
+
+    def failing(*given):
+        calls.append(given)
+        if len(calls) == 2:
+            raise ag.GeometryError("not this one")
+        return parameters(*given)
+    monkeypatch.setattr(member_arrangements, "_member_parameters", failing)
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert [contact.face_id for contact in survey.contacts] == [saddle, deck] and survey.approximate_contacts == (0,)
+    assert [item.reason for item in survey.refused] == ["not this one"]
+
+
 def test_an_exact_line_without_an_arrangement_is_not_marked_whatever_is_refused(monkeypatch):
     """Also behind the names of its own pair, which can be refused for another place."""
     from anygeometry import _whole_face_reach, material_arrangement

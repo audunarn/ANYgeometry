@@ -73,8 +73,8 @@ class RefusedIntersection:
 @dataclass(frozen=True, slots=True)
 class IntersectionSurvey:
     """The crossings that were found. ``loose`` holds ``(face_id, paths)`` of faces without an arrangement, and the lines
-    of warped and NURBS faces with flat plates. ``approximate`` names the pairs whose lines and contacts are for display only:
-    calculated without a proof that they are all. Which ones these are: ``approximate_lines`` holds ``(face_id, position)``,
+    of warped and NURBS faces with flat plates. ``approximate`` names the pairs that were calculated for display only,
+    without a proof that everything was found. Which lines and contacts are so: ``approximate_lines`` holds ``(face_id, position)``,
     the place in the paths of that face in ``loose``, and ``approximate_contacts`` places in ``contacts``. All others are
     exact, as are all in ``arrangements`` and ``face_contacts``."""
     model_id: object
@@ -498,8 +498,8 @@ def _member_contacts(model, axes, domains, corners, outlines, boxes, lengths, be
                 return
             unsure = beside.get(face, 0.) + ROUNDING * float(np.max(np.abs((*boxes[face], *curve.bounds()))))
             for at, position in warped_plate_hits(corners[face], curve, margin, tolerance, unsure):
-                near_contacts.append(len(contacts))
                 contacts.append(MemberPointContact(face, position, _member_parameters(model, edge, at, owners), (edge,), tolerance))
+                near_contacts.append(len(contacts) - 1)
             for member in owners:
                 approximated(("member", member), ("face", face))
             return
