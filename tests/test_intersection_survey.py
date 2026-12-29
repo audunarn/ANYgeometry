@@ -3052,3 +3052,108 @@ def test_a_plate_as_thin_as_a_needle_is_not_taken_for_apart(stated, kind, thin):
         other = model.add_face([model.add_line(points[k], points[(k + 1) % 4]) for k in range(4)])
     survey = survey_intersections(model, operands(model), policy=POLICY)
     assert loose_curves(survey, needle, other) or named(survey)
+
+
+def marked(survey):
+    """The owners of the lines, and the faces of the contacts, that the survey calls approximate; and the same of the others."""
+    loose = {(face, place): path for face, paths in survey.loose for place, path in enumerate(paths)}
+    assert len(dict(survey.loose)) == len(survey.loose) and set(survey.approximate_lines) <= set(loose)
+    assert set(survey.approximate_contacts) <= set(range(len(survey.contacts)))
+    for marks in (survey.approximate_lines, survey.approximate_contacts):
+        assert len(set(marks)) == len(marks)
+    lines = [[(face, path.owners) for (face, place), path in loose.items() if ((face, place) in survey.approximate_lines) == near]
+             for near in (True, False)]
+    return *lines, *[[contact.face_id for place, contact in enumerate(survey.contacts)
+                      if (place in survey.approximate_contacts) == near] for near in (True, False)]
+
+
+def deck_wall_and_warped():
+    """A deck and a wall across it, a warped plate across the deck away from the wall, and a post through each of the two."""
+    model, deck, wall = deck_and_wall()
+    ring = model.add_points([(1.5, -1, -1), (1.5, 1, -1), (1.9, 1, 1), (1.5, -1, 1)])
+    bent = model.add_face([model.add_line(a, b) for a, b in zip(ring, ring[1:] + ring[:1])])
+    beam(model, (-1.5, -1.5, -1), (-1.5, -1.5, 1))
+    beam(model, (1., 0, .5), (2.2, 0, .5))
+    return model, deck, wall, bent
+
+
+def test_the_survey_marks_its_approximate_lines_and_contacts_and_no_others():
+    model, deck, _wall, bent = deck_wall_and_warped()
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    near, exact, at_near, at_exact = marked(survey)
+    assert near == [(bent, (bent, deck))] and not exact and at_near == [bent] and at_exact == [deck] and not survey.refused
+
+
+def test_nothing_is_marked_in_a_model_with_a_plan():
+    model, _deck, _wall = deck_and_wall()
+    beam(model, (-1.5, -1.5, -1), (-1.5, -1.5, 1))
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert survey.contacts and survey.approximate_lines == survey.approximate_contacts == ()
+
+
+@pytest.mark.parametrize("kind", ["line", "contact"])
+def test_what_is_found_of_a_pair_that_is_given_up_halfway_is_marked(monkeypatch, kind):
+    """Its names are in ``refused`` alone then."""
+    from anygeometry import survey_crossings
+    model, deck, _wall, bent = deck_wall_and_warped()
+    lines, hits = survey_crossings.warped_plate_lines, survey_crossings.warped_plate_hits
+
+    def some_hits(*given):
+        yield from hits(*given)
+        raise ag.GeometryError("given up")
+    if kind == "line":
+        monkeypatch.setattr(survey_crossings, "warped_plate_lines", lambda *given: (lines(*given)[0], ag.GeometryError("given up")))
+    else:
+        monkeypatch.setattr(survey_crossings, "warped_plate_hits", some_hits)
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    refusal, = survey.refused
+    assert refusal.reason == "given up" and refusal.operands not in {item.operands for item in survey.approximate}
+    near, exact, at_near, at_exact = marked(survey)
+    assert near == [(bent, (bent, deck))] and not exact and at_near == [bent] and at_exact == [deck]
+
+
+def test_an_exact_line_without_an_arrangement_is_not_marked_whatever_is_refused(monkeypatch):
+    """Also behind the names of its own pair, which can be refused for another place."""
+    from anygeometry import _whole_face_reach, material_arrangement
+    model, deck, wall, bent = deck_wall_and_warped()
+    arrange = material_arrangement.arrange_material
+
+    def refusing(domain, *rest, **more):
+        if domain.face_id == deck:
+            raise ag.GeometryError("no cells")
+        return arrange(domain, *rest, **more)
+    monkeypatch.setattr(material_arrangement, "arrange_material", refusing)
+    monkeypatch.setattr(_whole_face_reach, "unproved_contacts", lambda *_, **__: [(("face", deck), ("face", wall))])
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert {item.operands for item in survey.refused} == {(("face", deck), ("face", wall)), (("face", deck),)}
+    near, exact, at_near, at_exact = marked(survey)
+    assert near == [(bent, (bent, deck))] and exact == [(deck, (deck, wall))] and at_near == [bent] and at_exact == [deck]
+
+
+def test_the_marks_come_after_the_exact_lines_of_the_same_face(monkeypatch):
+    """A NURBS face with an exact line of its own, given here, that a deck crosses; it gets no arrangement."""
+    from anygeometry import intersection_survey, material_arrangement
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.nurbs import NurbsSurface
+    model = GeometryModel()
+    surface = NurbsSurface(1, 2, (0., 0., 1., 1.), (0., 0., 0., 1., 1., 1.), (
+        ((0., 0., -1.), (.3, 0., 0.), (0., 0., 1.)), ((0., 2., -1.), (.3, 2., 0.), (0., 2., 1.))))
+    face, deck = patch_face(model, surface), plate(model, (0, 1, 0), (2, 0, 0), (0, 2, 0))
+    exact = material_arrangement.ArrangementPath(LinePath((.1, .5, -.5), (.1, 1.5, -.5)), owners=(face, 77))
+    arrange, contacts = material_arrangement.arrange_material, intersection_survey._member_contacts
+
+    def refusing(domain, *rest, **more):
+        if domain.face_id == face:
+            raise ag.GeometryError("no cells")
+        return arrange(domain, *rest, **more)
+
+    def with_a_line(*given):
+        given[9][face].append(exact)                                 # ``traces``
+        return contacts(*given)
+    monkeypatch.setattr(material_arrangement, "arrange_material", refusing)
+    monkeypatch.setattr(intersection_survey, "_member_contacts", with_a_line)
+    monkeypatch.setattr(intersection_survey, "_on_boundary", lambda *_: False)
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    paths = dict(survey.loose)[face]
+    assert paths[0] is exact and [set(path.owners) for path in paths[1:]] == [{face, deck}]
+    assert survey.approximate_lines == ((face, 1),)
