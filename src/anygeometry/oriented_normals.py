@@ -27,12 +27,12 @@ the plate everywhere, such as the side that a stiffener stands on. Contract:
   steep in a place, as a strongly twisted one in a corner, has the direction of its middle there too.
 * **A steep plate** is any other. It has the normal of the map as it is if that is within 90.1 degrees of the middle's (with or without
   the finite steps of ``face_normal``, if these agree within 2.6 degrees) and the map does not fold: from each cell of a grid over it to
-  the next, and to the place, the normal turns by less than 45 degrees. So a half cylinder has its normals, up to its edges,
-  unless it is so small and so far from the origin that the finite steps are off by more.
+  the next, and to the place, the normal turns by less than 45 degrees. So a half cylinder between two arcs has its normals, up
+  to its edges, unless it is so small and so far from the origin that the finite steps are off by more.
   Anything else raises :class:`~anygeometry.GeometryError`: the side is not clear there.
 * **Where the map has no normal.** On a fold and where the coordinates stand still: where a tangent, or its part across the other one, is
-  not longer than the rounding of the coordinates (32 units in the last place of the largest coordinate of the vertices of the face, so
-  7e-9 m at 1000 km); and at an end of a curve that has no tangent there, as some curves of surface intersections.
+  not longer than the rounding of the coordinates (32 times 2.2e-16 times the largest coordinate of the vertices of the face, so 7e-9 m
+  at 1000 km); and at an end of a curve that has no tangent there, as some curves of surface intersections.
 * **What is looked at.** The map in ``POINTS`` (65) points along each of its four sides, and in a grid of ``CELLS`` (16) by 16.
   For flatness: the points that define a line, a stored boundary or a NURBS surface, and ``POINTS`` points of each edge with any other
   curve. What lies between them is not seen.
