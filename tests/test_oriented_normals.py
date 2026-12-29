@@ -294,6 +294,20 @@ def test_between_gentle_sides_a_steep_corner_has_the_normal_of_the_middle_also_w
     np.testing.assert_array_equal(oriented_face_normal(g, face, 0., 0.), middle)
 
 
+def test_near_the_middles_normal_the_map_has_its_own_also_where_it_is_steep_on_a_gentle_plate():
+    """z = h(x) + h(y): 52 degrees from the mean plane's normal, but 17 from that of the middle."""
+    heights = (0., -.18, -.21, -.11, .07, 0.)
+    knots = (0., 0., .2, .4, .6, .8, 1., 1.)
+    lines = [NurbsCurve(1, knots, tuple((*at(i / 5.), h) for i, h in enumerate(heights)))
+             for at in (lambda t: (t, 0.), lambda t: (1., t), lambda t: (t, 1.), lambda t: (0., t))]
+    g = GeometryModel()
+    a, b, c, d = (g.add_point(*at) for at in ((0., 0., 0.), (1., 0., 0.), (1., 1., 0.), (0., 1., 0.)))
+    face = g.add_face([g.add_curve(*ends, line) for ends, line in zip(((a, b), (b, c), (d, c), (a, d)), lines)], corners=(0, 1, 2, 3))
+    local = g.face_normal_many(face, [(.7, .7)])[0]
+    assert abs(float(local[2])) < .63 and float(local @ g.face_normal(face, .5, .5)) > .95
+    np.testing.assert_array_equal(oriented_face_normal(g, face, .7, .7), local)
+
+
 def test_a_vertex_beside_the_end_of_its_curves_does_not_bend_a_flat_plate():
     """The model takes a vertex within its tolerance of the curves. The surface runs between the curves."""
     g = GeometryModel()
@@ -345,7 +359,7 @@ def test_wrong_input_is_refused():
     for call in (lambda: flat_face_normal(triangle, three), lambda: oriented_face_normal(triangle, three, .5, .5)):
         with pytest.raises(GeometryError):
             call()
-    for uv in ((-.1, .5), (.5, 1.1), (float("nan"), .5)):
+    for uv in ((-.1, .5), (.5, 1.1), (float("nan"), .5), (None, .5), (.5, "x")):
         with pytest.raises(GeometryError, match="between 0 and 1"):
             oriented_face_normal(g, face, *uv)
 

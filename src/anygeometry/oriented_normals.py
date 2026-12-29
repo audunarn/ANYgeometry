@@ -16,7 +16,7 @@ the plate everywhere, such as the side that a stiffener stands on. Contract:
   rounding is not known to be flat. :func:`flat_face_normal` gives this normal, or ``None`` for any other face, also one of another kind
   of surface that happens to be flat.
 * **A map between boundaries that is not flat** has the normal of the map, as in ``face_normal_many``, where that is within ``acos(NEAR)``
-  (about 37 degrees) of that of the middle. Elsewhere it depends on whether the plate is gentle or steep.
+  (about 37 degrees) of that of the middle. This comes first, on every such plate. Only elsewhere it depends on whether the plate is gentle or steep.
 * **A gentle plate**: neither a boundary nor the middle is steeper than 45 degrees against the mean plane of the boundary (that of its
   vector area). The normal of the map is turned to the side of the middle where the map runs backwards. Where it stands steeper than
   45 degrees against that plane, or there is none, the answer is the normal of the middle, whether the map folds there or not: between
@@ -68,7 +68,11 @@ def oriented_face_normal(model: GeometryModel, face_id: int, u: float, v: float)
     """Unit normal of a face at local coordinates, on the side of its middle. See the module for the contract."""
 
     face, surface = _face_and_map(model, face_id)
-    if not (0.0 <= float(u) <= 1.0 and 0.0 <= float(v) <= 1.0):
+    try:
+        inside = 0.0 <= float(u) <= 1.0 and 0.0 <= float(v) <= 1.0
+    except (TypeError, ValueError):
+        inside = False
+    if not inside:
         raise GeometryError("local coordinates of a face are between 0 and 1")
     flat = flat_face_normal(model, face_id)
     if flat is not None:
