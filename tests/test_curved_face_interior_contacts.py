@@ -965,9 +965,13 @@ def test_a_pair_whose_edge_boxes_meet_is_charged_once():
     model = GeometryModel()
     cap(model)
     plate(model, (1.1, .5, -.1), (.5, 1.1, -.1), (.5, 1.1, 1.1), (1.1, .5, 1.1))
-    for limit in ({"max_candidate_pairs": 1}, {"max_predicates": 3}):
+    for limit in ({"max_candidate_pairs": 1}, {"max_predicates": 4}):
         policy = IntersectionBatchPolicy(ConnectionIntent.CONNECT, **limit)
         assert plan_intersections(model, operands(model), policy=policy).arrangements == ()
+    # 4 is what main itself needs for this pair (its plate and cone route counts one step)
+    with pytest.raises(GeometryError, match="predicate budget exhausted"):
+        plan_intersections(model, operands(model),
+                           policy=IntersectionBatchPolicy(ConnectionIntent.CONNECT, max_predicates=3))
 
 
 @pytest.mark.parametrize("curved", ["cone", "shell"])
