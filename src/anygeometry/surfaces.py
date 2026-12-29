@@ -811,8 +811,8 @@ def _angular_local_uv(support, point) -> tuple[float, float]:
     ``_angle_on_sweep``; every support attribute is read once and the same snapshot feeds the value
     and its certificate (``_certify_azimuth``). The chart data must be float64 (``_chart_vector``,
     ``_chart_scalar``; the first test below is their fast path); ``point`` is converted as main did.
-    Not certified inside ``point_turn_uncertified(support)``. A NumPy floating-point error is a typed
-    refusal.
+    Not certified inside ``point_turn_uncertified(support)``. The stored tip of a cone has no azimuth to
+    certify (``_is_stored_apex``). A NumPy floating-point error is a typed refusal.
     """
     vector = _vector3(point, "point")
     try:
@@ -858,8 +858,33 @@ def _angular_local_uv(support, point) -> tuple[float, float]:
         return (_exact_dot(exact_radial, [exact(value) for value in radial_direction.tolist()]),
                 _exact_dot(exact_radial, [exact(value) for value in circumferential.tolist()]))
 
-    _certify_azimuth(start, sweep, float(x), float(y), error, angle, delta, (u, v), exact_xy, point=True)
+    try:
+        _certify_azimuth(start, sweep, float(x), float(y), error, angle, delta, (u, v), exact_xy, point=True)
+    except AngularWindowRefusal:
+        if not (math.isfinite(u) and math.isfinite(v) and _is_stored_apex(support, vector, origin, axis, height)):
+            raise
+        # The tip of a cone: it lies off the axis only by the rounding of its own coordinates, and the exact
+        # azimuth asked for above is that of this rounding. Every azimuth names the tip, as for a point on the axis.
     return u, v
+
+
+def _is_stored_apex(support, point, origin, axis, height) -> bool:
+    """Whether ``point`` is the tip of a ``Cone``, to the rounding of the tip's own coordinates.
+
+    The rule of ``MaterialDomain.at_apex``: an end radius of exactly zero, and the point within
+    ``8 eps max(|origin|, |apex|)`` (max norms) of the apex as ``evaluate`` forms it. No other point is.
+    """
+    if not isinstance(support, Cone):
+        return False
+    start, end = _chart_scalar(support.radius_start, "radius_start"), _chart_scalar(support.radius_end, "radius_end")
+    if start != 0.0 and end != 0.0:
+        return False
+    try:
+        apex = origin if start == 0.0 else origin + height * axis
+        rounding = 8.0 * np.finfo(float).eps * max(float(np.abs(origin).max()), float(np.abs(apex).max()))
+        return bool(float(np.abs(point - apex).max()) <= rounding)
+    except FloatingPointError:
+        return False
 
 
 def _exact_dot(a, b):

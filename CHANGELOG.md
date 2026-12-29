@@ -4,6 +4,11 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Fixed (refused):** `Cone.local_uv` and `project_to_face` at the tip of a cone whose axis is tilted. The tip lies off the axis by the
+  rounding of its coordinates, and the direction of that rounding could not be certified: `the reported turn of the azimuth is not
+  certified`. Every azimuth names the tip, so none is asked for there. Points beside the tip are decided as before. **Not changed:** a
+  wedge with the tip of its cone as a corner is still refused by the boundary walk (`angular_loop_membership`, `angular_loop_lift`)
+  where the tip is rounded off the axis or the end of the cone, mostly away from the origin.
 - **Fixed (wrong answer):** `project_to_face`, `project_to_face_many`, `closest_point`, `face_contains_uv`, `face_trim_loops_uv` and
   `punch_hole` on a flat face that goes on past the unit square of its stored `Plane`: a face made by `add_face` with unit axes, or with
   the axes that a SAT or GeniE import gives it, and a plate of `add_plate` whose four corners are no parallelogram. They answered only
