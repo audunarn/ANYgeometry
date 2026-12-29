@@ -106,7 +106,8 @@ An O-grid on an explicit `Plane` surface works. Both failures are flagged separa
   strip. For NURBS the proof holds down to about 0.001 mm, for a cone to about 0.01 and a wall with one rim to about 0.1 mm per metre of the radius; for a patch
   between four curves its enclosing box decides, which can be larger than the patch by about the rise of its sides, and
   at extreme distance from the origin by the rounding there (0.24 mm at 1.7e10 m). That box also decides for a warped
-  plate when two sides that meet both consist of several straight pieces.
+  plate when two sides that meet both consist of several straight pieces. A flat patch whose sides are run through unevenly can go
+  beyond its straight edges: the plan is refused when that part may reach the box and no edge does.
 - **Extents are conservative**, never sampled: exact per box axis for straight edges, circular
   arcs and elliptic arcs (the sinusoid extremes on the sweep), the control hull for Bezier
   splines, and the curve's own outward enclosure for the other exact curve families

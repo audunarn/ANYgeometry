@@ -241,14 +241,16 @@ curved neighbour. How each kind is held then:
 
 | Neighbour | Held by | Openings |
 | --- | --- | --- |
-| Cylinder, cone, extruded surface | strips along its lines, 64 (then 256) per quarter turn or per spline, from edge to edge | open |
-| NURBS surface | the cells of a grid of 16 by 16 in the chart that the edges come into or go round, halved as needed | open; filled in a face trimmed by an intersection curve |
+| Cylinder, cone, extruded surface | strips along its lines, 64 (then 256) per quarter turn, or 256 (then 1024) per spline, and one more at each corner, from edge to edge | open |
+| NURBS surface | the cells of a grid in the chart, 16 by 16 and more at its edges, that the edges come into or go round, halved as needed | open; filled in a face trimmed by an intersection curve |
 | Warped plate with four straight sides | halves of the surface between the sides | has none |
 | Sampled ruled surface (strict audit only) | the surface between its samples, within the box of the edges | filled |
-| Patch between four curves (strict audit only) | 32 by 32 cells or more | filled; open in a flat one with straight sides |
+| Patch between four curves (strict audit only) | 32 by 32 cells or more | filled; open in a flat one with straight sides that are run through evenly |
 
-An opening is left out only where it is certain which side of its edges the material is on. A wall with a single rim is held by the
-same strips over its whole stored length, so what stands inside it and does not touch it is apart from it.
+An opening is left out only where it is certain which side of its edges the material is on. Everything else counts as filled, however
+narrow it is, and a strip of a round surface is used only up to a quarter turn; where that leaves nothing, the hull decides. A wall
+with a single rim is held by the same strips over its whole stored length, so what stands inside it and does not touch it is
+apart from it.
 
 A
 cone with its apex needs a distance of about 0.01 mm per metre of rim radius on its outer side, a pipe wall with one rim
@@ -265,6 +267,10 @@ Known limit: a surface may lie off its edges by the effective surface residual o
 1e-8 m, or 1e-12 of the size of the face where that is more, so for faces over 10 km), and
 twice that in the middle of a flat four-sided patch with sampled sides. A face that its edges enclose is held by those
 edges, so a contact within that strip only is not noticed.
+
+Known limit: the planner takes a flat four-sided patch for the plate within its outline. A stated surface with straight sides that
+are run through unevenly (samples at other distances along a side than evenly) can go beyond that outline, by decimetres on a plate of 3 m. What
+meets it only there is not in the plan. `strict_audit` and `plan_volume_cut` count that part of it.
 
 Known limit of the volume cut: a warped plate with two sides that meet both split into several straight pieces can be
 refused when the box comes near it at extreme distance from the origin (seen 0.05 mm above a 2 m plate at 1.7e10 m; at

@@ -41,10 +41,12 @@ All notable user-visible changes to ANYgeometry are documented here.
   [General intersection contract](docs/general_intersections.md).
 - **Changed result, was silently wrong:** `plan_volume_cut` left a curved face out of a submodel when only its interior
   reaches the box. It is now refused with `VOLUME_SURFACE_UNSUPPORTED`. A box that a curved patch between four
-  curves, or a closed ruled surface beyond its trim, only comes near can be refused as well. A cylinder, cone or closed
+  curves, or a closed ruled surface beyond its trim, only comes near can be refused as well. So is a flat four-sided patch
+  whose samples are so uneven that it goes beyond its straight edges and into the box. A cylinder, cone or closed
   extruded face with a single rim was left out too.
 - **Fixed:** `strict_audit` called a model clean when a cone face was crossed between its rim and its apex, or a cylinder
-  or extruded surface with a single rim beyond that rim, also by a curved patch between four curves. The component partition called two parts independent then, for
+  or extruded surface with a single rim beyond that rim, also by a curved patch between four curves, and when a flat four-sided patch with uneven
+  samples meets such a face beyond its own straight edges. The component partition called two parts independent then, for
   the cone and the cylinder (it refuses extruded surfaces, as before).
 - **Fixed:** faces that lie side by side on one NURBS surface can be planned and applied together with members, also
   when faces of other surfaces are among the operands (`plan_intersections`, `apply_intersections`), so a plate that is divided along its stiffeners can

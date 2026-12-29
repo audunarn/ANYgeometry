@@ -278,7 +278,14 @@ def _interior_clear(model, face_id: int, extent, volume: BoxVolume, tolerance: f
             if extent is not None and not volume.reaches(extent, tolerance):
                 return True
             straight = all(isinstance(model.edges[edge].curve, Straight) for edge in _face_edges(model, face_id))
-            return (straight or face.surface is not None) and _planar_coons(model, face_id, surface)
+            if not (straight or face.surface is not None) or not _planar_coons(model, face_id, surface):
+                return False
+            # A flat patch that runs evenly between its corners lies between its edges; another one can go beyond them.
+            off = 4 * reach.uneven(model, face)
+            if np.isfinite(off) and not volume.reaches((low - off, high + off), tolerance):
+                return True
+            body = reach.coons_body(model, face)
+            return body is not None and reach.apart(body, _volume_body(volume), tolerance)
         if not isinstance(surface, (Cylinder, Cone, ExtrudedSurface, NurbsSurface, RuledSurface)):
             return False
         joined = model.tolerance.effective_length(float(np.linalg.norm(extent[1] - extent[0])))
@@ -286,18 +293,24 @@ def _interior_clear(model, face_id: int, extent, volume: BoxVolume, tolerance: f
             surface, reach.model_loops(model, face), joined, boxed=False)
         if body is None:
             return True
-        low, high = volume.lower, volume.upper
-        own = np.array([[(low, high)[i >> k & 1][k] for k in range(3)] for i in range(8)])
-        corners = volume.world(own)
-        # The box is what ``local`` takes into it; far from the origin ``world`` is not quite the inverse of that.
-        error = 4 * float(np.max(np.abs(volume.local(corners) - own))) + 64 * np.finfo(float).eps * float(
-            np.max(np.abs(corners)) + np.max(np.abs(volume.translation)))
         if isinstance(surface, Cone):                      # held by its rim, which may lie that much off the cone
             tolerance = max(tolerance, model.tolerance.effective_surface_residual(float(np.linalg.norm(np.ptp(
                 np.asarray(body.points).reshape(-1, 3), axis=0)))))
-        return reach.apart(body, reach.Body([corners], error, tuple(map(tuple, volume.rotation.T))), tolerance)
+        return reach.apart(body, _volume_body(volume), tolerance)
     except (GeometryError, ArithmeticError, AttributeError, ValueError):
         return False                                   # no enclosure of the whole face: not proved clear
+
+
+def _volume_body(volume: BoxVolume):
+    from ._whole_face_reach import Body
+
+    low, high = volume.lower, volume.upper
+    own = np.array([[(low, high)[i >> k & 1][k] for k in range(3)] for i in range(8)])
+    corners = volume.world(own)
+    # The box is what ``local`` takes into it; far from the origin ``world`` is not quite the inverse of that.
+    error = 4 * float(np.max(np.abs(volume.local(corners) - own))) + 64 * np.finfo(float).eps * float(
+        np.max(np.abs(corners)) + np.max(np.abs(volume.translation)))
+    return Body([corners], error, tuple(map(tuple, volume.rotation.T)))
 
 
 def _refuse_curve_trimmed(model, face_id: int, face, volume: BoxVolume, tolerance: float) -> bool:

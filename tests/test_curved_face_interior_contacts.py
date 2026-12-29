@@ -1,6 +1,7 @@
 """A curved face can reach past its edges: contacts there are proved absent or refused, never left out without a word."""
 import math
 from dataclasses import replace
+from fractions import Fraction
 
 import numpy as np
 import pytest
@@ -8,7 +9,7 @@ import pytest
 from anygeometry import (ConnectionIntent, GeometryModel, IntersectionBatchPolicy, OrientedEdge, apply_intersections,
                          plan_intersections, survey_intersections)
 from anygeometry._whole_face_reach import (WORK_LIMIT, Body, _run, _turned, apart, clear, coons_body, coons_extent, curves_body,
-                                           edges_body, flat_body, model_loops, nurbs_body)
+                                           edges_body, face_body, flat_body, model_loops, nurbs_body)
 from anygeometry.arrangement_geometry import BezierPath, LinePath, freeze_edge
 from anygeometry.component_partition import _certified_face_bound
 from anygeometry.errors import GeometryError
@@ -1798,3 +1799,579 @@ def test_the_cells_of_a_curved_panel_hold_its_material_and_no_more(kind):
     for cells in (body.parts(), body.parts().finer()):
         assert not any(apart(Body([[place]]), cells, 0.) for place in material[:4 if kind == "nurbs" else 25])
         assert all(apart(Body([[place]]), cells, 1e-3) for place in opening[:10])
+
+
+# ---- review round 16: what is narrow, uneven or stored backwards still counts
+
+
+def trimmed_panel(model, surface, loops, back=False):
+    """A face on a NURBS surface between straight lines of its chart."""
+    made = []
+    for loop in loops:
+        corner = model.add_points([tuple(map(float, surface.evaluate(*place))) for place in loop])
+        uses = []
+        for i in range(len(loop)):
+            a, b = (i, (i + 1) % len(loop))[::-1 if back else 1]
+            uses.append(OrientedEdge(model.add_curve(corner[a], corner[b], CurveOnSurface(
+                surface, NurbsCurve(1, (0., 0., 1., 1.), (loop[a], loop[b])))), not back))
+        made.append(tuple(uses))
+    face = model.add_face_from_loop(made[0], surface=surface)
+    with model.transaction():
+        model._put_entity("face", replace(model.faces[face], holes=tuple(made[1:])))
+    return face
+
+
+UNIT = [(0., 0.), (1., 0.), (1., 1.), (0., 1.)]
+
+
+def pillar(model, center, radius, height=4.):
+    return lone_wall(model, radius, height, lambda point: np.asarray(point) + (*center, 0.))
+
+
+@pytest.mark.parametrize("flat", [2e-7, 1e-5, 1e-3])
+def test_a_panel_on_a_very_flat_ellipse_still_meets_a_wall(flat):
+    """What the corners cannot tell apart left one strip of a whole turn, the hull of which is none."""
+    model = GeometryModel()
+    wall_ = pillar(model, (.85, 0.), .075)
+    at = lambda angle, z: (math.cos(angle), flat * math.sin(angle), z)
+    arc = lambda z, start, sweep: EllipticArc((0, 0, z), (1, 0, 0), (0, flat, 0), start, sweep)
+    corner = model.add_points([at(-.8, 1.), at(.8, 1.), at(.8, 3.), at(-.8, 3.)])
+    panel = model.add_face([model.add_curve(corner[0], corner[1], arc(1., -.8, 1.6)), model.add_line(corner[1], corner[2]),
+                            model.add_curve(corner[2], corner[3], arc(3., .8, -1.6)), model.add_line(corner[3], corner[0])],
+                           surface=ExtrudedSurface(EllipseDirectrix((0, 0, 1.), (1, 0, 0), (0, flat, 0), -.8, 1.6), (0, 0, 2.)))
+    assert np.hypot(*np.subtract(at(.0, 2.), (.85, 0., 0.))[:2]) > .1 and np.hypot(*np.subtract(at(.55, 2.), (.85, 0., 0.))[:2]) < .01
+    assert not clear(model, (("face", wall_), ("face", panel)), 1e-8)
+    far_beam(model)
+    assert cut_or_refused(model)
+    assert survey_intersections(model, operands(model), policy=POLICY).refused
+
+
+@pytest.mark.parametrize("back", [False, True])
+@pytest.mark.parametrize("knot, start", [(1e-8, 5e-13), (1e-11, 1e-13), (1e-5, 4e-10)])
+def test_a_narrow_strip_of_a_shell_beside_its_opening_still_meets_a_wall(knot, start, back):
+    """Next to nothing in the chart, a tenth of a millimetre and more in space."""
+    surface = NurbsSurface(2, 2, (0.,) * 3 + (1.,) * 3, (0.,) * 3 + (knot,) + (1.,) * 3, tuple(tuple(
+        (x, y, z) for x in (0., 1.5, 2., 3.)) for y, z in ((-2., 2.), (0., 4.), (2., 2.))))
+    assert surface.evaluate(.5, start)[0] > 1e-4
+    middle = [np.hypot(*surface.evaluate(u, start / 2)[:2]) for u in (.5, .35)]
+    assert middle[0] < .1 and middle[1] > .5
+    model = GeometryModel()
+    wall_ = lone_wall(model, .4)
+    panel = trimmed_panel(model, surface, [UNIT, [(.25, start), (.75, start), (.75, .5), (.25, .5)]], back)
+    assert not clear(model, (("face", wall_), ("face", panel)), 1e-8)
+    far_beam(model)
+    assert cut_or_refused(model)
+
+
+def flat_patch(model, corners, shares, z=2.):
+    """A flat patch that runs through its straight sides (bottom, right, top, left) unevenly: half way at these shares of them."""
+    corners = [np.array((*corner, z), dtype=float) for corner in corners]
+    side = lambda a, b, share: np.array([corners[a], corners[a] + share * (corners[b] - corners[a]), corners[b]])
+    corner = model.add_points([tuple(map(float, point)) for point in corners])
+    return model.add_face([model.add_line(corner[i], corner[(i + 1) % 4]) for i in range(4)], surface=CoonsSurface(
+        bottom=side(0, 1, shares[0]), right=side(1, 2, shares[1]), top=side(3, 2, shares[2]), left=side(0, 3, shares[3])))
+
+
+@pytest.mark.parametrize("shares, center, kept", [((.95, .5, .95, .9), (2.81, 1.42), False), ((.5, .5, .5, .5), (2.81, 1.42), True),
+                                                  ((.95, .5, .95, .9), (3.2, 1.42), True)])
+def test_a_flat_patch_that_goes_beyond_its_straight_sides_is_seen_by_the_audit(shares, center, kept):
+    model = GeometryModel()
+    wall_ = pillar(model, center, .03)
+    face = flat_patch(model, [(0, 0), (2, 2), (3, 1), (2, 0)], shares)
+    near = min(np.hypot(*(model.face_point(face, u, v)[:2] - center)) for u in np.linspace(0., 1., 41) for v in np.linspace(0., 1., 41))
+    assert bool(near < .03) is not kept
+    assert clear(model, (("face", wall_), ("face", face)), 1e-8) is kept
+    assert strict_audit(model).clean is kept
+
+
+@pytest.mark.parametrize("shares, low, kept", [((.95, .5, .95, .9), 2.12, False), ((.95, .5, .95, .9), 2.2, True), ((.5, .5, .5, .5), 2.001, True)])
+def test_a_volume_cut_sees_a_flat_patch_beyond_its_straight_sides(shares, low, kept):
+    model = GeometryModel()
+    face = flat_patch(model, [(0, 0), (2, 0), (2, 1), (1, 1)], shares)
+    inside = plate(model, (2.3, 0, 1.5), (2.4, 0, 1.5), (2.4, .5, 1.5), (2.3, .5, 1.5))
+    reach = max(model.face_point(face, u, v)[0] for u in np.linspace(0., 1., 41) for v in np.linspace(0., 1., 41))
+    assert bool(reach < low) is kept
+    box = BoxVolume((low, -1., 1.), (3., 2., 3.))
+    if kept:
+        assert plan_volume_cut(model, box).operand_faces == (inside,)
+    else:
+        with pytest.raises(VolumeCutError, match=f"interior of face {face}"):
+            plan_volume_cut(model, box)
+
+
+@pytest.mark.parametrize("bent", [False, True])
+def test_a_flat_patch_with_sides_of_several_edges_is_its_outline_only_when_they_are_straight(bent):
+    """Else it counts as the patch between its sides: nothing says then that the outline holds it."""
+    model = GeometryModel()
+    ring_ = [(0, 0), (1.5, -.6 if bent else 0.), (2.4, 0), (2.6, .7) if bent else (2.2, .5), (2, 1), (0, 1)]
+    corner = model.add_points([(x, y, 2.) for x, y in ring_])
+    face = model.add_face_from_loop([OrientedEdge(model.add_line(corner[i], corner[(i + 1) % 6]), True) for i in range(6)], (0, 2, 4, 5),
+                                    surface=CoonsSurface())
+    places = np.array([model.face_point(face, u, v)[:2] for u in np.linspace(0., 1., 61) for v in np.linspace(0., 1., 61)])
+    body, _whole = face_body(model, face, 1e-8)
+    assert (len(body.points) == 1) is not bent
+    assert not outside(body, [np.array((*place, 2.)) for place in places[::7]], 0.)
+
+
+def stored_again(model, face, back, first=0):
+    """The same face with the edges of the numbers ``back`` stored the other way, and its loops begun ``first`` edges later."""
+    loops, number = [], 0
+    for loop in (model.faces[face].loop, *model.faces[face].holes):
+        uses = []
+        for use in loop:
+            if number in back:
+                edge, curve = model.edges[use.edge], freeze_edge(model, use.edge)
+                if isinstance(curve, LinePath):
+                    use = OrientedEdge(model.add_line(edge.end, edge.start), not use.forward)
+                elif isinstance(curve, BezierPath):
+                    inner = model.add_points([tuple(map(float, point)) for point in curve.controls[-2:0:-1]])
+                    use = OrientedEdge(model.add_spline(edge.end, inner, edge.start), not use.forward)
+                else:
+                    use = OrientedEdge(model.add_curve(edge.end, edge.start, backwards(curve)), not use.forward)
+            uses.append(use)
+            number += 1
+        loops.append((*uses[first:], *uses[:first]))
+    corners = tuple(sorted((corner - first) % len(loops[0]) for corner in model.faces[face].corners)) or None
+    made = model.add_face_from_loop(loops[0], corners, surface=model.faces[face].surface)
+    if loops[1:]:
+        with model.transaction():
+            model._put_entity("face", replace(model.faces[made], holes=tuple(loops[1:])))
+    return made
+
+
+def neighbour(model, kind, half):
+    """A wall with one rim and a neighbour that has an opening round it, ``half`` as wide as its chart to each side."""
+    square = [(.5 - half, .5 - half), (.5 + half, .5 - half), (.5 + half, .5 + half), (.5 - half, .5 + half)]
+    if kind in PANELS:
+        across = lambda point: np.array((point[2], point[1], point[0] + (-1. if kind == "cone" else 0.)))
+        return lone_wall(model, .4, 6.), round_panel(model, kind, 3., -1., 2., -1.5, 1.5, opening=(.5 - half, .5 + half, .5 - half, .5 + half),
+                                                     top={"cone": 3.4, "nurbs": 3.1}.get(kind), place=across)[0]
+    if kind == "diamond":
+        flat = spline_hoop(-1., 2., 3.)
+        surface = NurbsSurface(6, 2, (0.,) * 7 + (1.,) * 7, (0.,) * 3 + (1.,) * 3, tuple(tuple(
+            (float(3 * t - 1.5), float(point[1]), float(point[0])) for t in (0., .5, 1.)) for point in flat))
+        return lone_wall(model, .4, 6.), trimmed_panel(model, surface, [UNIT, [
+            (.5 - 2 * half, .5), (.5, .5 - 2 * half), (.5 + 2 * half, .5), (.5, .5 + 2 * half)]])
+    lines_ = lambda chart: [model.add_line(corner[i], corner[(i + 1) % 4]) for corner in [model.add_points(
+        [(3. * (s - .5), 3. * (t - .5), 2.) for s, t in chart])] for i in range(4)]
+    face = model.add_face(lines_(UNIT), surface={"plane": Plane((0, 0, 2.), (1, 0, 0), (0, 1, 0)), "flat patch": CoonsSurface()}[kind])
+    with model.transaction():
+        model._put_entity("face", replace(model.faces[face], holes=(tuple(OrientedEdge(edge, True) for edge in lines_(square)),)))
+    return lone_wall(model, .4, 6.), face
+
+
+@pytest.mark.parametrize("half, kept", [(.22, True), (.12, False)])
+@pytest.mark.parametrize("kind", [*PANELS, "diamond", "plane", "flat patch"])
+def test_an_opening_counts_whichever_way_its_edges_are_stored(kind, half, kept):
+    model = GeometryModel()
+    wall_, face = neighbour(model, kind, half)
+    ways = [((), 0), ((), 1), ((), 2), ((), 3), *(((i,), i % 4) for i in range(8)), (range(8), 0), ((0, 2, 5, 6), 3)]
+    for back, first in ways:
+        assert clear(model, (("face", wall_), ("face", stored_again(model, face, back, first))), 1e-8) is kept, (back, first)
+    if kept:
+        found = stored_again(model, face, range(8), 1)
+        assert plan_intersections(model, [model.handle("face", item) for item in (wall_, found)], policy=POLICY).arrangements == ()
+
+
+@pytest.mark.parametrize("kind", ["warped", "bent patch", "ruled", "one rim"])
+def test_a_neighbour_without_openings_counts_whichever_way_its_edges_are_stored(kind):
+    for aside, kept in ((1.2, True), (.95, False)):
+        model = GeometryModel()
+        if kind == "warped":
+            corner = model.add_points([(aside + 1, -2, 1), (aside - 1, 2, 1), (aside + 1, 2, 3), (aside - 1, -2, 3)])
+            face = model.add_face([model.add_line(corner[i], corner[(i + 1) % 4]) for i in range(4)], surface=CoonsSurface())
+        elif kind == "bent patch":
+            face = bent_patch(model, lambda x, y, z: (aside + .4 - z, y - .5, x + 1.))
+        elif kind == "ruled":
+            rails = [np.column_stack((hoop(np.linspace(0., 3., 33), radius), np.full(33, z))) for radius, z in zip((1.9, 1.3 if kept else .8), (1., 3.))]
+            ends = [model.add_points([tuple(map(float, rail[i])) for i in (0, 16, 32)]) for rail in rails]
+            face = model.add_face([model.add_arc(*ends[0]), model.add_line(ends[0][2], ends[1][2]), model.add_arc(*ends[1][::-1]),
+                                   model.add_line(ends[1][0], ends[0][0])], surface=RuledSurface(*rails))
+        else:
+            face = lone_wall(model, .5, 4., lambda point: np.asarray(point) + (aside + .5, 0., 0.))
+        wall_ = lone_wall(model)
+        for back, first in [((), 0), ((), 1), ((), 2), ((), 3), ((0,), 0), ((1,), 1), ((2,), 2), ((3,), 3), (range(4), 0), ((0, 1), 2)]:
+            made = stored_again(model, face, back, first)
+            assert clear(model, (("face", wall_), ("face", made)), 1e-8) is kept, (aside, back, first)
+
+
+# ---- an independent look: a place that the model counts to a face lies in the body that a proof uses for it
+
+
+def off_the_hull(place, corners, exact=False):
+    """How far a place is from a mean of some corners: of the one that is nearest, the sum over the coordinates (the simplex method,
+    in floating point, infinite when that does not settle, or in fractions)."""
+    kind, tiny = (object, 0) if exact else (float, 1e-13)
+    number = np.vectorize(Fraction, otypes=[object]) if exact else np.asarray
+    first, count = int(np.argmin(np.sum(np.abs(corners - place), axis=1))), len(corners)
+    net, wanted = number(corners.astype(float)) - number(corners[first].astype(float)), number(place.astype(float)) - number(corners[first].astype(float))
+    size = 1 if exact else float(np.max(np.abs(net))) or 1.
+    net = np.concatenate((np.concatenate((net / size, np.eye(3, dtype=int), -np.eye(3, dtype=int))).T, [[1] * count + [0] * 6]))
+    net, wanted, cost, one = (number(item) for item in (net, np.append(wanted / size, 1), np.array([0] * count + [1] * 6), np.eye(4, dtype=int)))
+    basis = [first, *(count + k + 3 * int(wanted[k] < 0) for k in range(3))]
+    for turn in range(4000 if exact else 200):
+        try:
+            rows = np.concatenate((net[:, basis], one if exact else np.linalg.inv(net[:, basis])), axis=1)
+        except np.linalg.LinAlgError:
+            return math.inf
+        for k in range(4 if exact else 0):                                      # Gauss and Jordan
+            pivot = k + int(np.argmax(np.abs(rows[k:, k])))
+            rows[[k, pivot]] = rows[[pivot, k]]
+            rows[k] = rows[k] / rows[k, k]
+            for other in range(4):
+                if other != k:
+                    rows[other] = rows[other] - rows[other, k] * rows[k]
+        share = rows[:, 4:] @ wanted
+        gain = (cost[basis] @ rows[:, 4:]) @ net - cost
+        new = int(np.argmax(gain)) if turn < 150 else int(np.argmax(gain > tiny))                  # Bland's rule ends
+        if not gain[new] > tiny:
+            break
+        step = rows[:, 4:] @ net[:, new]
+        out = min(((max(share[k], 0) / step[k], basis[k], k) for k in range(4) if step[k] > 1e4 * tiny), default=None)
+        if out is None:
+            return math.inf
+        basis[out[2]] = new
+    else:
+        assert not exact
+        return math.inf
+    own = [(basis[k], share[k]) for k in range(4) if basis[k] < count and share[k] > 0]
+    total = sum(part for _corner, part in own)
+    mean = sum((part / total * net[:3, corner] for corner, part in own), np.zeros(3, dtype=kind)) - wanted[:3]
+    return float(np.sum(np.abs(mean))) * size
+
+
+def outside(body, places, room):
+    """The places that lie in no cell of a body, with how far they are off (summed over the coordinates) and its error."""
+    low, high = body.points.min(axis=1), body.points.max(axis=1)
+    reach, found = body.error * (1 + 1e-6) + room, []
+    for place in places:
+        near = np.flatnonzero(np.all((low - reach <= place) & (high + reach >= place), axis=1))
+        if not any(off_the_hull(place, body.points[cell]) <= reach for cell in near):
+            off = [off_the_hull(place, body.points[cell], True) for cell in near]
+            least = min(off, default=math.inf)
+            # The error of a body is one per coordinate: the cell may be moved to every corner of a cube.
+            cube = reach * np.stack(np.meshgrid(*[(-1., 1.)] * 3), axis=-1).reshape(-1, 1, 3)
+            if not any(some <= reach or some <= 3 * reach and not off_the_hull(place, (body.points[cell] + cube).reshape(-1, 3), True)
+                       for some, cell in zip(off, near)):
+                found.append((tuple(place), least, reach))
+    return found
+
+
+def in_loops(loops, s, t):
+    """Whether places of a chart lie in the first of some polygons (``None``: everywhere) and in no other."""
+    def one(loop):
+        inside = np.zeros(s.shape, dtype=bool)
+        for (a, c), (b, d) in zip(loop, [*loop[1:], loop[0]]):
+            if c != d:
+                inside ^= ((c <= t) != (d <= t)) & (s < a + (t - c) / (d - c) * (b - a))
+        return inside
+    kept = np.ones(s.shape, dtype=bool) if loops[0] is None else one(loops[0])
+    for loop in loops[1:]:
+        kept &= ~one(loop)
+    return kept
+
+
+MATERIAL = ["cylinder", "cone", "ellipse", "spline", "nurbs", "plane", "ruled", "flat patch", "warped", "bent patch",
+            "cylinder wall", "cone wall", "ellipse wall", "spline wall", "cone with its point"]
+
+SEEDS = {"ellipse": (0, 2, 15, 18), "nurbs": (0, 101, 146), "flat patch": (0, 93, 97), "ruled": (0, 1, 2, 3)}  # with those that found something
+
+
+class Sheet:
+    """A random face of one kind: a surface ``at(s, t)`` over the unit square and loops there, with narrow strips of 1e-7 to 1e-3 m
+    between its outline and its openings, each edge stored either way, each loop begun anywhere."""
+
+    def __init__(self, kind, seed):
+        self.rng = rng = np.random.default_rng((29, seed, MATERIAL.index(kind)))
+        self.kind, self.whole = kind, kind.endswith("wall") or kind == "cone with its point"
+        self.family = {"cone with its point": "cone"}.get(kind, kind.split()[0])
+        turn = np.linalg.qr(rng.normal(size=(3, 3)))[0]
+        turn = turn * np.linalg.det(turn) if seed % 3 else np.eye(3)
+        moved = rng.normal(size=3) * (0. if seed % 3 == 0 else 600. if seed % 3 == 1 else 1.)
+        self.place = lambda point: np.asarray(point, dtype=float) @ turn.T + moved
+        self.way = lambda point: np.asarray(point, dtype=float) @ turn.T
+        self.size, self.high = 10 ** rng.uniform(-.7, 1.), 10 ** rng.uniform(-.7, 1.)
+        self.start, self.sweep = rng.uniform(0., 6.), math.tau if self.whole else rng.uniform(.3, 5.5)
+        self.model, self.surface = GeometryModel(), None
+        self.stations = [np.linspace(0., 1., 5).tolist() if self.family in ("cylinder", "cone", "ellipse") else [], []]
+        getattr(self, "_" + self.family)()
+
+    def _round(self, first, second, u, v):
+        """Rings of the sizes ``first`` to ``second`` along ``u`` and ``v``."""
+        u, v, up = self.way(u), self.way(v), self.way((0., 0., self.high))
+        size = lambda t: first + t * (second - first)
+        middle = lambda t: self.place((0., 0., 0.)) + t * up
+        self.at = lambda s, t: middle(t) + size(t) * (math.cos(self.start + s * self.sweep) * u + math.sin(self.start + s * self.sweep) * v)
+        self.along = lambda s0, s1, t: EllipticArc(tuple(middle(t)), tuple(size(t) * u), tuple(size(t) * v), self.start + s0 * self.sweep,
+                                                   (s1 - s0) * self.sweep)
+        return u, v, up
+
+    def _cylinder(self):
+        _u, _v, up = self._round(self.size, self.size, (1., 0, 0), (0, 1., 0))
+        self.surface = Cylinder(self.place((0., 0, 0)), up, self.seam(), self.size, self.high)
+
+    def _cone(self):
+        other = 0. if self.kind == "cone with its point" else self.size * self.rng.uniform(.05, 3.)
+        _u, _v, up = self._round(self.size, other, (1., 0, 0), (0, 1., 0))
+        self.surface = Cone(self.place((0., 0, 0)), up, self.seam(), self.size, other, self.high)
+
+    def seam(self):
+        """Beside the face: no loop of a panel goes over it."""
+        angle = self.start - (math.tau - self.sweep) / 2
+        return self.way((math.cos(angle), math.sin(angle), 0.))
+
+    def _ellipse(self):
+        flat = 10 ** self.rng.uniform(*((-7., -5.5) if self.rng.random() < .4 else (-6., 0.)))
+        if flat < .1 and not self.whole:                                         # the model takes no loop that nearly meets itself
+            self.start, self.sweep = self.rng.uniform(-1., -.3), self.rng.uniform(.6, 1.6)
+        u, v, up = self._round(1., 1., (self.size, 0, 0), (0, self.size * flat, 0))
+        self.surface = ExtrudedSurface(EllipseDirectrix(tuple(self.place((0., 0, 0))), tuple(u), tuple(v), self.start, self.sweep), tuple(up))
+
+    def _spline(self):
+        count = int(self.rng.integers(4, 8))
+        if self.whole:
+            angle = np.linspace(0., math.tau, count + 1)
+            flat = self.size * self.rng.uniform(.7, 1.5, (count + 1, 1)) * np.stack((np.cos(angle), np.sin(angle)), axis=1)
+            flat[-1] = flat[0]
+        else:
+            flat = self.size * np.stack((np.linspace(0., 2., count), self.rng.uniform(-1., 1., count)), axis=1)
+        rise = flat @ self.rng.uniform(-.7, .7, 2)
+        up = self.way((0., 0, self.high))
+        controls = self.place(np.column_stack((flat, rise)))
+        self.surface = ExtrudedSurface(BezierDirectrix(tuple(map(tuple, controls.tolist()))), tuple(up))
+        curve = lambda t: BezierPath(tuple(map(tuple, (controls + t * up).tolist())))
+        self.at = lambda s, t: np.asarray(curve(t).evaluate(float(s)))
+        self.along = lambda s0, s1, t: curve(t).subcurve(s0, s1)
+
+    def _nurbs(self):
+        def knots(degree):
+            inner = sorted(10 ** self.rng.uniform(-12., -.1, int(self.rng.integers(0, 3))))
+            return (0.,) * (degree + 1) + tuple(map(float, inner)) + (1.,) * (degree + 1)
+        degrees = self.rng.integers(1, 4, 2).tolist()
+        degrees = [2, degrees[1]] if max(degrees) == 1 else degrees
+        rows = [knots(degree) for degree in degrees]
+        count = [len(row) - degree - 1 for row, degree in zip(rows, degrees)]
+        x, y = np.meshgrid(*(np.linspace(0., self.size, n) for n in count), indexing="ij")
+        net = self.place(np.stack((x, y, self.rng.uniform(-.4, .4, x.shape) * self.size), axis=-1))
+        weights = None if self.rng.random() < .5 else tuple(map(tuple, self.rng.uniform(.3, 3., x.shape).tolist()))
+        self.surface = NurbsSurface(*degrees, *rows, tuple(tuple(map(tuple, row)) for row in net.tolist()), weights)
+        self.at = lambda s, t: np.asarray(self.surface.evaluate(float(s), float(t)))
+
+    def _plane(self):
+        o, u, v = self.rng.normal(size=(3, 3)) * self.size
+        self.surface = Plane(tuple(self.place(o)), tuple(self.way(u)), tuple(self.way(v)))
+        self.at = lambda s, t: self.place(o + s * u + t * v)
+
+    def _ruled(self):
+        n = int(self.rng.integers(2, 7))
+        x = np.linspace(0., self.size, n)
+        rails = [self.place(np.stack((x, np.full(n, y), self.rng.uniform(-.2, .2, n) * self.size), axis=1)) for y in (0., self.high)]
+        self.surface, self.stations = RuledSurface(*rails), [np.linspace(0., 1., n).tolist(), []]
+        self.at = lambda s, t: np.asarray(self.surface.evaluate(float(s), float(t)))
+
+    def _quad(self, rise=0.):
+        corners = np.array(((0., 0.), (1., 0.), (1., 1.), (0., 1.))) + self.rng.uniform(-.3, .3, (4, 2))
+        if not rise and self.rng.random() < .7:                                  # a quadrangle far from a square, turned outwards
+            angle = np.cumsum(self.rng.uniform(.3, 2.5, 4))
+            corners = np.stack((np.cos(angle / angle[-1] * 5.8), np.sin(angle / angle[-1] * 5.8)), axis=1) * (1., self.rng.uniform(.2, 1.))
+        return self.place(self.size * np.column_stack((corners, self.rng.uniform(-rise, rise, 4) if rise else np.full(4, .3))))
+
+    def _flat(self):
+        a, b, c, d = self._quad()
+        def side(p, q):
+            share = np.linspace(0., 1., int(self.rng.integers(2, 6)))
+            if self.rng.random() < .7:
+                share[1:-1] = np.sort(self.rng.random(len(share) - 2)) ** 10 ** self.rng.uniform(-1.5, 1.5)
+            return p + share[:, None] * (q - p)
+        self.corners = a, b, c, d
+        self.surface = CoonsSurface(bottom=side(a, b), right=side(b, c), top=side(d, c), left=side(a, d))
+        self.at = lambda s, t: self.surface.evaluate(float(s), float(t))
+        self.stations = [sorted({float(mark) for side in pair for mark in np.linspace(0., 1., len(side))}) for pair in (
+            (self.surface.bottom, self.surface.top), (self.surface.left, self.surface.right))]
+
+    def _warped(self):
+        self.corners, self.surface = self._quad(.5), CoonsSurface()
+
+    _bent = _warped
+
+    def edge(self, p, q):
+        """The edge of the model from ``p`` to ``q`` of the chart; a line where nothing else is needed."""
+        if self.family == "nurbs":
+            return CurveOnSurface(self.surface, NurbsCurve(1, (0., 0., 1., 1.), (p, q)))
+        if self.family in ("plane", "ruled", "flat", "warped") or p[0] == q[0]:
+            return None
+        return self.along(p[0], q[0], p[1])
+
+    def width(self, p, axis, sign, wanted):
+        """How far along an axis of the chart a place is ``wanted`` away."""
+        low, high, here = 0., 1. if sign < 0 else 1., self.at(*p)
+        room = (p[axis] if sign < 0 else 1. - p[axis])
+        for _ in range(60):
+            half = (low + high) / 2 if low else high * 1e-3 if high > 1e-15 else high / 2
+            there = list(p)
+            there[axis] += sign * half * room
+            low, high = (low, half) if np.linalg.norm(self.at(*there) - here) > wanted else (half, high)
+        return high * room
+
+    def loops(self):
+        rng, narrow = self.rng, 10 ** self.rng.uniform(-7., -3.)
+        box = lambda a, b, c, d: [(a, c), (b, c), (b, d), (a, d)]
+        if self.family in ("warped", "bent"):
+            return [box(0., 1., 0., 1.)]
+        a, b = np.sort(rng.uniform(.15, .85, 2)).tolist()
+        c, d = np.sort(rng.uniform(.15, .85, 2)).tolist()
+        b, d = max(b, a + .05), max(d, c + .05)
+        if self.whole:
+            half = rng.uniform(0., .5) if self.kind != "cone with its point" else 0.
+            c, d = half + (.9 - half) * c, half + (.9 - half) * d
+            openings = [box(a / 2, b / 2, c, d)]
+            if rng.random() < .5:
+                openings.append(box(b / 2 + self.width((b / 2, c), 0, 1, narrow), .9, c, d))
+            self.rim = half
+            return [None, *(openings if rng.random() < .8 else [])]
+        shape = int(rng.integers(0, 6))
+        if shape == 0:
+            made = [box(0., 1., 0., 1.)]
+        elif shape == 1:                                                         # a notch
+            made = [[(0., 0.), (1., 0.), (1., 1.), (b, 1.), (b, c), (a, c), (a, 1.), (0., 1.)]]
+        elif shape == 2:                                                         # a strip beside an opening
+            if rng.random() < .5:
+                a = self.width((0., .5), 0, 1, narrow)
+            else:
+                c = self.width((.5, 0.), 1, 1, narrow)
+            made = [box(0., 1., 0., 1.), box(a, b, c, d)]
+        elif shape == 3:                                                         # a strip between two openings
+            made = [box(0., 1., 0., 1.), box(a, b, c, d), box(b + self.width((b, c), 0, 1, narrow), .95, .1, d)]
+        elif shape == 4:                                                         # nothing but a strip, or a tongue
+            made = [box(a, a + self.width((a, c), 0, 1, narrow), c, d)] if rng.random() < .5 else [
+                [(0., 0.), (1., 0.), (1., c), (a + self.width((a, c), 0, 1, narrow), c), (a + self.width((a, c), 0, 1, narrow), 1.), (a, 1.), (a, c), (0., c)]]
+        else:
+            made = [box(0., 1., 0., 1.), box(a, b, c, d)]
+        if self.family in ("nurbs", "plane") and len(made) > 1 and rng.random() < .3:
+            made[1] = [(a, .5), (.5, .1), (.9, .5), (.5, .9)]
+            del made[2:]
+        return made
+
+    def put(self):
+        model, rng = self.model, self.rng
+        self.made = self.loops()
+        if self.family in ("flat", "warped", "bent"):
+            corner = model.add_points([tuple(map(float, point)) for point in self.corners])
+            curve = lambda i, a, b: None
+            if self.family == "bent":
+                inner = [((self.corners[i] + self.corners[(i + 1) % 4]) / 2 + rng.normal(size=3) * .2 * self.size) for i in range(4)]
+                curve = lambda i, a, b: BezierPath((tuple(a), tuple(map(float, inner[i])), tuple(b)))
+            uses = []
+            for i in range(4):
+                a, b = i, (i + 1) % 4
+                uses.append(self.oriented(corner[a], corner[b], curve(i, model.vertex_position(corner[a]), model.vertex_position(corner[b]))))
+            loops = [uses, *(self.ring(loop) for loop in self.made[1:])]
+            face = model.add_face_from_loop(uses, (0, 1, 2, 3), surface=self.surface)
+        elif self.whole:
+            marks = np.linspace(0., 1., 5).tolist()
+            loops = [self.ring([(s, self.rim) for s in marks[:-1]], closed=True), *(self.ring(loop) for loop in self.made[1:])]
+            face = model.add_face_from_loop(loops[0], surface=self.surface)
+        else:
+            loops = [self.ring(loop) for loop in self.made]
+            face = model.add_face_from_loop(loops[0], surface=self.surface)
+        made = replace(model.faces[face], holes=tuple(map(tuple, loops[1:])))
+        if loops[1:] and self.whole:                                             # what the model does not take, but can have stored
+            model._entity_store("face")[face] = made
+        elif loops[1:]:
+            with model.transaction():
+                model._put_entity("face", made)
+        self.face = face
+        if self.family in ("warped", "bent"):
+            self.at = lambda s, t: model.face_point(face, float(s), float(t))
+        return face
+
+    def oriented(self, a, b, curve):
+        """An edge from one vertex to another, stored either way."""
+        model = self.model
+        if self.rng.random() < .5:
+            return OrientedEdge(model.add_line(a, b) if curve is None else self.kept(a, b, curve), True)
+        return OrientedEdge(model.add_line(b, a) if curve is None else self.kept(b, a, backwards(curve)), False)
+
+    def kept(self, a, b, curve):
+        if isinstance(curve, BezierPath):
+            inner = self.model.add_points([tuple(map(float, point)) for point in curve.controls[1:-1]])
+            return self.model.add_spline(a, inner, b)
+        return self.model.add_curve(a, b, curve)
+
+    def ring(self, loop, closed=False):
+        if not closed:                                                           # sampled lines bend at their stations; short arcs
+            loop = [place for p, q in zip(loop, [*loop[1:], loop[0]]) for place in (p, *(
+                tuple(p[k] if p[k] == q[k] else mark for k in (0, 1)) for axis in (0, 1) if p[1 - axis] == q[1 - axis]
+                for mark in sorted((mark for mark in self.stations[axis] if min(p[axis], q[axis]) + 1e-9 < mark < max(p[axis], q[axis]) - 1e-9),
+                                   reverse=q[axis] < p[axis])))]
+        first = int(self.rng.integers(len(loop)))
+        loop = [*loop[first:], *loop[:first]]
+        corner = self.model.add_points([tuple(map(float, self.at(*place))) for place in loop])
+        ends = [*loop[1:], loop[0]]
+        if closed:
+            ends = [(q[0] + 1. if q[0] < p[0] else q[0], q[1]) for p, q in zip(loop, ends)]
+        uses = [self.oriented(corner[i], corner[(i + 1) % len(loop)], self.edge(p, q)) for i, (p, q) in enumerate(zip(loop, ends))]
+        return uses if self.rng.random() < .5 else [OrientedEdge(use.edge, not use.forward) for use in reversed(uses)]
+
+    def places(self, count):
+        """Places of the material, many of them in its narrow strips and close to its edges; found without the code of the proofs."""
+        rng, taken = self.rng, []
+        for axis in (0, 1):
+            corners = np.unique([0., 1., *self.stations[axis], *(place[axis] for loop in self.made if loop for place in loop)])
+            middle = (corners[1:] + corners[:-1]) / 2
+            beside = np.concatenate([corners + sign * 10 ** rng.uniform(-12., -2., len(corners)) for sign in (1, -1)])
+            pool = [middle, beside, rng.random(len(corners) + 4)]
+            taken.append(np.clip(np.array([rng.choice(pool[i]) for i in rng.integers(0, 3, 4 * count)]), 0., 1.))
+        s, t = taken
+        kept = in_loops([None if self.whole else self.made[0], *self.made[1:]], s, t)
+        found = [self.at(*place) for place in zip(s[kept], t[kept])][:count]
+        model, asked = self.model, 0
+        for place in zip(s[:count // 8], t[:count // 8]):                        # and what the model itself says
+            if self.whole:
+                break
+            try:
+                own = model.face_local_uv(self.face, self.at(*place))
+                if model.face_contains_uv(self.face, own):
+                    found.append(model.face_point(self.face, *own))
+                asked += 1
+            except GeometryError:
+                pass
+        self.asked = asked
+        return np.array(found).reshape(-1, 3)
+
+
+def backwards(curve):
+    if isinstance(curve, EllipticArc):
+        return replace(curve, start_angle=curve.start_angle + curve.sweep_angle, sweep_angle=-curve.sweep_angle)
+    if isinstance(curve, BezierPath):
+        return BezierPath(curve.controls[::-1])
+    return CurveOnSurface(curve.support, replace(curve.pcurve, controls=curve.pcurve.controls[::-1]))
+
+
+def bodies_of(sheet, places):
+    """Every body that a proof can use for a face: its hull and its material, coarse and fine, also as asked for beside a place."""
+    body, _whole = face_body(sheet.model, sheet.face, 1e-8)
+    yield "hull", body
+    yield "finer hull", body.finer()
+    for name, other in (("material", None), ("material beside a place", Body([[places[0]]], 1e-3))):
+        part = body.parts(other)
+        yield name, part
+        yield "finer " + name, part.finer()
+
+
+@pytest.mark.parametrize("kind", MATERIAL)
+def test_what_the_model_counts_to_a_face_lies_in_every_body_a_proof_uses_for_it(kind):
+    """Review round 16 found material that no cell held: in a strip of a whole turn, in a gap between two lines of a chart, beyond
+    the outline of a flat patch. The places come from the surface and the trim, and from the model, not from the code of the proofs."""
+    seen = 0
+    for seed in SEEDS.get(kind, (0, 1, 2)):
+        sheet = Sheet(kind, seed)
+        try:
+            sheet.put()
+        except GeometryError:                                                    # a strip that the model does not take
+            continue
+        places = sheet.places(24)
+        for name, body in bodies_of(sheet, places):
+            assert body.usable and not outside(body, places, 1.01e-9), (seed, name)
+        seen += len(places)
+    assert seen > 30

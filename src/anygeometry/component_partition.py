@@ -54,7 +54,7 @@ def _certified_face_bound(model, face_id, edges, *, allow_bilinear=False):
     axis = support.axis
     # Along the axis a face can go on past its edges: to the tip of a cone, or from a rim without its partner.
     from ._whole_face_reach import model_loops, whole_box
-    beyond = whole_box(support, model_loops(model, face), model.tolerance.effective_length(float(np.linalg.norm(upper-lower))))
+    beyond = whole_box(support, model_loops(model, face), 0.)
     if beyond is not None:
         lower, upper = np.minimum(lower, beyond[0]), np.maximum(upper, beyond[1])
     offset_low, offset_high = lower-support.origin, upper-support.origin
