@@ -306,6 +306,17 @@ def test_the_sides_and_the_grid_have_the_points_of_the_map(kind, monkeypatch):
     np.testing.assert_allclose(seen[0][1], at[:-1, 1:] - at[1:, :-1], rtol=0., atol=1e-14)
 
 
+def test_exactly_on_a_fold_the_rounding_of_the_tangents_is_no_normal():
+    bottom = ((.0625, .45, .5), (.5625, .45, .5), (2.1, .8, .45), (4.65, .45, .85))
+    top = ((.0625, 4.2, 1.2), (-1.4375, 4.2, 1.2), (-.1, 5.2, 1.9), (4.45, 4.1, 1.2))
+    g = GeometryModel()
+    points = [g.add_point(*at) for at in bottom + top[::-1]]
+    face = g.add_face([g.add_line(points[i], points[(i + 1) % 8]) for i in range(8)], corners=(0, 3, 4, 7))
+    g.set_face_parameterization(face, CoonsSurface(*map(np.array, (bottom, (bottom[-1], top[-1]), top, (bottom[0], top[0])))))
+    assert np.linalg.norm(g.face_derivatives_many(face, [(.1, .25)])[0]) < 1e-14
+    np.testing.assert_array_equal(oriented_face_normal(g, face, .1, .25), g.face_normal(face, .5, .5))
+
+
 def test_between_gentle_sides_a_steep_corner_has_the_normal_of_the_middle_also_without_a_fold():
     """z = 2xy: the corner stands at 55 degrees to the middle and to the mean plane, the sides at less than 45."""
     g, face, _edges = _plate(((0., 0., 0.), (1., 0., 0.), (1., 1., 2.), (0., 1., 0.)))
@@ -427,7 +438,7 @@ def test_a_plate_that_is_not_flat_and_has_no_normal_in_its_middle():
 
 def test_a_normal_whose_length_overflows_is_refused():
     g, face, _edges = _plate(tuple(tuple(1e85 * x for x in at) for at in INWARD))
-    with np.errstate(all="ignore"):
+    with np.errstate(over="raise"):
         for call in (lambda: flat_face_normal(g, face), lambda: oriented_face_normal(g, face, .5, .5)):
             with pytest.raises(GeometryError):
                 call()
