@@ -1358,10 +1358,14 @@ def test_a_whole_side_of_a_warped_plate_on_a_flat_one_is_in_the_arrangement_of_t
     assert any({tuple(np.round(path.curve.evaluate(t), 9)) for t in (0., 1.)} == {(0, 0, 0), (1, 0, 0)} for path in lines(survey.arrangements, deck))
 
 
-def test_the_new_field_is_the_last_one_and_empty_without_such_faces():
+def test_the_new_fields_are_the_last_ones_and_empty_without_such_faces():
+    """In the order in which they were added, each with a default: a survey can still be made without them."""
     model = box()
     survey = survey_intersections(model, operands(model), policy=POLICY)
-    assert survey.approximate == () and tuple(type(survey).__dataclass_fields__)[-1] == "approximate"
+    names, added = tuple(type(survey).__dataclass_fields__), ("approximate", "approximate_lines", "approximate_contacts")
+    assert names[-3:] == added and [getattr(survey, name) for name in added] == [(), (), ()]
+    before = type(survey)(*(getattr(survey, name) for name in names[:-3]))
+    assert before == survey
 
 
 # --- the examples of a fourth review ---------------------------------------------------------------------------
