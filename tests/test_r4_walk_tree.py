@@ -291,6 +291,27 @@ def test_faces_that_are_not_walked_this_way_are_looked_at_once(monkeypatch):
     model.project_to_face(face, point)
 
 
+@pytest.mark.parametrize("make", ["cylinder", "cone"])
+def test_a_plain_sector_pays_nothing_after_its_first_query(monkeypatch, make):
+    """A sector between arcs is not walked by angle: the domain tells it at the first query, and later ones ask nothing."""
+    from anygeometry.generators import cone, cylinder
+    model = (cylinder(1., 3., circumferential_segments=8) if make == "cylinder" else
+             cone(1.5, .5, 3., circumferential_segments=6))
+    face = next(iter(model.faces))
+    points = [model.faces[face].surface.evaluate(*q) for q in ((.5, .5), (.2, .9), (0., .5))]
+    expected = walked(monkeypatch, model, face, points)
+    model._material_domain_cache.clear()
+    asked, content = [], wt.content
+    monkeypatch.setattr(wt, "content", lambda *given: asked.append("content") or content(*given))
+    assert outcome(model, face, points[0]) == expected[0] and asked == ["content"] and tree_of(model, face) is False
+
+    def never(*_args):
+        raise AssertionError("asked again")
+    monkeypatch.setattr(wt, "content", never)
+    monkeypatch.setattr(wt, "walks_plainly", never)
+    assert [outcome(model, face, point) for point in points] == expected
+
+
 def test_the_boxes_of_a_full_turn_face_are_proved_as_by_walks():
     # ``closest_point_normals`` waits for a cover that an answer "inside" has proved: the pieces must not hide it.
     model, face, world = panel()

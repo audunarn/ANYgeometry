@@ -345,21 +345,28 @@ class WalkTree:
         """The pieces kept, the whole spans and connectors of every loop included from the start."""
         return self.whole+2*len(self.halved)
 
+    @staticmethod
+    def fits(domain, surface):
+        """Whether ``of`` can form a tree of the domain, by its kind alone (a plain sector between arcs has none)."""
+        from .material_arrangement import MaterialDomain
+        if type(domain) is not MaterialDomain or domain.support is not surface or domain._r4_binding is not None:
+            return False
+        partial = domain._default_partial_trim
+        return partial is None or (type(partial[0]) is AuthoredAngularLoops
+                                   and partial[1] is domain.boundaries is partial[0].boundaries)
+
     @classmethod
     def of(cls, domain, surface, tolerance):
         """The tree of the domain that has just answered, still without pieces, or None when its loops are not walked by
         ``AngularLoop.classify`` in the default route."""
-        from .material_arrangement import MaterialDomain
-        if type(domain) is not MaterialDomain or domain.support is not surface or domain._r4_binding is not None:
+        if not cls.fits(domain, surface):
             return None
         partial = domain._default_partial_trim
         if partial is None:
             chart = domain._stored_angular_chart()
             bounds = [AngularLoop.bind(chart, loop) for loop in domain.boundaries]
-        elif type(partial[0]) is AuthoredAngularLoops and partial[1] is domain.boundaries is partial[0].boundaries:
-            bounds, chart = partial[0].classifiers, partial[0].chart
         else:
-            return None
+            bounds, chart = partial[0].classifiers, partial[0].chart
         # Below 6.28 the query is never at the cut opposite the centre of a sector.
         if (not 0 < tolerance < 1 or chart.support is not surface or not chart.height
                 or not (abs(chart.sweep) < Fraction(628, 100) or abs(chart.sweep) >= exact(math.tau))
@@ -547,15 +554,15 @@ class TreeUse:
     def of(cls, model, face_id):
         """The use of the committed face, or None when its queries go to the walk (``walks_plainly``; also while the caller
         has NumPy report underflow, which a walk may meet). Raises what ``_material_domain`` raises."""
-        if not walks_plainly(model) or np.geterr()["under"] != "ignore":
+        key = "tree", int(face_id)
+        held = model._material_domain_cache.get(key)
+        # First what costs nothing: a face noted as not walked this way goes to the walk's own route, whatever else holds.
+        if (held is not None and held[1] is False and type(model._faces) is dict and held[2] is model._faces.get(face_id)
+                or not walks_plainly(model) or np.geterr()["under"] != "ignore"):
             return None
         try:
             face = _shown(model.faces, model._faces).get(face_id)
         except Exception:
-            return None
-        key = "tree", int(face_id)
-        held = model._material_domain_cache.get(key)
-        if face is None or held is not None and held[1] is False and held[2] is face:
             return None
         found = content(model, face)
         if found is None:
@@ -563,6 +570,9 @@ class TreeUse:
         domain = None
         if not found.cut:
             domain = model._material_domain(face_id)
+            if not WalkTree.fits(domain, face.surface):
+                model._material_domain_cache[key] = None, False, face, domain
+                return cls(model, face, key, None, None, domain)
             before, found = found, content(model, face)
             if not _resolved(before, found):
                 return cls(model, face, key, None, None, domain)
