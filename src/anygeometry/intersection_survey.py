@@ -21,7 +21,8 @@ It is no plan: another type, without checksums, that nothing can apply. Contract
   ``loose`` under the warped or NURBS face, with both faces as ``owners``; the arrangement of the flat plate does not
   know them. Only a side of a warped plate that lies on the flat plate, within the tolerance, is in that arrangement
   instead: it is the one of the plan, and nothing below about lines is said of it. The contacts of beams are in ``contacts``.
-  They are for display, without a proof: each such pair is named in ``approximate``, with or without a line. The rule for
+  They are for display, without a proof: each such pair is named in ``approximate``, with or without a line, or in
+  ``refused`` if its calculation failed, with what was found until then. The rule for
   what is shown is its distance: every place of a line, and every contact, is within 1e-4 of the size of the warped or
   NURBS face (and two tolerances) of both parts. So a line can cross a slot that is narrower than that, or go on where two
   parts pass each other that close; and that nothing is missing is not claimed. No plan reads these lines.
