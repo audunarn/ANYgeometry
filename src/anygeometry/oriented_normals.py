@@ -8,7 +8,7 @@ the plate everywhere, such as the side that a stiffener stands on. Contract:
 * **Side.** The side of a face is that of ``face_normal(face_id, 0.5, 0.5)``. A flat face or a map between boundaries that has no normal
   there, or for which the length of the normal overflows, is refused with a
   :class:`~anygeometry.GeometryError`, such as one without four sides, or so small and so far from the origin that rounding
-  hides it. So is a face trimmed by curves of surface intersections, as in ``face_normal``.
+  hides it. So is a face with trims for which ``face_normal`` refuses it.
   Where the middle itself is on a fold, ``face_normal`` takes one of the two sides, by its finite steps, and that is the side.
 * **Flat faces** have one normal everywhere, that of the middle, to the last bit; also on a fold and at a corner, where
   ``face_normal`` has none. Flat are a ``Plane``, a ``NurbsSurface`` with its control points in one plane, and a map between boundaries
@@ -39,6 +39,7 @@ import numpy as np
 
 from .curves import Straight
 from .errors import GeometryError
+from .line_ranges import LineRange
 from .model import GeometryModel
 from .nurbs import NurbsSurface
 from .surfaces import CoonsSurface, Plane, RuledSurface, _evaluate_surface_many
@@ -49,6 +50,7 @@ FLATNESS = 1.0e-9
 NEAR = 0.8
 POINTS = 65
 _SINE, _COSINE = 0.7072, 0.7070             # of 45 degrees, with room for rounding and for the finite steps of ``face_normal``
+_SAME = 0.999                               # 2.6 degrees
 _BEYOND = -0.0017453                        # the cosine of 90.1 degrees
 _ROUNDING = 32.0 * float(np.finfo(float).eps)
 
@@ -70,7 +72,7 @@ def oriented_face_normal(model: GeometryModel, face_id: int, u: float, v: float)
     face, surface = _face_and_map(model, face_id)
     try:
         inside = 0.0 <= float(u) <= 1.0 and 0.0 <= float(v) <= 1.0
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         inside = False
     if not inside:
         raise GeometryError("local coordinates of a face are between 0 and 1")
@@ -81,8 +83,9 @@ def oriented_face_normal(model: GeometryModel, face_id: int, u: float, v: float)
         return model.face_normal(face_id, u, v)
     given = middle = _middle_normal(model, face_id)
     try:                                            # the same without finite steps, which are rough far from the origin
-        middle = model.face_normal_many(face_id, ((0.5, 0.5),))[0]
-        middle = middle if float(middle @ given) >= 0.0 else -middle
+        exact = model.face_normal_many(face_id, ((0.5, 0.5),))[0]
+        exact = exact if float(exact @ given) >= 0.0 else -exact
+        middle = exact if float(exact @ given) >= _SAME else given      # else it is that of the other side of a crease
     except GeometryError:                           # the middle is on a fold
         pass
     try:
@@ -130,7 +133,7 @@ def _defining_points(model, face, surface) -> np.ndarray:
         if isinstance(edge.curve, Straight):
             points += [model.vertices[edge.start].position, model.vertices[edge.end].position]
         else:                                       # not what defines the curve: an arc can bow far out of three points that are close
-            points += list(model.sample_edge(item.edge, np.linspace(0.0, 1.0, POINTS)))
+            points += list(model.sample_edge(item.edge, np.linspace(0.0, 1.0, 2 if isinstance(edge.curve, LineRange) else POINTS)))
     return np.asarray(points, dtype=float)
 
 

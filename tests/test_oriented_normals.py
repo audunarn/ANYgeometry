@@ -308,6 +308,25 @@ def test_near_the_middles_normal_the_map_has_its_own_also_where_it_is_steep_on_a
     np.testing.assert_array_equal(oriented_face_normal(g, face, .7, .7), local)
 
 
+@pytest.mark.parametrize("backwards", (False, True))
+def test_a_crease_through_the_middle_is_seen_from_the_side_that_face_normal_takes(backwards):
+    """The other way to calculate it takes the other side of the crease if the curves are stored backwards."""
+    profile, breaks = ((-2., 2.), (-1., .5), (0., 0.), (1., 1.)), (0., 0., .25, .5, 1., 1.)
+    g, ends, rails = GeometryModel(), [], []
+    for y in (0., 1.):
+        line = [(x, y, z) for x, z in profile]
+        ends.append((g.add_point(*line[0]), g.add_point(*line[-1])))
+        curve = NurbsCurve(1, breaks, tuple(line)) if not backwards else NurbsCurve(1, tuple(1. - t for t in breaks[::-1]), tuple(line[::-1]))
+        rails.append(g.add_curve(*(ends[-1][::-1] if backwards else ends[-1]), curve))
+    (a, b), (d, c) = ends
+    face = g.add_face([g.add_line(d, a), rails[0], g.add_line(b, c), rails[1]], corners=(1, 2, 3, 0))
+    np.testing.assert_allclose(g.face_point(face, .75, .5), (.5, .5, .5), atol=1e-12)
+    middle = g.face_normal(face, .5, .5)
+    assert float(oriented_face_normal(g, face, .75, .5) @ middle) == pytest.approx(1.)
+    with pytest.raises(GeometryError, match="which side"):
+        oriented_face_normal(g, face, .125, .5)
+
+
 def test_a_vertex_beside_the_end_of_its_curves_does_not_bend_a_flat_plate():
     """The model takes a vertex within its tolerance of the curves. The surface runs between the curves."""
     g = GeometryModel()
@@ -359,7 +378,7 @@ def test_wrong_input_is_refused():
     for call in (lambda: flat_face_normal(triangle, three), lambda: oriented_face_normal(triangle, three, .5, .5)):
         with pytest.raises(GeometryError):
             call()
-    for uv in ((-.1, .5), (.5, 1.1), (float("nan"), .5), (None, .5), (.5, "x")):
+    for uv in ((-.1, .5), (.5, 1.1), (float("nan"), .5), (None, .5), (.5, "x"), (10 ** 400, .5)):
         with pytest.raises(GeometryError, match="between 0 and 1"):
             oriented_face_normal(g, face, *uv)
 
