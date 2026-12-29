@@ -34,8 +34,9 @@ the plate everywhere, such as the side that a stiffener stands on. Contract:
 * **The angles are approximate.** They tell clear cases from unclear ones and hold to about 0.1 degrees, or to what the rounding of the
   coordinates leaves of the steps between the points, if that is more. At a limit the answer can be the one for either side of it: the
   normal of the map on the side of the middle, that of the middle, or for a steep plate the refusal; never a normal on the other side.
-* **All other surfaces** have ``face_normal`` as it is at finite coordinates, to the last bit, with its refusals (such as the tip of a cone) and its limits.
-  The map of a cylinder or a cone does not fold. That of an extrusion or a NURBS surface that is not flat can: such a fold is not looked for.
+* **All other surfaces** have ``face_normal`` as it is at finite coordinates, to the last bit, with its refusals (such as the tip of a cone) and
+  its limits. The map of a cylinder or a cone does not fold. That of an extrusion or a NURBS surface that is not flat can:
+  such a fold is not looked for.
 
 Nothing in the model is changed; it may keep lengths and corners for later calls, as it does for ``face_normal``.
 """
