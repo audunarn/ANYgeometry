@@ -319,12 +319,12 @@ def test_a_crease_through_the_middle_is_seen_from_the_side_that_face_normal_take
         curve = NurbsCurve(1, breaks, tuple(line)) if not backwards else NurbsCurve(1, tuple(1. - t for t in breaks[::-1]), tuple(line[::-1]))
         rails.append(g.add_curve(*(ends[-1][::-1] if backwards else ends[-1]), curve))
     (a, b), (d, c) = ends
-    face = g.add_face([g.add_line(d, a), rails[0], g.add_line(b, c), rails[1]], corners=(1, 2, 3, 0))
-    np.testing.assert_allclose(g.face_point(face, .75, .5), (.5, .5, .5), atol=1e-12)
+    face = g.add_face([g.add_line(d, a), rails[0], g.add_line(b, c), rails[1]], corners=(0, 1, 2, 3))
+    np.testing.assert_allclose(g.face_point(face, .5, .75), (.5, .5, .5), atol=1e-12)
     middle = g.face_normal(face, .5, .5)
-    assert float(oriented_face_normal(g, face, .75, .5) @ middle) == pytest.approx(1.)
+    assert float(oriented_face_normal(g, face, .5, .75) @ middle) == pytest.approx(1.)
     with pytest.raises(GeometryError, match="which side"):
-        oriented_face_normal(g, face, .125, .5)
+        oriented_face_normal(g, face, .5, .125)
 
 
 def test_a_vertex_beside_the_end_of_its_curves_does_not_bend_a_flat_plate():
