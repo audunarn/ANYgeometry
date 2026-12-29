@@ -10,7 +10,8 @@ from anygeometry.errors import GeometryError
 from anygeometry.exact_curves import EllipticArc
 from anygeometry.model import GeometryModel
 from anygeometry.nurbs import CurveOnSurface, NurbsCurve, NurbsSurface
-from anygeometry.oriented_normals import _boundaries, flat_face_normal, oriented_face_normal
+from anygeometry import oriented_normals
+from anygeometry.oriented_normals import flat_face_normal, oriented_face_normal
 from anygeometry.surfaces import Cone, CoonsSurface, Cylinder, Plane, RuledSurface
 
 INWARD = ((0., 0., 0.), (4., 0., 0.), (1., 1., 0.), (0., 4., 0.))
@@ -135,17 +136,9 @@ def test_a_place_more_than_a_right_angle_from_the_middle_is_refused():
 
 
 def test_sides_of_several_edges_are_followed():
-    g = GeometryModel()
-    points = [g.add_point(*at) for at in ((0., 0., 0.), (1., 0., .2), (4., 0., 0.), (4., 3., .1), (1.5, 3.3, 0.), (0., 3., 0.))]
-    edges = [g.add_line(points[i], points[(i + 1) % 6]) for i in range(6)]
-    face = g.add_face(edges, corners=(0, 2, 3, 5))
-    sides = _boundaries(g, g.faces[face], None)
-    steps = np.linspace(0., 1., 65)
-    for k, uv in enumerate((lambda t: (t, 0.), lambda t: (1., t), lambda t: (t, 1.), lambda t: (0., t))):
-        for index in (0, 5, 16, 17, 40, 64):
-            np.testing.assert_allclose(sides[k][index], g.face_point(face, *uv(float(steps[index]))), atol=1e-12)
+    g, face = _several()
     middle = g.face_normal(face, .5, .5)
-    assert all(float(oriented_face_normal(g, face, *uv) @ middle) > .9 for uv in _places(g, face, edges))
+    assert all(float(oriented_face_normal(g, face, *uv) @ middle) > .9 for uv in _places(g, face, g.edges))
 
 
 @pytest.mark.parametrize("kind", ("coons", "ruled"))
@@ -161,8 +154,6 @@ def test_stored_boundaries(kind, corner):
     middle, local = g.face_normal(face, .5, .5), g.face_normal_many(face, [(1., .8)])[0]
     assert (float(local @ middle) < 0.) == (corner[2] == 0.)
     np.testing.assert_array_equal(oriented_face_normal(g, face, 1., .8), middle if corner[2] == 0. else local)
-    for side, uv in zip(_boundaries(g, g.faces[face], surface), ((.25, 0.), (1., .25), (.25, 1.), (0., .25))):
-        np.testing.assert_allclose(side[16], g.face_point(face, *uv), atol=1e-12)
 
 
 def test_other_surfaces_keep_their_own_normals():
@@ -228,22 +219,13 @@ def test_only_flat_faces_have_a_flat_normal():
     assert flat_face_normal(g, face) is None
 
 
-def test_a_short_edge_between_the_points_that_are_looked_at(monkeypatch):
-    """Some curves do not answer with an empty table when they are asked for no points at all."""
+def test_a_short_edge_between_the_points_that_are_looked_at():
     wall = NurbsSurface(1, 1, (0., 0., 1., 1.), (0., 0., 1., 1.), (((.1, 0., -1.), (.1, 0., 1.)), ((.101, 0., -1.), (.101, 0., 1.))))
     g = GeometryModel()
     points = [g.add_point(*at) for at in ((0., 0., 0.), (.1, 0., 0.), (.101, 0., 0.), (4., 0., 0.), (1., 1., .01), (0., 4., 0.))]
     short = g.add_curve(points[1], points[2], CurveOnSurface(wall, NurbsCurve(1, (0., 0., 1., 1.), ((0., .5), (1., .5)))))
     edges = [g.add_line(points[0], points[1]), short, *(g.add_line(points[i], points[(i + 1) % 6]) for i in range(2, 6))]
     face = g.add_face(edges, corners=(0, 3, 4, 5))
-    ask = g.sample_edge
-
-    def sample(edge, parameters):
-        if not np.size(parameters):
-            raise ValueError("no points")
-        return ask(edge, parameters)
-
-    monkeypatch.setattr(g, "sample_edge", sample)
     assert float(oriented_face_normal(g, face, 1., .8) @ g.face_normal(face, .5, .5)) > .9
     assert float(g.face_normal_many(face, [(1., .8)])[0] @ g.face_normal(face, .5, .5)) < -.9
 
@@ -286,6 +268,44 @@ def test_a_small_half_cylinder_at_map_coordinates_has_its_normals_up_to_its_edge
         np.testing.assert_array_equal(oriented_face_normal(g, face, u, .3), g.face_normal_many(face, [(u, .3)])[0])
 
 
+def _beside():
+    """The first side bends in its first 1e-12 m, and the next begins 7e-9 m beside its end: a side of the map stands steep there."""
+    g = GeometryModel()
+    a, b, c, d = (g.add_point(*at) for at in ((0., 0., 0.), (1., 0., 0.), (1., 1., 2.), (0., 1., 0.)))
+    first = NurbsCurve(1, (0., 0., 1. / 64., 1., 1.), ((0., 0., 0.), (1e-12, 0., 0.), (1., 0., 0.)))
+    second = NurbsCurve(1, (0., 0., 1., 1.), ((1. - 4e-9, -4e-9, 4e-9), (1., 1., 2.)))
+    return g, g.add_face([g.add_curve(a, b, first), g.add_curve(b, c, second), g.add_line(c, d), g.add_line(d, a)])
+
+
+def _several():
+    g = GeometryModel()
+    points = [g.add_point(*at) for at in ((0., 0., 0.), (1., 0., .2), (4., 0., 0.), (4., 3., .1), (1.5, 3.3, 0.), (0., 3., 0.))]
+    edges = [g.add_line(points[i], points[(i + 1) % 6]) for i in range(6)]
+    return g, g.add_face(edges, corners=(0, 2, 3, 5))
+
+
+@pytest.mark.parametrize("kind", ("arcs", "beside", "several edges", "ruled"))
+def test_the_sides_and_the_grid_have_the_points_of_the_map(kind, monkeypatch):
+    """Those of the grid are made from the points on the sides."""
+    if kind != "ruled":
+        g, face = {"arcs": lambda: _wall(math.pi), "beside": _beside, "several edges": _several}[kind]()
+    else:
+        g, face, _edges = _plate(((0., 0., 0.), (4., 0., 0.), (4., 3., 5.), (0., 4., 0.)))
+        ends = [g.vertices[g.edges[item.edge].start].position for item in g.faces[face].loop]
+        g.set_face_parameterization(face, RuledSurface(np.array(ends[:2]), np.array(ends[:1:-1])))
+    seen, cross = [], np.cross
+    monkeypatch.setattr(oriented_normals.np, "cross", lambda a, b: (seen.append((a, b)), cross(a, b))[1])
+    around = oriented_normals._around(g, face, g.faces[face], g.faces[face].parameterization)
+    t = np.linspace(0., 1., 65)
+    places = [(x, 0.) for x in t] + [(1., x) for x in t[1:]] + [(x, 1.) for x in t[-2::-1]] + [(0., x) for x in t[-2::-1]]
+    np.testing.assert_allclose(around, g.evaluate_face_many(face, places), rtol=0., atol=2e-15)
+    oriented_normals._does_not_fold(around, (0., 0.), np.array((0., 0., 1.)))
+    steps = np.linspace(0., 1., 17)
+    at = g.evaluate_face_many(face, [(u, v) for u in steps for v in steps]).reshape(17, 17, 3)
+    np.testing.assert_allclose(seen[0][0], at[1:, 1:] - at[:-1, :-1], rtol=0., atol=1e-14)
+    np.testing.assert_allclose(seen[0][1], at[:-1, 1:] - at[1:, :-1], rtol=0., atol=1e-14)
+
+
 def test_between_gentle_sides_a_steep_corner_has_the_normal_of_the_middle_also_without_a_fold():
     """z = 2xy: the corner stands at 55 degrees to the middle and to the mean plane, the sides at less than 45."""
     g, face, _edges = _plate(((0., 0., 0.), (1., 0., 0.), (1., 1., 2.), (0., 1., 0.)))
@@ -308,10 +328,8 @@ def test_near_the_middles_normal_the_map_has_its_own_also_where_it_is_steep_on_a
     np.testing.assert_array_equal(oriented_face_normal(g, face, .7, .7), local)
 
 
-@pytest.mark.parametrize("backwards", (False, True))
-def test_a_crease_through_the_middle_is_seen_from_the_side_that_face_normal_takes(backwards):
-    """The other way to calculate it takes the other side of the crease if the curves are stored backwards."""
-    profile, breaks = ((-2., 2.), (-1., .5), (0., 0.), (1., 1.)), (0., 0., .25, .5, 1., 1.)
+def _creased(profile, breaks, backwards):
+    """A plate 1 wide with this profile along v. The curves can be stored in the opposite direction."""
     g, ends, rails = GeometryModel(), [], []
     for y in (0., 1.):
         line = [(x, y, z) for x, z in profile]
@@ -320,11 +338,31 @@ def test_a_crease_through_the_middle_is_seen_from_the_side_that_face_normal_take
         rails.append(g.add_curve(*(ends[-1][::-1] if backwards else ends[-1]), curve))
     (a, b), (d, c) = ends
     face = g.add_face([g.add_line(d, a), rails[0], g.add_line(b, c), rails[1]], corners=(0, 1, 2, 3))
+    return g, face
+
+
+@pytest.mark.parametrize("backwards", (False, True))
+def test_a_crease_through_the_middle_is_seen_from_the_side_that_face_normal_takes(backwards):
+    """The other way to calculate it takes the other side of the crease if the curves are stored backwards."""
+    g, face = _creased(((-2., 2.), (-1., .5), (0., 0.), (1., 1.)), (0., 0., .25, .5, 1., 1.), backwards)
     np.testing.assert_allclose(g.face_point(face, .5, .75), (.5, .5, .5), atol=1e-12)
     middle = g.face_normal(face, .5, .5)
     assert float(oriented_face_normal(g, face, .5, .75) @ middle) == pytest.approx(1.)
     with pytest.raises(GeometryError, match="which side"):
         oriented_face_normal(g, face, .5, .125)
+
+
+def test_near_is_measured_from_the_normal_that_face_normal_gives_in_the_middle():
+    heights = np.concatenate(((0.,), np.cumsum(np.tan(np.radians((-30., 43., 45., 81.))))))
+    g, face = _creased([(float(x), float(z)) for x, z in enumerate(heights)], (0., 0., .25, .5, .75, 1., 1.), True)
+    local = g.face_normal_many(face, [(.5, .875)])[0]
+    assert float(local @ g.face_normal(face, .5, .5)) == pytest.approx(math.cos(math.radians(36.)), abs=1e-6)
+    np.testing.assert_array_equal(oriented_face_normal(g, face, .5, .875), local)
+
+
+def test_the_sides_are_those_of_the_map_where_curves_end_beside_each_other():
+    g, face = _beside()
+    np.testing.assert_array_equal(oriented_face_normal(g, face, .02, 0.), g.face_normal_many(face, [(.02, 0.)])[0])
 
 
 def test_a_vertex_beside_the_end_of_its_curves_does_not_bend_a_flat_plate():
