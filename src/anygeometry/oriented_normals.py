@@ -29,6 +29,9 @@ the plate everywhere, such as the side that a stiffener stands on. Contract:
 * **What is looked at.** The map in ``POINTS`` (65) points along each of its four sides, and in a grid of ``CELLS`` (16) by 16.
   For flatness: the points that define a line, a stored boundary or a NURBS surface, and ``POINTS`` points of each edge with any other
   curve. What lies between them is not seen.
+* **The angles are approximate.** They tell clear cases from unclear ones and hold to about 0.1 degrees, or to what the rounding of the
+  coordinates leaves of the steps between the points, if that is more. At a limit the answer can be the one for either side of it: the
+  normal of the map on the side of the middle, that of the middle, or for a steep plate the refusal; never a normal on the other side.
 * **All other surfaces** have ``face_normal`` as it is, with its refusals (such as the tip of a cone). The map of a cylinder or a
   cone does not fold. That of an extrusion or a NURBS surface that is not flat can: such a fold is not looked for.
 
@@ -174,6 +177,7 @@ def _along(model, side, steps) -> np.ndarray:
 def _mean_normal(loop) -> np.ndarray | None:
     """Direction of the vector area of the boundary, if no part of it is steeper than 45 degrees against the plane of that area."""
 
+    loop = loop - loop[0]
     loop = loop - loop.mean(axis=0)
     loop = loop / max(float(np.max(np.abs(loop))), np.finfo(float).tiny)
     area, steps = np.sum(np.cross(loop[:-1], loop[1:]), axis=0), np.diff(loop, axis=0)
