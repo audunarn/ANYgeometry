@@ -202,6 +202,87 @@ Not calculated, so in `refused` when near: two warped plates, a warped plate wit
 side that is neither straight nor round, and a NURBS face with anything but a flat plate. A face with a box too large for its
 diagonal to be a number is refused alone. `cancellation_check` is asked before each of these calculations and between its parts.
 
+## Curved faces that reach past their edges
+
+A face on a plane, a cylinder or an extruded surface lies inside the box of its edges. A NURBS shell can bulge past them,
+and so does a cone face that holds the apex. (Closed ruled surfaces and patches between four curves can do so too, but no
+intersection is planned for them; for a volume cut see its contract.) The same goes for a face on a cylinder, a cone or an extruded
+surface whose only trim is one rim that goes round: nothing says where it ends, so it counts as the whole stored surface,
+from one end to the other. A profile goes round where it comes back to a place, at its ends or between them, also when the
+surface is stored with another part of it (`u_range`): the model takes a face anywhere on the profile. The face counts as the part that
+closes then, not as the rest of the profile. Known limit: this does not hold for a profile with two separate loops. A wall
+round one loop counts from the first loop to the last, so a plate on the other loop or on the stretch between can be refused although it is clear. A cone that is stored up to its apex is taken from the rim to the apex: that
+side has no other border. A cone that is stored only as far as a second radius counts from one end of the stored cone to
+the other and on to the place of its apex, because such a trim can close there; so a deck above a cone band with one rim is
+refused, with a second rim it is not. A pipe with two rims, or with a seam, lies inside its edges. Planning with
+members, or with other faces than one flat plate and one NURBS face, does not cut such a face in its interior. Two NURBS
+faces alone are an exception: they have a route of their own, without the proof below, which cut a crossing in the bulge
+correctly in the pairs tried. Where another
+face or a member is near the whole face, but not near its edges, the planner therefore has to prove that they are apart;
+otherwise the plan is refused and the error names both (a member by its edge). Such a proof counts as one candidate pair
+and one predicate where the policy limits them. At a face with a single rim that proof is asked near the rim as
+well. Members at a NURBS face are decided from the box of the whole face, without that proof. Faces that share edges on
+one NURBS surface are proved to need no line between them on that surface, not in space, so a narrow strip between two
+of them is no obstacle.
+
+`survey_intersections` names every such pair. A NURBS shell with a flat plate is in `approximate`, with the lines that
+were found, or in `refused`, as described above. A NURBS shell with any other face is in `refused` when the boxes meet,
+without the proof, so a harmless neighbour can be named as well. The other faces of this section are in `refused` with
+what the proof leaves.
+
+The proof compares pieces of the curved face, halved up to a fixed amount of work, with the hull of the edges of the
+other face. A flat plate whose hull is too near is compared by its real material: its outline without its openings, divided
+exactly into strips, with bent edges in the hulls of 64 pieces per edge (of an arc per quarter turn). So a plate may go round
+a curved face with a notch or an opening. An outline that crosses itself stays filled. An edge or beam that is bent is
+compared by such pieces too. For a flat plate or a member beside a shell of 4 or 12 m it holds down to 0.001 mm in the measured cases.
+Two curved shells that run beside each other need about 3 mm at 4 m and 10 mm at 12 m when they rise by 20 % of their
+width, 7 and 20 mm at 40 %.
+
+A curved neighbour counts with its material as well, once the hull of its edges is too near. So a sleeve, a panel, a half shell or
+a skirt may go round the curved face, a pipe may stand round the top of a dome, and the face may pass through an opening of a
+curved neighbour. How each kind is held then:
+
+| Neighbour | Held by | Openings |
+| --- | --- | --- |
+| Cylinder, cone, extruded surface | strips along its lines, 64 (then 256) per quarter turn, or 256 (then 1024) per spline, and one more at each corner, from edge to edge | open |
+| NURBS surface | the cells of a grid in the chart, 16 by 16 and more at its edges, that the edges come into or go round, halved as needed | open; filled in a face trimmed by an intersection curve |
+| Warped plate with four straight sides | halves of the surface between the sides | has none |
+| Sampled ruled surface (strict audit only) | the surface between its samples, within the box of the edges | filled |
+| Patch between four curves (strict audit only) | 32 by 32 cells or more | filled; open in a flat one with straight sides that are run through evenly |
+
+An opening is left out only where it is certain which side of its edges the material is on. Everything else counts as filled, however
+narrow it is, and a strip of a round surface is used only up to a quarter turn; where that leaves nothing, the hull decides. A wall
+with a single rim is held by the same strips over its whole stored length, so what stands inside it and does not touch it is
+apart from it.
+
+A
+cone with its apex needs a distance of about 0.01 mm per metre of rim radius on its outer side, a pipe wall with one rim
+about 0.1 mm per metre of its radius, one on a closed spline about 0.2 mm per metre of its width; beyond that the proof holds for flat and other convex neighbours outside, however
+they are turned. A round opening or notch that goes round such a wall needs as much again for its own radius. For a
+neighbour that starts at a corner of the single rim, what meets within a thousand tolerances of that corner (1e-6 to 1e-5 m
+by default) counts as the joint at the corner, and the rest is proved apart from the wall. That holds for a flat plate or a
+beam that leaves on the outside of a wall that is round outwards there, wherever on the rim the corner lies; at the inside
+of a bend it can stay undecided, and is refused then.
+An edge of the neighbour that is an intersection curve, or runs slantwise over a NURBS surface, is only known by boxes round
+its parts: it adds a few hundredths of its length to the distance needed, for a flat plate only within the plane of the plate.
+
+Known limit: a surface may lie off its edges by the effective surface residual of the model's tolerance (by default
+1e-8 m, or 1e-12 of the size of the face where that is more, so for faces over 10 km), and
+twice that in the middle of a flat four-sided patch with sampled sides. A face that its edges enclose is held by those
+edges, so a contact within that strip only is not noticed.
+
+Known limit: the planner takes a flat four-sided patch for the plate within its outline. A stated surface with straight sides that
+are run through unevenly (samples at other distances along a side than evenly) can go beyond that outline, by decimetres on a plate of 3 m. What
+meets it only there is not in the plan, and `survey_intersections` does not name it. `strict_audit` finds it only beside a face that itself
+reaches past its edges (a wall with one rim, a cone with its apex, a closed ruled surface), and is clean otherwise. `plan_volume_cut` refuses only when the
+box round all edges of the patch misses the volume; when that box meets it, also where no edge does, the patch is cut or left out as
+the plate within its outline. Only a surface that is given with its samples, by a caller or in a stored document, can be so: a patch
+that takes its sides from its edges runs evenly along straight ones.
+
+Known limit of the volume cut: a warped plate with two sides that meet both split into several straight pieces can be
+refused when the box comes near it at extreme distance from the origin (seen 0.05 mm above a 2 m plate at 1.7e10 m; at
+1e6 m and less the cut is as before).
+
 `has_current_intersection_preparation(model)` checks a local owner receipt from
 a complete successful batch. The receipt binds model identity, revision,
 complete checksum, covered faces and immutable plan content; partial batches

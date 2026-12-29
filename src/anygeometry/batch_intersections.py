@@ -4049,6 +4049,18 @@ def _prepare_intersections(model, operands, *, policy, route,
             for point in found:
                 face_contacts.append(FacePointContact((first_id,second_id),point,tolerance))
                 for face_id in (first_id,second_id):points[face_id].append(ArrangementPoint(point))
+    from ._whole_face_reach import refusal, unproved_contacts
+    for unproved in unproved_contacts(
+            domains, boundary_only,
+            {**domain_bounds, **{face_id: (np.min(corners, axis=0), np.max(corners, axis=0))
+                                 for face_id, corners in boundary_only.items()}},
+            lambda: ({use.edge_id: freeze_edge(model, use.edge_id) for use in model.member_edge_uses.values()
+                      if use.member_id in members} if policy.member_face_connections else {}),
+            model.tolerance, faces=policy.face_connections, near=check_pair,
+            poll=check_cancellation, settled=proved_neighbours,
+            stored=lambda edge: (model.edges[edge], freeze_edge(model, edge))):
+        raise GeometryError("intersection batch " + "/".join(f"{kind}:{item}" for kind, item in unproved)
+                            + ": " + refusal(*unproved, len(faces) + len(members) > 2))
     paired_endpoint_roots = []
     axes, contacts = plan_member_arrangements(model, members, domains, traces, points, check,
         include_axis_axis=policy.member_connections, include_axis_face=policy.member_face_connections,

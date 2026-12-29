@@ -247,6 +247,73 @@ def _face_extent(model, face_id: int, volume: BoxVolume) -> Tuple[np.ndarray, np
     return np.min([e[0] for e in extents], axis=0), np.max([e[1] for e in extents], axis=0)
 
 
+def _interior_clear(model, face_id: int, extent, volume: BoxVolume, tolerance: float) -> bool:
+    """Whether a face whose edges stay clear of the box is proved clear of it as a whole.
+
+    The edges enclose a face on a plane or an open ruled surface, one with two opposite straight sides, and one on a
+    cylinder or an extruded surface, except from a single rim that goes round. A closed ruled surface, a NURBS surface, a
+    cone with its apex and a patch between four curves can bulge past them."""
+
+    from . import _whole_face_reach as reach
+    from .surfaces import Cone, CoonsSurface, ExtrudedSurface, RuledSurface
+    from .nurbs import NurbsSurface
+
+    face = model.faces[face_id]
+    surface = face.surface
+    if surface is None and len(face.corners) == 4:
+        surface = CoonsSurface()                       # what the model evaluates then
+    if surface is None or isinstance(surface, Plane):
+        return True
+    try:
+        if isinstance(surface, CoonsSurface):
+            sides = () if surface.has_boundaries or len(face.corners) != 4 else face.sides()
+            if sides and all(isinstance(model.edges[use.edge].curve, Straight) for side in sides for use in side) and any(
+                    len(sides[i]) == len(sides[i + 2]) == 1 for i in (0, 1)):
+                return True                            # a warped plate: lines between two opposite sides, so in their hull
+            low, high = extent
+            if not surface.has_boundaries and len(face.corners) == 4 and not volume.reaches(
+                    (low - (high - low), high + (high - low)), tolerance):
+                return True                            # two pairs of sides, less the corners: never further off
+            extent = reach.coons_extent(model, face, volume.local)
+            if extent is not None and not volume.reaches(extent, tolerance):
+                return True
+            straight = all(isinstance(model.edges[edge].curve, Straight) for edge in _face_edges(model, face_id))
+            if not (straight or face.surface is not None) or not _planar_coons(model, face_id, surface):
+                return False
+            # A flat patch that runs evenly between its corners lies between its edges; another one can go beyond them.
+            off = 4 * reach.uneven(model, face)
+            if np.isfinite(off) and not volume.reaches((low - off, high + off), tolerance):
+                return True
+            body = reach.coons_body(model, face)
+            return body is not None and reach.apart(body, _volume_body(volume), tolerance)
+        if not isinstance(surface, (Cylinder, Cone, ExtrudedSurface, NurbsSurface, RuledSurface)):
+            return False
+        size = float(np.linalg.norm(extent[1] - extent[0]))
+        joined = max(model.tolerance.effective_length(size), model.tolerance.effective_surface_residual(size))
+        body = reach.ruled_body(surface, reach.model_loops(model, face), joined) if isinstance(surface, RuledSurface) else reach.bulging_body(
+            surface, reach.model_loops(model, face), joined, boxed=False)
+        if body is None:
+            return True
+        if isinstance(surface, Cone):                      # held by its rim, which may lie that much off the cone
+            tolerance = max(tolerance, model.tolerance.effective_surface_residual(float(np.linalg.norm(np.ptp(
+                np.asarray(body.points).reshape(-1, 3), axis=0)))))
+        return reach.apart(body, _volume_body(volume), tolerance)
+    except (GeometryError, ArithmeticError, AttributeError, ValueError):
+        return False                                   # no enclosure of the whole face: not proved clear
+
+
+def _volume_body(volume: BoxVolume):
+    from ._whole_face_reach import Body
+
+    low, high = volume.lower, volume.upper
+    own = np.array([[(low, high)[i >> k & 1][k] for k in range(3)] for i in range(8)])
+    corners = volume.world(own)
+    # The box is what ``local`` takes into it; far from the origin ``world`` is not quite the inverse of that.
+    error = 4 * float(np.max(np.abs(volume.local(corners) - own))) + 64 * np.finfo(float).eps * float(
+        np.max(np.abs(corners)) + np.max(np.abs(volume.translation)))
+    return Body([corners], error, tuple(map(tuple, volume.rotation.T)))
+
+
 def _refuse_curve_trimmed(model, face_id: int, face, volume: BoxVolume, tolerance: float) -> bool:
     """Whether the face is trimmed by surface intersection curves; refuses when it may reach the box.
 
@@ -498,9 +565,14 @@ def plan_volume_cut(model, volume: BoxVolume, *, droppable_members: Iterable[int
         if _refuse_curve_trimmed(model, face_id, face, volume, tolerance):
             continue
         extent = _face_extent(model, face_id, volume)
-        if not volume.reaches(extent, tolerance):
-            continue
         surface = getattr(face, "surface", None)
+        if not volume.reaches(extent, tolerance):
+            if not _interior_clear(model, face_id, extent, volume, tolerance):
+                raise VolumeCutError("VOLUME_SURFACE_UNSUPPORTED",
+                                     f"the interior of face {face_id}, a {type(surface).__name__}, reaches the box away "
+                                     "from its edges, or comes too near to be proved clear of it; planes, cylinders and "
+                                     "planar four-sided patches are supported")
+            continue
         if surface is not None and not isinstance(surface, (Plane, Cylinder)):
             if not _planar_coons(model, face_id, surface):
                 raise VolumeCutError("VOLUME_SURFACE_UNSUPPORTED",
