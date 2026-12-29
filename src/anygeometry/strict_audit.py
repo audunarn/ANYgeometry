@@ -184,6 +184,7 @@ class _StrictAuditState:
             )
         self._edge_bounds: dict[int, AABB] = {}
         self._face_bounds: dict[int, AABB] = {}
+        self._edges_only: dict[int, AABB] = {}                                  # of the faces whose bounds go on past them
         self._face_points: dict[int, np.ndarray] = {}
         self._face_support_trim_uv: dict[int, tuple[np.ndarray, ...]] = {}
         self._r4_face_certificates = {}
@@ -887,6 +888,14 @@ class _StrictAuditState:
             # The support's exact sub-patch enclosure of the trims' chart box (A3b).
             box = self.model.conservative_face_bounds(face_id)
             bounds = bounds.union(AABB.from_points((box[:3], box[3:])))
+        elif isinstance(surface, (Cylinder, Cone)):
+            from ._whole_face_reach import model_loops, whole_box
+            beyond = whole_box(surface, model_loops(self.model, face), 0.)
+            if beyond is not None:
+                self._edges_only[face_id] = bounds
+                bounds = bounds.union(AABB.from_points(beyond))
+                # The rim that holds it may lie that much off the surface.
+                bounds = bounds.expanded(self.tolerance.effective_surface_residual(float(np.linalg.norm(np.subtract(*beyond)))))
         elif isinstance(surface, ExtrudedSurface):
             lower, upper = surface.bounds()
             bounds = bounds.union(AABB.from_points(np.vstack((lower, upper))))
@@ -1394,6 +1403,8 @@ class _StrictAuditState:
         self, first: SpatialKey, second: SpatialKey
     ) -> _PairClassification:
         kinds = (first[0], second[0])
+        if "face" in kinds and self._near_past_the_edges_only(first, second) and self._proved_apart(first, second):
+            return _PairClassification(True)                # also where no routine can compare the two
         if kinds == ("vertex", "vertex"):
             return self.classify_vertex_vertex(first, second)
         if set(kinds) == {"vertex", "edge"}:
@@ -2893,7 +2904,7 @@ class _StrictAuditState:
                     "edge_face_pair_certificate_incomplete",
                 )
             if result.kind is IntersectionKind.DISJOINT:
-                return _PairClassification(True)
+                return self._disjoint(edge_key, face_key)
             witnesses = _component_witnesses(result)
             if result.dimension is IntersectionDimension.POINT:
                 relationship = "touch" if result.kind is IntersectionKind.TOUCH_POINT else "crossing"
@@ -3278,6 +3289,28 @@ class _StrictAuditState:
             )
         return _PairClassification(True)
 
+    def _near_past_the_edges_only(self, first_key: SpatialKey, second_key: SpatialKey) -> bool:
+        """Whether a pair is a candidate only because a face goes on past its edges."""
+        boxes = []
+        for key in (first_key, second_key):
+            box = self.bounds(key)
+            box = self._edges_only.get(key[1], box) if key[0] == "face" else box
+            boxes.append(box.expanded(self._bounds_length_tolerance(box)))
+        return any(key[0] == "face" and key[1] in self._edges_only for key in (first_key, second_key)) and not (
+            boxes[0].intersects(boxes[1]))
+
+    def _proved_apart(self, first_key: SpatialKey, second_key: SpatialKey) -> bool:
+        from ._whole_face_reach import clear
+        extent = max(float(np.linalg.norm(np.subtract(box.maximum, box.minimum))) for box in map(self.bounds, (first_key, second_key)))
+        distance = max(self.tolerance.effective_length(extent), self.tolerance.effective_surface_residual(extent))
+        return clear(self.model, (first_key, second_key), distance)
+
+    def _disjoint(self, first_key: SpatialKey, second_key: SpatialKey) -> _PairClassification:
+        """No common point was found; a face that goes on past its edges has to be proved apart as a whole too."""
+        if self._proved_apart(first_key, second_key):
+            return _PairClassification(True)
+        return self.unclassified(first_key, second_key, "face_interior_past_its_edges_not_proved_apart")
+
     def classify_face_face(
         self, first_key: SpatialKey, second_key: SpatialKey
     ) -> _PairClassification:
@@ -3353,7 +3386,7 @@ class _StrictAuditState:
                     "curved_face_pair_certificate_incomplete",
                 )
             if qualified.kind is IntersectionKind.DISJOINT:
-                return _PairClassification(True)
+                return self._disjoint(first_key, second_key)
             witnesses = _component_witnesses(qualified)
             if (
                 qualified.dimension is IntersectionDimension.CURVE

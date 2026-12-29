@@ -151,7 +151,8 @@ def _apart(first, second, tolerance):
 
 def _reach(domain, box):
     """A box around the whole face. Its outline gives that, except on a NURBS surface, which can bulge past it; that
-    one lies in the hull of its control points (the weights are positive)."""
+    one lies in the hull of its control points (the weights are positive). For a rim without its partner and for the
+    tip of a cone see ``unproved_contacts``, which the planner asks too."""
     from .nurbs import NurbsSurface
     if not isinstance(domain.support, NurbsSurface):
         return box
@@ -214,6 +215,7 @@ def _survey(model, faces, members, policy, seam_policy, session):
                 boxes[face] = np.min(points, axis=0), np.max(points, axis=0)
     with np.errstate(over="ignore"):             # infinite then
         lengths = {face: float(np.linalg.norm(hi - lo)) for face, (lo, hi) in boxes.items()}
+    edge_boxes = dict(boxes)
     boxes.update({face: _reach(domain, boxes[face]) for face, domain in domains.items()})    # tolerances: as planned
     axes = _axes(model, members, refuse) if policy.member_face_connections else {}
     length, area = model.tolerance.effective_length, model.tolerance.effective_area
@@ -362,6 +364,19 @@ def _survey(model, faces, members, policy, seam_policy, session):
 
     contacts = _member_contacts(model, axes, domains, corners, outlines, boxes, lengths, beside, elsewhere, traces, points, session,
                                 listing, check, refuse, approximated)
+
+    if not listing:
+        from ._whole_face_reach import refusal, unproved_contacts
+        from .arrangement_geometry import freeze_edge
+        for unproved in unproved_contacts(
+                domains, corners, {face: edge_boxes[face] for face in (*domains, *corners)},
+                lambda: {edge: item[1] for edge, item in axes.items()}, model.tolerance, faces=policy.face_connections,
+                poll=check, nurbs=False, stored=lambda edge: (model.edges[edge], freeze_edge(model, edge))):
+            (_, first), (kind, other) = unproved
+            for item in ((("face", first), ("face", other)),) if kind == "face" else (
+                    (("member", member), ("face", first)) for member in axes[other][0]):
+                if item[::-1] not in refused:            # a step above can have refused the pair, in the other order
+                    refuse(refusal(*unproved, len(faces) + len(members) > 2), *item)
 
     arrangements, loose = [], []
     options = {} if seam_policy == "baseline" else {"seam_policy": seam_policy}

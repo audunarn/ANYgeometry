@@ -96,6 +96,22 @@ An O-grid on an explicit `Plane` surface works. Both failures are flagged separa
   `VOLUME_RELATIONS_UNSUPPORTED` (seam members are partitioned since S2b, section 10; the rest is slice
   S2b), `VOLUME_STALE_PLAN`, `VOLUME_IMPRINT_FAILED`, `VOLUME_SOURCE_INTERSECTION`,
   `VOLUME_FACE_DEGENERATE`, `VOLUME_LEAK`, `VOLUME_LINEAGE`.
+- **A face counts as a whole, not only its edges.** Edges enclose a face on a plane, a cylinder, an extruded or an open
+  ruled surface, and a patch with two opposite straight sides. A NURBS plate, a cone with its apex, a face on a closed
+  ruled surface (judged by the whole surface), a face on a cylinder, cone or extruded surface with a single rim that
+  goes round (judged by the whole stored surface, on a profile that closes only in a part by that part; a cone stored up to its apex from the rim to the
+  apex, another cone also on to where its apex would be) and a patch between four curves can reach the box with their edges outside it: then the plan is refused with `VOLUME_SURFACE_UNSUPPORTED`, unless the face is proved clear of the box.
+  Known limit, as before: this does not hold for a completely flat ring stored as a closed ruled surface with only its inner rim as edge. It can still be left out of the cut,
+  and `strict_audit` can call the model clean. The planner and the survey refuse such surfaces.
+  Known limit: where the edges enclose the face, a surface that lies off its edges within the effective surface
+  residual of the model's tolerance (by default 1e-8 m, or 1e-12 of the size of the face where that is more; twice that in the middle of a flat patch with sampled sides) is not seen in that
+  strip. For NURBS the proof holds down to about 0.001 mm, for a cone to about 0.01 and a wall with one rim to about 0.1 mm per metre of the radius; for a patch
+  between four curves its enclosing box decides, which can be larger than the patch by about the rise of its sides, and
+  at extreme distance from the origin by the rounding there (0.24 mm at 1.7e10 m). That box also decides for a warped
+  plate when two sides that meet both consist of several straight pieces. A flat patch whose sides are run through unevenly (stored samples at uneven distances) can go
+  beyond its straight edges: the plan is refused when that part may reach the box and the box round all edges of the patch does not. Known
+  limit: when that one reaches the box, also where no single edge does, the patch counts as the plate within its outline, and
+  what it has beyond that is missing from the extract without a word.
 - **Extents are conservative**, never sampled: exact per box axis for straight edges, circular
   arcs and elliptic arcs (the sinusoid extremes on the sweep), the control hull for Bezier
   splines, and the curve's own outward enclosure for the other exact curve families

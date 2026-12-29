@@ -40,6 +40,38 @@ All notable user-visible changes to ANYgeometry are documented here.
   than the tolerance (it is a point), or the chart of a face does not give its corners back within the tolerance. **Changed
   result:** a gap of at most that tolerance is a contact now; it was left open without a message. What cannot be decided is
   refused with `coplanar_contact_unresolved`. See [Flat plates in one plane](docs/coplanar-boundary-contact.md).
+- **Changed result, was silently wrong:** `plan_intersections` with members, or with other operands than one flat plate and
+  one NURBS face or two NURBS faces alone, looked for contacts of a curved face only near its edges. A plate or shell
+  that crosses a NURBS shell in its bulge, and a plate or beam that crosses a cone face with its apex above the rim, was
+  left out without a word: the plan was made and applied, nothing was cut. Such a plan is now refused and the error names
+  both faces, or the face and the edge of the beam. (Two NURBS shells alone have a route of their own, which cut such a
+  crossing correctly in the pairs tried, before as now.) The same goes for a face on a cylinder, a cone or an
+  extruded surface with one rim that goes round and no second one: it counts as the whole stored surface (a cone stored up
+  to its apex as the part from the rim to the apex, another cone also on to the place of its apex; on a profile that closes only
+  in a part of it that part, whatever `u_range` the surface is stored with).
+  Neighbours that only come near are still planned when they are proved apart: a flat plate down to 0.001 mm, also one that
+  goes round the curved face with a notch or an opening, a curved panel, sleeve or skirt round it, two shells
+  beside each other down to about 3 mm (4 m shells) or 10 mm (12 m) when they rise by 20 % of their width, and 7 or 20 mm
+  at 40 %. **Refused although nothing touches:** what comes nearer than that, what touches the stored length of a pipe wall or closed
+  extruded surface with one rim on the side of the rim where the face is not, and anything between a cone band with one rim and the place of its apex.
+  A proof counts as one candidate pair and one predicate, if the policy limits them. `survey_intersections` named the
+  pairs of NURBS faces already and now names those of the other faces too. Models of planes, ruled surfaces, and
+  pipes, cones without their apex and extruded surfaces that have two rims or a seam are planned exactly as before. See
+  [General intersection contract](docs/general_intersections.md). **Known limit:** for a wall whose spline profile has two
+  separate loops, a plate on the other loop or on the stretch between can be refused although it is clear.
+- **Changed result, was silently wrong:** `plan_volume_cut` left a curved face out of a submodel when only its interior
+  reaches the box. It is now refused with `VOLUME_SURFACE_UNSUPPORTED`. A box that a curved patch between four
+  curves, or a closed ruled surface beyond its trim, only comes near can be refused as well. So is a flat four-sided patch
+  whose samples are so uneven that it goes beyond its straight edges and into the box, when the box round all its edges misses the
+  volume. Not corrected: when that box meets it, such a patch still counts as the plate within its outline. A cylinder, cone or
+  extruded face with a single rim was left out too. **Known limit:** a completely flat ring stored as a closed ruled surface
+  with only its inner rim as edge can still be left out by the volume cut and counted clean by the strict audit, as before;
+  the planner and the survey refuse such surfaces.
+- **Fixed:** `strict_audit` called a model clean when a cone face was crossed between its rim and its apex, or a cylinder
+  or extruded surface with a single rim beyond that rim, also by a curved patch between four curves, and when a flat four-sided patch with uneven
+  samples meets such a face beyond its own straight edges. (Beside any other face that part of such a patch is still not seen, nor is it by the
+  planner: a known limit, see [General intersection contract](docs/general_intersections.md).) The component partition called two parts independent then, for
+  the cone and the cylinder (it refuses extruded surfaces, as before).
 - **Fixed:** faces that lie side by side on one NURBS surface can be planned and applied together with members, also
   when faces of other surfaces are among the operands (`plan_intersections`, `apply_intersections`), so a plate that is divided along its stiffeners can
   be prepared. Such a plan was refused with `analytic cylinder intersection needs two Cylinders`. The faces need what they
