@@ -12,9 +12,10 @@ the plate everywhere, such as the side that a stiffener stands on. Contract:
   Where the middle itself is on a fold and ``face_normal`` gives a normal all the same, by its finite steps, that is the side.
 * **Flat faces** have one normal everywhere, that of the middle, to the last bit; also on a fold and at a corner, where
   ``face_normal`` has none. Flat are a ``Plane``, a ``NurbsSurface`` with its control points in one plane, and a map between boundaries
-  that lie in one plane; but for ``FLATNESS`` (1e-9) of the width and the rounding of the coordinates. A face that is not wider than this
-  rounding is not known to be flat. :func:`flat_face_normal` gives this normal, or ``None`` for any other face, also one of another kind
-  of surface that happens to be flat, and one that has no normal in its middle.
+  that lie in one plane: no point further than ``FLATNESS`` (1e-9) of the width and the rounding of the coordinates from the plane
+  fitted to all of them by least squares. A face that is not wider than this rounding is not known to be flat. :func:`flat_face_normal`
+  gives this normal, or ``None`` for any other face, also one of another kind of surface that happens to be flat, and one that is not flat
+  and has no normal in its middle.
 * **A map between boundaries that is not flat** has the normal of the map, as in ``face_normal_many``, where that is within ``acos(NEAR)``
   (about 37 degrees) of that of the middle. This comes first, on every such plate. Only elsewhere it depends on whether
   the plate is gentle or steep.
@@ -32,8 +33,8 @@ the plate everywhere, such as the side that a stiffener stands on. Contract:
 * **The angles are approximate.** They tell clear cases from unclear ones and hold to about 0.1 degrees, or to what the rounding of the
   coordinates leaves of the steps between the points, if that is more. At a limit the answer can be the one for either side of it: the
   normal of the map on the side of the middle, that of the middle, or for a steep plate the refusal; never a normal on the other side.
-* **All other surfaces** have ``face_normal`` as it is, with its refusals (such as the tip of a cone). The map of a cylinder or a
-  cone does not fold. That of an extrusion or a NURBS surface that is not flat can: such a fold is not looked for.
+* **All other surfaces** have ``face_normal`` as it is, to the last bit, with its refusals (such as the tip of a cone) and its limits.
+  The map of a cylinder or a cone does not fold. That of an extrusion or a NURBS surface that is not flat can: such a fold is not looked for.
 
 Nothing in the model is changed; it may keep lengths and corners for later calls, as it does for ``face_normal``.
 """
@@ -148,7 +149,10 @@ def _about_the_middle(points: np.ndarray) -> np.ndarray:
 
 def _in_one_plane(points: np.ndarray) -> bool:
     offsets = _about_the_middle(points)
-    _left, _sizes, axes = np.linalg.svd(offsets, full_matrices=False)
+    try:
+        _left, _sizes, axes = np.linalg.svd(offsets, full_matrices=False)
+    except np.linalg.LinAlgError:                   # the size of the face overflows
+        return False
     reach = np.max(np.abs(offsets @ axes.T), axis=0)
     rounding = _ROUNDING * float(np.max(np.abs(points)))
     return bool(reach[1] > rounding and reach[2] <= FLATNESS * reach[1] + rounding)
