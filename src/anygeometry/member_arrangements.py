@@ -13,8 +13,10 @@ from .exact_curves import EllipticArc, CylinderIntersectionCurve
 from .branch_curves import BezierQuadricCurve
 from .quadric_curves import QuadricIntersectionCurve
 from .errors import GeometryError
+from .exact_predicates import exact_vector
 from .nurbs import NurbsSurface
-from .material_arrangement import ArrangementPath, ArrangementPoint, _clip
+from .material_arrangement import (ArrangementPath, ArrangementPoint, _beside, _chord_bound, _clear_of, _clip, _closest,
+                                   on_face, segment_on_support)
 from .r4_trim_membership import trim_membership_enabled
 from .structural import Orientation
 from .surfaces import Cone, Cylinder, ExtrudedSurface, Plane
@@ -298,8 +300,247 @@ def _face_hits(curve, domain, tolerance, check, *, arc_vertices=None):
     roots = _support_roots(curve, domain.support, tolerance, check)
     if roots is None:
         return None
-    return ((parameter, tuple(curve.evaluate(parameter))) for parameter in roots
-            if domain.contains(curve, parameter, tolerance))
+    hits = [parameter for parameter in roots if domain.contains(curve, parameter, tolerance)]
+    if type(domain.support) in (Cylinder, Cone) and not (angular_patch_enabled() or trim_membership_enabled()):
+        hits = _with_touching_ends(curve, domain, hits, tolerance)
+    return ((parameter, tuple(curve.evaluate(parameter))) for parameter in hits)
+
+
+def _with_touching_ends(curve, domain, hits, tolerance):
+    """``hits`` and each end of ``curve`` that lies on the face within ``tolerance`` but has no hit of its own.
+
+    The hits are roots of the exact support equation between the two ends. A member that ends on a pipe stops one
+    rounding of its coordinates short of it as often as not (1e-13 at 1000 m) and then has no root there, although its
+    end is a contact by the tolerance of the pair. A member that stays on the face from end to end crosses it nowhere.
+    """
+    ends = []
+    for end, hit in ((0., min(hits, default=None)), (1., max(hits, default=None))):
+        if (end != hit and _near_support(domain.support, curve.evaluate(end), tolerance)
+                and on_face(domain, curve.evaluate(end), tolerance)
+                # an end that reaches the next hit without leaving the face by more than the tolerance is that hit
+                and not (hit is not None and _stays_on_face(curve, end, hit, domain, tolerance))):
+            ends.append(end)
+    if len(ends) == 2 and not hits and _stays_on_face(curve, 0., 1., domain, tolerance):
+        return hits
+    return sorted((*hits, *ends)) if ends else hits
+
+
+def _near_support(support, point, tolerance):
+    """Whether ``point`` can lie within ``tolerance`` of a Cylinder or Cone: a float test, before the exact ones."""
+    offset = [float(a - b) for a, b in zip(point, support.origin)]
+    size = max(map(abs, offset))
+    first, last = ((support.radius, support.radius) if type(support) is Cylinder
+                   else (support.radius_start, support.radius_end))
+    slope = (float(last) - float(first)) / float(support.height)
+    axial = sum(a * b for a, b in zip(offset, support.axis))
+    radial = math.sqrt(sum((a - axial * b) ** 2 for a, b in zip(offset, support.axis)))
+    return abs(radial - float(first) - slope * axial) <= math.hypot(1., slope) * (
+        2 * tolerance + 1e-12 * (size + abs(float(first))))
+
+
+def _stays_on_face(curve, start, end, domain, tolerance):
+    """As :func:`_stays_on_support`, and no edge of the face takes it off in between, to a length of 1e-6 m."""
+    if type(curve) is LinePath and math.dist(curve.evaluate(start), curve.evaluate(end)) <= tolerance:
+        return True                                          # the crossing found is a rounding from the end
+    if not _stays_on_support(curve, start, end, domain.support, tolerance):
+        return False
+    try:
+        return (all(on_face(domain, curve.evaluate(start + k * (end - start) / 32), tolerance) for k in range(1, 32))
+                and not _passes_an_edge(curve, start, end, domain, tolerance))
+    except GeometryError:                                    # not decided: the end, which is on the face, stands by itself
+        return False
+
+
+def _passes_an_edge(curve, start, end, domain, tolerance):
+    """Whether a curve that stays on the support leaves the face for more than 4 times the tolerance, or may do so.
+
+    It is halved until each piece is that short, or no edge comes near it, so that its middle decides for all of it, or it
+    is proved to run beside an edge."""
+    edges = [path.curve for loop in domain.boundaries for path in loop]
+    todo = [tuple(sorted((start, end)))]
+    for _ in range(512):
+        if not todo:
+            return False
+        first, last = todo.pop(0)
+        middle = (first + last) / 2
+        point = np.asarray(curve.evaluate(middle), dtype=float)
+        if not on_face(domain, point, tolerance):
+            return True
+        a, b, off = _chord_bound(curve, first, last)
+        long = float(np.linalg.norm(b - a))
+        if long + 4 * off <= 6 * tolerance:                  # its middle is within the tolerance: the rest within 4 times
+            continue
+        near = [edge for edge in edges if _closest(edge, point)[1] <= long / 2 + 2 * off + 2 * tolerance and not (
+            long and _clear_of(LinePath(tuple(a), tuple(b)), edge, off + 2 * tolerance))]
+        if near and not any(_beside(curve, first, last, edge, 4 * tolerance) for edge in near):
+            todo += [(first, middle), (middle, last)]
+    return True
+
+
+def _stays_on_support(curve, start, end, support, tolerance):
+    """Whether ``curve`` stays within ``tolerance`` of ``support`` between two parameters.
+
+    Beyond the height of an apex of a cone, Bezier curves and arcs may be up to 1.5 times ``tolerance`` away.
+    Lines and Bezier curves are decided in exact numbers, arcs to the rounding of their evaluation. Any other curve is
+    decided by the boxes it gives for its pieces, to twice the tolerance. That proves short pieces only: a long one
+    counts as leaving, so its end is a contact of its own."""
+    if type(curve) is LinePath:
+        return segment_on_support(support, curve.evaluate(start), curve.evaluate(end), tolerance)
+    if type(curve) is EllipticArc:
+        return _arc_stays_on_support(curve, start, end, support, tolerance)
+    if type(curve) is BezierPath:
+        return _bezier_stays_on_support(curve, *sorted((start, end)), support, tolerance)
+    todo = [tuple(sorted((start, end)))]
+    for _ in range(256):
+        if not todo:
+            return True
+        low, high = todo.pop()
+        a, b, off = _chord_bound(curve, low, high)
+        centre, room = tuple(map(float, (a + b) / 2)), 2 * tolerance - off - float(np.linalg.norm(b - a)) / 2
+        if room > 0 and segment_on_support(support, centre, centre, room):
+            continue
+        if not segment_on_support(support, centre, centre, 4 * tolerance - room) or not low < (low + high) / 2 < high:
+            return False
+        todo += [(low, (low + high) / 2), ((low + high) / 2, high)]
+    return False
+
+
+def _bezier_stays_on_support(curve, start, end, support, tolerance):
+    """The distance conditions of ``segment_on_support`` as polynomials in the parameter, by the signs of their
+    Bernstein coefficients on halved intervals. Beyond the height of an apex a point within the tolerance of the cone is
+    also within the band ``wide`` of the apex; what fulfils both conditions there is within 1.5 times the tolerance."""
+    origin, band = exact_vector(support.origin), Fraction(tolerance)
+    controls = [tuple(a - b for a, b in zip(exact_vector(tuple(map(float, point))), origin)) for point in curve.controls]
+    if end < 1:
+        controls = _halves(controls, Fraction(end))[0]
+    if start > 0:
+        controls = _halves(controls, Fraction(start) / Fraction(end))[1]
+    dot = lambda a, b: sum(x * y for x, y in zip(a, b))
+    degree = len(controls) - 1
+
+    def product(a, b):
+        return [sum((math.comb(degree, i) * math.comb(degree, k - i) * dot(a[i], b[k - i])
+                     for i in range(max(0, k - degree), min(degree, k) + 1)), Fraction(0)) / math.comb(2 * degree, k)
+                for k in range(2 * degree + 1)]
+
+    first, last = ((support.radius, support.radius) if type(support) is Cylinder
+                   else (support.radius_start, support.radius_end))
+    first, slope = Fraction(first), (Fraction(last) - Fraction(first)) / Fraction(support.height)
+    axis = exact_vector(support.axis)
+    norm = dot(axis, axis)
+    radii = [first + slope * dot(point, axis) / norm for point in controls]
+    across = [_across(point, axis) for point in controls]
+    square, wide = product(across, across), band * Fraction(math.hypot(1., float(slope)))
+    outer, inner = ([(radius + sign * wide,) for radius in radii] for sign in (1, -1))
+    if not (_positive_where([r for r, in outer], [1])
+            and _positive_where([a - b for a, b in zip(product(outer, outer), square)], [1])
+            and _positive_where([b - a for a, b in zip(product(inner, inner), square)], [r for r, in inner])):
+        return False
+    if min(radii) >= 0:
+        return True
+    apex = tuple(-first / slope * a for a in axis)
+    away = [tuple(a - b for a, b in zip(point, apex)) for point in controls]
+    return _positive_where([wide ** 2 - value for value in product(away, away)], [-radius for radius in radii])
+
+
+def _halves(controls, t):
+    """De Casteljau: the control points of the two parts of a curve, or of a polynomial, at ``t``."""
+    mix = ((lambda a, b: tuple(x + t * (y - x) for x, y in zip(a, b))) if isinstance(controls[0], tuple)
+           else lambda a, b: a + t * (b - a))
+    low, high = [controls[0]], [controls[-1]]
+    while len(controls) > 1:
+        controls = [mix(a, b) for a, b in zip(controls, controls[1:])]
+        low.append(controls[0])
+        high.append(controls[-1])
+    return low, high[::-1]
+
+
+def _positive_where(terms, guard):
+    """Whether a polynomial is not negative wherever ``guard`` is not, both by their Bernstein coefficients.
+
+    A place where it only touches zero is narrowed down to the spacing of the parameters and counts as positive."""
+    todo = [(terms, guard, 0)]
+    while todo:
+        terms, guard, depth = todo.pop()
+        if min(terms) >= 0 or max(guard) < 0:
+            continue
+        if any(terms[k] < 0 <= guard[k] for k in (0, -1)):
+            return False
+        if depth < 53:
+            todo += [(*pair, depth + 1) for pair in zip(_halves(terms, Fraction(1, 2)), _halves(guard, Fraction(1, 2)))]
+    return True
+
+
+def _across(vector, axis):
+    """The part of an exact vector square to an exact axis."""
+    share = sum(a * b for a, b in zip(vector, axis)) / sum(a * a for a in axis)
+    return tuple(a - share * b for a, b in zip(vector, axis))
+
+
+def _arc_stays_on_support(arc, start, end, support, tolerance):
+    """As :func:`_stays_on_support` for an arc, from the signs of trigonometric polynomials of degree 2 in the angle.
+
+    Their coefficients are taken in exact numbers, because they cancel: an arc that runs along the support has small
+    ones, however long it is."""
+    dot = lambda a, b: sum(x * y for x, y in zip(a, b))
+    band = Fraction(tolerance)
+    offset = tuple(a - b for a, b in zip(exact_vector(arc.center), exact_vector(support.origin)))
+    u, v = exact_vector(arc.u_vector), exact_vector(arc.v_vector)
+    low, high = sorted(arc.start_angle + t * arc.sweep_angle for t in (start, end))
+    first, last = ((support.radius, support.radius) if type(support) is Cylinder
+                   else (support.radius_start, support.radius_end))
+    slope = (Fraction(last) - Fraction(first)) / Fraction(support.height)
+    band *= Fraction(math.hypot(1., float(slope)))
+    axis = exact_vector(support.axis)
+    norm = dot(axis, axis)
+    # the radius at the height of the arc, and the distance to the axis there, both as constant, cos and sin
+    radius = [Fraction(first) + slope * dot(offset, axis) / norm, slope * dot(u, axis) / norm, slope * dot(v, axis) / norm]
+    o, p, q = (_across(vector, axis) for vector in (offset, u, v))
+
+    def form(sign):
+        r, rp, rq = radius[0] + sign * band, radius[1], radius[2]
+        return tuple(sign * term for term in (
+            r * r - dot(o, o) + (rp * rp - dot(p, p) + rq * rq - dot(q, q)) / 2,
+            2 * (r * rp - dot(o, p)), 2 * (r * rq - dot(o, q)),
+            (rp * rp - dot(p, p) - rq * rq + dot(q, q)) / 2, rp * rq - dot(p, q)))
+
+    if not (_stays_positive((radius[0] + band, radius[1], radius[2], 0, 0), low, high) and _stays_positive(form(1), low, high)
+            and _stays_positive(form(-1), low, high, (radius[0] - band, radius[1], radius[2]))):
+        return False
+    if not slope:
+        return True
+    # beyond the height of an apex as for a Bezier curve
+    apart = tuple(a + Fraction(first) / slope * b for a, b in zip(offset, axis))
+    return _stays_positive((band * band - dot(apart, apart) - (dot(u, u) + dot(v, v)) / 2, -2 * dot(apart, u),
+                            -2 * dot(apart, v), (dot(v, v) - dot(u, u)) / 2, -dot(u, v)), low, high, [-r for r in radius])
+
+
+def _stays_positive(terms, low, high, guard=(1., 0., 0.)):
+    """Whether ``c0 + c1 cos t + c2 sin t + c3 cos 2t + c4 sin 2t`` stays positive, or zero to the rounding, wherever
+    ``guard``, the first three terms of another one, is not negative."""
+    terms, guard = tuple(map(float, terms)), tuple(map(float, guard))
+    size = sum(map(abs, terms))
+    error = 4 * np.finfo(float).eps * size                    # a term: the sine 1 ulp, the product and four sums 1/2 each
+    bend = abs(terms[1]) + abs(terms[2]) + 4 * (abs(terms[3]) + abs(terms[4]))
+    todo = [(low, high)]
+    while todo:
+        a, b = todo.pop()
+        middle, half = (a + b) / 2, (b - a) / 2
+        c, s, c2, s2 = math.cos(middle), math.sin(middle), math.cos(2 * middle), math.sin(2 * middle)
+        value = terms[0] + terms[1] * c + terms[2] * s + terms[3] * c2 + terms[4] * s2
+        held, sway = guard[0] + guard[1] * c + guard[2] * s, abs(guard[1]) + abs(guard[2])
+        doubt = 4 * np.finfo(float).eps * (abs(guard[0]) + sway)
+        if held + doubt + sway * half < 0:
+            continue
+        if value < -error:
+            if held > doubt or middle in (a, b):
+                return False
+            todo += [(middle, b), (a, middle)]
+            continue
+        steep = abs(-terms[1] * s + terms[2] * c - 2 * terms[3] * s2 + 2 * terms[4] * c2)
+        if value + error < steep * half + bend * half * half / 2 and middle not in (a, b):
+            todo += [(middle, b), (a, middle)]
+    return True
 
 
 def _axis_face_step(curve, domain, tolerance, check, arc_vertices):
