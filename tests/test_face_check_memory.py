@@ -2,6 +2,7 @@
 from collections import Counter
 from collections.abc import Mapping
 from contextlib import nullcontext
+from contextvars import copy_context
 from dataclasses import replace
 
 import pytest
@@ -13,13 +14,14 @@ from anygeometry import (ConnectionIntent, GeometryError, GeometryModel, Interse
 from anygeometry._budget_provenance import FACE_CHECKS
 from anygeometry.curve_parameter_matching import _ACTIVE_WORK
 from anygeometry.entities import Vertex
-from anygeometry.face_check_memory import FaceCheckMemory, checking_faces_once, without_face_memory
+from anygeometry.face_check_memory import FaceCheckMemory, caller_says, checking_faces_once
 from anygeometry.nurbs import NurbsSurface
 from anygeometry.plane_nurbs import CURRENT_WORK
 from anygeometry.section_audit import Work
 from anygeometry.serialization import to_dict
 from anygeometry.surfaces import Plane
 from test_bounded_nurbs import fixture as closed_cut          # a bowl; the section is one closed curve inside the plate
+from test_nurbs_pair_public import model_pair
 from test_plate_section_size import fixture as cut, frame_plate, quadratic
 
 POLICY = IntersectionBatchPolicy(ConnectionIntent.CONNECT)
@@ -212,11 +214,12 @@ def test_a_cancelled_check_is_not_kept(applied_open, monkeypatch):
     assert checked_twice(applied_open, face, monkeypatch, cancelled) == (['cancelled']*2, 2)
 
 
-def test_a_check_that_reached_the_work_limit_is_not_kept(applied_open, monkeypatch):
+def test_a_check_that_was_denied_a_box_is_not_kept(applied_open, monkeypatch):
     work = Work(1, 32)
     check = lambda *_: [] if work.take() else []
     face = certified(applied_open)[0]
-    # the first check stays inside the limit and is kept until a box is denied; after that nothing is reused
+    # The last box of the limit is still granted, so the first check is complete and is kept. The limit is passed when a
+    # box is denied: from then on nothing is kept and nothing is reused.
     assert checked_twice(applied_open, face, monkeypatch, check, work) == ([[], []], 1)
     assert not work.take() and work.denied
     assert checked_twice(applied_open, face, monkeypatch, check, work) == ([[], []], 2)
@@ -299,6 +302,62 @@ def test_cancellation_is_asked_as_often_as_without_the_memory(monkeypatch):
         assert asked[0] == at and to_dict(model) == before
 
 
+class Answer:
+    """What a cancellation callback may return: its truth test is code of the caller as well."""
+    def __init__(self, seen, value=False):
+        self.seen, self.value = seen, value
+
+    def __bool__(self):
+        self.seen.append(FACE_CHECKS.get())
+        return self.value
+
+
+@pytest.mark.parametrize('made', (lambda: closed_cut()[0], lambda: model_pair()[0]), ids=('plate', 'two NURBS faces'))
+def test_no_code_of_the_caller_sees_the_memory(made):
+    model, seen, contexts = made(), [], []
+
+    def ask():
+        seen.append(FACE_CHECKS.get())
+        contexts.append(copy_context())                        # outlives the call
+        if len(contexts) in (1, 40):
+            assert not model.validate_topology()               # the library, called again
+        return Answer(seen)
+    policy = replace(POLICY, cancellation_check=ask)
+    planned = plan_intersections(model, faces(model), policy=policy)
+    asked = len(contexts)
+    apply_intersections(model, planned, policy=policy)
+    assert len(contexts) > asked > 0 and set(seen) == {None}
+    assert all(context.get(FACE_CHECKS) is None for context in contexts)
+    model = made()
+    with pytest.raises(GeometryError, match='cancelled'):
+        plan_intersections(model, faces(model), policy=replace(POLICY, cancellation_check=lambda: Answer(seen, True)))
+    assert set(seen) == {None} and FACE_CHECKS.get() is None
+
+
+def test_a_call_with_two_nurbs_faces_has_no_memory():
+    model = model_pair()[0]
+    with checking_faces_once(model, faces(model)):
+        assert FACE_CHECKS.get() is None
+
+
+def test_a_missing_vertex_is_reported_as_without_the_memory():
+    """A damaged model: the loops name an edge whose end is gone. The check of an uncut NURBS face does not read it."""
+    for kind, stores in (('vertices', '_vertices'), ('edges', '_edges')):
+        model, face, _plate = closed_cut()
+        edge = model.edges[model.faces[face].loop[0].edge]
+        del getattr(model, stores)[edge.start if kind == 'vertices' else edge.id]
+        answers = []
+        for memory in (None, FaceCheckMemory()):
+            token = FACE_CHECKS.set(memory)
+            try:
+                answers.append(model.validate_topology())
+            except Exception as error:                         # what it is without the memory
+                answers.append((type(error), str(error)))
+            finally:
+                FACE_CHECKS.reset(token)
+        assert answers[0] and answers[0] == answers[1]
+
+
 def test_a_source_changed_by_the_callback_is_refused():
     model, _wall, plate = closed_cut()
     asked = [0]
@@ -357,8 +416,7 @@ def test_the_memory_opens_for_a_nurbs_operand_only():
         assert FACE_CHECKS.get() is None
     with checking_faces_once(model, [model.handle('face', plate), model.handle('face', wall)]):
         assert type(FACE_CHECKS.get()) is FaceCheckMemory
-        with without_face_memory():
-            assert FACE_CHECKS.get() is None
+        assert caller_says(lambda: FACE_CHECKS.get() is None)
         assert type(FACE_CHECKS.get()) is FaceCheckMemory
     assert FACE_CHECKS.get() is None
 

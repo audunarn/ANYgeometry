@@ -15,7 +15,6 @@ from .definition_binding import definition_checksum
 from .translational_imprint import _checksum, _publish_qualified
 from .native_support_snapshots import capture_native_supports, NURBS_TENSOR, NURBS_TRANSLATION
 from .plane_nurbs import CURRENT_WORK
-from ._budget_provenance import FACE_CHECKS
 
 _PLANS = {}
 ALGORITHM = 'plane_nurbs_bounded_station_graph_v1'
@@ -76,15 +75,12 @@ def _candidate(model, handles, policy, qualification, *, require_cells):
     parents = tuple(h.id for h in handles if h.id not in flat)
     if len(flat) != 1 or not parents:
         raise GeometryError('bounded section currently requires one authored plate and NURBS operands')
-    from .face_check_memory import without_face_memory
+    from .face_check_memory import caller_says
     examined = [0]
     def check(*_phase):
         examined[0] += 1
-        if policy.cancellation_check is not None:
-            with without_face_memory():
-                cancelled = policy.cancellation_check()
-            if cancelled:
-                raise GeometryError('bounded intersection planning cancelled')
+        if policy.cancellation_check is not None and caller_says(policy.cancellation_check):
+            raise GeometryError('bounded intersection planning cancelled')
         if (model.revision != source_revision or _checksum(model) != checksum or capture_native_supports(model) != native
                 or tuple(getattr(policy, f.name) for f in fields(policy)) != original_policy):
             raise GeometryError('bounded intersection source or policy changed during callback')
@@ -219,18 +215,15 @@ def _apply_checked(model, plan, policy, row):
     from .preparation_epochs import (_seals, _permits, _consume_epoch, _epoch_plan_required, _native_plan_supports)
     from .prepared_face_preimages import _publish_application_preimages
     from .edge_subcurve_preimages import _publish_edge_subcurve_preimages
-    from .face_check_memory import without_face_memory
+    from .face_check_memory import caller_says
     (candidate, checksum, traces, mappings, faces, edges, native, candidate_native, _qualification,
      edge_partition, auxiliary) = row[2:]
     if model.revision != plan.revision or _checksum(model) != plan.source_checksum or capture_native_supports(model) != native:
         raise GeometryError('bounded intersection plan is stale or source definitions changed')
     if _epoch_plan_required(model) and _native_plan_supports(plan) != native:
         raise GeometryError('bounded epoch native source binding changed')
-    if policy.cancellation_check is not None:
-        with without_face_memory():
-            cancelled = policy.cancellation_check()
-        if cancelled:
-            raise GeometryError('bounded intersection cancelled before publication')
+    if policy.cancellation_check is not None and caller_says(policy.cancellation_check):
+        raise GeometryError('bounded intersection cancelled before publication')
     if (model.revision != plan.revision or _checksum(model) != plan.source_checksum or capture_native_supports(model) != native
             or _signature(plan) != row[1] or _checksum(candidate) != checksum
             or capture_native_supports(candidate) != candidate_native):
@@ -253,7 +246,6 @@ def _apply_checked(model, plan, policy, row):
         model._intersection_preparation_receipt = (plan, model.revision, checksum, coverage)
         if faces is not None and edges is not None:
             _consume_epoch(model)
-        FACE_CHECKS.set(None)            # the last check of this call is done; change hooks run next, without its memory
     try:
         _publish_qualified(model, candidate, None, checksum, register=register)
     except BaseException:
