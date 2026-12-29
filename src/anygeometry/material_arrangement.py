@@ -5547,7 +5547,10 @@ def _beside(curve, lower, upper, edge, limit):
         own, other = (np.asarray(path.subcurve(*pair).controls) for path, pair in ((curve, (lower, upper)), (edge, ends)))
         if float(np.linalg.norm(own - other, axis=1).max()) <= limit:
             return True
-    return off + _chord_bound(curve, lower, upper)[2] + _chord_bound(edge, *sorted(ends))[2] <= limit
+    away = _chord_bound(curve, lower, upper)[2]              # from its chord, or from the middle of the box that holds it:
+    if type(curve) not in (LinePath, EllipticArc, BezierPath):                    # then twice that from the ends
+        away *= 2
+    return off + away + _chord_bound(edge, *sorted(ends))[2] <= limit
 
 
 def plan_trace_seams(domain):

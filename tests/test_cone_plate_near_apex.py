@@ -365,11 +365,7 @@ def test_a_chart_that_holds_is_kept_where_no_line_could_be_certified():
 
 def test_only_the_last_digits_of_the_corners_make_a_plate_tangent():
     """R3-2: 2e-14 m deep, a hundred ulp, the plane has two arms 5e-7 m apart; one line does not stand for them."""
-    try:
-        curves = _shared(_plan(_dipped(2e-14, -.5, 1., -.4, .4)))
-    except GeometryError:
-        return
-    assert len(curves) == 2
+    assert len(_shared(_plan(_dipped(2e-14, -.5, 1., -.4, .4)))) == 2
 
 
 def test_a_corner_contact_beside_a_chart():
@@ -663,11 +659,7 @@ def test_no_line_runs_through_a_notch(offset):
     _cone(model, 2., 1., 1., move=lambda p: shift + turn @ p, turn=lambda d: turn @ d)
     _radial(model, .7, [(.05, .1), (4., .1), (4., .31), (.8, .31), (.8, .37), (4., .37), (4., .9), (.05, .9)], offset,
             move=lambda p: shift + turn @ p)
-    try:
-        curves = _shared(_plan(model))
-    except GeometryError:
-        assert offset >= 1e-6
-        return
+    curves = _shared(_plan(model))
     z = [float((turn.T @ (np.asarray(c.evaluate(t)) - shift))[2]) for c in curves for t in (0., 1.)]
     if offset < 1e-6:                                            # above that the ordinary route has an answer, right or wrong
         assert sorted(z) == pytest.approx([.1, .31, .37, .9], abs=2e-9)
@@ -1301,26 +1293,26 @@ def test_the_distance_to_an_edge_is_never_said_too_large(kind):
     (0., .5011672265410487, (.5000000071361396, .749995912748415), 9.61884316172436e-10),
     (1e-7, .5009823961645473, (.5000000045732214, .7499971046951275), 9.89754979518924e-10),
     (1e-7, .5011438584950727, (.5000000066946303, .7499960747652229), 9.75897845449548e-10)])
-def test_a_contact_at_the_point_of_a_folded_edge_lies_on_the_plate(overshoot, station, across, gap):
-    """R15: the rim of the cone passes beside the point of the edge, and a contact 1.36e-9 m from the plate was given."""
+@pytest.mark.parametrize("near", [False, True])
+def test_a_contact_at_the_point_of_a_folded_edge_lies_on_the_plate(overshoot, station, across, gap, near):
+    """R15: the rim of the cone passes beside the point of the edge, and a contact 1.36e-9 m from the plate was given.
+    Now that is refused; with the plate in the plane of the ruling the edge is within the tolerance, and the contact stays."""
     from anygeometry.arrangement_geometry import BezierPath
     model = GeometryModel()
     _cone(model, 2., 1.5, 1., start=-.5, sweep=1.)
     outline = [(0., 0.), (1. + overshoot, 1.), (-overshoot, 1.), (1., 0.), (1., -1.), (0., -1.)]
-    corners = [(2. + gap, x - across[0], y - across[1]) for x, y in outline]
+    corners = [(2. if near else 2. + gap, x - across[0], y - across[1]) for x, y in outline]
     p = model.add_points(corners)
     model.add_face_from_loop([
         OrientedEdge(model.add_spline(p[0], [p[1], p[2]], p[3]), True), OrientedEdge(model.add_line(p[3], p[4]), True),
         OrientedEdge(model.add_line(p[4], p[5]), True), OrientedEdge(model.add_line(p[5], p[0]), True)])
     edge = BezierPath(tuple(corners[:4]))
-    try:
-        contacts = _plan(model).face_contacts
-    except GeometryError as error:
-        assert REFUSAL in str(error)
+    if not near:
+        with pytest.raises(GeometryError, match=REFUSAL):
+            _plan(model)
         return
-    assert contacts
-    for contact in contacts:                                  # its foot on the plane is off the plate: the edge is nearest
-        assert _sampled(edge, np.asarray(contact.position)) <= 1e-9 + 1e-15
+    contact, = _plan(model).face_contacts                     # its foot on the plane is off the plate: the edge is nearest
+    assert 7e-10 < _sampled(edge, np.asarray(contact.position)) <= 1e-9
 
 
 @pytest.mark.parametrize("inner, outer, bulge", [
@@ -1346,12 +1338,14 @@ def test_a_radial_plate_with_a_spline_edge(inner, outer, bulge):
     assert math.dist(curve.evaluate(0.), curve.evaluate(1.)) == pytest.approx(1.2 * math.hypot(1., .25), abs=2e-9)
 
 
-def test_a_rim_beside_a_level_deck_is_held_to_it_all_the_way():
+@pytest.mark.parametrize("scale", [1., .6])
+def test_a_rim_beside_a_level_deck_is_held_to_it_all_the_way(scale):
     """R15: only the middle and the ends of the arc were compared with the deck, and it lay up to 1.44e-9 m from it."""
     from anygeometry.batch_intersections import _steep_curves
     from anygeometry.material_arrangement import MaterialDomain, _clip
     half, turn, depth = 3.0692239903224747 / 2, .627475436221522, 1.3083172421950822e-09
-    level, tilt, shift = -1.3159913897766536e-10, 7.853772267836202e-10, 1.5188183414441191e-10
+    level, tilt, shift = -1.3159913897766536e-10 * scale, 7.853772267836202e-10 * scale, 1.5188183414441191e-10
+    depth *= scale
     rim = lambda a: -(shift + level + (tilt - depth) * math.cos(a - turn))
     at = lambda a, z: ((2. - z / 4) * math.cos(a), (2. - z / 4) * math.sin(a), z)
     model = GeometryModel()
@@ -1363,14 +1357,13 @@ def test_a_rim_beside_a_level_deck_is_held_to_it_all_the_way():
     deck = lambda x, y: -(shift + tilt * (x * math.cos(turn) + y * math.sin(turn)) / 2)
     model.add_plate(model.add_points([(x, y, deck(x, y)) for x, y in ((-3., -3.), (3., -3.), (3., 3.), (-3., 3.))]))
     faces = [MaterialDomain.from_model(model, face) for face in model.faces]
-    try:
-        curves = _steep_curves(*faces, lambda domain, curve: _clip(domain, curve, 1e-9, lambda: None), [], 1e-9, lambda: None)
-    except GeometryError as error:
-        assert REFUSAL in str(error)
+    answer = lambda: _steep_curves(*faces, lambda domain, curve: _clip(domain, curve, 1e-9, lambda: None), [], 1e-9, lambda: None)
+    if scale == 1.:
+        with pytest.raises(GeometryError, match=REFUSAL):
+            answer()
         return
-    assert curves
-    for curve in curves:
-        assert max(abs(z - deck(x, y)) for x, y, z in curve.evaluate(np.linspace(0., 1., 401))) <= 1e-9
+    curve, = answer()
+    assert 8e-10 < max(abs(z - deck(x, y)) for x, y, z in curve.evaluate(np.linspace(0., 1., 401))) <= 1e-9
 
 
 @pytest.mark.parametrize("seed", range(4))

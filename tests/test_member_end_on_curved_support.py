@@ -559,3 +559,15 @@ def test_a_spline_that_runs_back_and_forth_along_the_wall(overshoot, slot):
     curve = BezierPath(tuple((2.0000000003 * math.cos(1.), 2.0000000003 * math.sin(1.), z) for z in heights))
     domain = MaterialDomain.from_model(model, 1)
     assert _stays_on_face(curve, 0., 1., domain, 1e-9) is (slot is None)
+
+
+def test_a_piece_there_and_back_is_as_far_as_its_box_is_long():
+    """R16: such a curve is known by the box around it only. Both ends can lie at one side of it, and it goes to the other."""
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.material_arrangement import _beside, _chord_bound
+    from anygeometry.nurbs import NurbsCurve
+    loop = NurbsCurve(1, (0., 0., .5, 1., 1.), np.array([(.5, 0., 0.), (.5, 6e-9, 0.), (.5, 0., 0.)]))
+    edge = LinePath((0., 0., 0.), (1., 0., 0.))
+    assert _chord_bound(loop, 0., 1.)[2] == pytest.approx(3e-9)
+    assert not _beside(loop, 0., 1., edge, 4e-9)
+    assert _beside(loop, 0., 1., edge, 6.1e-9)
