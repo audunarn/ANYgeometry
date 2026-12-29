@@ -1567,7 +1567,7 @@ def _imprint_components(
                         for face_id in first_active
                         if geometry.face_contains_uv(
                             face_id,
-                            geometry.face_local_uv(face_id, witnesses[0]),
+                            geometry._face_trim_local_uv(face_id, witnesses[0]),  # noqa: SLF001
                         )
                     ),
                     None,
@@ -1578,7 +1578,7 @@ def _imprint_components(
                         for face_id in second_active
                         if geometry.face_contains_uv(
                             face_id,
-                            geometry.face_local_uv(face_id, witnesses[0]),
+                            geometry._face_trim_local_uv(face_id, witnesses[0]),  # noqa: SLF001
                         )
                     ),
                     None,

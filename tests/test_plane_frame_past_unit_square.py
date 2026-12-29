@@ -1,0 +1,144 @@
+"""A flat face that goes on past the unit square of its stored ``Plane`` answers over its whole material.
+
+A ``Plane`` is ``origin + u*u_vector + v*v_vector`` without an end. ``add_plate`` stores the parallelogram of three
+corners, ANYfileIO unit axes (SAT) or the first corners of the outline (GeniE), so the frame need not reach round the face.
+"""
+import math
+
+import numpy as np
+import pytest
+
+from anygeometry import GeometryModel
+from anygeometry.closest_normals import closest_point_normals
+from anygeometry.errors import GeometryError
+from anygeometry.operations import closest_point, punch_hole, split_face_between
+from anygeometry.surfaces import Plane
+
+RECTANGLE = ((0., 0.), (4., 0.), (4., 3.), (0., 3.))
+FRAMES = {
+    "unit axes": ((0., 0.), (1., 0.), (0., 1.)),
+    "unit axes far off": ((100., 50.), (0., 1.), (-1., 0.)),
+    "first corners, a diagonal": ((0., 0.), (4., 0.), (4., 3.)),
+    "half of the face": ((0., 0.), (2., 0.), (0., 3.)),
+}
+TURN = np.linalg.qr(np.array(((1., 2., 2.), (0., 1., -1.), (3., 1., 0.))))[0]
+
+
+def place(point, turn=np.eye(3), shift=(0., 0., 0.)):
+    return turn @ np.array((*point, 0.) if len(point) == 2 else point, float) + np.array(shift)
+
+
+def face_of(outline, frame=None, turn=np.eye(3), shift=(0., 0., 0.)):
+    model = GeometryModel()
+    points = [model.add_point(*place(p, turn, shift)) for p in outline]
+    if frame is None:
+        return model, model.add_plate(points)
+    origin, u, v = frame
+    lines = [model.add_line(a, b) for a, b in zip(points, points[1:] + points[:1])]
+    return model, model.add_face(lines, surface=Plane(place(origin, turn, shift), place(u, turn), place(v, turn)))
+
+
+def check(model, face, point, foot, distance):
+    """All the ways to ask for the nearest point give it, with coordinates that name it."""
+    for made, uv, away in (model.project_to_face(face, point),
+                           tuple(part[0] for part in model.project_to_face_many(face, [point]))):
+        assert np.allclose(made, foot, rtol=0., atol=1e-9)
+        assert away == pytest.approx(distance, abs=1e-9)
+        assert np.allclose(model.face_point(face, *uv), foot, rtol=0., atol=1e-9)
+    assert closest_point(model, point, [model.faces[face].ref])[2] == pytest.approx(distance, abs=1e-9)
+    normals, known = closest_point_normals(model, face, np.array([point]))
+    if known[0]:
+        assert np.array_equal(normals[0], model.face_normal(face, *model.project_to_face(face, point)[1]))
+
+
+@pytest.mark.parametrize("name", FRAMES)
+@pytest.mark.parametrize("turn, shift", ((np.eye(3), (0., 0., 0.)), (TURN, (12., -7., 3.))))
+def test_nearest_point_in_the_whole_rectangle(name, turn, shift):
+    model, face = face_of(RECTANGLE, FRAMES[name], turn, shift)
+    for x, y, z in ((2., 1.5, 0.), (.5, .5, 0.), (3.9, 2.9, .5), (.1, 2.5, -1.), (3.5, .2, 0.)):
+        check(model, face, place((x, y, z), turn, shift), place((x, y), turn, shift), abs(z))
+    for point, foot in (((6., 1.5, 0.), (4., 1.5)), ((-1., -1., 0.), (0., 0.)), ((2., 5., 1.), (2., 3.))):
+        check(model, face, place(point, turn, shift), place(foot, turn, shift), math.dist(point, (*foot, 0.)))
+
+
+@pytest.mark.parametrize("outline, inside, outside", (
+    (((0., 0.), (2., 0.), (4., 3.), (0., 3.)), (3., 2.5), (3.5, .5)),
+    (((0., 0.), (1., 0.), (4., 4.), (0., 1.)), (2.5, 2.6), (.5, 3.)),
+))
+def test_plate_whose_corners_are_no_parallelogram(outline, inside, outside):
+    model, face = face_of(outline)
+    check(model, face, place(inside), place(inside), 0.)
+    uv = model.face_support_local_uv(face, place(inside))
+    assert max(uv) > 1. and model.face_contains_uv(face, uv)
+    assert not model.face_contains_uv(face, model.face_support_local_uv(face, place(outside)))
+    assert model.project_to_face(face, place(outside))[2] > .1
+
+
+@pytest.mark.parametrize("name", FRAMES)
+def test_trim_loops_are_the_outline(name):
+    model, face = face_of(RECTANGLE, FRAMES[name])
+    loop, = model.face_trim_loops_uv(face)
+    assert np.allclose(model.evaluate_face_many(face, loop)[:, :2], RECTANGLE, rtol=0., atol=1e-12)
+
+
+@pytest.mark.parametrize("name", FRAMES)
+def test_hole_is_punched_and_follows_its_piece(name):
+    model, face = face_of(RECTANGLE, FRAMES[name])
+    punch_hole(model, face, (1., 2., 0.), .3)
+    assert model.project_to_face(face, (1., 2.01, 0.))[2] == pytest.approx(.29)
+    assert model.project_to_face(face, (3., 1., 0.))[2] == 0.
+    corners = [model.oriented_start_vertex(use) for use in model.faces[face].loop]
+    _edge, pieces = split_face_between(model, face, corners[0], corners[2])
+    holes = {bool(model.faces[piece].holes): piece for piece in pieces}
+    assert model.project_to_face(holes[True], (.5, 2.5, 0.))[2] == pytest.approx(0., abs=1e-12)
+    assert model.project_to_face(holes[False], (3., 1., 0.))[2] == pytest.approx(0., abs=1e-12)
+
+
+def test_hole_past_the_outline_is_still_refused():
+    model, face = face_of(RECTANGLE, FRAMES["unit axes"])
+    with pytest.raises(GeometryError, match="does not lie on the face"):
+        punch_hole(model, face, (5., 2., 0.), .3)
+    with pytest.raises(GeometryError, match="does not fit"):
+        punch_hole(model, face, (3.9, 2., 0.), .3)
+
+
+def test_local_coordinates_stay_in_the_unit_square():
+    """``face_local_uv`` is bounded (owner, 2026-12-05): the refusal of clipped stations rests on it."""
+    model, face = face_of(RECTANGLE, FRAMES["unit axes"])
+    assert model.face_local_uv(face, (2., 1.5, 0.)) == (1., 1.)
+    assert model.face_local_uv_many(face, [(2., 1.5, 0.)]).tolist() == [[1., 1.]]
+
+
+def test_rounding_past_the_square_is_no_reach():
+    """A frame that reaches round the face up to rounding gives the coordinates of its sides as before."""
+    for shift in ((0., 0., 0.), (1e3, -2e3, 5e2), (1e6, 1e6, 1e6)):
+        model, face = face_of(RECTANGLE, None, TURN, shift)
+        loop, = model.face_trim_loops_uv(face)
+        assert loop.min() >= 0. and loop.max() <= 1.
+
+
+def test_nearest_points_of_random_outlines():
+    """Against the triangles of the same convex outline."""
+    rng = np.random.default_rng(20261230)
+
+    def nearest(point, corners):
+        best = math.inf
+        inside = True
+        for a, b in zip(corners, np.roll(corners, -1, axis=0)):
+            along = np.clip((point[:2] - a) @ (b - a) / ((b - a) @ (b - a)), 0., 1.)
+            best = min(best, math.hypot(*(a + along * (b - a) - point[:2]), point[2]))
+            inside &= (b - a)[0] * (point[:2] - a)[1] - (b - a)[1] * (point[:2] - a)[0] >= 0.
+        return abs(point[2]) if inside else best
+    for _ in range(60):
+        angles = np.sort(rng.uniform(0., 2. * math.pi, rng.integers(3, 8)))
+        if np.diff(np.append(angles, angles[0] + 2. * math.pi)).min() < .1:
+            continue
+        corners = np.column_stack((3. * np.cos(angles), 2. * np.sin(angles)))
+        first, second = rng.normal(size=2), rng.normal(size=2)
+        if abs(first[0] * second[1] - first[1] * second[0]) < .1:
+            continue
+        shift = rng.normal(size=3) * 10.
+        model, face = face_of(corners, (rng.normal(size=2) * 3., first, second), TURN, shift)
+        points = rng.uniform((-4., -3., -1.), (4., 3., 1.), (8, 3))
+        _made, _uv, away = model.project_to_face_many(face, [place(p, TURN, shift) for p in points])
+        assert np.allclose(away, [nearest(p, corners) for p in points], rtol=0., atol=1e-9)

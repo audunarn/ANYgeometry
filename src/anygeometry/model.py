@@ -8107,6 +8107,40 @@ class GeometryModel:
 
         return closest_uv(_TopologySurface(), point)
 
+    def _plane_trim_uv(self, surface: Plane, points: Sequence[Sequence[float]] | np.ndarray) -> np.ndarray:
+        """Coordinates of a flat face's own points in its frame, which need not reach round the face.
+
+        A ``Plane`` is ``origin + u*u_vector + v*v_vector`` without an end: a face made with unit axes, with the
+        axes of an importer, or with more than a parallelogram between its corners goes on past ``0 <= u, v <= 1``.
+        Its coordinates there are the plain inverse, as in ``face_support_local_uv``. Only what lies past the unit
+        square by rounding, or by no more than the length tolerance, is put on its side, as ``face_local_uv`` does.
+        """
+
+        values = np.asarray(points, dtype=float).reshape((-1, 3))
+        raw = np.asarray([surface.local_uv(point) for point in values], dtype=float).reshape((-1, 2))
+        made = np.clip(raw, 0.0, 1.0)
+        past = raw - made
+        if np.any(past):
+            moved = np.linalg.norm(past[:, :1] * surface.u_vector + past[:, 1:] * surface.v_vector, axis=1)
+            rounding = 8.0 * np.finfo(float).eps * max(np.abs(values).max(), np.abs(surface.origin).max())
+            beyond = ~(moved <= self.tolerance.length + rounding)
+            made[beyond] = raw[beyond]
+        return made
+
+    def _face_trim_local_uv(self, face_id: int, point: Sequence[float]) -> Tuple[float, float]:
+        """Coordinates of a point in the chart of ``face_trim_loops_uv``.
+
+        ``face_local_uv`` stays inside the unit square; this one follows a ``Plane`` past it.
+        """
+
+        face = self._require_face(face_id)
+        evaluable = face.parameterization if face.parameterization is not None else face.surface
+        if not isinstance(evaluable, Plane):
+            return self.face_local_uv(face_id, point)
+        self._require_ordinary_trims(face, "a local coordinate")
+        u, v = self._plane_trim_uv(evaluable, _vector3(point, "point"))[0]
+        return float(u), float(v)
+
     def _validation_face_local_uv_many(self, face_id, points):
         """Project validation samples without caching uncommitted geometry."""
         face = self._require_face(face_id)
@@ -8212,7 +8246,11 @@ class GeometryModel:
     def project_to_face(
         self, face_id: int, point: Sequence[float]
     ) -> Tuple[np.ndarray, Tuple[float, float], float]:
-        """Project a point to a face and return point, UV and distance."""
+        """Project a point to a face and return point, UV and distance.
+
+        ``face_point`` of the UV is the point. On a ``Plane`` whose unit square
+        does not reach round the face, a UV can lie outside ``0..1``.
+        """
 
         face_id = validate_local_id(face_id, name="face ID")
         target = np.asarray(point, dtype=float)
@@ -8545,12 +8583,17 @@ class GeometryModel:
                 if pieces is not None:
                     pieces.walked(domain)
         else:
+            if isinstance(surface, Plane) and any(np.any((loop < 0.0) | (loop > 1.0)) for loop in trim_loops):
+                # The face goes on past the unit square of its frame: only its trim bounds it.
+                uv = self._builtin_local_uv_many(surface, targets)
+                projected = _evaluate_surface_many(surface, uv).reshape((-1, 3))
+                inside_domain = np.ones(len(uv), dtype=bool)
             inside_trim = self._points_in_face_trim(uv, trim_loops)
         boundary_indices = np.flatnonzero(~(inside_domain & inside_trim))
         for index in boundary_indices:
             boundary = self._closest_face_boundary_point(face_id, targets[index])
             projected[index] = boundary
-            uv[index] = np.asarray(self.face_local_uv(face_id, boundary), dtype=float)
+            uv[index] = np.asarray(self._face_trim_local_uv(face_id, boundary), dtype=float)
         distances = np.linalg.norm(projected - targets, axis=1)
         return projected, uv, distances
 
@@ -8865,7 +8908,9 @@ class GeometryModel:
 
         This is the authoritative public bridge for trim-aware tessellation,
         hit testing, and planar export. Curves are sampled deterministically;
-        straight segments contribute only their start vertex.
+        straight segments contribute only their start vertex. On a ``Plane``
+        whose unit square does not reach round the face the coordinates go
+        below 0 and above 1 (``origin + u*u_vector + v*v_vector`` has no end).
         """
 
         face = self._require_face(face_id)
@@ -8918,6 +8963,8 @@ class GeometryModel:
                 self._topology_coons_outer_loop_uv(face_id, sample_counts),
             )
 
+        evaluable = face.parameterization if face.parameterization is not None else face.surface
+
         def polygon(loop: Sequence[OrientedEdge]) -> np.ndarray:
             points: List[np.ndarray] = []
             for item in loop:
@@ -8935,6 +8982,8 @@ class GeometryModel:
                 points.extend(samples[:-1])
             if not points:
                 return np.asarray([], dtype=float)
+            if isinstance(evaluable, Plane):
+                return self._plane_trim_uv(evaluable, points)
             return self._face_local_uv_rows(face_id, points)
 
         return tuple(polygon(loop) for loop in (face.loop,) + tuple(face.holes))
