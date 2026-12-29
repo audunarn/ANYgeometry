@@ -1555,3 +1555,19 @@ def test_the_cells_of_a_patch_between_four_curves_hold_it(sampled):
         a, b = ((at - mark[k]) / (mark[k + 1] - mark[k]) for mark, at, k in zip(marks, (u, v), (i, j)))
         near = np.einsum("i,j,ijk->k", (1 - a, a), (1 - b, b), cells[i, j])
         assert np.all(np.abs(np.asarray(point(float(u), float(v))) - near) <= body.error)
+
+
+def test_a_patch_without_a_stored_surface_counts_as_the_patch_between_its_sides():
+    model = GeometryModel()
+    face = bent_patch(model)
+    flat = plate(model, (.3, .3, .5), (.7, .3, .5), (.7, .7, .5), (.3, .7, .5))
+    model.set_face_surface(face, None)
+    assert model.face_point(face, .5, .5)[2] == pytest.approx(.4)
+    with pytest.raises(VolumeCutError, match=f"interior of face {face}"):
+        plan_volume_cut(model, BoxVolume((.45, .45, .35), (.55, .55, .55)))
+    assert plan_volume_cut(model, BoxVolume((.4, .4, .42), (.6, .6, .55))).operand_faces == (flat,)
+    at = model.add_points([(.5 + .1 * math.cos(i * math.pi / 4), .5 + .1 * math.sin(i * math.pi / 4), .9) for i in range(8)])
+    for low, kept in ((.41, True), (.39, False)):
+        wall = model.add_face([model.add_arc(at[i], at[i + 1], at[(i + 2) % 8]) for i in (0, 2, 4, 6)],
+                              surface=Cylinder((.5, .5, low), (0, 0, 1), (1, 0, 0), .1, .5))
+        assert clear(model, (("face", face), ("face", wall)), 1e-8) is kept

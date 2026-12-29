@@ -260,6 +260,8 @@ def _interior_clear(model, face_id: int, extent, volume: BoxVolume, tolerance: f
 
     face = model.faces[face_id]
     surface = face.surface
+    if surface is None and len(face.corners) == 4:
+        surface = CoonsSurface()                       # what the model evaluates then
     if surface is None or isinstance(surface, Plane):
         return True
     try:
@@ -273,7 +275,10 @@ def _interior_clear(model, face_id: int, extent, volume: BoxVolume, tolerance: f
                     (low - (high - low), high + (high - low)), tolerance):
                 return True                            # two pairs of sides, less the corners: never further off
             extent = reach.coons_extent(model, face, volume.local)
-            return (extent is not None and not volume.reaches(extent, tolerance)) or _planar_coons(model, face_id, surface)
+            if extent is not None and not volume.reaches(extent, tolerance):
+                return True
+            straight = all(isinstance(model.edges[edge].curve, Straight) for edge in _face_edges(model, face_id))
+            return (straight or face.surface is not None) and _planar_coons(model, face_id, surface)
         if not isinstance(surface, (Cylinder, Cone, ExtrudedSurface, NurbsSurface, RuledSurface)):
             return False
         joined = model.tolerance.effective_length(float(np.linalg.norm(extent[1] - extent[0])))

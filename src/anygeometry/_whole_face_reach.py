@@ -468,7 +468,7 @@ def clear(model, keys, distance):
         if face is None:
             bodies.append(edge_body(freeze_edge(model, item)))
             continue
-        if isinstance(face.surface, CoonsSurface):
+        if isinstance(_support(face), CoonsSurface):
             bodies.append(coons_body(model, face))
             continue
         loops = model_loops(model, face)
@@ -1016,6 +1016,11 @@ def model_loops(model, face):
     return [[(freeze_edge(model, use.edge), use.forward) for use in loop] for loop in (face.loop, *face.holes)]
 
 
+def _support(face):
+    """The surface of a face; one with four sides and no surface of its own is evaluated as the patch between them."""
+    return CoonsSurface() if face.surface is None and len(face.corners) == 4 else face.surface
+
+
 def coons_body(model, face):
     """The :class:`Body` of a four-sided Coons face; ``None`` when there is none.
 
@@ -1023,7 +1028,7 @@ def coons_body(model, face):
     where no side has a corner, with the chords of the sides for the sides that is a bilinear patch, in the hull of its
     corners. The face is no further from it than the larger of ``b`` and ``t`` is off its chord there and the larger of
     ``l`` and ``r``."""
-    surface = face.surface
+    surface = _support(face)
     if surface.has_boundaries:
         across, along = (np.linspace(0., 1., _PATCH + 1),) * 2
         sides = [_sampled_chords(np.asarray(side), marks) for side, marks in (
@@ -1126,7 +1131,7 @@ def coons_extent(model, face, local):
     ``l'`` and ``r'`` are what ``l`` and ``r`` are off their chords. So the box of ``b`` and ``t`` grown by those holds
     the face, and so does the one with the two pairs of sides changed. Straight sides are nowhere off their chords. The
     chords end at the corners of ``b`` and ``t``; where two sides meet with a gap, that much is added."""
-    surface = face.surface
+    surface = _support(face)
     if surface.has_boundaries:
         sides = [_sampled_side(local(np.asarray(side))) for side in (
             surface.bottom, surface.right, surface.top[::-1], surface.left[::-1])]
