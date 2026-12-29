@@ -4,6 +4,11 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Faster, same results:** `project_to_face` and `project_to_face_many` on trimmed `Cylinder` and `Cone` faces whose
+  edges are cut by a cylinder, a cone or a plane. Each point was decided by an exact walk along the whole boundary, 17 to
+  190 ms per call. The pieces of the boundary that the walk halves are now kept with the face, with outward-rounded bounds,
+  and a point that is clear of all of them gets the walk's own answer by comparing numbers, usually in well under 1 ms. Points
+  close to an edge, every refusal and every doubt still go to the walk, and the first point on a face always does.
 - **Fixed (wrong answer):** `plan_intersections` and `apply_intersections` no longer miss, without a message, a flat plate that crosses
   a cone through or near its axis (a radial stiffener, a diaphragm), parallel to a straight line of its wall, or along its rim. Rounding of the
   corners turns the straight lines of such a section into very sharp curves, which were dropped. Where the calculation used so far

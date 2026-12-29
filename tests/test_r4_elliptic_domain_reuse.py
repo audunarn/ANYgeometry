@@ -50,10 +50,13 @@ def native_classes(monkeypatch):
 @pytest.fixture(autouse=True)
 def walk_only(monkeypatch):
     """These tests are about the exact walk and what it reuses, so every query goes to it: the kept boxes that answer
-    repeated points inside a face without a walk (``r4_loop_cover``, tests/test_r4_loop_cover.py) are set aside."""
+    repeated points inside a face without a walk (``r4_loop_cover``, tests/test_r4_loop_cover.py) and the kept pieces of
+    the walk (``r4_walk_tree``, tests/test_r4_walk_tree.py) are set aside."""
     from anygeometry.r4_loop_cover import CoverUse
+    from anygeometry.r4_walk_tree import TreeUse
 
-    monkeypatch.setattr(CoverUse, "of", classmethod(lambda cls, model, face_id: None))
+    for kept in (CoverUse, TreeUse):
+        monkeypatch.setattr(kept, "of", classmethod(lambda cls, model, face_id: None))
 
 
 def _ellipse(z, tilt, start, sweep):
