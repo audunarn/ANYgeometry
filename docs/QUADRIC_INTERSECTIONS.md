@@ -38,10 +38,12 @@ most two, so a branch is `s = (-B +- sqrt(B^2 - 4AC)) / (2A)` (a single rational
 * Operations: `evaluate`, `derivative`, `second_derivative`, `bounds` (interval enclosure), `subcurve`
   (including reversal), `transformed`, `roots_on(surface)` (exact, with `None` when the chart lies on the
   surface) and `parameters_of(point)`.
-* A fold on the base curve of the first support has `b = c = 0`. There `evaluate` takes the root as
-  `(-b + branch*radical)/(2a)`, since `c/q` would be the ratio of two rounding residues; next to it, the form with the smaller error (`fold_residue`). `evaluate` carries no
-  promise about the distance to the supports; `evaluate_checked(t, tolerance)` checks each returned point and
-  raises on one that is off. See [checked evaluation](CHECKED_EVALUATION.md).
+* A fold on the base curve of the first support has `b = c = 0`, and `c/q` next to it is the ratio of two rounding
+  residues. On the side of the chart that ends in such a fold `evaluate` takes the root as `(-b + branch*radical)/(2a)`
+  (`quadric_curves.base_fold`: `b` at the fold within 2^-16 of the size of the coefficients). Not on a cone, and not where the
+  rulings are nearly parallel to the second support: there `c/q` stays, and such an end point can still be far off.
+  `evaluate` carries no promise about the distance to the supports; `evaluate_checked(t, tolerance)` checks each
+  returned point and raises on one that is off. See [checked evaluation](CHECKED_EVALUATION.md).
 * Known limit (owner decision 244): for a curve on a cone, the exact work reads the stored cone axis as a unit
   vector. A tilted axis is only a unit vector up to rounding, so near the tip of a long cone `evaluate` can be
   slightly off the stored cone: up to 2.1e-8 was measured (cone height 100, pipe radius 0.0002). An axis stored

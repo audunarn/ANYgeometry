@@ -72,12 +72,12 @@ def _assert_all_accepted(curves, tol=TOL):
 
 @pytest.fixture
 def ratio_of_residues(monkeypatch):
-    """``evaluate()`` as it was before ``fold_residue``: ``c/q`` also where both are only rounding.
+    """``evaluate()`` as it was before ``base_fold``: ``c/q`` also where both are only rounding.
 
     The points it hands out at some folds are far off the second support; the check has to refuse them. The
     evaluator itself no longer makes such points (``test_the_fold_ends_...`` below), so they are made here.
     """
-    monkeypatch.setattr('anygeometry.quadric_curves.fold_residue', lambda fs, a, smaller=min: -1.)
+    monkeypatch.setattr('anygeometry.quadric_curves.base_fold', lambda fs, anchor: False)
 
 
 def test_point_far_off_the_second_support_is_refused(ratio_of_residues):

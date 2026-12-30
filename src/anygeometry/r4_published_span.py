@@ -37,7 +37,7 @@ from types import MemberDescriptorType
 import numpy as np
 
 from .exact_predicates import Box, _BudgetExhausted, exact
-from .quadric_curves import fold_residue
+from .quadric_curves import base_fold
 
 LIBM_ULPS = 2
 """Stated accuracy of ``math.sin`` / ``math.cos`` in ulp (owner decision 19, platform-tested)."""
@@ -297,14 +297,6 @@ def _chart(engine, curve, tau):
     return _add(anchor, delta), (f, side, anchor, delta)
 
 
-def _direct_leading(a, q, reach):
-    """The parts of ``a`` for which the evaluator can take the direct form: ``|q| <= fl(|a| reach)`` (``fold_residue``)."""
-    least = max(q[0], -q[1])/reach*(1-2.0**-40) if reach > 0 else math.inf
-    if least <= 0:                               # underflow: the sign parts of ``a`` still leave zero out
-        return [part for part in _parts(a) if part[0] or part[1]]
-    return [_box(low, high, a[2]) for low, high in ((max(a[0], least), a[1]), (a[0], min(a[1], -least))) if low <= high]
-
-
 def _root(engine, curve, fs, theta, fold, trig):
     a, b, c = _abc(engine, fs, trig)
     if curve.plan().linear:
@@ -317,12 +309,8 @@ def _root(engine, curve, fs, theta, fold, trig):
         radicals = _sqrt_parts(_discriminant(engine, fs, theta))
     # A product or a halving may underflow to zero: every radical splits again.
     radicals = [part for radical in radicals for part in _parts(radical)]
-    # On a fold chart the evaluator takes ``-.5*(b - sign_b*radical)/a`` instead of ``c/q`` where ``|q|`` is at most this.
-    # ``residue`` grows with ``|a|``: the evaluator's lies between those of the ends of its box.
-    residue = None
-    if fold is not None:
-        residue = (fold_residue(fs, 0.0 if a[0] <= 0 <= a[1] else min(abs(a[0]), abs(a[1]))),
-                   fold_residue(fs, max(abs(a[0]), abs(a[1]))))
+    # The evaluator's -.5*(b - sign_b*radical)/a in the place of c/q, on the side of a fold on the base curve.
+    direct = fold is not None and base_fold(fs, curve.start_angle if fold[1] > 0 else curve.start_angle+curve.sweep_angle)
     roots = []
     # sign_b = 1.0 if b >= 0 else -1.0; q = -.5*(b + sign_b*radical). Each case is followed on
     # its own part: b == 0, b > 0 and b < 0; the radical zero or not; q zero (small = 0.0) or not.
@@ -333,13 +321,10 @@ def _root(engine, curve, fs, theta, fold, trig):
                 if (sign > 0) == (curve.branch > 0):
                     if q[0] == q[1] == 0:
                         roots.append(_const(0.0))
-                        continue
-                    if residue is not None and max(q[0], -q[1]) <= residue[1]:
-                        top = _mul(_const(-.5), _sub(b_part, _mul(_const(sign), radical)))
-                        roots += [_div(top, part) for part in _direct_leading(a, q, fs.reach)]
-                        if max(-q[0], q[1]) <= residue[0]:
-                            continue
-                    roots.append(_div(c, q))
+                    elif direct:
+                        roots.append(_div(_mul(_const(-.5), _sub(b_part, _mul(_const(sign), radical))), a))
+                    else:
+                        roots.append(_div(c, q))
                 else:
                     roots.append(_div(q, a))
     return _hull(*roots)

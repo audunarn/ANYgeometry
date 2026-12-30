@@ -30,14 +30,20 @@ _EPS = float(np.finfo(float).eps)
 _INF = float("inf")
 
 
-def fold_residue(fs, a, smaller=min):
-    """On a fold chart ``c / q`` is taken only where ``|q|`` exceeds this (``fs``: the ``FloatSystem``).
+def base_fold(fs, anchor):
+    """Whether the fold of a chart at the angle ``anchor`` lies on the base curve of the first support.
 
-    With coefficients rounded to ``eps`` of their size ``c / q`` is off by ``eps |C| / |q|`` and the direct form by
-    ``eps size / |a|``. The direct form is taken where it is the better one and ``q`` is small enough (2**-13) that
-    points away from such a fold keep their bits, and large enough that the two forms meet within 2**-39 of the size.
+    ``b = c = 0`` there, so near it ``c / q`` is the ratio of two rounding residues and the point can be anywhere on
+    the ruling. The evaluator then takes ``(-b + branch*radical) / (2a)`` over the whole side of the chart; its error is
+    a few ulp of the coefficients. One answer for the side: nothing changes along it, and every proof that follows the
+    evaluator asks here.
     """
-    return smaller(2.0**-13 * fs.size, abs(a) * fs.reach)
+    if fs.base_limit < 0.0:
+        return False
+    found = fs.base_folds.get(anchor)
+    if found is None:
+        found = fs.base_folds[anchor] = abs(fs.abc_scalar(anchor)[1]) <= fs.base_limit
+    return found
 
 
 def _unit_parameters(value):
@@ -59,20 +65,16 @@ def _affine(value):
     return matrix
 
 
-def _quadratic_root(a, b, c, radical, branch, residue=None):
+def _quadratic_root(a, b, c, radical, branch, direct=False):
     """``(-b + branch*radical)/(2a)`` without cancellation (and finite where ``a`` vanishes).
 
-    ``residue`` (:func:`fold_residue`, a fold chart only): a fold on the base curve of the first support has
-    ``b = c = 0``, so ``c / q`` is the ratio of two rounding residues there and the point can be anywhere on the
-    ruling. Where ``|q|`` is that small the direct form is taken; its error is a few ulp of the coefficients.
+    ``direct`` (:func:`base_fold`): where the formula is taken as it stands.
     """
     sign_b = np.where(b >= 0, 1.0, -1.0)
     q = -.5 * (b + sign_b * radical)
     with np.errstate(divide="ignore", invalid="ignore"):
         big = q / a
-        small = np.where(q != 0, c / q, 0.0)
-        if residue is not None:
-            small = np.where((q != 0) & (a != 0) & (np.abs(q) <= residue), -.5 * (b - sign_b * radical) / a, small)
+        small = np.where(q != 0, np.where(direct, -.5 * (b - sign_b * radical) / a, c / q), 0.0)
     plus = np.where(sign_b > 0, small, big)
     minus = np.where(sign_b > 0, big, small)
     return plus if branch > 0 else minus
@@ -252,8 +254,9 @@ class QuadricIntersectionCurve:
             with np.errstate(divide="ignore", invalid="ignore"):
                 return -c / b, np.zeros_like(theta)
         radical = self._radical(fs, theta, anchor, delta, f, side)
-        residue = None if anchor is None else fold_residue(fs, a, np.minimum)
-        return _quadratic_root(a, b, c, radical, self.branch, residue), radical
+        direct = anchor is not None and np.where(np.asarray(side) > 0, base_fold(fs, self.start_angle),
+                                                 base_fold(fs, self.start_angle + self.sweep_angle))
+        return _quadratic_root(a, b, c, radical, self.branch, direct), radical
 
     def _evaluate_scalar(self, tau):
         """One point without numpy: the arrangement calls this tens of thousands of times."""
@@ -287,10 +290,12 @@ class QuadricIntersectionCurve:
             sign_b = 1.0 if b >= 0 else -1.0
             q = -.5 * (b + sign_b * radical)
             big = q / a if a != 0.0 else (_INF if q >= 0 else -_INF)
-            if fold and q != 0.0 and a != 0.0 and abs(q) <= fold_residue(fs, a):
-                small = -.5 * (b - sign_b * radical) / a          # see ``_quadratic_root``
+            if q == 0.0:
+                small = 0.0
+            elif fold and base_fold(fs, anchor):
+                small = -.5 * (b - sign_b * radical) / a
             else:
-                small = c / q if q != 0.0 else 0.0
+                small = c / q
             plus, minus = (small, big) if sign_b > 0 else (big, small)
             s = plus if self.branch > 0 else minus
         ct, st = math.cos(theta), math.sin(theta)
@@ -684,9 +689,9 @@ def _piece_enclosure(curve, tau_lo, tau_hi):
             inv_2a = (.5 / a_iv[1], .5 / a_iv[0])
             candidates.append(_imul(_iadd(_iscale(b_iv, -1.0), _iscale(r_iv, branch)), inv_2a))
         denominator = _iadd(_iscale(b_iv, -1.0), _iscale(r_iv, -branch))
-        # Where the evaluator takes the direct form the quotient says nothing about its point (``fold_residue``).
-        direct = (mode != "linear" and candidates and .5 * min(abs(v) for v in denominator)
-                  <= fold_residue(fs, max(abs(v) for v in a_iv)))
+        # On a side that takes the direct form the quotient says nothing about the point.
+        direct = mode != "linear" and ((mode != "right_square" and base_fold(fs, start))
+                                       or (mode != "left_square" and base_fold(fs, end)))
         if not (direct or denominator[0] <= 0.0 <= denominator[1]):
             candidates.append(_imul(_iscale(c_iv, 2.0), (1.0 / denominator[1], 1.0 / denominator[0])))
         if not candidates:

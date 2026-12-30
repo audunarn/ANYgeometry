@@ -932,7 +932,7 @@ class FloatSystem:
     ``abc[i]`` holds the ``i``-th angular derivative (``0..3``) of ``A``, ``B`` and ``C``;
     ``disc[i]`` those of the discriminant (``0..3``). Rows are relative to the support origin.
     """
-    __slots__ = ("p_rows", "d_rows", "abc", "disc", "linear", "origin", "scale", "size", "reach")
+    __slots__ = ("p_rows", "d_rows", "abc", "disc", "linear", "origin", "scale", "base_limit", "base_folds")
 
     def __init__(self, plan):
         first = plan.first
@@ -968,10 +968,13 @@ class FloatSystem:
             rows.append(tp_derivative(rows[-1]))
         self.disc = tuple(padded(row, 9) for row in rows)
         self.scale = max([abs(v) for poly in (A, B, C) for v in poly] + [1e-300])
-        # The size of B and of sqrt(A C): proportional to the stored equation of the second support, as B itself is.
-        sizes = [max(abs(v) for v in poly) for poly in (A, B, C)]
-        self.size = max(sizes[1], math.sqrt(sizes[0]) * math.sqrt(sizes[2]))
-        self.reach = sizes[2] / self.size if 0.0 < self.size < math.inf else 0.0
+        # ``quadric_curves.base_fold``: |B| below which a fold counts as one on the base curve, -1 where the direct root
+        # is not known to be the better one (A not constant, or small: rulings nearly parallel to the second support).
+        a, b, c = (max(abs(v) for v in poly) for poly in (A, B, C))
+        size = max(b, math.sqrt(a) * math.sqrt(c))
+        steep = not any(A[1:]) and 0.0 < size < math.inf and a / size * (c / size) >= 2.0**-6
+        self.base_limit = 2.0**-16 * size if steep else -1.0
+        self.base_folds = {}
 
     def abc_scalar(self, theta, order=0):
         """``(A, B, C)`` (or an angular derivative) at one float angle, without numpy."""

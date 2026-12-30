@@ -307,46 +307,25 @@ def _exact_fold_anchor(delta_poly, anchor):
     return anchor == 0 and sum(c for c, _s in delta_poly.values()) == 0
 
 
-def _small_root_forms(curve, a, q):
-    """``(direct, ratio)``: which forms of the small root the evaluator of a fold chart can publish for ``a``, ``q`` in Boxes.
-
-    It takes ``(-b + branch r)/(2a)`` instead of ``c/q`` where its binary64 ``|q|`` is at most ``fold_residue`` of its
-    binary64 ``a``. The margin covers the rounding of both, a few ulp of the size of the coefficients.
-    """
-    import math
-
-    from .quadric_curves import fold_residue
-
-    fs = curve.plan().floats()
-    if not (math.isfinite(fs.size) and math.isfinite(fs.reach)):
-        raise _BudgetExhausted()
-    low, high = (exact(fold_residue(fs, float(f(abs(a.lo), abs(a.hi))))) for f in (min, max))
-    margin = exact(fs.size)/2**45
-    return min(abs(q.lo), abs(q.hi)) <= high+margin, max(abs(q.lo), abs(q.hi)) > low-margin
-
-
-def _published_root(engine, curve, sign, a, b, c, radical):
+def _published_root(engine, curve, side, sign, a, b, c, radical):
     """The evaluator's root as ``(sign, q, small, root)``: q = -(b + sign r)/2, then q/a (large) or c/q (small).
 
     ``small`` is True when the branch selects c/q. With an anchored radical c/q is not the
     root of a s^2 + b s + c, so it is enclosed as published, not as (-b + branch r)/(2a).
-    Where the evaluator takes the latter (:func:`_small_root_forms`) it is q/a of the other sign.
-    A q that may vanish is refused. Where either form can be published ``small`` is ``None`` and the root holds both.
+    Where the evaluator takes the latter (``base_fold``) it is q/a of the other sign; a q
+    of c/q that may vanish is refused there as well.
     """
+    from .quadric_curves import base_fold
+
     q = engine.neg(engine.div(engine.add(b, engine.mul(sign, radical)), 2))
     if curve.branch != sign:
         return sign, q, False, engine.div(q, a)
     if q.lo <= 0 <= q.hi:
         raise _BudgetExhausted()
-    direct, ratio = _small_root_forms(curve, a, q)
-    if not direct:
+    if not base_fold(curve.plan().floats(), curve.start_angle if side > 0 else curve.start_angle+curve.sweep_angle):
         return sign, q, True, engine.div(c, q)
-    other = engine.neg(engine.div(engine.add(b, engine.mul(-sign, radical)), 2))
-    root = engine.div(other, a)
-    if ratio:
-        quotient = engine.div(c, q)
-        return sign, q, None, Box(min(root.lo, quotient.lo), max(root.hi, quotient.hi))
-    return -sign, other, False, root
+    q = engine.neg(engine.div(engine.add(b, engine.mul(-sign, radical)), 2))
+    return -sign, q, False, engine.div(q, a)
 
 
 def _fold_station(engine, curve, parameter, origin, rows, quadric, second_order):
@@ -385,9 +364,7 @@ def _fold_station(engine, curve, parameter, origin, rows, quadric, second_order)
         root = engine.div(q, a)
     else:
         sign = _published_sign(b_poly, b, strict=True)
-        sign, q, small, root = _published_root(engine, curve, sign, a, b, c, radical)
-        if small is None:           # one jet cannot follow both forms; a finer level separates them
-            raise _BudgetExhausted()
+        sign, q, small, root = _published_root(engine, curve, side, sign, a, b, c, radical)
     dc = _tp_evaluate(engine, _tp_derivative(c_poly), harmonics)
     a_rate, b_rate, c_rate = (engine.mul(x, theta_rate) for x in (da, db, dc))
     q_rate = engine.neg(engine.div(engine.add(b_rate, engine.mul(sign, radical_rate)), 2))
@@ -874,7 +851,7 @@ def fold_branch_enclosure(engine, curve, parameter):
     if _exact_fold_anchor(delta_poly, anchor):
         root = engine.div(engine.add(engine.neg(b), engine.mul(curve.branch, radical)), engine.mul(2, a))
     else:
-        root = _published_root(engine, curve, _published_sign(b_poly, b), a, b, c, radical)[-1]
+        root = _published_root(engine, curve, side, _published_sign(b_poly, b), a, b, c, radical)[-1]
     sine, cosine = harmonics[1]
     p, d, _, _, _, _ = _ruling_coefficients(engine, rows, quadric, sine, cosine)
     point = _transform(engine, curve, _add(engine, origin, _add(engine, p, d, root)), translate=True)

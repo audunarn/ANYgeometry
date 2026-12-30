@@ -1391,7 +1391,7 @@ def test_an_interrupted_closure_check_does_not_poison_the_bind(interrupt):
 
 @pytest.mark.parametrize("seed", range(6))
 def test_published_range_follows_the_direct_root_at_a_fold_on_the_base_curve(seed):
-    """Where q is a rounding residue the evaluator of a fold chart takes (-b + branch r)/(2a), and so must its bound."""
+    """On the side of a fold on the base curve the evaluator takes (-b + branch r)/(2a), and so must its bound."""
     import numpy as np
     from fractions import Fraction
     from anygeometry.exact_predicates import Box, Canonical, _BudgetExhausted
