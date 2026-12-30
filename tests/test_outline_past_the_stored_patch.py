@@ -1475,3 +1475,53 @@ def test_an_edit_of_the_outline_alone_between_two_points_is_noticed(monkeypatch,
     with pytest.raises(GeometryError, match="changed while"):
         model.project_to_face_many(wall, asked)
     model.project_to_face_many(wall, asked)
+
+
+@MANY_OR_ONE
+def test_an_edit_after_the_certificate_of_a_projection_is_noticed(monkeypatch, ask):
+    """Code review, round 14: the route of ``experimental_trim_membership``."""
+    from anygeometry import r4_cone_trim
+    model, wall, patch, moved = narrow_wall(False, 0., 1.)
+    asked = [patch(0., 1.).evaluate(.5, .75), patch(0., 1.).evaluate(.5, .6)]
+    original, made = r4_cone_trim.model_certificate, []
+
+    def edited(*args):
+        made.append(original(*args))
+        monkeypatch.undo()
+        moved(2., 4.)
+        return made[0]
+    with experimental_trim_membership():
+        ask(model, wall, asked)
+        monkeypatch.setattr(r4_cone_trim, "model_certificate", edited)
+        with pytest.raises(GeometryError, match="changed while"):
+            ask(model, wall, asked)
+    assert made[0] is not None
+
+
+class ShutCache(GeometryModel):
+    """A subclass that does not let its cache be read while it is shut."""
+    shut = False
+
+    def __getattribute__(self, name):
+        if name == "_material_domain_cache" and ShutCache.shut:
+            raise AttributeError(name)
+        return super().__getattribute__(name)
+
+
+@pytest.mark.parametrize("cone", (False, True), ids=("cylinder", "cone"))
+@pytest.mark.parametrize("high", (1., 3.), ids=("ordinary", "past"))
+def test_within_a_transaction_no_question_reads_the_cache_of_a_subclass(high, cone):
+    """Code review, round 14: main reads it in none of these for a wall within its patch."""
+    model, wall, patch, _moved = narrow_wall(cone, 0., high)
+    places = [patch(0., 1.).evaluate(.5, .5), patch(0., high).evaluate(.5, 1.) + (0., 0., .2), patch(0., 1.).evaluate(.9, .1) * (1.3, 1.3, 1.)]
+    questions = (lambda: model.project_to_face_many(wall, places), lambda: [model.project_to_face(wall, place) for place in places],
+                 lambda: [model.face_contains_uv(wall, (.5, v)) for v in (.2, 1.)], lambda: [model.face_local_uv(wall, place) for place in places],
+                 lambda: [model._face_trim_local_uv(wall, place) for place in places[:2]])
+    expected = [repr(question()) for question in questions]
+    model.__class__ = ShutCache
+    with model.transaction():
+        ShutCache.shut = True
+        try:
+            assert [repr(question()) for question in questions] == expected
+        finally:
+            ShutCache.shut = False

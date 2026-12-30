@@ -420,6 +420,29 @@ def test_a_curved_plate_within_its_square_keeps_the_coordinates_within_it(kind):
         moved += surface.local_uv((x, y, 0.)) != uv
         assert uv == model.face_local_uv(face, (x, y, 0.)) and 0. <= uv[0] <= 1.
         member = model.add_member((model.add_line(model.add_point(x, y, -1.), model.add_point(x, y, 1.)),))
-        for component in query_intersection(model, model.handle("member", member), model.handle("face", face)).components:
-            assert component.second_parameter_path == (model.face_local_uv(face, component.witnesses[0]),)
+        component, = query_intersection(model, model.handle("member", member), model.handle("face", face)).components
+        assert component.second_parameter_path == (model.face_local_uv(face, component.witnesses[0]),)
     assert moved
+
+
+@pytest.mark.parametrize("over", (.9e-9, 5e-10))
+def test_a_corner_past_two_sides_is_judged_by_its_distance_in_space(over):
+    """Code review, round 14: .9e-9 past each of two sides is 1.27e-9 from the corner of the square; 5e-10 is .7e-9."""
+    from anygeometry.intersections import query_intersection
+    model = GeometryModel()
+    end = 1. + over
+    corners = [model.add_point(x, y, 0.) for x, y in ((0., 0.), (end, 0.), (end, end), (0., end))]
+    surface = Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.))
+    face = model.add_face([model.add_line(a, b) for a, b in zip(corners, corners[1:] + corners[:1])], surface=surface)
+    corner = np.array((end, end, 0.))
+    kept = corner[:2] if over > 7.1e-10 else np.ones(2)
+    assert np.max(model.face_trim_loops_uv(face)[0]) == kept[0]
+    for found, uv, distance in (model.project_to_face(face, corner), [row[0] for row in model.project_to_face_many(face, [corner])]):
+        assert distance <= 1e-9 and np.linalg.norm(surface.evaluate(*uv) - corner) <= 1e-9
+    assert model.face_contains_uv(face, kept)
+    for start in ((end, end, -1.), (.5, .5, 0.)):
+        member = model.add_member((model.add_line(model.add_point(*start), model.add_point(end, end, 1. + start[2])),)) \
+            if start[2] else model.add_member((model.add_line(model.add_point(*start), corners[2]),))
+        component, = query_intersection(model, model.handle("member", member), model.handle("face", face)).components
+        for uv, witness in zip(component.second_parameter_path, component.witnesses, strict=True):
+            assert np.linalg.norm(surface.evaluate(*uv) - witness) <= 1e-9

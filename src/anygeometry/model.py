@@ -8199,6 +8199,9 @@ class GeometryModel:
                             + 2.0 * np.finfo(float).eps * np.abs(values - surface.origin)) @ rows.T
                 beyond = ~(past * sizes <= self.tolerance.length + rounding)
             made[beyond] = raw[beyond]
+            # Two coordinates, each put on its side, can move the point farther than the tolerance together.
+            moved = np.linalg.norm((made - raw) @ axes.T, axis=1) > self.tolerance.length
+            made[moved] = raw[moved]
         return made
 
     def _face_trim_local_uv(self, face_id: int, point: Sequence[float]) -> Tuple[float, float]:
@@ -8395,7 +8398,9 @@ class GeometryModel:
                 else:
                     certificate = model_certificate(self, face_id, evaluable)
                 if certificate is not None:
-                    return project(certificate, target, self.tolerance.length)
+                    with self._one_state(face_id, asked):
+                        found = project(certificate, target, self.tolerance.length)
+                    return found
         trim_loops = None if type(evaluable) in (Cylinder, Cone) else self.face_trim_loops_uv(face_id)
         if isinstance(evaluable, (Plane, Cylinder, Cone)):
             with self._one_state(face_id, asked):
@@ -8575,11 +8580,17 @@ class GeometryModel:
             (delta / surface.sweep_angle, axial / surface.height)
         )
 
+    def _noted_edits(self) -> dict:
+        """The store that an edit clears as it begins. A subclass may shut its cache within a transaction: then an empty one."""
+
+        return self._material_domain_cache if type(self) is GeometryModel or self._transaction_journal is None else {}
+
     @contextmanager
     def _undisturbed(self):
         """Raise at the end when an edit began meanwhile, also one that was rolled back: what was made may mix two states."""
 
-        store, token, journal, revision = self._material_domain_cache, ("building", object()), self._transaction_journal, self._revision
+        token, journal, revision = ("building", object()), self._transaction_journal, self._revision
+        store = self._noted_edits()
         store[token] = token                            # an edit that begins clears the store
         try:
             yield
@@ -8630,7 +8641,7 @@ class GeometryModel:
             yield
             return
         token, journal, revision = ("building", object()), self._transaction_journal, self._revision
-        store = {} if journal is not None else self._material_domain_cache      # which may be shut within a transaction
+        store = self._noted_edits()
         store[token] = token                            # an edit that begins clears the store
         try:
             yield
@@ -8682,6 +8693,8 @@ class GeometryModel:
     def _kept_past_patch(self, face):
         """The entry ``_past_patch`` keeps for this face of the committed document, if it still holds."""
 
+        if self._transaction_journal is not None:
+            return None
         held = self._material_domain_cache.get(("past", int(face.id)))
         if (held is not None and held[2] is face and held[0] == self._revision and held[1] is self._tolerance
                 and self._transaction_journal is None and _default_r4_ambient()):
@@ -8962,7 +8975,8 @@ class GeometryModel:
                 else:
                     certificate = model_certificate(self, face_id, evaluable)
                 if certificate is not None:
-                    rows = [project(certificate, point, self.tolerance.length) for point in points]
+                    with self._one_state(face_id, asked):
+                        rows = [project(certificate, point, self.tolerance.length) for point in points]
                     return tuple(np.asarray(column) for column in zip(*rows))
         trim_loops = None if type(evaluable) in (Cylinder, Cone) else self.face_trim_loops_uv(face_id)
         if isinstance(evaluable, (Plane, Cylinder, Cone)):
