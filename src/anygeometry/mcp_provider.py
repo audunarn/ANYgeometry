@@ -21,6 +21,7 @@ from itertools import count
 from json import dumps
 
 from . import __version__
+from .errors import GeometryError
 
 _MAX_PLANS = 16
 _MAX_LISTED = 50
@@ -216,8 +217,9 @@ _SELECTORS = {
 
 _QUERIES = {
     "measure": "1 handle: position (vertex), length, radius (edge), area, perimeter, normal (face), centroid. "
-               "2 handles: distance (vertices and edges only, edges sampled: an upper bound; faces are refused), "
-               "angle (two edges, acute, at mid-points)",
+               "2 handles: distance (vertices and edges only; faces are refused), "
+               "angle (two edges, acute, at mid-points). distance and normal come with accuracy: exact, or approximate "
+               "(from samples; note says why)",
     "intersection": "2 handles; returns kind, dimension, quality and residual without changing the model",
 }
 
@@ -448,8 +450,8 @@ class Session:
         model = self._document()
         handles = self._full(handles)
         if quantity == "distance" and any(item.get("kind") == "face" for item in handles):
-            raise ProviderError("UNSUPPORTED", "no distance to a face: the face samples ignore its trim and "
-                                "holes, so the value would not be a bound; use vertices or edges")
+            raise ProviderError("UNSUPPORTED", "this provider does not offer the distance to a face; "
+                                "use vertices or edges")
         if operation == "measure":
             if quantity is None:
                 raise ProviderError("BAD_ARGUMENTS", "measure requires quantity")
@@ -458,14 +460,20 @@ class Session:
             if quantity is not None or len(handles) != 2:
                 raise ProviderError("BAD_ARGUMENTS", "intersection takes two handles and no quantity")
             query = {"first": handles[0], "second": handles[1]}
-        made = dict(execute_query(model, {**self._header(), "operation": operation, "arguments": query}))
+        try:
+            made = dict(execute_query(model, {**self._header(), "operation": operation, "arguments": query}))
+        except GeometryError as error:
+            if operation != "measure":
+                raise
+            raise ProviderError("UNSUPPORTED", str(error)) from error    # a quantity the kernel cannot measure
         del made["protocol_version"], made["request_id"]
         made = {"model_id": made.pop("model_id"), "revision": model.revision, **made}
         made["frame"] = "model_local"
         if operation == "intersection":
             made["length_unit"] = model.units
         elif quantity == "distance":
-            made["method"] = "points on the vertices and edges (edges sampled); an upper bound of the closest distance"
+            made["method"] = ("the closest points of the entities themselves" if made["accuracy"] == "exact" else
+                              "the closest points sampled on the entities; the real distance can be smaller")
         return made
 
     def _plan(self, commands):

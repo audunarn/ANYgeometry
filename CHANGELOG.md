@@ -4,6 +4,20 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Changed result, and marked:** `measure` says how good a distance and a face's normal are, in the new fields `Measurement.accuracy`
+  (`"exact"` or `"approximate"`) and `Measurement.note` (why it is only approximate). Other quantities have `accuracy` `None`: not stated.
+  - *Exact*, to `max(length tolerance, 1e-12 * largest coordinate)`: the distance between vertices, straight and circular edges, and flat
+    faces bounded by those, holes included; and from a vertex to a cylinder or cone face bounded by circles about its axis and straight
+    generators. It was the smallest distance between 65 samples per edge or a 17 x 17 grid of a face's `(u, v)` square, which ignored trims and
+    holes: two crossing lines measured 0.03, a point on a 4 x 3 m plate on a stored `Plane` with unit axes 1.118 instead of 0.
+  - *Approximate*: everything else (splines, NURBS and intersection curves; warped, ruled, extruded and NURBS faces; a cylinder or cone face
+    against an edge or a face; arcs that are nearly equally close along a length). The nearest samples are now refined, and a face is sampled
+    inside its trim only. The real distance can still be smaller.
+  - A normal has the point it is taken at as its witness (none before). It is taken at the `(u, v)` middle as before where that is on the face, and
+    otherwise at another point of the face. On cylinders and cones the exact normal differs from the old one by up to about 3e-6, the error of the
+    difference it was read by.
+- **New refusals:** `measure` raises `GeometryError` for a distance that is not a finite number (`inf` before), and for the distance to or the
+  normal of a face whose trim cannot be sampled, such as a tube closed by rings without a seam against an edge.
 - **Faster, same results:** `plan_intersections(..., reuse=store)` now also remembers the pairs of neighbouring patches of one cylinder,
   cone or extruded wall. They were calculated again on every call, because their answer depends on whether the two faces are on one sheet;
   that is now part of the key. After a small edit of a pipe with 240 patches and 54 members the plan takes 2.4 s instead of 68 s. The first

@@ -1,0 +1,248 @@
+"""``editing.measure`` gives the normal of a face at a point of the face as trimmed, and says whether that is proved.
+
+Every reference value here is derived by hand.
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+import math
+
+import numpy as np
+import pytest
+
+from anygeometry import EntityRef, GeometryError, GeometryModel, measure
+from anygeometry.entities import OrientedEdge
+from anygeometry.extrusions import BezierDirectrix
+from anygeometry.operations import punch_hole
+from anygeometry.nurbs import NurbsCurve
+from anygeometry.surfaces import Cylinder, ExtrudedSurface, Plane, RuledSurface
+
+from test_measure_distance import (FRAMES, H, L_SHAPE, Q, RECTANGLE, _Built, _bow, _cylinder_face, _quarter,
+                                   _tube, _warped)
+from test_nurbs_section_faces import bow_below_deck, with_hole
+
+
+def test_the_normal_of_a_part_of_a_full_turn_cylinder():
+    model = GeometryModel()
+    support = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 2., 3.)
+    face = _cylinder_face(model, support, 2., 2., [(0., 0.), (Q, 0.), (Q, 3.), (0., 3.)])
+    made = measure(model, EntityRef("face", face.id), quantity="normal")
+    (point,) = made.witnesses
+    angle = math.atan2(point[1], point[0])
+    assert -1e-9 <= angle <= Q + 1e-9 and -1e-9 <= point[2] <= 3 + 1e-9
+    assert math.hypot(point[0], point[1]) == pytest.approx(2., abs=1e-9)
+    np.testing.assert_allclose(made.value, (math.cos(angle), math.sin(angle), 0.), atol=1e-6)
+
+
+# ------------------------------------------------------------------ normals
+
+
+def _normal(model, face, accuracy="exact"):
+    made = measure(model, face, quantity="normal")
+    assert made.kind == "normal" and made.unit == "1" and len(made.witnesses) == 1
+    assert made.accuracy == accuracy and bool(made.note) == (accuracy != "exact"), made.note
+    assert float(np.linalg.norm(made.value)) == pytest.approx(1.)
+    return np.asarray(made.value), np.asarray(made.witnesses[0])
+
+
+def _on(model, face, point):
+    vertex = EntityRef("vertex", model.add_point(*map(float, point)))
+    return measure(model, (vertex, face)).value
+
+
+def test_the_normal_of_a_tube_without_a_seam():
+    model, face = _tube()
+    made = measure(model, face, quantity="normal")
+    (point,) = made.witnesses
+    assert 0. <= point[2] <= 1. and math.hypot(*point[:2]) == pytest.approx(1.)
+    assert made.accuracy == "exact"
+    np.testing.assert_allclose(made.value, (point[0], point[1], 0.), atol=1e-12)
+
+
+@pytest.mark.parametrize("stored", [True, False])
+@pytest.mark.parametrize("holes", [(), ([(1.5, 1, 0), (2.5, 1, 0), (2.5, 2, 0), (1.5, 2, 0)],)])
+def test_the_normal_of_a_flat_plate(stored, holes):
+    made = _Built(FRAMES["turned"])
+    face = made.plate(RECTANGLE, holes, stored=stored)
+    before = made.model.face_normal(face.id, .5, .5)
+    value, point = _normal(made.model, face)
+    assert tuple(value) == tuple(before)
+    assert _on(made.model, face, point) <= 1e-9
+
+
+def test_the_normal_of_an_l_shaped_plate():
+    made = _Built()
+    face = made.plate(L_SHAPE, stored=True)
+    punch_hole(made.model, face.id, (.5, .5, 0.), .25)
+    value, point = _normal(made.model, face)
+    np.testing.assert_allclose(value, (0, 0, 1), atol=1e-12)
+    assert _on(made.model, face, point) <= 1e-9
+
+
+def test_the_normal_of_a_cylinder_plate_that_holds_its_middle_is_taken_there():
+    model, face = _quarter(sweep=Q)
+    before = model.face_normal(face.id, .5, .5)
+    value, point = _normal(model, face)
+    # The model reads its normal by a difference of 1e-6 of the sweep: exact here, and as near as that before.
+    np.testing.assert_allclose(value, (math.cos(H), math.sin(H), 0.), atol=1e-12)
+    np.testing.assert_allclose(value, before, atol=1e-6)
+    np.testing.assert_array_equal(point, model.face_point(face.id, .5, .5))
+
+
+def test_the_normal_of_a_cylinder_plate_with_a_hole_at_its_middle():
+    model, face = _quarter([[(.3, .5), (1.1, .5), (1.1, 2.5), (.3, 2.5)]], sweep=Q)
+    value, point = _normal(model, face)
+    angle = math.atan2(point[1], point[0])
+    assert not (.3 <= angle <= 1.1 and .5 <= point[2] <= 2.5)
+    assert -1e-9 <= angle <= Q + 1e-9 and -1e-9 <= point[2] <= 3 + 1e-9
+    np.testing.assert_allclose(value, (math.cos(angle), math.sin(angle), 0.), atol=1e-6)
+
+
+def test_the_normal_keeps_the_sign_of_the_surface():
+    model = GeometryModel()
+    support = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 2., 3., Q, -Q)          # runs backwards
+    face = _cylinder_face(model, support, 2., 2., [(0., 0.), (H / 4, 0.), (H / 4, 3.), (0., 3.)])
+    value, point = _normal(model, face)
+    np.testing.assert_allclose(value, -np.array((point[0], point[1], 0.)) / 2., atol=1e-6)
+
+
+def test_the_normal_of_the_cut_bow():
+    model, face = _bow()
+    value, point = _normal(model, face, "approximate")
+    np.testing.assert_allclose(value, model.face_normal(face.id, .5, .5))
+    np.testing.assert_allclose(point, model.face_point(face.id, .5, .5))
+
+
+def test_the_normal_of_the_cut_bow_with_a_hole_at_its_middle():
+    surface, build, face = bow_below_deck()
+    with_hole(surface, build, face, [(.4, .3), (.6, .3), (.6, .6), (.4, .6)])
+    model = build.model
+    face = EntityRef("face", face)
+    value, point = _normal(model, face, "approximate")
+    u = np.linspace(0, 1, 401)
+    v = np.linspace(0, .75, 301)
+    uv = np.column_stack((np.repeat(u, len(v)), np.tile(v, len(u))))
+    at = uv[np.argmin(np.linalg.norm(surface.evaluate_many(uv) - point, axis=1))]
+    assert not (.41 < at[0] < .59 and .31 < at[1] < .59) and at[1] < .75
+    du, dv = surface.derivatives_many(at[None])
+    n = np.cross(du, dv)[0]
+    np.testing.assert_allclose(value, n / np.linalg.norm(n), atol=1e-2)
+
+
+def test_the_normal_of_a_warped_plate_is_unchanged():
+    model, face = _warped()
+    before = model.face_normal(face.id, .5, .5)
+    value, point = _normal(model, face, "approximate")
+    assert tuple(value) == tuple(before)
+    np.testing.assert_allclose(point, model.face_point(face.id, .5, .5))
+
+
+def test_the_normal_of_a_warped_plate_with_a_hole_at_its_middle_is_beside_the_hole():
+    model, face = _warped()
+    support = RuledSurface(np.array(((0., 0., 0.), (4., 0., 0.))), np.array(((0., 3., 0.), (4., 3., 1.))))
+    corners = []
+    for u, v in ((.4, .4), (.6, .4), (.6, .6), (.4, .6)):
+        corners.append(model.add_point(*map(float, support.evaluate(u, v))))
+    hole = tuple(OrientedEdge(model.add_line(a, b), True) for a, b in zip(corners, corners[1:] + corners[:1]))
+    model._put_entity("face", replace(model.faces[face.id], holes=(hole,)))
+    value, point = _normal(model, face, "approximate")
+    u, v = point[0] / 4., point[1] / 3.                 # S(u, v) = (4 u, 3 v, u v)
+    assert 0. < u < 1. and 0. < v < 1. and not (.4 < u < .6 and .4 < v < .6)
+    assert point[2] == pytest.approx(u * v)
+    normal = np.array((-3. * v, -4. * u, 12.))
+    np.testing.assert_allclose(value, normal / np.linalg.norm(normal), atol=1e-5)
+
+
+def _in_chart(support, point):
+    """The chart point of a point of the surface, by a fine search over the unit square."""
+
+    u = np.linspace(0., 1., 201)
+    uv = np.column_stack((np.repeat(u, len(u)), np.tile(u, len(u))))
+    at = np.asarray([support.evaluate(*item) for item in uv])
+    return uv[np.argmin(np.linalg.norm(at - point, axis=1))]
+
+
+def test_the_normal_of_a_part_of_a_stored_ruled_surface_off_its_middle():
+    model = GeometryModel()
+    support = RuledSurface(np.array(((0., 0., 0.), (4., 0., 0.))), np.array(((0., 3., 0.), (4., 3., 1.))))
+    ids = [model.add_point(*map(float, support.evaluate(u, v))) for u, v in ((0, 0), (.4, 0), (.4, 1), (0, 1))]
+    face = EntityRef("face", model.add_face([model.add_line(a, b) for a, b in zip(ids, ids[1:] + ids[:1])],
+                                            surface=support))
+    value, point = _normal(model, face, "approximate")
+    u, v = _in_chart(support, point)
+    assert 0. < u < .4 and 0. < v < 1.
+    # S(u, v) = (4 u, 3 v, u v), so S_u x S_v = (-3 v, -4 u, 12).
+    normal = np.array((-3. * v, -4. * u, 12.))
+    np.testing.assert_allclose(value, normal / np.linalg.norm(normal), atol=1e-2)
+
+
+def test_the_normal_of_a_part_of_an_extruded_surface_off_its_middle():
+    model = GeometryModel()
+    support = ExtrudedSurface(BezierDirectrix(((0., 0., 0.), (1., 0., 2.), (2., 0., 0.))), (0., 1., 0.))
+    a, b, c, d = (model.add_point(*p) for p in ((0, 0, 0), (2, 0, 0), (2, .4, 0), (0, .4, 0)))
+    low, high = model.add_point(1, 0, 2), model.add_point(1, .4, 2)
+    face = EntityRef("face", model.add_face(
+        [model.add_spline(a, [low], b), model.add_line(b, c), model.add_spline(c, [high], d), model.add_line(d, a)],
+        surface=support))
+    value, point = _normal(model, face, "approximate")
+    u = point[0] / 2.                               # x(t) = 2 t on this parabola
+    assert 0. < u < 1. and 0. < point[1] < .4
+    assert point[2] == pytest.approx(4. * u * (1. - u))
+    normal = np.array((-(4. - 8. * u), 0., 2.))     # c'(t) x (0, 1, 0)
+    np.testing.assert_allclose(value, normal / np.linalg.norm(normal), atol=1e-5)
+
+
+# ------------------------------------------------------------------ the findings of the review of 632df750
+
+
+def test_a_notch_between_the_samples_never_gives_an_exact_normal():
+    """Finding 3: an extruded face with a notch that 129 samples of its edge do not see."""
+
+    model = GeometryModel()
+    support = ExtrudedSurface(BezierDirectrix(((0., 0., 0.), (.5, 0., 0.), (1., 0., 1.))), (0., 1., 0.))
+    chart = [(0., 0.), (1., 0.), (1., .9), (0., .9)]
+
+    def at(u, v):
+        return u, v, u * u
+
+    ids = [model.add_point(*at(*p)) for p in chart]
+
+    def edge(i, j, via=()):
+        path = [chart[i], *via, chart[j]]
+        controls = [at(*path[0])]
+        for (u, v), (w, y) in zip(path, path[1:]):
+            controls.extend(((.5 * (u + w), .5 * (v + y), u * w), at(w, y)))
+        inner = tuple(k for k in (.501, .502, .503, .504) for _ in range(2)) if via else ()
+        return model.add_curve(ids[i], ids[j], NurbsCurve(2, (0.,) * 3 + inner + (1.,) * 3, tuple(controls)))
+
+    face = EntityRef("face", model.add_face([
+        edge(0, 1), edge(1, 2), edge(2, 3, ((.65, .9), (.65, .3), (.35, .3), (.35, .9))), edge(3, 0)],
+        surface=support))
+    try:
+        made = measure(model, face, quantity="normal")
+    except GeometryError as error:
+        assert "cannot measure the normal" in str(error)
+    else:
+        assert made.accuracy == "approximate"
+
+
+def test_the_witness_is_never_just_outside_the_trim():
+    """Finding 7: the middle of the stored plane lies 5e-10 past the edge."""
+
+    model = GeometryModel()
+    x = .5 - 5e-10
+    ids = [model.add_point(*p) for p in ((0, 0, 0), (x, 0, 0), (x, 1, 0), (0, 1, 0))]
+    face = EntityRef("face", model.add_face([model.add_line(a, b) for a, b in zip(ids, ids[1:] + ids[:1])],
+                                            surface=Plane((0, 0, 0), (1, 0, 0), (0, 1, 0))))
+    value, point = _normal(model, face)
+    assert tuple(value) == (0., 0., 1.) and point[0] < x
+
+
+def test_other_quantities_state_no_accuracy():
+    made = _Built()
+    face = made.plate(RECTANGLE)
+    edge = EntityRef("edge", min(made.model.edges))
+    for reference, quantity in ((face, "area"), (face, "centroid"), (face, "perimeter"), (edge, "length")):
+        result = measure(made.model, reference, quantity=quantity)
+        assert result.accuracy is None and result.note == ""

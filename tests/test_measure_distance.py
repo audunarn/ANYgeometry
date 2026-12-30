@@ -1,0 +1,785 @@
+"""``editing.measure`` gives the distance between the entities, and says whether it is exact.
+
+Every reference value here is derived by hand; none is read from the kernel's
+own distance code.
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+import math
+import warnings
+
+import numpy as np
+import pytest
+
+from anygeometry import EntityRef, GeometryError, GeometryModel, Plane, measure
+from anygeometry.entities import OrientedEdge
+from anygeometry.exact_curves import EllipticArc
+from anygeometry.extrusions import BezierDirectrix
+from anygeometry.generators import cylinder as cylinder_shell
+from anygeometry.nurbs import NurbsCurve
+from anygeometry.operations import punch_hole, trim_face
+from anygeometry.quadric_supports import charts_support
+from anygeometry.surfaces import Cone, Cylinder, ExtrudedSurface, RuledSurface
+
+from test_nurbs_section_faces import bow_below_deck, bow_surface, with_hole
+
+XY = Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.))
+RECTANGLE = [(0, 0, 0), (4, 0, 0), (4, 3, 0), (0, 3, 0)]
+L_SHAPE = [(0, 0, 0), (4, 0, 0), (4, 1, 0), (1, 1, 0), (1, 4, 0), (0, 4, 0)]
+SQUARE_HOLE = [(1, 1, 0), (2, 1, 0), (2, 2, 0), (1, 2, 0)]
+Q, H = math.pi / 2, math.pi / 4
+
+
+def _rotation():
+    a, b = 0.7, -1.1
+    x = np.array(((1, 0, 0), (0, math.cos(a), -math.sin(a)), (0, math.sin(a), math.cos(a))))
+    z = np.array(((math.cos(b), -math.sin(b), 0), (math.sin(b), math.cos(b), 0), (0, 0, 1)))
+    return z @ x
+
+
+#: name -> (rotation, shift): the frames every configuration is repeated in.
+FRAMES = {
+    "as built": (np.eye(3), np.zeros(3)),
+    "moved": (np.eye(3), np.array((13., -7., 5.))),
+    "turned": (_rotation(), np.array((1., 2., 3.))),
+    "far": (np.eye(3), np.array((3e6, -2e6, 1e6))),
+    "far and turned": (_rotation(), np.array((-4e6, 1e6, 2e6))),
+}
+
+
+@pytest.fixture(params=list(FRAMES))
+def frame(request):
+    return FRAMES[request.param]
+
+
+class _Built:
+    """A model whose every point is placed by one rigid motion."""
+
+    def __init__(self, frame=FRAMES["as built"]):
+        self.turn, self.shift = frame
+        self.model = GeometryModel()
+        self.tol = max(1e-9, 1e-12 * (20. + float(np.abs(self.shift).max())))
+
+    def at(self, point):
+        return self.turn @ np.asarray(point, dtype=float) + self.shift
+
+    def point(self, point):
+        return self.model.add_point(*map(float, self.at(point)))
+
+    def vertex(self, point):
+        return EntityRef("vertex", self.point(point))
+
+    def line(self, a, b):
+        return EntityRef("edge", self.model.add_line(self.point(a), self.point(b)))
+
+    def arc(self, a, via, b):
+        return EntityRef("edge", self.model.add_arc(self.point(a), self.point(via), self.point(b)))
+
+    def spline(self, controls):
+        ids = [self.point(p) for p in controls]
+        return EntityRef("edge", self.model.add_spline(ids[0], ids[1:-1], ids[-1]))
+
+    def ring(self, centre, radius):
+        """A full circle of four arcs on shared vertices."""
+
+        c = np.asarray(centre, dtype=float)
+        at = [self.point(c + radius * np.array((math.cos(k * H), math.sin(k * H), 0.))) for k in range(8)]
+        return [self.model.add_arc(at[2 * k], at[2 * k + 1], at[(2 * k + 2) % 8]) for k in range(4)]
+
+    def circle_arc(self, centre, radius, first, last):
+        c = np.asarray(centre, dtype=float)
+
+        def on(angle):
+            return c + radius * np.array((math.cos(angle), math.sin(angle), 0.))
+
+        return self.arc(on(first), on(0.5 * (first + last)), on(last))
+
+    def loop(self, points):
+        vertices = [self.point(p) for p in points]
+        return [self.model.add_line(a, b) for a, b in zip(vertices, vertices[1:] + vertices[:1])]
+
+    def plate(self, points, holes=(), stored=False, **arguments):
+        if stored:
+            arguments["surface"] = Plane(tuple(self.at((0, 0, points[0][2]))), tuple(self.turn @ (1., 0., 0.)),
+                                         tuple(self.turn @ (0., 1., 0.)))
+        face = self.model.add_face(self.loop(points), **arguments)
+        if holes:
+            trim_face(self.model, face, [[OrientedEdge(e, True) for e in self.loop(hole)] for hole in holes])
+        return EntityRef("face", face)
+
+    def check(self, a, b, expected, *, slack=1., accuracy="exact"):
+        """The distance both ways round, and witnesses on the entities that far apart."""
+
+        for first, second in ((a, b), (b, a)):
+            made = measure(self.model, (first, second), quantity="distance")
+            assert (made.kind, made.unit, made.accuracy) == ("distance", "m", accuracy), made.note
+            assert made.value == pytest.approx(expected, rel=0., abs=slack * self.tol)
+            p, q = (np.asarray(w) for w in made.witnesses)
+            assert float(np.linalg.norm(p - q)) == pytest.approx(made.value, rel=0., abs=slack * self.tol)
+        return made
+
+
+def _approximate(model, a, b, expected, slack=1e-6):
+    """A sampled answer: marked, explained, and close to the hand-derived value on these smooth faces."""
+
+    for first, second in ((a, b), (b, a)):
+        made = measure(model, (first, second))
+        assert made.accuracy == "approximate" and "the real one can be smaller" in made.note
+        assert made.value == pytest.approx(expected, rel=0., abs=slack)
+        p, q = (np.asarray(w) for w in made.witnesses)
+        assert float(np.linalg.norm(p - q)) == pytest.approx(made.value, rel=0., abs=1e-9)
+    return made
+
+
+# ------------------------------------------------------------------ the "wrong today" table
+
+
+@pytest.mark.parametrize("stored", [True, False])
+def test_a_point_on_a_plate(frame, stored):
+    made = _Built(frame)
+    face = made.plate(RECTANGLE, stored=stored)
+    for point in ((2., 1.5, 0.), (1.03, 1.01, 0.), (3.9, 2.9, 0.)):
+        made.check(made.vertex(point), face, 0.)
+
+
+@pytest.mark.parametrize("stored", [True, False])
+def test_a_point_above_a_plate(frame, stored):
+    made = _Built(frame)
+    face = made.plate(RECTANGLE, stored=stored)
+    for point in ((2.03, 1.51, 2.), (.01, .02, -2.), (3.3, 2.7, 2.)):
+        made.check(made.vertex(point), face, 2.)
+
+
+def test_a_point_on_a_line(frame):
+    made = _Built(frame)
+    line = made.line((0, 0, 0), (4, 0, 0))
+    made.check(made.vertex((1.03, 0, 0)), line, 0.)
+
+
+def test_two_crossing_lines(frame):
+    made = _Built(frame)
+    made.check(made.line((0, 0, 0), (4, 0, 0)), made.line((1.03, -2, 0), (1.03, 2.06, 0)), 0.)
+
+
+# ------------------------------------------------------------------ points and curves
+
+
+def test_two_vertices_are_unchanged():
+    model = GeometryModel()
+    a, b = model.add_point(.1, .2, .3), model.add_point(7.7, -3.1, 1e-3)
+    pa, pb = model.vertex_position(a), model.vertex_position(b)
+    made = measure(model, (EntityRef("vertex", a), EntityRef("vertex", b)))
+    assert made.value == float(np.linalg.norm((pa[None, None, :] - pb[None, None, :]), axis=2)[0, 0])
+    assert made.witnesses == (tuple(pa), tuple(pb))
+
+
+def test_points_and_a_line(frame):
+    made = _Built(frame)
+    line = made.line((0, 0, 0), (4, 0, 0))
+    made.check(made.vertex((2.01, 3, 4)), line, 5.)
+    made.check(made.vertex((7, 4, 0)), line, 5.)
+    made.check(made.vertex((-3, 0, 4)), line, 5.)
+
+
+def test_points_and_an_arc(frame):
+    made = _Built(frame)
+    arc = made.circle_arc((0, 0, 0), 2., 0., Q)
+    made.check(made.vertex((3, 3, 0)), arc, 3 * math.sqrt(2) - 2)
+    made.check(made.vertex((.3, .4, 0)), arc, 1.5)
+    made.check(made.vertex((3, -1, 0)), arc, math.sqrt(2))       # beyond the end
+    made.check(made.vertex((0, 0, 0)), arc, 2.)                  # the centre
+    made.check(made.vertex((0, 0, 1.5)), arc, 2.5)               # on the axis
+    made.check(made.vertex((-2, 0, 0)), arc, math.sqrt(8))
+
+
+def test_straight_edges(frame):
+    made = _Built(frame)
+    base = made.line((0, 0, 0), (4, 0, 0))
+    made.check(base, made.line((1.3, -1, 2), (1.3, 1, 2)), 2.)                  # skew
+    made.check(base, made.line((1, 3, 0), (9, 3, 0)), 3.)                       # parallel
+    made.check(base, made.line((7, 4, 0), (7, 9, 0)), 5.)                       # ends
+    made.check(base, made.line((4, 0, 0), (5, 2, 0)), 0.)                       # shared end
+    made.check(base, made.line((1, 0, 0), (2, 0, 0)), 0.)                       # overlapping
+
+
+def test_an_arc_and_a_line(frame):
+    made = _Built(frame)
+    arc = made.circle_arc((0, 0, 0), 2., 0., Q)
+    made.check(arc, made.line((4, 0, 0), (0, 4, 0)), 2 * math.sqrt(2) - 2)
+    made.check(arc, made.line((0, 0, 0), (3, 3.3, 0)), 0.)                      # crossing
+    made.check(arc, made.line((4, 0, 1), (0, 4, 1)), math.hypot(2 * math.sqrt(2) - 2, 1.))
+
+
+def test_two_arcs(frame):
+    made = _Built(frame)
+    left = made.circle_arc((0, 0, 0), 1., -H, H)
+    made.check(left, made.circle_arc((5, 0, 0), 1., math.pi - H, math.pi + H), 3.)
+    made.check(left, made.circle_arc((1.5, 0, 0), 1., math.pi - H - .3, math.pi + H), 0.)     # crossing
+    made.check(made.circle_arc((0, 0, 0), 1., 0., Q), made.circle_arc((0, 0, 3), 1., 0., Q), 3.)
+
+
+def test_concentric_arcs():
+    made = _Built()
+    made.check(made.circle_arc((0, 0, 0), 1., 0., Q), made.circle_arc((0, 0, 0), 2., 0., Q), 1.)
+
+
+def test_coaxial_arcs(frame):
+    made = _Built(frame)
+    inner = made.circle_arc((0, 0, 0), 1., 0., H)
+    made.check(inner, made.circle_arc((0, 0, 0), 2., Q, math.pi), math.sqrt(5 - 4 * math.cos(H)))
+    made.check(inner, made.circle_arc((0, 0, 2), 1., .1, 1.), 2.)
+    made.check(inner, made.circle_arc((0, 0, 0), 1., H, Q), 0.)
+
+
+def test_a_round_hole_over_another(frame):
+    made = _Built(frame)
+    plates = []
+    for z in (0., 2.):
+        face = made.plate([(x, y, z) for x, y, _z in RECTANGLE])
+        trim_face(made.model, face.id, [[OrientedEdge(edge, True) for edge in made.ring((2, 1.5, z), .5)]])
+        plates.append(face)
+    made.check(*plates, 2.)
+
+
+def test_a_spline_edge(frame):
+    made = _Built(frame)
+    parabola = made.spline([(0, 0, 0), (2, 2, 0), (4, 0, 0)])      # y = 4 t (1 - t), x = 4 t
+    for other, expected in ((made.vertex((2, 3, 0)), 2.), (made.line((0, 3, 0), (4, 3, 0)), 2.),
+                            (made.line((2, -1, 0), (2, 3, 0)), 0.)):
+        _approximate(made.model, other, parabola, expected)
+
+
+# ------------------------------------------------------------------ flat faces
+
+
+@pytest.mark.parametrize("stored", [True, False])
+def test_beyond_the_sides_of_a_plate(frame, stored):
+    made = _Built(frame)
+    face = made.plate(RECTANGLE, stored=stored)
+    made.check(made.vertex((5, 1.5, 0)), face, 1.)
+    made.check(made.vertex((5, 4, 1)), face, math.sqrt(3))
+    made.check(made.vertex((2.2, -3, 4)), face, 5.)
+
+
+def test_a_square_hole(frame):
+    made = _Built(frame)
+    face = made.plate(RECTANGLE, [SQUARE_HOLE])
+    made.check(made.vertex((1.5, 1.5, 1)), face, math.hypot(1, .5))
+    made.check(made.vertex((1.2, 1.5, 0)), face, .2)
+    made.check(made.vertex((.5, .5, 2)), face, 2.)
+
+
+@pytest.mark.parametrize("stored", [True, False])
+def test_a_round_hole(stored):
+    made = _Built()
+    face = made.plate(RECTANGLE, stored=stored)
+    if stored:          # punch_hole refuses this plate (project_to_face, a separate fault)
+        trim_face(made.model, face.id, [[OrientedEdge(edge, True) for edge in made.ring((1, 2, 0), .5)]])
+    else:
+        punch_hole(made.model, face.id, (1., 2., 0.), .5)
+    made.check(made.vertex((1, 2, 2)), face, math.hypot(2, .5))
+    made.check(made.vertex((1.2, 2, 0)), face, .3)
+    made.check(made.vertex((3, 2, 2)), face, 2.)
+
+
+@pytest.mark.parametrize("stored", [True, False])
+def test_an_l_shaped_plate(frame, stored):
+    made = _Built(frame)
+    face = made.plate(L_SHAPE, stored=stored)
+    made.check(made.vertex((3, 3, 0)), face, 2.)
+    made.check(made.vertex((3, 3, 1)), face, math.sqrt(5))
+    made.check(made.vertex((.5, 3.5, 1)), face, 1.)
+
+
+def test_a_half_disc(frame):
+    made = _Built(frame)
+    a, b, top, centre = (made.point(p) for p in ((5, 0, 0), (-5, 0, 0), (0, 5, 0), (0, 0, 0)))
+    face = EntityRef("face", made.model.add_face(
+        [made.model.add_arc(a, top, b), made.model.add_line(b, centre), made.model.add_line(centre, a)]))
+    made.check(made.vertex((0, 7, 0)), face, 2.)
+    made.check(made.vertex((3, 3, 4)), face, 4.)
+    made.check(made.vertex((4.8, 4.8, 0)), face, 4.8 * math.sqrt(2) - 5)
+
+
+@pytest.mark.parametrize("stored", [True, False])
+def test_edges_and_a_plate(frame, stored):
+    made = _Built(frame)
+    face = made.plate(RECTANGLE, [SQUARE_HOLE], stored=stored)
+    made.check(made.line((3, 2, -1), (3.2, 2.2, 1)), face, 0.)                  # pierces it
+    made.check(made.line((2.5, .5, .7), (3.5, 2.5, .7)), face, .7)              # parallel inside
+    made.check(made.line((-3, 1, .7), (9, 1, .7)), face, .7)                    # parallel, running over
+    made.check(made.line((1.5, 1.5, -1), (1.5, 1.5, 1)), face, .5)              # through the hole
+    made.check(made.line((6, 1, -1), (6, 1, 1)), face, 2.)                      # crosses the plane outside
+    made.check(made.line((3, 2, .4), (3.5, 2.5, 3)), face, .4)                  # an end inside
+    made.check(made.line((8, 1, 2), (3, 1, -.5)), face, 0.)                     # tilted through
+
+
+def test_arcs_and_a_plate(frame):
+    made = _Built(frame)
+    face = made.plate(RECTANGLE)
+    made.check(made.arc((1, 1.5, 2), (2, 1.5, .5), (3, 1.5, 2)), face, .5)      # lowest point inside
+    made.check(made.arc((1, 1.5, 1), (2, 1.5, -.5), (3, 1.5, 1)), face, 0.)     # dips through
+    made.check(made.arc((5, 1.5, 1), (6, 1.5, -.5), (7, 1.5, 1)), face, _arc_to_point((6, 1), 1.5, (4, 0)))
+
+
+def _arc_to_point(low, radius_unused, target):
+    """The arc of ``test_arcs_and_a_plate``: circle through (-1, 1), (0, -0.5), (1, 1) about ``low``."""
+
+    centre_z = (1. + 1. - .25) / (2 * 1.5)                  # 1 + (1 - c)^2 = (c + .5)^2
+    radius = centre_z + .5
+    return math.hypot(target[0] - low[0], target[1] - centre_z) - radius
+
+
+def test_a_spline_edge_and_a_plate():
+    made = _Built()
+    face = made.plate(RECTANGLE)
+    # z = 2 t^2 - 2 t + 1 has its least value 1/2 at t = 1/2.
+    _approximate(made.model, made.spline([(1, 1, 1), (2, 1, 0), (3, 1, 1)]), face, .5)
+
+
+@pytest.mark.parametrize("stored", [True, False])
+def test_two_plates(frame, stored):
+    made = _Built(frame)
+    big = made.plate(RECTANGLE, stored=stored)
+    over = made.plate([(1, 1, 2), (6, 1, 2), (6, 2, 2), (1, 2, 2)])
+    made.check(big, over, 2.)
+    inside = made.plate([(2, 1, 0), (3, 1, 0), (3, 2, 0)])
+    made.check(big, inside, 0.)                                                 # coplanar containment
+    above = made.plate([(2, 1, .3), (3, 1, .3), (3, 2, .3)])
+    made.check(big, above, .3)                                                  # within the projection
+    beside = made.plate([(5, 1, 0), (6, 1, 0), (6, 2, 0)])
+    made.check(big, beside, 1.)
+    crossing = made.plate([(2, .5, -1), (2, 2.5, -1), (2, 2.5, 1), (2, .5, 1)])
+    made.check(big, crossing, 0.)                                               # only the small one's sides pierce
+    made.check(big, big, 0.)
+
+
+def test_a_plate_in_the_hole_of_another(frame):
+    made = _Built(frame)
+    holed = made.plate(RECTANGLE, [SQUARE_HOLE])
+    plug = made.plate([(1.25, 1.3, 0), (1.75, 1.3, 0), (1.75, 1.6, 0), (1.25, 1.6, 0)])
+    made.check(holed, plug, .25)
+    pin = made.plate([(1.4, 1.5, -1), (1.6, 1.5, -1), (1.6, 1.5, 1), (1.4, 1.5, 1)])
+    made.check(holed, pin, .4)
+
+
+def test_a_square_in_the_notch_of_an_l(frame):
+    made = _Built(frame)
+    made.check(made.plate(L_SHAPE), made.plate([(2, 2.5, 0), (3, 2.5, 0), (3, 3.5, 0), (2, 3.5, 0)]), 1.)
+
+
+def test_many_plates_are_measured_quickly():
+    made = _Built()
+    faces = [made.plate([(5 * k, 0, 0), (5 * k + 4, 0, 0), (5 * k + 4, 3, 0), (5 * k, 3, 0)]) for k in range(20)]
+    vertex = made.vertex((2, 1, 1))
+    for k, face in enumerate(faces):
+        made.check(vertex, face, 1. if k == 0 else math.hypot(5 * k - 2, 1.))
+
+
+@pytest.mark.parametrize("stored, off", [(True, 1e-8), (False, 1e-8), (False, 1e-6), (False, .1)])
+def test_a_warped_plate_is_approximate(stored, off):
+    made = _Built()
+    corners = [(0, 0, 0), (4, 0, 0), (4, 3, off), (0, 3, 0)]
+    face = EntityRef("face", made.model.add_face(made.loop(corners), surface=XY if stored else None))
+    _approximate(made.model, made.vertex((2, 1.5, 2)), face, 2., slack=.3 * off + 1e-6)
+    _approximate(made.model, made.vertex((5, 0, 0)), face, 1.)
+
+
+def test_a_plate_with_a_spline_side():
+    made = _Built()
+    corners = [made.point(p) for p in ((0, 0, 0), (4, 0, 0), (4, 3, 0), (0, 3, 0))]
+    side = made.model.add_spline(corners[1], [made.point((6, 1.5, 0))], corners[2])     # reaches x = 5
+    edges = [made.model.add_line(corners[0], corners[1]), side, made.model.add_line(corners[2], corners[3]),
+             made.model.add_line(corners[3], corners[0])]
+    face = EntityRef("face", made.model.add_face(edges))
+    _approximate(made.model, made.vertex((4.9, 1.5, 1)), face, 1.)                      # over the bulge
+    _approximate(made.model, made.vertex((8, 1.5, 0)), face, 3.)
+
+
+# ------------------------------------------------------------------ cylinders and cones
+
+
+def _cylinder_face(model, support, r0, r1, loop, holes=()):
+    height = support.height
+
+    def edges(points):
+        def point(angle, z):
+            r = r0 + (r1 - r0) * z / height
+            return (r * math.cos(angle), r * math.sin(angle), z)
+
+        made = [None if (r0 + (r1 - r0) * z / height) == 0 else None for _a, z in points]
+        ids = []
+        for a, z in points:
+            ids.append(model.add_point(*point(a, z)))
+        made = []
+        for k, (a, b) in enumerate(zip(points, points[1:] + points[:1])):
+            first, last = ids[k], ids[(k + 1) % len(points)]
+            if a[1] == b[1]:
+                made.append(model.add_arc(first, model.add_point(*point((a[0] + b[0]) / 2, a[1])), last))
+            else:
+                made.append(model.add_line(first, last))
+        return made
+
+    face = model.add_face(edges(loop), surface=support)
+    if holes:
+        model._put_entity("face", replace(model.faces[face], holes=tuple(
+            tuple(OrientedEdge(edge, True) for edge in edges(hole)) for hole in holes)))
+    return EntityRef("face", face)
+
+
+def _quarter(holes=(), sweep=2. * math.pi):
+    model = GeometryModel()
+    support = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 2., 3., 0., sweep)
+    face = _cylinder_face(model, support, 2., 2., [(0., 0.), (Q, 0.), (Q, 3.), (0., 3.)], holes)
+    return model, face
+
+
+def _to(model, face, point, expected):
+    vertex = EntityRef("vertex", model.add_point(*map(float, point)))
+    for pair in ((vertex, face), (face, vertex)):
+        made = measure(model, pair)
+        assert made.value == pytest.approx(expected, rel=0., abs=1e-9)
+        p, q = (np.asarray(w) for w in made.witnesses)
+        assert float(np.linalg.norm(p - q)) == pytest.approx(made.value, abs=1e-9)
+
+
+def _polar(radius, angle, z):
+    return (radius * math.cos(angle), radius * math.sin(angle), z)
+
+
+def test_a_point_and_a_partial_cylinder():
+    model, face = _quarter()
+    _to(model, face, _polar(5., .5, 1.), 3.)
+    _to(model, face, _polar(.5, 1.1, 1.3), 1.5)
+    _to(model, face, _polar(2., .5, 1.), 0.)
+    _to(model, face, (-5., 0., 1.), math.sqrt(29))               # the far side: the ruling at 90 degrees
+    _to(model, face, _polar(2., H, 5.), 2.)                      # above the top arc
+    _to(model, face, _polar(5., H, 5.), math.hypot(3., 2.))
+
+
+def test_a_point_on_the_axis_of_a_cylinder():
+    model, face = _quarter()
+    _to(model, face, (0., 0., 1.), 2.)
+    _to(model, face, (0., 0., 5.), math.sqrt(8))
+
+
+def test_a_point_and_a_cylinder_with_a_hole():
+    model, face = _quarter([[(.3, .5), (1.1, .5), (1.1, 2.5), (.3, 2.5)]])
+    _to(model, face, _polar(2., .7, 1.5), 4. * math.sin(.2))     # the nearest ruling of the hole, 0.4 rad off
+    _to(model, face, _polar(3., .2, 1.5), 1.)
+    model, face = _quarter([[(.3, .5), (1.1, .5), (1.1, 2.5), (.3, 2.5)]])
+    # On the axis at mid-height the circle meets the face beside the hole.
+    _to(model, face, (0., 0., 1.5), 2.)
+
+
+def test_a_point_and_full_turn_shells():
+    model = cylinder_shell(2., 3.)
+    faces = sorted(model.faces)
+    step = 2. * math.pi / len(faces)
+    values = []
+    for index in faces:
+        vertex = EntityRef("vertex", model.add_point(*_polar(5., .3 * step, 1.)))
+        values.append(measure(model, (vertex, EntityRef("face", index))).value)
+    assert min(values) == pytest.approx(3., abs=1e-9)
+
+
+def _tube():
+    model = GeometryModel()
+    loops = []
+    for z in (0., 1.):
+        vertices = [model.add_point(math.cos(a), math.sin(a), z) for a in (0., 2 * math.pi / 3, 4 * math.pi / 3)]
+        vias = [model.add_point(math.cos(a), math.sin(a), z) for a in (math.pi / 3, math.pi, 5 * math.pi / 3)]
+        loops.append([model.add_arc(vertices[k], vias[k], vertices[(k + 1) % 3]) for k in range(3)])
+    face = model.add_face(loops[0], surface=Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 1.))
+    model._put_entity("face", replace(model.faces[face], holes=(tuple(
+        OrientedEdge(edge, True) for edge in loops[1]),)))
+    return model, EntityRef("face", face)
+
+
+def test_a_tube_closed_by_two_circles_without_a_seam():
+    model, face = _tube()
+    _to(model, face, (3., 0., .5), 2.)
+    _to(model, face, (0., 0., .5), 1.)
+    _to(model, face, (0., 0., 3.), math.sqrt(5))
+
+
+def test_points_and_a_cone():
+    model = GeometryModel()
+    support = Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 3., 1., 2.)
+    face = _cylinder_face(model, support, 3., 1., [(0., 0.), (Q, 0.), (Q, 2.), (0., 2.)])
+    middle = np.array(_polar(2., H, 1.))
+    out = np.array((math.cos(H), math.sin(H), 1.)) / math.sqrt(2)
+    _to(model, face, middle + 1.5 * out, 1.5)
+    _to(model, face, middle - .5 * out, .5)
+    _to(model, face, (0., 0., 3.), math.sqrt(2))                 # the top arc, radius 1 at z = 2
+
+
+def test_a_point_beyond_the_apex_of_a_cone_sector():
+    model = GeometryModel()
+    base = [model.add_point(2, 0, 0), model.add_point(*_polar(2., H, 0.)), model.add_point(0, 2, 0)]
+    apex = model.add_point(0, 0, 1)
+    face = EntityRef("face", model.add_face(
+        [model.add_arc(*base), model.add_line(base[2], apex), model.add_line(apex, base[0])],
+        surface=Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 2., 0., 1.)))
+    _to(model, face, (0., 0., 2.), 1.)
+    _to(model, face, (-.1, -.1, 1.5), math.sqrt(.27))
+
+
+# ------------------------------------------------------------------ refusals
+
+
+def test_curved_faces_are_approximate_for_anything_but_a_point():
+    model, face = _quarter()                                                    # radius 2, 0 to 90 degrees, z 0 to 3
+    line = EntityRef("edge", model.add_line(model.add_point(5, 5, -1), model.add_point(5, 5, 4)))
+    made = _approximate(model, line, face, 5. * math.sqrt(2.) - 2.)
+    assert "exact from a point only" in made.note
+    _approximate(model, face, face, 0.)
+    flat = EntityRef("face", model.add_face([
+        model.add_line(a, b) for a, b in _ring(model, [(4, 0, 0), (6, 0, 0), (6, 2, 0)])]))
+    _approximate(model, flat, face, 2.)
+
+
+def test_a_sampled_cylinder_face_respects_its_trim_and_hole():
+    hole = [(.3, .2), (1.2, .2), (1.2, 2.8), (.3, 2.8)]
+    model, face = _quarter([hole])
+    # Along the azimuth .75 the hole is open from z .2 to 2.8: the nearest borders are the hole's upright sides.
+    over = EntityRef("edge", model.add_line(model.add_point(*_polar(2.5, .75, 1.4)), model.add_point(*_polar(2.5, .75, 1.6))))
+    expected = math.dist(_polar(2.5, .75, 1.5), _polar(2., .3, 1.5))
+    _approximate(model, over, face, expected)
+
+
+def test_a_tube_without_a_seam_is_refused_for_an_edge():
+    """Its loops hold no area in the sampled trim: only its edges would be seen."""
+
+    model, face = _tube()
+    line = EntityRef("edge", model.add_line(model.add_point(3, 0, .4), model.add_point(3, 0, .6)))
+    for pair in ((line, face), (face, line)):
+        with pytest.raises(GeometryError, match="cannot measure the distance between .*the trim of face"):
+            measure(model, pair)
+
+
+def _ring(model, points):
+    ids = [model.add_point(*map(float, p)) for p in points]
+    return list(zip(ids, ids[1:] + ids[:1]))
+
+
+def _face(model, points, **arguments):
+    return EntityRef("face", model.add_face([model.add_line(a, b) for a, b in _ring(model, points)], **arguments))
+
+
+WARPED = [(0, 0, 0), (4, 0, 0), (4, 3, 1), (0, 3, 0)]
+
+
+def _bow():
+    surface, build, face = bow_below_deck()
+    return build.model, EntityRef("face", face)
+
+
+def _ruled():
+    model = GeometryModel()
+    support = RuledSurface(np.array(((0., 0., 0.), (4., 0., 0.))), np.array(((0., 3., 0.), (4., 3., 1.))))
+    return model, _face(model, WARPED, surface=support)
+
+
+def _warped():
+    model = GeometryModel()
+    return model, _face(model, WARPED)
+
+
+def _extruded():
+    model = GeometryModel()
+    controls = ((0., 0., 0.), (1., 0., 2.), (2., 0., 0.))
+    support = ExtrudedSurface(BezierDirectrix(controls), (0., 1., 0.))
+    a, b, c, d = (model.add_point(*p) for p in ((0, 0, 0), (2, 0, 0), (2, 1, 0), (0, 1, 0)))
+    low, high = model.add_point(1, 0, 2), model.add_point(1, 1, 2)
+    edges = [model.add_spline(a, [low], b), model.add_line(b, c), model.add_spline(c, [high], d),
+             model.add_line(d, a)]
+    return model, EntityRef("face", model.add_face(edges, surface=support))
+
+
+@pytest.mark.parametrize("make", [_ruled, _warped])
+def test_a_warped_face_is_approximate(make):
+    model, face = make()                        # S(u, v) = (4 u, 3 v, u v)
+    normal = np.array((-.5 * 3., -.5 * 4., 12.))
+    normal /= np.linalg.norm(normal)
+    point = np.array((2., 1.5, .25)) + 2. * normal
+    vertex = EntityRef("vertex", model.add_point(*map(float, point)))
+    _approximate(model, vertex, face, 2.)
+    _approximate(model, face, face, 0.)
+
+
+def test_an_extruded_face_is_approximate():
+    model, face = _extruded()                   # the parabola z = 2 x - x^2, highest at (1, y, 1)
+    _approximate(model, EntityRef("vertex", model.add_point(1., .5, 3.)), face, 2.)
+    line = EntityRef("edge", model.add_line(model.add_point(1, -1, 3), model.add_point(1, 2, 3)))
+    _approximate(model, line, face, 2.)
+
+
+def test_the_cut_bow_is_approximate_and_not_its_whole_surface():
+    model, face = _bow()
+    surface = model.faces[face.id].surface
+    u = np.linspace(0., 1., 201)
+    uv = np.column_stack((np.repeat(u, 201), np.tile(u, 201)))
+    points = np.asarray(surface.evaluate_many(uv))
+    for at in ((.5, .3), (.5, .98)):            # on the face, and on the part cut away
+        spot = np.asarray(surface.evaluate_many(np.array([at])))[0]
+        made = measure(model, (EntityRef("vertex", model.add_point(*map(float, spot))), face))
+        assert made.accuracy == "approximate"
+        kept = points[uv[:, 1] <= .75]          # the deck cuts the bow at v = 3/4
+        sampled = float(np.linalg.norm(kept - spot, axis=1).min())
+        assert made.value <= sampled + 1e-9 and (made.value > .1) == (sampled > .1)
+
+
+# ------------------------------------------------------------------ the findings of the review of 632df750
+
+
+def _to_face(model, point, face):
+    return measure(model, (EntityRef("vertex", model.add_point(*point)), EntityRef("face", face)))
+
+
+def test_a_gap_between_two_edge_ends_does_not_open_a_flat_face():
+    """Finding 1: 0.5 for the centre of a unit square."""
+
+    model = GeometryModel()
+    a, b, c, d, e = (model.add_point(*p) for p in ((0, 0, 0), (1, 0, 0), (1, .5, 0), (1, 1, 0), (0, 1, 0)))
+    knots = (0., 0., 1., 1.)
+    low = model.add_curve(b, c, NurbsCurve(1, knots, ((1., 0., 0.), (1., .5 - 5e-10, 0.))))
+    high = model.add_curve(c, d, NurbsCurve(1, knots, ((1., .5 + 5e-10, 0.), (1., 1., 0.))))
+    face = model.add_face([model.add_line(a, b), low, high, model.add_line(d, e), model.add_line(e, a)], surface=XY)
+    made = _to_face(model, (.5, .5, 0), face)
+    assert made.accuracy == "approximate" and made.value <= 1e-6
+
+
+def test_circular_edges_that_do_not_quite_meet_are_not_exact():
+    """Finding 1 for the edges of the exact scope: the gap is over an eighth of the tolerance."""
+
+    for gap, accuracy in ((0., "exact"), (5e-10, "approximate")):
+        model = GeometryModel()
+        a, b = model.add_point(1, 0, 0), model.add_point(-1, 0, 0)
+        half = model.add_curve(a, b, EllipticArc((gap, 0., 0.), (1., 0., 0.), (0., 1., 0.), 0., math.pi))
+        middle = model.add_point(0, 0, 0)
+        face = model.add_face([half, model.add_line(b, middle), model.add_line(middle, a)], surface=XY)
+        made = _to_face(model, (0., .5, 0.), face)
+        assert made.accuracy == accuracy and made.value <= 1e-6
+
+
+def test_an_intersection_curve_is_not_exact():
+    """Finding 2: a raw curve point over 100 m off its own surfaces was taken as proof of a distance of 0."""
+
+    first = Cylinder((0, 0, 0), (0, 0, 1), (math.cos(.3), math.sin(.3), 0), 10, 20)
+    second = Cylinder((-20, 0, 0), (1, 0, 0), (0, 1, 0), 2.5, 40)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        for curve in charts_support(first, second).curves:
+            model = GeometryModel()
+            a, b = (model.add_point(*p) for p in curve.evaluate(np.array((0., 1.))))
+            edge = EntityRef("edge", model.add_curve(a, b, curve))
+            made = measure(model, (EntityRef("vertex", a), edge))
+            assert made.accuracy == "approximate" and "QuadricIntersectionCurve" in made.note
+
+
+@pytest.mark.parametrize("cone", [True, False])
+@pytest.mark.parametrize("radius, z", [(1., 0.), (1e-3, 1e3), (1e-5, 1e9)])
+def test_a_ring_round_a_cone_or_cylinder_is_never_missed(cone, radius, z):
+    """Finding 4: the ray was shifted past the whole surface."""
+
+    model = GeometryModel()
+
+    def ring(height):
+        arcs = [EllipticArc((0, 0, z + height), (radius, 0, 0), (0, radius, 0), k * math.tau / 3, math.tau / 3)
+                for k in range(3)]
+        ids = [model.add_point(*arc.evaluate(0.)) for arc in arcs]
+        return tuple(OrientedEdge(model.add_curve(ids[k], ids[(k + 1) % 3], arc), True) for k, arc in enumerate(arcs))
+
+    frame = (0, 0, z), (0, 0, 1), (1, 0, 0)
+    support = Cone(*frame, 0., radius, 1.) if cone else Cylinder(*frame, radius, 1.)
+    face = EntityRef("face", model.add_face([use.edge for use in ring(1.)], surface=support))
+    if not cone:
+        model._put_entity("face", replace(model.faces[face.id], holes=(ring(0.),)))
+    for height in (0., .5):
+        at = (height * radius if cone else radius, 0, z + height)
+        vertex = EntityRef("vertex", model.add_point(*at))
+        try:
+            made = measure(model, (vertex, face))
+        except GeometryError as error:
+            assert radius == 1e-5 and "cannot measure the distance" in str(error)
+        else:
+            assert made.accuracy == "exact" and made.value <= max(1e-9, 1e-12 * z)
+
+
+def test_a_nearly_circular_ellipse_is_not_a_circle():
+    """Finding 5: 5e-7 for a point on the arc, at a tolerance of 1e-9."""
+
+    model = GeometryModel()
+    r = 1e3
+    for skew, accuracy in ((0., "exact"), (5e-7, "approximate")):
+        curve = EllipticArc((-r, 0, 0), (r, 0, 0), (skew, r, 0), 0, 1e-1)
+        for arc in (curve, curve.subcurve(.9, .1)):
+            a, b = (model.add_point(*p) for p in arc.evaluate(np.array((0., 1.))))
+            edge = EntityRef("edge", model.add_curve(a, b, arc))
+            made = measure(model, (EntityRef("vertex", model.add_point(*arc.evaluate(.37))), edge))
+            assert made.accuracy == accuracy
+            assert made.value <= (1e-9 if accuracy == "exact" else 1e-6)
+
+
+def test_a_slightly_warped_face_is_not_flattened():
+    """Finding 6: 1.28e-8 for a point on the face, at a tolerance of 1e-9."""
+
+    model = GeometryModel()
+    face = _face(model, [(0, 0, 0), (1, 0, 0), (1, 1, 8e-8), (0, 1, 0)])
+    made = _to_face(model, model.face_point(face.id, .1, .9), face.id)
+    assert made.accuracy == "approximate" and "not flat" in made.note
+
+
+@pytest.mark.parametrize("trap", ["ignore", "raise"])
+def test_an_overflow_is_a_typed_refusal(trap):
+    """Finding 8: ``inf``, or a raw ``FloatingPointError``."""
+
+    model = GeometryModel()
+    near, far = (EntityRef("vertex", model.add_point(x, 0, 0)) for x in (0, 1e200))
+    line = EntityRef("edge", model.add_line(model.add_point(0, 1, 0), model.add_point(1, 1, 0)))
+    with np.errstate(over=trap):
+        for pair in ((near, far), (far, near), (line, far)):
+            with pytest.raises(GeometryError, match="cannot measure the distance"):
+                measure(model, pair)
+
+
+# ------------------------------------------------------------------ against an independent truth
+
+
+def _gap(p, q):
+    """The distance of two axis-parallel boxes ``(low, high)``."""
+
+    return float(np.linalg.norm(np.maximum(0., np.maximum(p[0] - q[1], q[0] - p[1]))))
+
+
+@pytest.mark.parametrize("frame", ["as built", "turned", "far and turned"], indirect=True)
+def test_stepped_plates_agree_with_the_boxes_they_are_made_of(frame):
+    """Random stepped plates on a lattice, in the three coordinate planes: touching, coplanar and crossing pairs."""
+
+    rng = np.random.default_rng(20261230)
+    made = _Built(frame)
+
+    def plate():
+        steps, corner, axis = rng.integers(1, 4, rng.integers(1, 5)), rng.integers(-3, 4, 3), int(rng.integers(3))
+
+        def at(x, y):
+            return corner + np.insert(np.array((x, y), dtype=float), axis, 0.)
+
+        outline = [(0, 0), (len(steps), 0)]
+        for k in reversed(range(len(steps))):
+            outline += [(k + 1, steps[k]), (k, steps[k])]
+        outline = [p for k, p in enumerate(outline) if p != outline[k - 1]]
+        boxes = [(at(k, 0), at(k + 1, height)) for k, height in enumerate(steps)]
+        return EntityRef("face", made.model.add_face(made.loop([at(*p) for p in outline]))), boxes
+
+    plates = [plate() for _ in range(12)]
+    dots = []
+    for _ in range(12):
+        point = rng.integers(-12, 18, 3) / 4
+        dots.append((made.vertex(point), [(point, point)]))
+    for k, (face, boxes) in enumerate(plates):
+        for other, others in plates[k + 1:k + 5] + dots:
+            made.check(other, face, min(_gap(p, q) for p in boxes for q in others))

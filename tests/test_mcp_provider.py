@@ -11,7 +11,7 @@ from anygeometry import EntityRef, GeometryModel, read_geometry, write_geometry
 from anygeometry.automation import describe_capabilities
 from anygeometry.automation.planning import _OPERATIONS, _OPTIONAL, _PORTS, _REQUIRED
 from anygeometry.editing import measure
-from anygeometry.mcp_provider import provider
+from anygeometry.mcp_provider import ProviderError, provider
 from anygeometry.operations import punch_hole
 
 TARGET = "anygeometry.mcp_provider:provider"
@@ -235,7 +235,31 @@ def opened(session, tmp_path, model, name="model.json"):
     return session.call("open", {"path": name, "discard_changes": True})
 
 
-def test_distance_to_a_face_is_refused_because_samples_ignore_the_trim(session, tmp_path):
+def test_a_distance_and_a_normal_say_how_good_they_are(session, tmp_path):
+    model = GeometryModel()
+    a, b, c, d = model.add_points(((0, 0, 0), (4, 0, 0), (1, -1, 0), (1, 1, 0)))
+    model.add_line(a, b), model.add_line(c, d)
+    model.add_spline(*model.add_points(((0, 5, 0),)), model.add_points(((2, 7, 0),)), *model.add_points(((4, 5, 0),)))
+    model.add_plate(model.add_points(((0, 0, 9), (2, 0, 9), (2, 2, 9), (0, 2, 9))))
+    opened(session, tmp_path, model)
+
+    def ask(quantity, *handles):
+        return session.call("query", {"operation": "measure", "quantity": quantity,
+                                      "handles": [{"kind": kind, "id": number} for kind, number in handles]})
+
+    crossing = ask("distance", ("edge", 1), ("edge", 2))
+    assert (crossing["accuracy"], crossing["note"]) == ("exact", "") and crossing["value"] == pytest.approx(0, abs=1e-9)
+    spline = ask("distance", ("edge", 1), ("edge", 3))
+    assert spline["accuracy"] == "approximate" and "Spline" in spline["note"] and "can be smaller" in spline["method"]
+    normal = ask("normal", ("face", 1))
+    assert normal["accuracy"] == "exact" and normal["witnesses"] == [[1, 1, 9]]
+    assert not {"accuracy", "note"} & set(ask("length", ("edge", 1)))
+    with pytest.raises(ProviderError, match="circular arc") as caught:
+        ask("radius", ("edge", 1))
+    assert caught.value.code == "UNSUPPORTED"
+
+
+def test_distance_to_a_face_is_not_offered(session, tmp_path):
     model = GeometryModel()
     model.add_plate(model.add_points(((0, 0, 0), (2, 0, 0), (2, 2, 0), (0, 2, 0))))
     punch_hole(model, 1, (1, 1, 0), 0.5)
