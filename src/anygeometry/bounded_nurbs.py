@@ -160,14 +160,16 @@ def _candidate(model, handles, policy, qualification, *, require_cells):
         CURRENT_WORK.reset(token)
 
 
-def plan_bounded(model, handles, policy, qualification=None, *, stored_policy=None, check_faces_once=False):
+def plan_bounded(model, handles, policy, qualification=None, *, stored_policy=None, check_faces_once=True):
     # ``policy`` is the caller's object (pinned in _candidate); ``stored_policy`` (default the same)
     # is only what the issued plan stores. ``check_faces_once``: a face found valid is not checked again in this call
     # (``face_check_memory``), so a call can pass that would use up its work limit by checking it many times.
+    # ``plan_imprint`` asks for no memory: its refusals stay as they are.
     if check_faces_once:
         from .face_check_memory import checking_faces_once
         with checking_faces_once(model, handles, policy):
-            return plan_bounded(model, handles, policy, qualification, stored_policy=stored_policy)
+            return plan_bounded(model, handles, policy, qualification, stored_policy=stored_policy,
+                                check_faces_once=False)
     from .batch_intersections import IntersectionPlan, _plan_content, _policy
     from .intersections import _require_ordinary_operands
     _require_ordinary_operands(model, handles)

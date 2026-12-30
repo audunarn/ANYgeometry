@@ -3623,7 +3623,7 @@ def plan_intersections(model, operands, *, policy, reuse=None, _parallel_control
         return existing
     native=capture_native_supports(model) if _epoch_plan_required(model) else None
     if effective.face_connections and handles_bounded(model, handles):
-        plan = plan_bounded(model, handles, effective, stored_policy=stored, check_faces_once=True)
+        plan = plan_bounded(model, handles, effective, stored_policy=stored)
         if native is not None:
             if capture_native_supports(model) != native:
                 raise GeometryError('bounded epoch source native geometry changed during planning')
