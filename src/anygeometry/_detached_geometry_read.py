@@ -87,16 +87,27 @@ class NumericalBoundary:
 def _material_context():
     from . import material_regions as mr, nurbs as n, surfaces as s
     from .definition_binding import definition_checksum
+    backend, surface = n.backend, n._surface_reference
     functions = (mr._rows,mr._support_positions,mr._surface_derivatives_many,
         s._surface_derivatives_many,s.Plane.evaluate,n.NurbsSurface.evaluate,
         n.NurbsSurface.evaluate_many,n.NurbsSurface.derivatives_many,
         n._parameters,n._map,n._pair,n._real,n._scaled_weights,n._inward_spans,
-        n._reference.find_spans,n._reference.basis_derivatives)
-    return ((n.NurbsSurface,s.Plane,n._reference,mr.np,n.np,s.np),
+        n._reference.find_spans,n._reference.basis_derivatives,n.NurbsSurface._chart_values,
+        backend.bspline_surface,backend._aligned,backend._native_bspline_surface_evaluate,
+        backend.bspline_surface_evaluate,backend._SURFACE_KERNEL,
+        getattr(backend._CORE,'bspline_surface_evaluate',None),
+        backend.reference.bspline_surface_evaluate,surface._buffer,surface.checked_orders,surface._check_knots,
+        surface._evaluate,surface._local,surface.inward_spans,surface._underflow_risk,
+        surface._deboor_points,surface._derivatives,surface._factored_moment,surface._scaled2)
+    return ((n.NurbsSurface,s.Plane,n._reference,mr.np,n.np,s.np,
+             backend,backend.np,backend._CORE,backend.SURFACE_BATCH_MINIMUM,backend.reference,
+             backend.reference.surface,surface,surface.np,surface._bspline,surface._TINY),
         tuple((f,getattr(f,'__code__',None),definition_checksum(getattr(f,'__defaults__',None)),
                definition_checksum(getattr(f,'__kwdefaults__',None))) for f in functions),
         tuple(getattr(np,name) for name in ('asarray','all','isfinite','repeat','ones',
-              'concatenate','arange','einsum','clip','searchsorted','zeros','empty','any','array','max','abs')))
+              'concatenate','arange','einsum','clip','searchsorted','zeros','empty','any','array','max','abs',
+              'column_stack','ascontiguousarray','require','frombuffer','full','frexp','ldexp',
+              'diff','unique','shares_memory','where','maximum','minimum','min','flatnonzero')))
 
 _MATERIAL_CONTEXT = _material_context()
 
