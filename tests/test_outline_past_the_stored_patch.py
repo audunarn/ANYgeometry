@@ -1392,3 +1392,45 @@ def test_an_edit_that_keeps_an_ordinary_wall_ordinary_leaves_its_answer(monkeypa
     monkeypatch.setattr(GeometryModel, "_builtin_projection_uv_many", edited)
     assert np.array_equal(ask(model, wall, asked), before)
     assert model.faces[wall].surface is not surface
+
+
+@pytest.mark.parametrize("ask", (
+    lambda model, wall, points: model.project_to_face_many(wall, points),
+    lambda model, wall, points: model.project_to_face(wall, points[0])), ids=("many", "one"))
+@pytest.mark.parametrize("cone", (False, True), ids=("cylinder", "cone"))
+def test_an_edit_of_the_outline_and_the_patch_together_is_noticed(monkeypatch, cone, ask):
+    """Code review, round 12: the outline went past the patch before the edit, and the one after it does not."""
+    slope = .25 if cone else 0.
+
+    def patch(base, height):
+        if cone:
+            return Cone((0., 0., base), (0., 0., 1.), (1., 0., 0.), 2. + slope * base, 2. + slope * (base + height), height, 0., 1.5)
+        return Cylinder((0., 0., base), (0., 0., 1.), (1., 0., 0.), 2., height, 0., 1.5)
+    model = GeometryModel()
+
+    def rim(z):
+        radius = 2. + slope * z
+        return EllipticArc((0., 0., z), (radius, 0., 0.), (0., radius, 0.), 0., 1.5)
+    ends = [[model.add_point(*map(float, point)) for point in rim(z).evaluate(np.array((0., 1.)))] for z in (2., 3.)]
+    wall = model.add_face_from_loop([
+        OrientedEdge(model.add_curve(*ends[0], rim(2.)), True), OrientedEdge(model.add_line(ends[0][1], ends[1][1]), True),
+        OrientedEdge(model.add_curve(*ends[1], rim(3.)), False), OrientedEdge(model.add_line(ends[0][0], ends[1][0]), False)],
+        surface=patch(0., 1.))
+    asked = [model.faces[wall].surface.evaluate(.5, .25), patch(0., 2.).evaluate(.5, .6)]
+    ask(model, wall, asked)
+    original = GeometryModel._builtin_projection_uv_many
+
+    def edited(self, *args):
+        found = original(self, *args)
+        monkeypatch.undo()
+        with model.transaction():
+            for edge, z in ((model.faces[wall].loop[0].edge, 0.), (model.faces[wall].loop[2].edge, 1.)):
+                for vertex, point in zip((model.edges[edge].start, model.edges[edge].end), rim(z).evaluate(np.array((0., 1.)))):
+                    model._put_entity("vertex", replace(model.vertices[vertex], position=point))
+                model._put_entity("edge", replace(model.edges[edge], curve=rim(z)))
+            model.set_face_surface(wall, patch(0., 2.))
+        assert covering(model, model.faces[wall]) is None
+        return found
+    monkeypatch.setattr(GeometryModel, "_builtin_projection_uv_many", edited)
+    with pytest.raises(GeometryError, match="changed while"):
+        ask(model, wall, asked)

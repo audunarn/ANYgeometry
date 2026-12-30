@@ -319,3 +319,51 @@ def test_member_coordinates_do_not_rest_on_the_sampled_outline(line, rim, frame)
     assert max(witness[0] for witness in component.witnesses) == pytest.approx(1.0005 if line[0][2] else 1.001, abs=1e-8 if rim != "spline" else 1e-6)
     for uv, witness in zip(component.second_parameter_path, component.witnesses, strict=True):
         assert np.allclose(model.faces[face].surface.evaluate(*uv), witness, rtol=0., atol=1e-8)
+
+
+@pytest.mark.parametrize("sheet", (False, True), ids=("face", "sheet"))
+@pytest.mark.parametrize("along", (False, True), ids=("point", "interval"))
+@pytest.mark.parametrize("origin, second, witness", (
+    ((1e6, 1e6, 0.), (1., .0009999999297974596, 0.), (1000001.0000000007, 1000000.001, 0.)),
+    ((0., 0., 0.), (0., 1., 0.), (1.000000000875, 1.000000000875, 0.)),
+), ids=("small angle", "two sides"))
+def test_member_coordinates_name_the_contact_in_space(origin, second, witness, along, sheet):
+    """Code review, round 12: each coordinate lies within the tolerance of its side, and the pair names a point farther off."""
+    from anygeometry.intersections import query_intersection
+    model = GeometryModel()
+    corners = [model.add_point(origin[0] + x, origin[1] + y, 0.) for x, y in ((0., 0.), (4., 0.), (4., 3.), (0., 3.))]
+    surface = Plane(origin, (1., 0., 0.), second)
+    face = model.add_face([model.add_line(a, b) for a, b in zip(corners, corners[1:] + corners[:1])], surface=surface)
+    end = (witness[0] + .25, witness[1] + .25, 0.) if along else (*witness[:2], 1.)
+    start = witness if along else (*witness[:2], -1.)
+    member = model.add_member((model.add_line(model.add_point(*start), model.add_point(*end)),))
+    target = model.handle("sheet", model.add_sheet((face,))) if sheet else model.handle("face", face)
+    component, = query_intersection(model, model.handle("member", member), target).components
+    assert min(np.linalg.norm(np.subtract(point, witness)) for point in component.witnesses) <= 1e-9
+    for uv, point in zip(component.second_parameter_path, component.witnesses, strict=True):
+        assert np.linalg.norm(surface.evaluate(*uv) - point) <= 1e-9
+
+
+@pytest.mark.parametrize("turn", (1e-3, .4, math.pi / 2, math.pi - 1e-3))
+def test_a_plate_that_fits_its_axes_keeps_its_answers_also_with_axes_at_a_small_angle(turn):
+    """By rounding alone the coordinates of its sides lie well past 0..1; in space they do not."""
+    from anygeometry.model import _goes_past_square
+    seen = 0
+    for seed in range(40):
+        random = np.random.default_rng(seed)
+        frame = np.linalg.qr(random.normal(size=(3, 3)))[0]
+        origin = frame @ np.array((*random.uniform(-1e6, 1e6, 2), 0.))
+        first, second = 30. * frame[:, 0], 2. * (math.cos(turn) * frame[:, 0] + math.sin(turn) * frame[:, 1])
+        surface = Plane(origin, first, second)
+        corners = [origin, origin + first, origin + first + .5 * second, origin + first + second, origin + second]
+        model = GeometryModel()
+        points = [model.add_point(*map(float, corner)) for corner in corners]
+        face = model.add_face([model.add_line(a, b) for a, b in zip(points, points[1:] + points[:1])], surface=surface)
+        loop, = model.face_trim_loops_uv(face)
+        assert np.array_equal(loop, [model.face_local_uv(face, corner) for corner in corners])
+        for corner in corners:
+            seen += surface.local_uv(corner) != model.face_local_uv(face, corner)
+            assert model._face_trim_local_uv(face, corner) == model.face_local_uv(face, corner)
+        farther = np.array([*corners[:2], corners[2] + 1e-7 * frame[:, 1], corners[3] + 1e-7 * frame[:, 1]])
+        assert not _goes_past_square(surface, np.array(corners), 1e-9) and _goes_past_square(surface, farther, 1e-9)
+    assert seen > 20
