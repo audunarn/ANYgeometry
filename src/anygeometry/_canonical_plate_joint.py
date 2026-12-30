@@ -430,6 +430,9 @@ class PlateJoint:
     isolator: tuple
     full_curve: object
     proxies: tuple = ()
+    # the plate line's equation and the isolated root itself, for ``source_joint``
+    line: tuple = None
+    root: object = None
 
 
 def plate_joint(model, vertex, edge_id, check=None):
@@ -574,7 +577,43 @@ def plate_joint(model, vertex, edge_id, check=None):
     _clear_incident_fragments(model,incident,own,blo,bhi,check)
     identity = ('plate_joint', definition_checksum(curve.surface), curve.plane_record, curve.path,
                 next(iter(keys)), order, tuple(sorted(carriers)))
-    return PlateJoint(identity, lower, upper, isolator, full, tuple(proxies))
+    return PlateJoint(identity, lower, upper, isolator, full, tuple(proxies), line, root)
+
+
+def source_joint(model, vertex, edge_id, check=None):
+    """``plate_joint`` for the true source maps of mesh cells.
+
+    A cell also needs the distance along the path from the stored station to the whole isolator to be worth no more
+    than the length tolerance (``path_transport``). That bound uses the steepest slope of the whole path, so an
+    isolator that is small enough for the joint can be too wide for the cell. Only then the same root is
+    isolated more closely; if that does not help, the joint is returned as it is and the cell refuses.
+    Within one station operation it is proven once (``plate_joint_memory``)."""
+    from .plate_joint_memory import proven_joint
+    return proven_joint(model, vertex, edge_id, lambda: _source_joint(model, vertex, edge_id, check))
+
+
+def _source_joint(model, vertex, edge_id, check):
+    from .branch_predicates import refine_root
+    from .regular_source_reference import path_transport
+    joint = plate_joint(model, vertex, edge_id, check)
+    if joint is None:
+        return None
+    tolerance = Q(float(model.tolerance.effective_length(1.)))
+    fixed = path_transport(joint.full_curve, Q(0))
+    rate = path_transport(joint.full_curve, Q(1)) - fixed                       # the bound is affine in the shift
+
+    def close(root):
+        return fixed + rate*max(abs(x - p) for x in root.exact[0] for p in joint.proxies) <= tolerance
+
+    if fixed > tolerance or close(joint.root):
+        return joint
+    finer = refine_root(joint.full_curve, joint.line[:3], joint.line[3], joint.root, close)
+    if finer is None:
+        return joint
+    # both boxes hold the one root, so their common part does
+    lower = tuple(max(a, b) for a, b in zip(joint.lower, exact(finer.lower)))
+    upper = tuple(min(a, b) for a, b in zip(joint.upper, exact(finer.upper)))
+    return replace(joint, lower=lower, upper=upper, isolator=tuple(finer.exact[0]), root=finer)
 
 
 def _clear_incident_fragments(world, incident, own, lower, upper, check):

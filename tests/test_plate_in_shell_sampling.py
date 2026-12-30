@@ -1,0 +1,381 @@
+"""One plate ending inside a NURBS shell: the geometry owner's answers to the mesher's station and cell queries.
+
+The cut itself is right, but the queries that follow it refused: the finer retry of a failed check was switched off
+under their work account, a plate outline of straight and section edges had no containment, the straight edges of a
+leaning plate (``LineRange``) were unknown, and the joint's root was too wide for the cells at its end.
+"""
+from fractions import Fraction as Q
+from types import SimpleNamespace
+
+import pytest
+
+from anygeometry import Plane
+from anygeometry.arrangement_geometry import LinePath
+from anygeometry.curves import LineRange
+from anygeometry.errors import GeometryError
+from anygeometry.member_arrangements import _support_roots
+from anygeometry.nurbs import NurbsSurface
+from anygeometry.plane_nurbs import CURRENT_WORK, charge_box, charge_split
+from anygeometry.plane_source_reference import PlaneReference, contains_section_loop
+from anygeometry.prepared_material_curvilinear import _SamplingWork, prepared_material_boundary_sampling_operation
+from anygeometry.regular_source_reference import NurbsReference, parameter_transport_bound
+from anygeometry.section_audit import Work
+from anygeometry.support_curves import PlaneNurbsCurve
+from test_plate_section_size import TURNED, applied, deck_plate, fixture, frame_plate, quadratic
+
+
+class under:
+    def __init__(self, work):
+        self.work = work
+
+    def __enter__(self):
+        self.token = CURRENT_WORK.set(self.work)
+        return self.work
+
+    def __exit__(self, *exc):
+        CURRENT_WORK.reset(self.token)
+
+
+def use(boxes, result):
+    for _ in range(boxes):
+        charge_box()
+        charge_split()
+    return result
+
+
+# ---------------------------------------------------------------- the finer retry under the station query's account
+
+
+def test_the_finer_retry_runs_under_the_station_query_and_charges_every_account():
+    from anygeometry.branch_predicates import attempt
+    outer, middle, inner = Work(20, 32), Work(12, 32), Work(10, 32)
+    for work in (middle, inner):
+        work.max_newton_iterations = 8
+    station = _SamplingWork(inner, _SamplingWork(middle, outer))
+    counts = lambda: [(w.boxes, w.subdivisions, w.denied) for w in (outer, middle, inner)]
+    with under(station):
+        assert attempt(lambda: use(3, 'found')) == 'found'
+        assert counts() == [(3, 3, 0)]*3
+        assert attempt(lambda: use(4, False)) is None                           # a failure is not charged
+        assert counts() == [(3, 3, 0)]*3
+        assert attempt(lambda: (attempt(lambda: use(2, None)), use(1, None))[1]) is None
+        assert [w.extra_boxes for w in (outer, middle, inner)] == [7]*3
+        assert attempt(lambda: use(0, 'free'), charged=lambda result: result != 'free') == 'free'
+        assert attempt(lambda: use(4, 'found')) is None                         # 3 are left of the extra budget
+        assert counts() == [(3, 3, 0)]*3 and inner.extra_boxes == 10
+        assert attempt(lambda: pytest.fail('more than one extra budget')) is None
+        assert use(7, 'left') == 'left'                                         # the budget itself is untouched
+        with pytest.raises(GeometryError, match='budget'):
+            charge_box()
+
+
+def test_the_retry_gets_what_the_smallest_account_has_left():
+    from anygeometry.branch_predicates import attempt
+    outer, inner = Work(5, 32), Work(100, 32)
+    inner.max_newton_iterations = 8
+    with under(_SamplingWork(inner, outer)):
+        use(2, None)
+        assert attempt(lambda: use(4, 'found')) is None
+        assert (outer.boxes, inner.boxes) == (2, 2)
+        assert attempt(lambda: use(2, 'found')) == 'found'                      # one extra budget of 5, 3 are spent
+        assert (outer.boxes, inner.boxes) == (4, 4)
+
+
+def test_a_station_query_inside_a_plain_attempt_gets_no_retry_of_its_own():
+    from anygeometry.branch_predicates import attempt
+    owner = Work(10, 32)
+    owner.is_attempt = True
+    local = Work(10, 32)
+    local.max_newton_iterations = 8
+    with under(_SamplingWork(local, owner)):
+        assert attempt(lambda: pytest.fail('nobody would pay')) is None
+
+
+def test_an_error_inside_the_retry_restores_the_account():
+    from anygeometry.branch_predicates import attempt
+    with prepared_material_boundary_sampling_operation():
+        station = CURRENT_WORK.get()
+
+        def broken():
+            charge_box()
+            raise KeyError('not a refusal')
+        with pytest.raises(KeyError):
+            attempt(broken)
+        assert CURRENT_WORK.get() is station and station.boxes == 0
+
+
+# ---------------------------------------------------------------- a plate outline of straight and section edges
+
+
+LEVEL = Plane((0., 0., .5), (1., 0., 0.), (0., 1., 0.))    # cuts z = x**2 + y**2 in the circle of radius sqrt(1/2)
+
+
+def half_disc(low, high, line):
+    """The circle's arc ``low .. high`` closed by its chord, as frozen paths in one direction."""
+    row, square = (-1., 0., 1.), (1., -1., 1.)
+    bowl = NurbsSurface(2, 2, (0.,)*3+(1.,)*3, (0.,)*3+(1.,)*3, tuple(tuple(
+        (row[i], row[j], square[i]+square[j]) for j in range(3)) for i in range(3)))
+    arc = PlaneNurbsCurve.from_plane(LEVEL, bowl).subcurve(low, high)
+    first, last = (tuple(float(x) for x in arc.evaluate(t)) for t in (0., 1.))
+    return (SimpleNamespace(curve=arc), SimpleNamespace(curve=line(last, first))), first, last
+
+
+@pytest.mark.parametrize('line', (LinePath, LineRange))
+@pytest.mark.parametrize('low, high', ((.1, .55), (.2, .9), (.4, .6)))
+def test_containment_in_an_outline_of_a_section_and_a_straight_edge(low, high, line):
+    loop, first, last = half_disc(low, high, line)
+    a, b = first[:2], last[:2]
+    side = lambda x, y: (b[0]-a[0])*(y-a[1])-(b[1]-a[1])*(x-a[0])
+    middle = loop[0].curve.evaluate(.5)
+    inward = 1. if side(*middle[:2]) > 0 else -1.
+    seen = set()
+    for i in range(-8, 9, 3):
+        for j in range(-8, 9, 2):
+            x, y = i/10+.013, j/10-.007
+            inside = x*x+y*y < .5 and inward*side(x, y) > 0
+            if abs(x*x+y*y-.5) < 1e-3 or abs(side(x, y)) < 1e-3:
+                continue
+            seen.add(inside)
+            for paths in (loop, loop[::-1]):
+                assert contains_section_loop(LEVEL, paths, (Q(x), Q(y)), 1e-9) is inside
+    assert seen == {True, False}
+
+
+@pytest.mark.parametrize('line', (LinePath, LineRange))
+def test_contact_with_the_straight_edge_is_decided_by_the_exact_distance(line):
+    loop, first, last = half_disc(.1, .55, line)
+    a, b = (tuple(map(Q, p[:2])) for p in (first, last))
+    along = tuple(y-x for x, y in zip(a, b))
+    length = float(along[0]**2+along[1]**2)**.5
+    normal = -along[1]/Q(length), along[0]/Q(length)
+    inside = {}
+    for offset in (Q(9, 10**10), -Q(9, 10**10), Q(11, 10**10), -Q(11, 10**10)):
+        point = tuple(x+d/3+offset*n for x, d, n in zip(a, along, normal))
+        answers = [contains_section_loop(LEVEL, loop, point, 1e-9, boundary=boundary) for boundary in (True, False)]
+        if abs(offset) < Q(1, 10**9):
+            assert answers == [True, False]
+        else:
+            assert answers[0] is answers[1]
+            inside[offset > 0] = answers[0]
+    assert set(inside.values()) == {True, False}
+
+
+def test_other_edge_families_are_still_refused_in_such_an_outline():
+    loop, _first, _last = half_disc(.1, .55, LinePath)
+    with pytest.raises(GeometryError, match='not qualified'):
+        contains_section_loop(LEVEL, (loop[0], SimpleNamespace(curve=SimpleNamespace())), (Q(0), Q(0)), 1e-9)
+
+
+# ---------------------------------------------------------------- the straight edges of a leaning plate
+
+
+def test_a_retained_line_meets_a_plane_where_the_line_between_its_ends_does():
+    plane = Plane((0., 0., .25), (1., 0., 0.), (0., 1., 0.))
+    for a, b, domain, expected in (((0., 0., 0.), (1., 2., 1.), (Q(0), Q(1)), (.25,)),
+                                   ((0., 0., 0.), (1., 2., 1.), (Q(1, 8), Q(5, 8)), (.25,)),
+                                   ((0., 0., 0.), (1., 2., 1.), (Q(5, 8), Q(1, 8)), (.75,)),
+                                   ((0., 0., 0.), (1., 2., 1.), (Q(1, 2), Q(1)), ()),
+                                   ((0., 0., .25), (1., 2., .25), (Q(1, 8), Q(5, 8)), None)):
+        curve = LineRange(a, b, domain)
+        ends = [tuple(float(x) for x in curve.exact_point(t)) for t in (0, 1)]
+        roots = _support_roots(curve, plane, 1e-9, lambda: None)
+        assert roots == _support_roots(LinePath(*ends), plane, 1e-9, lambda: None)
+        assert roots is None and expected is None or roots == pytest.approx(expected)
+
+
+# ---------------------------------------------------------------- the joint's root at the end of a cell
+
+
+def section_sides(model):
+    """Every section edge of every face as a cell side between its true end nodes, under the station query's limits."""
+    for face_id in sorted(model.faces):
+        face = model.faces[face_id]
+        reference = (NurbsReference if type(face.surface) is NurbsSurface else PlaneReference)(model, face)
+        for item in (model.edges[use.edge] for loop in (face.loop, *face.holes) for use in loop):
+            if isinstance(item.curve, PlaneNurbsCurve):
+                ends = reference.node(item.id, Q(0), item.start), reference.node(item.id, Q(1), item.end)
+                yield face_id, item.id, ends, reference.side(item.id, (Q(0), Q(1)), *ends)
+
+
+@pytest.mark.parametrize('points', (frame_plate(6.5), deck_plate(2.75), TURNED), ids=('frame', 'deck', 'turned'))
+def test_the_joint_is_isolated_closely_enough_for_the_cells_at_its_end(points):
+    model = applied(fixture(quadratic(.25), points, .25)[0])
+    limit = Q(float(model.tolerance.effective_length(1.)))
+    nodes = {}
+    with under(Work()):
+        sides = list(section_sides(model))
+    assert len(sides) >= 6
+    for face, edge, ends, side in sides:
+        assert parameter_transport_bound(side) <= limit, (face, edge)
+        for node, vertex in zip(ends, (model.edges[edge].start, model.edges[edge].end)):
+            if node.path_interval is not None:
+                nodes.setdefault(vertex, set()).add(node.path_interval)
+    assert len(nodes) == 2 and all(len(found) == 1 for found in nodes.values())     # one root for all four faces
+
+
+def test_a_joint_that_is_close_enough_is_not_touched():
+    from anygeometry._canonical_plate_joint import plate_joint, source_joint
+    model = applied(fixture(quadratic(.25), deck_plate(2.75), .25)[0])
+    joints = 0
+    with under(Work()):
+        for edge in model.edges.values():
+            if isinstance(edge.curve, PlaneNurbsCurve):
+                for vertex in (edge.start, edge.end):
+                    joint = plate_joint(model, vertex, edge.id)
+                    assert source_joint(model, vertex, edge.id) == joint
+                    joints += joint is not None
+    assert joints
+
+
+def test_a_finer_joint_keeps_the_identity_and_lies_inside_the_first_one():
+    from anygeometry._canonical_plate_joint import plate_joint, source_joint
+    model = applied(fixture(quadratic(.25), frame_plate(6.5), .25)[0])
+    changed = 0
+    with under(Work()):
+        for edge in model.edges.values():
+            if isinstance(edge.curve, PlaneNurbsCurve):
+                for vertex in (edge.start, edge.end):
+                    wide = plate_joint(model, vertex, edge.id)
+                    if wide is None:
+                        continue
+                    close = source_joint(model, vertex, edge.id)
+                    changed += close != wide
+                    assert close.identity == wide.identity and close.proxies == wide.proxies
+                    assert wide.isolator[0] <= close.isolator[0] < close.isolator[1] <= wide.isolator[1]
+                    assert all(a <= c <= d <= b for a, b, c, d in zip(wide.lower, wide.upper, close.lower, close.upper))
+    assert changed
+
+
+# ---------------------------------------------------------------- the validity cache on a leaning plate
+
+
+def test_the_straight_edges_of_a_leaning_plate_do_not_switch_the_validity_cache_off(monkeypatch):
+    from anygeometry import prepared_material_curvilinear as owner, serialization
+    model = applied(fixture(quadratic(.25), TURNED, .25)[0])
+    lines = [edge.curve for edge in model.edges.values() if type(edge.curve) is LineRange]
+    assert lines
+    real, calls = serialization._qualify_document, []
+    monkeypatch.setattr(serialization, '_qualify_document', lambda *a, **k: (calls.append(1), real(*a, **k))[1])
+    checksum = owner._checksum(model)
+    warm = len(calls)
+    assert owner._checksum(model) == checksum and len(calls) == warm
+    line, domain = lines[0], lines[0].domain
+    try:
+        object.__setattr__(line, 'domain', (domain[0], (domain[0]+domain[1])/2))   # another piece of the line
+        with pytest.raises(GeometryError):
+            owner._checksum(model)
+        assert len(calls) > warm
+        object.__setattr__(line, 'domain', (float(domain[0]), domain[1]))          # not an exact definition
+        with pytest.raises(GeometryError):
+            owner._checksum(model)
+    finally:
+        object.__setattr__(line, 'domain', domain)
+    assert owner._checksum(model) == checksum
+
+
+def test_the_boundary_of_a_leaning_plate_has_certified_chords():
+    from anygeometry import query_material_surface_regions, query_prepared_material_boundary_chords
+    model, _shell, plate = fixture(quadratic(.25), TURNED, .25)
+    applied(model)
+    face = next(f for f in sorted(model.faces) if type(model.faces[f].surface) is Plane)
+    regions = query_material_surface_regions(model, (model.handle('face', face),))
+    uses = [use for loop in (model.faces[face].loop, *model.faces[face].holes) for use in loop]
+    lines = [use.edge for use in uses if type(model.edges[use.edge].curve) is LineRange]
+    intervals = tuple((model.handle('edge', edge), i/8, (i+1)/8) for edge in lines for i in range(8))
+    chords = query_prepared_material_boundary_chords(model, regions, intervals, chord_error=.01)
+    assert len(chords.intervals) == len(intervals) and all(c.world_error <= .01 for c in chords.intervals)
+
+
+# ---------------------------------------------------------------- one proof per joint in a station operation
+
+
+@pytest.fixture
+def proofs(monkeypatch):
+    from anygeometry import _canonical_plate_joint as joints
+    real, calls = joints.plate_joint, []
+    monkeypatch.setattr(joints, 'plate_joint', lambda model, vertex, edge, check=None: (
+        calls.append((vertex, edge)), real(model, vertex, edge, check))[1])
+    return calls
+
+
+def deck():
+    model = applied(fixture(quadratic(.25), deck_plate(2.75), .25)[0])
+    joint = next(edge for edge in model.edges.values() if isinstance(edge.curve, PlaneNurbsCurve)
+                 and len(model.faces_using_edge(edge.id)) == 4)
+    return model, joint.start, joint.id
+
+
+def test_a_station_operation_proves_a_joint_once_and_charges_it_once(proofs):
+    from anygeometry._canonical_plate_joint import source_joint
+    model, vertex, edge = deck()
+    with prepared_material_boundary_sampling_operation():
+        work = CURRENT_WORK.get()
+        first = source_joint(model, vertex, edge)
+        charged = work.boxes
+        assert source_joint(model, vertex, edge) is first and work.boxes == charged > 0 and len(proofs) == 1
+    del proofs[:]
+    with under(Work()):
+        assert source_joint(model, vertex, edge) == source_joint(model, vertex, edge)       # nothing outside one
+    assert len(proofs) == 2
+    with prepared_material_boundary_sampling_operation():
+        assert source_joint(model, vertex, edge) == first                                   # nothing from the last one
+    assert len(proofs) == 3
+
+
+def test_everything_the_proof_reads_is_in_the_key(proofs):
+    from dataclasses import replace
+    from anygeometry._canonical_plate_joint import source_joint
+    from anygeometry.plate_joint_memory import proving_joints_once
+
+    def asked(model, vertex, edge):
+        before = len(proofs)
+        try:
+            source_joint(model, vertex, edge)
+        except GeometryError:
+            pass
+        return len(proofs)-before
+    model, vertex, edge = deck()
+    with proving_joints_once():
+        with under(Work()):
+            assert [asked(model, vertex, edge) for _ in range(2)] == [1, 0]
+        with under(Work(max_depth=31)):
+            assert [asked(model, vertex, edge) for _ in range(2)] == [1, 0]
+        assert [asked(model, vertex, edge) for _ in range(2)] == [1, 0]                      # without limits
+        faces = sorted(model.faces_using_edge(edge))
+        near = sorted({use.edge for face in faces for use in model.faces[face].loop})
+        ends = sorted({end for name in near for end in (model.edges[name].start, model.edges[name].end)})
+        for name in ends:
+            old = model.vertices[name]
+            x, y, z = old.position
+            model._vertices[name] = replace(old, position=(x, y+2**-40, z))
+            assert asked(model, vertex, edge) == 1, name
+            model._vertices[name] = old
+        for name in near:
+            old = model.edges[name]
+            model._edges[name] = replace(old, start=old.end, end=old.start)
+            assert asked(model, vertex, edge) == 1, name
+            model._edges[name] = old
+        for name in faces:
+            old = model.faces[name]
+            model._faces[name] = replace(old, loop=old.loop[1:]+old.loop[:1])
+            assert asked(model, vertex, edge) == 1, name
+            model._faces[name] = old
+        old = model.tolerance
+        model._tolerance = replace(old, length=old.length/2)
+        assert asked(model, vertex, edge) == 1
+        model._tolerance = old
+        assert asked(model, vertex, edge) == 0
+
+
+def test_a_refusal_is_not_remembered(proofs):
+    from anygeometry._canonical_plate_joint import source_joint
+    from anygeometry.plane_nurbs import PlaneNurbsNotCertified
+    from anygeometry.plate_joint_memory import proving_joints_once
+    model, vertex, edge = deck()
+    with proving_joints_once():
+        for _ in range(2):
+            with under(Work(20)), pytest.raises((GeometryError, PlaneNurbsNotCertified)):
+                source_joint(model, vertex, edge)
+        with under(Work()):
+            assert source_joint(model, vertex, edge) is not None
+        assert len(proofs) == 3

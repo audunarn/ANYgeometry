@@ -12,6 +12,7 @@ from .arrangement_geometry import (LinePath, BezierPath, freeze_edge, plane_root
 from .exact_curves import EllipticArc, CylinderIntersectionCurve
 from .branch_curves import BezierQuadricCurve
 from .quadric_curves import QuadricIntersectionCurve
+from .curves import LineRange
 from .errors import GeometryError
 from .exact_predicates import exact_vector
 from .nurbs import NurbsSurface
@@ -186,6 +187,9 @@ def _support_roots(curve, support, tolerance, check, *, certify_roots=True):
             if _same_plane(support, curve):
                 return None
             raise GeometryError('implicit section has a different declared generating plane')
+        if type(curve) is LineRange:
+            # the edge of a leaning plate: a retained piece of a straight line, read as the line between its ends
+            curve = LinePath(*(tuple(float(x) for x in curve.exact_point(t)) for t in (0, 1)))
         return plane_roots(curve, support.normal, float(support.normal @ support.origin),
                            tolerance=tolerance, cancellation_check=lambda: (check() or False))
     if isinstance(support, Cone) or isinstance(curve, (QuadricIntersectionCurve, BezierQuadricCurve)):

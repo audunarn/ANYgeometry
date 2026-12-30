@@ -199,14 +199,14 @@ class PlaneReference:
             edge = model.edges[use.edge]
             for vertex in (edge.start, edge.end):
                 kinds_at.setdefault(vertex, set()).add(type(edge.curve))
-        from ._canonical_plate_joint import plate_joint
+        from ._canonical_plate_joint import source_joint
         for use in uses:
             edge = model.edges[use.edge]
             for t, vertex in ((Q(0), edge.start), (Q(1), edge.end)):
                 if PlaneNurbsCurve in kinds_at[vertex] and kinds_at[vertex] & {Straight, LineRange}:
                     section = next(u.edge for u in uses if type(model.edges[u.edge].curve) is PlaneNurbsCurve
                                    and vertex in (model.edges[u.edge].start, model.edges[u.edge].end))
-                    joint = plate_joint(model, vertex, section)
+                    joint = source_joint(model, vertex, section)
                     if joint is None:
                         raise GeometryError('mixed planar boundary true-joint reconstruction is not qualified')
                     self.joints[vertex] = joint
@@ -351,9 +351,9 @@ class PlaneReference:
                 # The native chart-coordinate side must start/end at the SAME true joint the plane node uses,
                 # so its interior map and derivatives are transported from the canonical isolator's chart
                 # enclosure (not merely its endpoint box overridden afterwards). Regenerated, never trusted.
-                from ._canonical_plate_joint import plate_joint
+                from ._canonical_plate_joint import source_joint
                 from .regular_source_reference import _joint_source_node
-                joint = plate_joint(self.model, vertex, edge_id)
+                joint = source_joint(self.model, vertex, edge_id)
                 if joint is not None:
                     node = _joint_source_node(edge.curve, joint)
             original.append(node)
@@ -361,17 +361,38 @@ class PlaneReference:
 
 
 def contains_section_loop(plane, loop, point, tolerance, *, boundary=True):
-    """Certified contact followed by exact branch-root parity for pure loops."""
+    """Certified contact followed by exact branch-root parity, for loops of section edges and straight pieces.
+
+    A straight piece is the segment between its ends' exact projections on the plane, as in ``_line_endpoints``."""
+    from .arrangement_geometry import LinePath
     from .nurbs_domain import ChartContainmentUndecided
     from .plane_section_plate import _contains
     from .entities import OrientedEdge
     frame = ExactPlane.from_plane(plane)
     curves = [p.curve for p in loop]
-    if not all(isinstance(c, PlaneNurbsCurve) for c in curves):
+    if not all(isinstance(c, PlaneNurbsCurve) or type(c) in (LinePath, LineRange) for c in curves):
         raise GeometryError('mixed planar implicit containment is not qualified')
     world = frame.world(*point)
     tol2 = Q(float(tolerance))**2
-    for curve in curves:
+    places, edges = {}, {}
+    for i, curve in enumerate(curves):
+        edges[i] = SimpleNamespace(id=i, curve=curve, start=(i, 0), end=(i, 1))
+        if not isinstance(curve, PlaneNurbsCurve):
+            charge_box()
+            if type(curve) is LineRange:
+                curve.certify_plane(frame, 1.e-8)
+                ends = curve.exact_point(0), curve.exact_point(1)
+            else:
+                ends = tuple(tuple(Q(float(x)) for x in p) for p in (curve.start, curve.end))
+            a, b = (tuple(frame.world(*frame.uv(p))) for p in ends)
+            edges[i].curve = Straight()
+            places[i, 0], places[i, 1] = a, b
+            along, away = ([y-x for x, y in zip(a, p)] for p in (b, world))
+            length2 = sum(x*x for x in along)
+            t = min(Q(1), max(Q(0), sum(x*y for x, y in zip(along, away))/length2)) if length2 else Q(0)
+            if sum((y-t*x)**2 for x, y in zip(along, away)) <= tol2:
+                return boundary
+            continue
         pending = [(Q(0), Q(1), 0)]
         while pending:
             lo, hi, depth = pending.pop()
@@ -389,5 +410,7 @@ def contains_section_loop(plane, loop, point, tolerance, *, boundary=True):
             charge_split()
             mid = (lo+hi)/2
             pending.extend(((lo, mid, depth+1), (mid, hi, depth+1)))
-    proxy = SimpleNamespace(edges={i: SimpleNamespace(curve=c) for i, c in enumerate(curves)})
+    proxy = SimpleNamespace(edges=edges, vertex_position=places.__getitem__,
+                            oriented_start_vertex=lambda use: (use.edge, 0 if use.forward else 1),
+                            oriented_end_vertex=lambda use: (use.edge, 1 if use.forward else 0))
     return _contains(proxy, tuple(OrientedEdge(i, True) for i in range(len(curves))), tuple(map(Q, point)), frame, lambda: None)
