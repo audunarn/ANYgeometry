@@ -697,12 +697,8 @@ def covering_view(model, face_id):
 
 def kept(model, face):
     """What ``GeometryModel._past_patch`` keeps for this face of the committed document, if it still holds."""
-    from .model import _default_r4_ambient
-    held = getattr(model, "_past_patch_cache", {}).get(face.id)
-    if (held is not None and held[2] is face and held[0] == model._revision and held[1] is model._tolerance
-            and model._transaction_journal is None and (held[3] is None or _default_r4_ambient())):
-        return held                             # in another context the stored face may not be supported input
-    return None
+    look = getattr(model, "_kept_past_patch", None)
+    return None if look is None else look(face)
 
 
 # ---------------------------------------------------------------------- whole questions, on the covering surfaces

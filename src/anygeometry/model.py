@@ -545,8 +545,6 @@ class GeometryModel:
         # id), holds (revision, tolerance, Face, proof slot) of the last angular setup proof, so its entry is a
         # 4-tuple, not a 3-tuple.
         self._material_domain_cache: Dict[int, Tuple[Any, ...]] = {}
-        # face ID -> (revision, tolerance, Face, answer); see ``_past_patch``.
-        self._past_patch_cache: Dict[int, Tuple[Any, ...]] = {}
         # Exact edge-length tuple -> (lengths, total, cumulative) arrays.
         self._chain_arrays: Dict[
             Tuple[float, ...], Tuple[np.ndarray, float, np.ndarray]
@@ -1025,7 +1023,6 @@ class GeometryModel:
             # A material domain still being built may read this edit's
             # intermediate state; see ``_material_domain``.
             self._material_domain_cache.clear()
-            self._past_patch_cache.clear()
         journal.depth += 1
 
     def _exit_transaction(self, error: BaseException | None) -> None:
@@ -2964,7 +2961,6 @@ class GeometryModel:
         made._trim_loops_cache.clear()
         made._topology_corner_cache.clear()
         made._material_domain_cache.clear()
-        made._past_patch_cache.clear()
         made._entity_versions = dict(self._entity_versions)
         made._units = self._units
         made._local_origin = np.array(self._local_origin, dtype=float, copy=True)
@@ -8153,13 +8149,15 @@ class GeometryModel:
 
         face = self._require_face(face_id)
         evaluable = face.parameterization if face.parameterization is not None else face.surface
-        if type(evaluable) in (Cylinder, Cone) and not _trim_candidates_on():
-            past = self._past_patch(face_id)
-            if past is not None:
-                u, v = past[1].to_stored(past[0].face_local_uv(face_id, point))
-                return float(u), float(v)
         if not isinstance(evaluable, Plane):
-            return self.face_local_uv(face_id, point)
+            found = self.face_local_uv(face_id, point)
+            if (type(evaluable) in (Cylinder, Cone) and not _trim_candidates_on()
+                    and not _within_patch(evaluable, np.reshape(found, (1, 2)))[0]):
+                past = self._past_patch(face_id)
+                if past is not None:
+                    u, v = past[1].to_stored(past[0].face_local_uv(face_id, point))
+                    return float(u), float(v)
+            return found
         self._require_ordinary_trims(face, "a local coordinate")
         u, v = self._plane_trim_uv(evaluable, _vector3(point, "point"))[0]
         return float(u), float(v)
@@ -8289,10 +8287,6 @@ class GeometryModel:
         )
         from .r4_angular_patch import require_trim_decision_frame
         require_trim_decision_frame(evaluable, face_id)
-        past = self._past_patch(face_id) if type(evaluable) in (Cylinder, Cone) and not _trim_candidates_on() else None
-        if past is not None:
-            projected, uv, distances = self._project_past_patch(face_id, evaluable, target.reshape(1, 3), past)
-            return projected[0], (float(uv[0, 0]), float(uv[0, 1])), float(distances[0])
         if isinstance(evaluable, Cone) or isinstance(face.surface, Cylinder) or type(face.surface) is Cone:
             from .r4_trim_membership import trim_membership_enabled
             if trim_membership_enabled():
@@ -8488,25 +8482,31 @@ class GeometryModel:
         """``(model, Covering)`` of a cylinder or cone face whose outline goes past its stored patch, else ``None``.
 
         The model holds only that face, on a surface whose patch ends with the outline (``_covering_patch``); its
-        coordinates are those of the ``Covering``. Kept while the committed document is unchanged.
+        coordinates are those of the ``Covering``. Kept while the committed document is unchanged; for an ordinary face
+        nothing is kept.
         """
 
         face = self._require_face(face_id)
         if type(face.surface) not in (Cylinder, Cone):
             return None
-        key, revision = int(face_id), self._revision
-        committed = self._transaction_journal is None
-        if committed:
-            held = self._past_patch_cache.get(key)
-            if (held is not None and held[0] == revision and held[1] is self._tolerance and held[2] is face
-                    and (held[3] is None or _default_r4_ambient())):
-                return held[3]                          # in another context the stored face may not be supported input
+        held, revision, committed = self._kept_past_patch(face), self._revision, self._transaction_journal is None
+        if held is not None:
+            return held[3]
         from ._covering_patch import covered_model
         made = covered_model(self, (face_id,))
         found = None if made is None else (made[0], made[1][face_id])
-        if committed and self._transaction_journal is None and self._revision == revision:
-            self._past_patch_cache[key] = revision, self._tolerance, face, found
+        if found is not None and committed and self._transaction_journal is None and self._revision == revision:
+            self._material_domain_cache["past", int(face_id)] = revision, self._tolerance, face, found
         return found
+
+    def _kept_past_patch(self, face):
+        """The entry ``_past_patch`` keeps for this face of the committed document, if it still holds."""
+
+        held = self._material_domain_cache.get(("past", int(face.id)))
+        if (held is not None and held[2] is face and held[0] == self._revision and held[1] is self._tolerance
+                and self._transaction_journal is None and _default_r4_ambient()):
+            return held                                 # in another context the stored face may not be supported input
+        return None
 
     def _material_domain(self, face_id: int):
         """``MaterialDomain.from_model``, reused for default users while nothing it reads changed.
@@ -8575,7 +8575,7 @@ class GeometryModel:
             object.__setattr__(domain, "_angular_setup_proof", slot)
         return domain
 
-    def _project_past_patch(self, face_id, surface, targets, past):
+    def _project_past_patch(self, face_id, surface, targets, within, past):
         """Nearest points of a face that goes on past its stored patch.
 
         A foot within the stored patch is the foot on the whole surface, and is decided there as for any other face.
@@ -8583,7 +8583,6 @@ class GeometryModel:
         """
 
         projected, uv, distances = np.empty((len(targets), 3)), np.empty((len(targets), 2)), np.empty(len(targets))
-        within = _within_patch(surface, self._builtin_projection_uv_many(surface, targets)[0])
         if np.any(within):
             projected[within], uv[within], distances[within] = self._project_builtin_face_many(
                 face_id, surface, targets[within], None)
@@ -8602,6 +8601,12 @@ class GeometryModel:
         """Admit built-in candidates against their material trims."""
 
         uv, inside_domain = self._builtin_projection_uv_many(surface, targets)
+        if type(surface) in (Cylinder, Cone) and not _trim_candidates_on():
+            # A foot at an end of the stored patch may have been clipped to it, and the face may go on there.
+            within = _within_patch(surface, uv)
+            past = None if np.all(within) else self._past_patch(face_id)
+            if past is not None:
+                return self._project_past_patch(face_id, surface, targets, within, past)
         projected = _evaluate_surface_many(surface, uv).reshape((-1, 3))
         cover = pieces = None
         known = [None]*len(uv)
@@ -8756,9 +8761,6 @@ class GeometryModel:
         )
         from .r4_angular_patch import require_trim_decision_frame
         require_trim_decision_frame(evaluable, face_id)
-        past = self._past_patch(face_id) if type(evaluable) in (Cylinder, Cone) and not _trim_candidates_on() else None
-        if past is not None:
-            return self._project_past_patch(face_id, evaluable, points, past)
         if isinstance(evaluable, Cone) or isinstance(face.surface, Cylinder) or type(face.surface) is Cone:
             from .r4_trim_membership import trim_membership_enabled
             if trim_membership_enabled():
@@ -8833,8 +8835,9 @@ class GeometryModel:
         from .r4_angular_patch import require_trim_decision_frame
         evaluable = face.parameterization if face.parameterization is not None else face.surface
         require_trim_decision_frame(evaluable, face_id)
-        past = self._past_patch(face_id) if type(evaluable) in (Cylinder, Cone) and not _trim_candidates_on() else None
-        if past is not None and not _within_patch(evaluable, candidate.reshape(1, 2))[0]:
+        past = (self._past_patch(face_id) if type(evaluable) in (Cylinder, Cone) and not _trim_candidates_on()
+                and not _within_patch(evaluable, candidate.reshape(1, 2))[0] else None)
+        if past is not None:
             return past[0].face_contains_uv(face_id, past[1].to_cover(candidate))
         if isinstance(evaluable, Cone) or isinstance(face.surface, Cylinder) or type(face.surface) is Cone:
             from .r4_trim_membership import (
