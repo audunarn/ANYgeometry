@@ -69,7 +69,7 @@ def _analytic_contains(paths,plane,tolerance):
     return lambda i,j: domain.contains_loop(paths[i],plane.local(paths[j][0].curve.evaluate(0.)),tolerance,boundary=False)
 
 
-def require_clear_loops(geometry,loops,plane):
+def _require_clear_loops(geometry,loops,plane):
     """The test of a cut outline for all loops of a face made of lines and arcs: simple, apart, holes inside."""
     paths=_loop_paths(geometry,loops); tolerance=geometry.tolerance.length
     _clear_paths(paths,tolerance)
@@ -169,7 +169,7 @@ def validate_sketch_cut(geometry,face_id,wire_edges):
     return added
 
 
-def with_three_edges(geometry,loop,choices=None):
+def _with_three_edges(geometry,loop,choices=None):
     """The loop with one of its lines in two parts; the driving sketch keeps the line itself."""
     # Prefer splitting the straight chord.
     choices=loop if choices is None else choices
@@ -197,6 +197,11 @@ def apply_sketch_cut(geometry,face_id,wire_edges):
     Outlines inside become holes. Where one meets an edge of the plate or of a hole, ``_opening_over_edge`` cuts what lies on
     the plate. One piece keeps the face: ``{'face': ref}``. Several replace it, all with its properties: ``{'face/0': ref, ...}``.
     """
+    return _cut_and_name(geometry,face_id,wire_edges)
+
+
+def _cut_and_name(geometry,face_id,wire_edges,previous=None):
+    """``apply_sketch_cut``; pieces that ``previous`` knows (``_cut_lineage.piece_sides``, by place in the outlines) keep their numbers."""
     wire_edges=tuple(tuple(edges) for edges in wire_edges)
     with geometry.transaction():
         try:
@@ -205,13 +210,15 @@ def apply_sketch_cut(geometry,face_id,wire_edges):
             from .sketch_entities import _order_sketch_contour
             from ._opening_over_edge import cut_over_edge
             outlines=tuple(_order_sketch_contour(geometry,edges) for edges in wire_edges)
-            pieces=cut_over_edge(geometry,face_id,outlines,face_sketch_plane(geometry,face_id),require_clear_loops)
-            if len(pieces)==1: return {'face':EntityRef('face',pieces[0])}
-            return {f'face/{i}':EntityRef('face',piece) for i,piece in enumerate(pieces)}
+            from ._cut_lineage import name_pieces
+            pieces,sides=cut_over_edge(geometry,face_id,outlines,face_sketch_plane(geometry,face_id),_require_clear_loops)
+            place={edge:i for i,edge in enumerate(edge for edges in wire_edges for edge in edges)}
+            names=name_pieces([{place[edge]:at for edge,at in lines.items()} for lines in sides],previous or {})
+            return dict(sorted((name,EntityRef('face',piece)) for name,piece in zip(names,pieces)))
         # Face mutation currently requires three edges per trim loop. Split a
         # private boundary copy, leaving the driving sketch and its output
         # identities untouched.
-        added=tuple(with_three_edges(geometry,loop) if len(loop)==2 else loop for loop in added)
+        added=tuple(_with_three_edges(geometry,loop) if len(loop)==2 else loop for loop in added)
         face=geometry.faces[face_id]
         geometry._put_entity('face',replace(face,holes=face.holes+added))
     return {'face':EntityRef('face',face_id)}

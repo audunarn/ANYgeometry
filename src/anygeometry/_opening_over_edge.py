@@ -14,9 +14,9 @@ when an outline does not lie wholly inside; an outline inside is a hole and neve
 * **Refused by name.** Curves other than lines and circular arcs; an outline that cuts nothing or leaves nothing; plate that
   hangs together in a single point; outlines that meet or hold each other.
 * **Checked after it.** The pieces and the part cut away together have the area of the plate; every piece passes the test for
-  loops that ``sketch_cut`` makes of a hole (``require_clear_loops``); no piece is turned over.
+  loops that ``sketch_cut`` makes of a hole (``_require_clear_loops``); no piece is turned over.
 
-:func:`require_holes_on_plate` is the test of ``trim_face``: a finished hole may not reach over the outline of a flat plate.
+:func:`require_holes_on_plate` is the test of ``trim_face`` and ``punch_hole``: a finished hole may not reach over the outline of a flat plate.
 """
 from __future__ import annotations
 
@@ -221,10 +221,10 @@ class _Publisher:
 
     def three_edges(self, loop):
         """A face loop has three edges or more: split a line of the opening, never one that another plate can use."""
-        from .sketch_cut import with_three_edges
+        from .sketch_cut import _with_three_edges
         if len(loop) != 2:
             return loop
-        return with_three_edges(self.model, loop, tuple(use for use in loop if use.edge not in self.plate))
+        return _with_three_edges(self.model, loop, tuple(use for use in loop if use.edge not in self.plate))
 
 
 def _place(cells, uses, cell):
@@ -239,8 +239,23 @@ def _place(cells, uses, cell):
     return min(found, default=(len(uses), 0, 0.))
 
 
-def cut_over_edge(model, face_id, outlines, plane, require_clear_loops):
-    """Cut closed outlines that meet an edge of the plate, in the caller's transaction; the pieces that are left."""
+def lines_beside(curves, lines, tolerance):
+    """``{name: place}``: the lines of an opening that the edges of a piece lie on, and where on the line that begins."""
+    found = {}
+    for curve in curves:
+        middle = curve.evaluate(.5)
+        for name, line in lines.items():
+            if _on(line, middle, tolerance):
+                at = [t for end in (0., 1.) for t in point_parameters(line, curve.evaluate(end), tolerance=tolerance)]
+                found[name] = min(found.get(name, 1.), *at, *point_parameters(line, middle, tolerance=tolerance))
+    return found
+
+
+def cut_over_edge(model, face_id, outlines, plane, _require_clear_loops):
+    """Cut closed outlines that meet an edge of the plate, in the caller's transaction.
+
+    The pieces that are left, each with the lines of the outlines beside it (``lines_beside``, by edge).
+    """
     from .attachment_remapping import capture_face_attachments, remap_face_attachments
     from .batch_intersections import _child_support, _face_arrangement_tolerance
     face = model.faces[face_id]
@@ -256,6 +271,7 @@ def cut_over_edge(model, face_id, outlines, plane, require_clear_loops):
     uses = {use.edge: (number, position, oriented_path(model, use).curve)
             for number, loop in enumerate(stored) for position, use in enumerate(loop)}
     cells.kept.sort(key=lambda cell: _place(cells, uses, cell))
+    lines = {use.edge: freeze_edge(model, use.edge) for outline in outlines for use in outline}
     attachments = capture_face_attachments(model, face_id, lambda: None)
     publisher = _Publisher(model, cells, tuple(uses), outlines, tolerance)
     face = model.faces[face_id]                                     # its edges are split now
@@ -291,8 +307,14 @@ def cut_over_edge(model, face_id, outlines, plane, require_clear_loops):
     for edge in publisher.plate:
         if not model.faces_using_edge(edge):
             model.tag(EntityRef("edge", edge), LOOSE_EDGE_TAG)
-    _check(model, children, cells, left, plane, tolerance, require_clear_loops)
-    return tuple(children)
+            held = [item.id for item in model.attachments.values()
+                    if item.target_kind is AttachmentTargetKind.EDGE and item.target_id == edge]
+            if held and not model.members_using_edge(edge):
+                raise GeometryError(f"attachment {held[0]} is on the part of the plate's edge that the opening takes away")
+    _check(model, children, cells, left, plane, tolerance, _require_clear_loops)
+    return tuple(children), tuple(lines_beside(
+        [cells.paths[index].curve for loop in (cell.outer, *cell.holes) for index, _forward in loop], lines, tolerance)
+        for cell in cells.kept)
 
 
 def _parts_of_sheet(model, sheet):
@@ -394,7 +416,7 @@ def _renew_joint(model, identifier, owner, parts):
                                                   sheet_ids=sheets, attachment_ids=tuple(item.id for item in items)))
 
 
-def _check(model, children, cells, left, plane, tolerance, require_clear_loops):
+def _check(model, children, cells, left, plane, tolerance, _require_clear_loops):
     area, length = 0., 0.
     for child in children:
         made = MaterialDomain.from_model(model, child)
@@ -402,7 +424,7 @@ def _check(model, children, cells, left, plane, tolerance, require_clear_loops):
             raise GeometryError("a piece of the cut plate is turned over")
         face = model.faces[child]
         try:
-            require_clear_loops(model, (face.loop, *face.holes), plane)
+            _require_clear_loops(model, (face.loop, *face.holes), plane)
         except GeometryError as error:
             raise GeometryError("the opening touches an edge of the plate in a point, or leaves a strip thinner than the "
                                 f"tolerance: {error}") from error
@@ -415,8 +437,8 @@ def _check(model, children, cells, left, plane, tolerance, require_clear_loops):
 def require_holes_on_plate(model, face, holes):
     """Refuse a hole that reaches over the outline of a flat plate by more than the length tolerance.
 
-    Every edge of the hole is taken apart where it meets the outline. A part that goes over it is recognised at its middle and
-    at its ends: they may lie on the plate or within the tolerance of its outline. Only flat faces with lines and circular
+    Every edge of the hole is taken apart where it meets the outline. A part whose middle is on the plate is on it wholly; along
+    any other part 33 points may lie on the plate or within the tolerance of its outline. Only flat faces with lines and circular
     arcs are decided here; for others the sampled test of ``validate_topology`` stays the only one.
     """
     if not _lines_and_arcs(model, (face.loop, *holes)):
@@ -429,13 +451,25 @@ def require_holes_on_plate(model, face, holes):
         return
     tolerance = model.tolerance.length
     outline = domain.boundaries[0]
+
+    def within(point):
+        return domain.contains_loop(outline, domain.support.local_uv(point), tolerance, boundary=False)
+
+    def refuse_outside(number, use, point):
+        if not (within(point) or any(_on(path.curve, point, tolerance) for path in outline)):
+            raise GeometryError(
+                f"hole {number} is not strictly inside face {face.id}: its edge {use.edge} crosses the edge of the face or is outside it")
+
     for number, hole in enumerate(holes):
         for use in hole:
             curve = freeze_edge(model, use.edge)
             stations = sorted({0., 1., *(float(t) for path in outline
                                          for t, _s in curve_junctions(curve, path.curve, tolerance=tolerance))})
-            stations = sorted({*stations, *((a+b)/2 for a, b in zip(stations, stations[1:]))})
             for point in map(curve.evaluate, stations):
-                if not (domain.contains_loop(outline, domain.support.local_uv(point), tolerance, boundary=False)
-                        or any(_on(path.curve, point, tolerance) for path in outline)):
-                    raise GeometryError(f"hole {number} crosses the edge of face {face.id}: edge {use.edge} reaches over it")
+                refuse_outside(number, use, point)
+            for a, b in zip(stations, stations[1:]):
+                if within(curve.evaluate((a+b)/2)):                 # nothing meets the outline between a and b
+                    continue
+                # Along the outline, or over it: a round line goes farthest out somewhere between, at a corner not in the middle.
+                for step in range(1, 32):
+                    refuse_outside(number, use, curve.evaluate(a+(b-a)*step/32))

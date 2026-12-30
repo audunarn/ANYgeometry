@@ -649,6 +649,9 @@ def _punch_hole_impl(
         )
         arcs.append(geometry.add_arc(ring[index], via, ring[(index + 1) % 4]))
     loop = tuple(OrientedEdge(edge, True) for edge in arcs)
+    from ._opening_over_edge import require_holes_on_plate
+
+    require_holes_on_plate(geometry, face, (loop,))
     geometry._put_entity(  # noqa: SLF001
         "face", replace(face, holes=face.holes + (loop,))
     )

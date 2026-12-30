@@ -1738,6 +1738,11 @@ class FeatureHistory:
         if record.suppressed or record.state not in ("ok", "active", "frozen"):
             return ()
         materialized = record.outputs.get(reference.output_key)
+        if materialized is None and reference.kind == "face":
+            from ._cut_lineage import renamed_pieces
+
+            return tuple(dict.fromkeys(
+                item for piece in renamed_pieces(record, reference.output_key) for item in geometry.resolve_ref(piece)))
         if materialized is None or materialized.kind != reference.kind:
             return ()
         return geometry.resolve_ref(materialized)
@@ -1964,6 +1969,8 @@ class FeatureHistory:
             )
             for record in replayed[:dirty_index]
         ]
+        from ._cut_lineage import remember_pieces
+        remember_pieces(working, geometry, self._records)
         discard_new: set[EntityRef] = set()
         retire_old: set[EntityRef] = set()
         discarded_roles: Dict[EntityRef, tuple[EntityRef, ...]] = {}
@@ -2123,6 +2130,7 @@ class FeatureHistory:
                 diagnostic=f"cannot preserve feature lineage: {error}",
             )
         transition_by_old.update(leads)
+        retire_old.update(ref for ref in leads if ref.kind == "edge" and ref.id in geometry.edges)
         transitions = tuple(transition_by_old.items())
 
         kept = _entity_closure_refs(
@@ -2447,6 +2455,8 @@ class FeatureHistory:
         by_id = {record.feature_id: record for record in replayed}
         results: list[FeatureResult] = []
 
+        from ._cut_lineage import remember_pieces
+        remember_pieces(working, geometry, self._records)
         for record in replayed:
             record.outputs = {}
             record.diagnostic = None
@@ -2790,7 +2800,8 @@ def builtin_feature_registry() -> FeatureRegistry:
         return materialize_sketch_on_plane(geometry, plane, definition)
 
     def sketch_cut(geometry,feature,inputs):
-        from .sketch_cut import apply_sketch_cut
+        from ._cut_lineage import by_place, pieces_before
+        from .sketch_cut import _cut_and_name
         target=_one(inputs,'target','face')
         profile=inputs.get('profile',())
         sizes=tuple(int(n) for n in feature.parameters.get('wire_sizes',()))
@@ -2799,7 +2810,7 @@ def builtin_feature_registry() -> FeatureRegistry:
         groups=[]; offset=0
         for n in sizes:
             groups.append(tuple(r.id for r in profile[offset:offset+n])); offset+=n
-        return apply_sketch_cut(geometry,target.id,groups)
+        return _cut_and_name(geometry,target.id,groups,by_place(pieces_before(geometry,feature),feature))
 
     def fragment_overlaps(geometry, feature, inputs):
         from .overlaps import OverlapOwnershipPolicy, fragment_coplanar_overlaps

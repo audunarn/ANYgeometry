@@ -570,18 +570,37 @@ def test_trim_face_refuses_a_hole_over_the_edge(out, backwards):
     model, face = plate()
     hole = finished_hole(model, circle(5, 1-out, 1, math.radians(11.25)), backwards)
     before = content(model)
-    with pytest.raises(GeometryError, match="hole 0 crosses the edge of face"):
+    with pytest.raises(GeometryError, match="hole 0 is not strictly inside face"):
         trim_face(model, face, (hole,))
     assert content(model) == before
 
 
-def test_trim_face_refuses_a_straight_side_that_dips_over_a_round_edge():
+def test_trim_face_refuses_a_straight_side_over_an_edge_that_curves_into_the_plate():
+    model = GeometryModel()
+    top = [("line", (0, 0), (10, 0)), ("line", (10, 0), (10, 10)), ("arc", (10, 10), (5, 9), (0, 10)), ("line", (0, 10), (0, 0))]
+    face = model.add_face_from_loop([OrientedEdge(edge, True) for edge in draw(model, (top, None))])
+    # the corners of the hole are 0.13 inside; its straight top is over the round edge between them
+    with pytest.raises(GeometryError, match="crosses the edge of the face"):
+        trim_face(model, face, (finished_hole(model, rectangle(3, 6, 7, 9.02), False),))
+    assert trim_face(model, face, (finished_hole(model, rectangle(3, 6, 7, 8.98), False),)) == face
+
+
+def test_trim_face_refuses_a_round_side_that_reaches_farthest_out_beside_its_middle():
+    """At a corner that points into the plate; the middle of the part that is outside lies within the tolerance."""
+    model, face = plate(((0, 0), (10, 0), (10, 4), (4, 4), (4, 10), (0, 10)))
+    radius = math.hypot(.05, .5+1.8e-9)
+    assert math.hypot(.05+1.6e-9, .5+1.6e-9) < radius           # 1.6e-9 over both edges, and the tolerance is 1e-9
+    with pytest.raises(GeometryError, match="crosses the edge of the face"):
+        trim_face(model, face, (finished_hole(model, circle(3.95, 3.5, radius), False),))
+
+
+def test_trim_face_refuses_a_round_side_over_a_round_edge():
     model = GeometryModel()
     ring = [OrientedEdge(edge, True) for edge in draw(model, circle(5, 5, 3, 0., 4))]
     face = model.add_face_from_loop(ring)
     # joint ends and middles inside: only the arcs of the hole near 11.25 degrees reach out
     hole = finished_hole(model, circle(5.5, 5, 2.501, math.radians(17)), False)
-    with pytest.raises(GeometryError, match="crosses the edge"):
+    with pytest.raises(GeometryError, match="crosses the edge of the face"):
         trim_face(model, face, (hole,))
 
 
@@ -601,3 +620,159 @@ def test_only_a_cut_over_an_edge_is_replayed_by_the_new_rules():
         assert model.regenerate_features().success or points == ((-1, 9), (1, 11), (-1, 11))
         if model.features.records[-1].outputs:
             assert crosses(model.features.records, model) is over
+
+
+# --- punch_hole: it makes a whole hole or refuses ---------------------------------------------------------------------------------
+@pytest.mark.parametrize("over", [1e-4, 1e-3, 1e-2, .1])
+def test_punch_hole_refuses_a_hole_over_a_slanted_edge(over):
+    from anygeometry.operations import punch_hole
+    model, face = plate(((0, 0), (10, 0), (7, 10), (2, 10)))
+    length = math.hypot(3, 10)
+    inward = (-10/length, -3/length)                                # from the edge between (10, 0) and (7, 10)
+    for along in (.4, .5, .55):
+        at = lambda depth: (10-3*along+inward[0]*depth, 10*along+inward[1]*depth, 0.)
+        before = content(model)
+        with pytest.raises(GeometryError, match="not strictly inside|does not fit inside"):
+            punch_hole(model, face, at(.6-over), .6)
+        assert content(model) == before
+    punch_hole(model, face, at(.6005), .6)
+    assert len(model.faces[face].holes) == 1
+
+
+# --- which piece is which after an edit -------------------------------------------------------------------------------------------
+def moved(points, dx):
+    return tuple((x+dx, y) for x, y in points)
+
+
+def strip(at):
+    return tuple((x+at+y*.25, y) for x, y in ((0, -1), (2, -1), (2, 11), (0, 11)))
+
+
+@pytest.mark.parametrize("make", [features, authored])
+def test_a_piece_keeps_its_number_when_the_opening_passes_a_corner(make):
+    """The strip leans over the lower left corner of the plate; the outline of the plate starts there."""
+    made = make(strip(.1))
+    model, sketch, cut = made[0], made[-2], made[-1]
+    assert model.regenerate_features().success
+    left, right = (area(model, now(model, cut, key)[0]) for key in ("face/0", "face/1"))
+    for at in (-.1, -.4, .1, .6):
+        assert redraw(model, sketch, strip(at)).success
+        assert area(model, now(model, cut, "face/0")[0]) == pytest.approx(left, abs=8)
+        assert area(model, now(model, cut, "face/1")[0]) == pytest.approx(right, abs=8)
+    assert abs(left-right) > 40
+
+
+def fingers(a, b):
+    """An opening like a fork: it leaves the plate below its bridge as a piece between the two prongs."""
+    return ((a, -1), (b, -1), (b, 9), (5, 9), (5, -1), (6, -1), (6, 11), (a, 11))
+
+
+@pytest.mark.parametrize("make", [features, authored])
+def test_the_number_of_a_piece_that_joins_another_is_not_given_away(make):
+    made = make(fingers(2, 3))
+    model, sketch, cut = made[0], made[-2], made[-1]
+    assert model.regenerate_features().success
+    at = {key: min(model.vertices[v].position[0] for use in model.faces[now(model, cut, key)[0]].loop
+                   for v in (model.edges[use.edge].start, model.edges[use.edge].end))
+          for key in model.features.get(cut.feature_id).outputs}
+    assert sorted(at.values()) == pytest.approx([0, 3, 6])
+    middle, right = (next(key for key, x in at.items() if x == pytest.approx(want)) for want in (3, 6))
+    if make is authored:
+        model.add_to_group("middle", [EntityRef("face", now(model, cut, middle)[0])])
+    report = redraw(model, sketch, fingers(-3, -2))
+    assert report.success, report.diagnostic
+    outputs = model.features.get(cut.feature_id).outputs
+    assert len(outputs) == 2 and middle not in outputs or area(model, now(model, cut, middle)[0]) > 30
+    assert area(model, now(model, cut, right)[0]) == pytest.approx(40)
+    if make is authored:
+        ref, = model.group("middle")
+        assert area(model, ref.id) == pytest.approx(100-10-cut_area(Polygon(fingers(-3, -2)))-30)
+
+
+def test_pieces_on_unlike_sheets_or_with_unlike_properties_are_not_joined():
+    for what in ("sheets", "metadata"):
+        model, _shared, _deck, _web, sketch, cut = authored(ACROSS)
+        for key, name in (("face/0", "left"), ("face/1", "right")):
+            face, = now(model, cut, key)
+            if what == "sheets":
+                model.add_sheet((face,), name=name)
+            else:
+                model.set_face_metadata(face, {"thickness": name})
+        before = content(model)
+        report = redraw(model, sketch, EDGE)
+        assert not report.success and "joins parts of the plate that are" in report.diagnostic
+        after = content(model)
+        assert {key for key in before if before[key] != after[key]} <= {"features", "revision"}
+
+
+def second_cut(model, target, points):
+    d = SketchDefinition({str(i): p for i, p in enumerate(points)}, tuple(map(str, range(len(points)))))
+    sketch = model.features.append("geometry.sketch.plane", parameters=d.to_parameters() | {
+        "plane": {"origin": [0, 0, 0], "normal": [0, 0, 1], "x_axis": [1, 0, 0]}})
+    keys = sketch_wire_edge_keys(d)[0]
+    cut = model.features.append(
+        "geometry.sketch.cut", parameters={"wire_sizes": [len(keys)], "wire_ids": [], "sketch_feature_id": sketch.feature_id},
+        inputs={"target": (target,), "profile": tuple(FeatureOutputRef(sketch.feature_id, key, "edge") for key in keys)})
+    report = model.regenerate_features()
+    assert report.success, report.diagnostic
+    return sketch, cut
+
+
+def test_a_feature_that_names_a_piece_by_its_number_is_not_lost():
+    model, _face, sketch, cut = features(ACROSS)
+    assert model.regenerate_features().success
+    second_cut(model, EntityRef("face", now(model, cut, "face/1")[0]), ((7, 7), (8, 7), (8, 8), (7, 8)))
+    report = redraw(model, sketch, moved(ACROSS, .1))
+    assert not report.success and "bind the feature to the output of the cut" in report.diagnostic
+
+
+@pytest.mark.parametrize("make", [features, authored])
+@pytest.mark.parametrize("second", [((1, -1), (2, -1), (2, 11), (1, 11)), ((1, -1), (2, -1), (2, 2), (1, 2)),
+                                    ((1, 2), (2, 2), (2, 3), (1, 3)), ((3, 3), (5, 3), (5, 5), (3, 5))],
+                         ids=["across", "edge", "inside", "over the first"])
+def test_two_openings_in_one_plate_can_both_be_moved(make, second):
+    made = make(ACROSS)
+    model, sketch, cut = made[0], made[-2], made[-1]
+    assert model.regenerate_features().success
+    other, _second = second_cut(model, FeatureOutputRef(cut.feature_id, "face/0", "face"), second)
+
+    def left(first, then):
+        return 100-Polygon(first).union(Polygon(then).intersection(box(0, 0, min(x for x, _y in first), 10))).intersection(PLATE).area
+    now_first, now_second = ACROSS, second
+    for sketched, points in ((sketch, moved(ACROSS, .3)), (other, moved(second, .2)), (sketch, ACROSS), (other, second)):
+        report = redraw(model, sketched, points)
+        assert report.success, report.diagnostic
+        now_first, now_second = (points, now_second) if sketched is sketch else (now_first, points)
+        assert not model.validate_topology()
+        assert sum(area(model, face) for face in model.faces if make is features or face != now(model, made[3])[0]) == pytest.approx(
+            left(now_first, now_second))
+        reload(model)
+
+
+def test_a_point_that_is_tied_to_the_cut_away_part_of_an_edge():
+    from anygeometry.structural import AttachmentEvidence, AttachmentKind, AttachmentTargetKind, ParameterRange
+    for at, refused in ((.5, True), (.1, False)):
+        model, face = plate()
+        edge = model.faces[face].loop[0].edge
+        vertex = model.add_point(*model.sample_edge(edge, [at])[0])
+        attachment = model.add_attachment(
+            None, AttachmentKind.VERTEX_ON_EDGE, AttachmentTargetKind.EDGE, edge, ParameterRange.point(0),
+            (ParameterRange.point(at),), source_kind="vertex", source_id=vertex, evidence=AttachmentEvidence.EXACT)
+        outline = [draw(model, rectangle(4, -1, 6, 1))]
+        before = content(model)
+        if refused:
+            with pytest.raises(GeometryError, match="that the opening takes away"):
+                apply_sketch_cut(model, face, outline)
+            assert content(model) == before
+        else:
+            apply_sketch_cut(model, face, outline)
+            assert model.faces_using_edge(model.attachments[attachment].target_id)
+
+
+def test_a_name_for_the_plate_holds_when_an_opening_goes_from_inside_to_across():
+    model, _face, sketch, cut = features(INSIDE)
+    assert model.regenerate_features().success
+    whole = FeatureOutputRef(cut.feature_id, "face", "face")
+    for points, count in ((ACROSS, 2), (EDGE, 1), (ACROSS, 2), (INSIDE, 1)):
+        assert redraw(model, sketch, points).success
+        assert len(model.features.resolve(whole, model)) == count
