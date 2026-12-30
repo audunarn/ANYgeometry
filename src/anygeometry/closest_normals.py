@@ -44,8 +44,7 @@ def closest_point_normals(model, face_id, points):
     surface = face.surface if face.parameterization is None else face.parameterization
     finite = np.isfinite(rows).all(axis=1)
     if (not finite.any() or type(surface) not in (Plane, Cylinder)
-            or (face.surface is not surface and isinstance(face.surface, (Cylinder, Cone)))
-            or type(surface) is Cylinder and model._past_patch(face_id) is not None):
+            or (face.surface is not surface and isinstance(face.surface, (Cylinder, Cone)))):
         return normals, known
     points = rows[finite].astype(float)
     chart, material = (_plane_chart, _plane_material) if type(surface) is Plane else (
@@ -54,6 +53,8 @@ def closest_point_normals(model, face_id, points):
         # What the single calls would report, they report themselves.
         with np.errstate(divide="raise", over="raise", invalid="raise"):
             uv, inside = chart(surface, points)
+            if type(surface) is Cylinder:
+                inside &= uv[:, 1] > 0.0        # clipped to the patch, where the face may go on; at 1 no step is left
             foot = _evaluate_surface_many(surface, uv)
             if not np.isfinite(_lengths(foot - points)).all():      # the distance of ``project_to_face``
                 return normals, known

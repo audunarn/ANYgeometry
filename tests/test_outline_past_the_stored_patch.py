@@ -750,3 +750,120 @@ def test_a_rim_just_past_the_allowance_is_past():
         surface=Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 1., 0., math.pi / 2))
     made = covering(model, model.faces[face])
     assert made is not None and made.surface.height >= greatest
+
+
+# ---------------------------------------------------------------- code review, round 3
+def quarter(origin, side=None, rim=None, sweep=math.pi / 2, height=1.):
+    """A quarter of a unit cylinder at ``origin`` with a given last side or upper rim."""
+    x, y, z = origin
+    model = GeometryModel()
+    ends = [(1., 0., 0.), (0., 1., 0.), (0., 1., 1.), (1., 0., 1.)]
+    if rim is not None:
+        ends[3], ends[2] = (tuple(rim.evaluate(np.array((t,)))[0] - origin) for t in (0., 1.))
+    if side is not None:
+        ends[1], ends[2] = (tuple(side.evaluate(np.array((t,)))[0] - origin) for t in (0., 1.))
+    a, b, c, d = (model.add_point(x + p, y + q, z + r) for p, q, r in ends)
+    turn = [math.atan2(ends[k][1], ends[k][0]) for k in (1, 2)]
+
+    def arc(level, sweep):
+        return EllipticArc((x, y, z + level), (1., 0., 0.), (0., 1., 0.), 0., sweep)
+    face = model.add_face_from_loop([
+        OrientedEdge(model.add_curve(a, b, arc(0., turn[0])), True),
+        OrientedEdge(model.add_line(b, c) if side is None else model.add_curve(b, c, side), True),
+        OrientedEdge(model.add_curve(d, c, arc(1., turn[1]) if rim is None else rim), False),
+        OrientedEdge(model.add_line(a, d), False)],
+        surface=Cylinder(origin, (0., 0., 1.), (1., 0., 0.), 1., height, 0., sweep))
+    return model, face
+
+
+def test_a_bound_past_the_allowance_is_not_dropped_far_from_the_origin():
+    """Point 3: at 20 km the bound was past the allowance, and the face was taken for an ordinary one."""
+    def rim(x, up):
+        return NurbsCurve(2, (0., 0., 0., 1., 1., 1.), ((x + 1., 0., .8696343104663364 + up), (x + 1., 1., 1.1696343104663365 + up),
+                                                        (x, 1., .8896343104663365 + up)), (1., math.sqrt(.5), 1.))
+    for x, up in ((0., 0.), (2e4, 0.), (2e5, 1e-9), (2e5, 5e-9), (1e6, 1e-8)):         # 1.03e-9 and ``up`` past the end
+        model, face = quarter((x, 0., 0.), rim=rim(x, up))
+        try:
+            made = covering(model, model.faces[face])
+        except GeometryError as error:
+            assert "outline_past_patch" in str(error)
+        else:
+            assert made is not None and made.surface.height > 1.
+    model, face = quarter((2e5, 0., 0.))
+    assert covering(model, model.faces[face]) is None               # an ordinary face stays one there
+
+
+def test_trim_loops_made_during_an_edit_that_is_rolled_back_are_not_kept(monkeypatch):
+    """Point 2: they are those of the provisional patch."""
+    model = GeometryModel()
+    wall = add_wall(model, UPRIGHT, stored(False, 0., 3., -.6, 1.6), False, 0., 3.)
+    fitted = model.face_trim_loops_uv(wall)
+    model._trim_loops_cache.clear()
+    original, face = GeometryModel._compute_face_trim_loops_uv, model.faces[wall]
+
+    def meanwhile(self, face_id, record, count):
+        if self is not model:
+            return original(self, face_id, record, count)
+        with pytest.raises(RuntimeError):
+            with self.transaction():
+                self._set_entity_unjournalled("face", wall, replace(face, surface=stored(False, 0., 1., -.6, 1.6)))
+                made = original(self, face_id, self.faces[wall], count)
+                self._set_entity_unjournalled("face", wall, face)
+                raise RuntimeError("rolled back")
+        return made
+    monkeypatch.setattr(GeometryModel, "_compute_face_trim_loops_uv", meanwhile)
+    assert model.face_trim_loops_uv(wall)[0][:, 1].max() > 2.9
+    monkeypatch.undo()
+    assert not model._trim_loops_cache
+    assert [loop.tobytes() for loop in model.face_trim_loops_uv(wall)] == [loop.tobytes() for loop in fitted]
+
+
+def test_normals_leave_a_refused_face_to_the_single_calls():
+    """Point 4: nothing is known, and nothing is raised."""
+    model = GeometryModel()
+    wall = add_wall(model, UPRIGHT, stored(False, 0., 1e-10, -.6, 1.6), False, 0., 3.)
+    _normals, known = closest_point_normals(model, wall, [on_wall(False, .2, 1.5)])
+    assert not known.any()
+
+
+def test_an_operand_without_an_answer_is_unsupported_as_for_the_fitted_wall():
+    """Point 5: the copy with the covering surface does not hold a vertex."""
+    kinds = []
+    for tall in (1., 3.):
+        model = GeometryModel()
+        wall = add_wall(model, UPRIGHT, stored(False, 0., tall, -.6, 1.6), False, 0., 3.)
+        vertex = model.handle("vertex", model.add_point(8., 0., 0.))
+        kinds += [query_intersection(model, *pair).kind for pair in ((model.handle("face", wall), vertex), (vertex, model.handle("face", wall)))]
+    assert kinds == [IntersectionKind.UNSUPPORTED] * 4
+
+
+def test_a_cover_made_with_the_range_lifted_is_not_kept():
+    """Round 2, point 4, in the direction from a replay to the default context (B5: the start angle)."""
+    from anygeometry import r4_trim_membership as trims
+    model = GeometryModel()
+    turns = 10 * TAU
+    wall = add_wall(model, UPRIGHT, stored(False, 0., 1., turns + 1.5, .8), False, 0., 3., 1.5, 2.3)
+    place = on_wall(False, 1.9, 2.)
+    with pytest.raises(TrimMembershipRefusal, match="B5"):
+        model.project_to_face(wall, place)
+    token = trims._persisting.set(trims._RANGE_LIFTED)
+    try:
+        model.project_to_face(wall, place)
+    finally:
+        trims._persisting.reset(token)
+    with pytest.raises(TrimMembershipRefusal, match="B5"):
+        model.project_to_face(wall, place)
+
+
+def test_normals_past_either_end_are_left_to_the_single_calls():
+    """A foot clipped to an end of the patch lies inside the boxes of a face that goes on there."""
+    for low, high in ((0., 3.), (-2., 1.), (-2., 3.)):
+        model = GeometryModel()
+        wall = add_wall(model, UPRIGHT, stored(False, 0., 1., 0., TAU), False, low, high, .2, 1.8)
+        points = [on_wall(False, 1., z, .1) for z in (low + .3, .5, high - .3)]
+        for _ in range(3):                      # the boxes are formed by earlier calls
+            normals, known = closest_point_normals(model, wall, points)
+            for index in np.flatnonzero(known):
+                foot, uv, _distance = model.project_to_face(wall, points[index])
+                assert 0. < uv[1] < 1.
+                assert normals[index].tobytes() == np.asarray(model.face_normal(wall, *uv)).tobytes()

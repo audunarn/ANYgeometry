@@ -8671,7 +8671,9 @@ class GeometryModel:
                 uv = self._builtin_local_uv_many(surface, targets)
                 projected = _evaluate_surface_many(surface, uv).reshape((-1, 3))
                 inside_domain = np.ones(len(uv), dtype=bool)
-            inside_trim = self._points_in_face_trim(uv, trim_loops)
+                inside_trim = self._points_round_trim(uv, trim_loops)
+            else:
+                inside_trim = self._points_in_face_trim(uv, trim_loops)
         boundary_indices = np.flatnonzero(~(inside_domain & inside_trim))
         for index in boundary_indices:
             boundary = self._closest_face_boundary_point(face_id, targets[index])
@@ -8887,9 +8889,35 @@ class GeometryModel:
             domain = self._material_domain(face_id)
             tolerance = self.tolerance.length
             return domain.contains_uv(candidate, tolerance)
-        return self._face_contains_uv_polygons(
-            candidate, self.face_trim_loops_uv(face_id)
-        )
+        loops = self.face_trim_loops_uv(face_id)
+        if type(evaluable) is Plane and any(np.any((loop < 0.0) | (loop > 1.0)) for loop in loops):
+            if not np.all(np.isfinite(candidate)):
+                return False
+            if self._points_round_trim(candidate.reshape(1, 2), loops)[0]:
+                return True
+            place = np.asarray(evaluable.evaluate(float(candidate[0]), float(candidate[1])), dtype=float)
+            return float(np.linalg.norm(self._closest_face_boundary_point(face_id, place) - place)) <= self.tolerance.length
+        return self._face_contains_uv_polygons(candidate, loops)
+
+    def _points_round_trim(self, candidates: np.ndarray, polygons: Tuple[np.ndarray, ...]) -> np.ndarray:
+        """Which points of a plane the loops go round, without a band along them.
+
+        ``_points_in_face_trim`` takes a band of 1e-10 in the units of the chart as material, centimetres on a large frame.
+        For a face past the unit square of its frame the distance in the model decides next to an edge instead.
+        """
+
+        inside = np.zeros(len(candidates), dtype=bool)
+        if polygons and len(polygons[0]) >= 3 and all(np.all(np.isfinite(loop)) for loop in polygons):
+            x, y = candidates[:, 0], candidates[:, 1]
+            for number, loop in enumerate(polygons):
+                crossed = np.zeros(len(candidates), dtype=bool)
+                for (x1, y1), (x2, y2) in zip(np.roll(loop, 1, axis=0).tolist(), loop.tolist()):
+                    if y1 != y2:
+                        # On which side of the edge: a product keeps the sign that the quotient of the crossing can lose.
+                        side = (x2 - x1) * (y - y1) - (y2 - y1) * (x - x1)
+                        crossed ^= ((y1 > y) != (y2 > y)) & ((side > 0.0) == (y2 > y1))
+                inside = crossed if number == 0 else inside & ~crossed
+        return inside
 
     def _face_contains_uv_polygons(
         self, candidate: np.ndarray, polygons: Tuple[np.ndarray, ...]
@@ -9019,7 +9047,17 @@ class GeometryModel:
             cached = self._trim_loops_cache.get(key)
             if cached is not None and cached[0] == self._revision and cached[1] is face:
                 return tuple(loop.copy() for loop in cached[2])
-        loops = self._compute_face_trim_loops_uv(face_id, face, count)
+        # The guard of ``_material_domain``: an edit that began meanwhile clears the token, also when it was rolled back.
+        store, building, token = self._material_domain_cache, ("building", "trim", int(face_id)), object()
+        if committed:
+            store[building] = token
+            committed = self._transaction_journal is None
+        try:
+            loops = self._compute_face_trim_loops_uv(face_id, face, count)
+        finally:
+            committed = committed and store.get(building) is token
+            if store.get(building) is token:
+                store.pop(building, None)
         evaluable = face.parameterization if face.parameterization is not None else face.surface
         if committed and type(evaluable) in (Cylinder, Cone) and self._past_patch(face_id) is not None:
             committed = False                           # decided in the context of each call, and kept by the model of the cover

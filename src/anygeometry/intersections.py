@@ -4867,8 +4867,9 @@ def _on_covers(geometry, first, second, ask):
     ``None`` when both are ordinary; a refusal is an unclassified result.
     """
     try:
-        if first == second or not _reaches_past_patch(geometry, (first, second)):       # a face is itself on any patch
-            return None
+        if (first == second or not {first.kind, second.kind} <= {"edge", "face", "member", "sheet"}
+                or not _reaches_past_patch(geometry, (first, second))):
+            return None                     # a face is itself on any patch; other operands have no answer on any
         _require_default_trims()
         from ._covering_patch import covered_query
         made, stored = covered_query(geometry, first, second)

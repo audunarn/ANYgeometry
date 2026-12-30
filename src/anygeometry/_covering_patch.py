@@ -30,6 +30,7 @@ from .surfaces import Cone, Cylinder
 
 _SAMPLES = 65
 _PIECES = 4000              # of one curve; most need fewer than 10, an extreme between the ends some 100
+_MORE = 64          # halvings after the bounds stop telling anything
 _ROUNDING = 16 * float(np.finfo(float).eps)     # of a coordinate in the frame of the wall, per metre of the world coordinates
 _WHOLE = 2 * math.pi
 _SMALLEST = 1e-9            # part of the outline that the stored patch must span, for its coordinates to be of use
@@ -205,15 +206,18 @@ class _Outline:
 
         ``piece(a, b)``: no less than the values on that piece; ``value(t)``: the value at a station; ``found``: the greatest
         one seen so far. Pieces are halved until the bound is below ``limit`` or within ``slack`` of the greatest value seen;
-        while the limit lies between the two, until they are as close as the rounding of the enclosures allows.
+        while the limit lies between the two, until they are as close as the rounding of the enclosures allows, and
+        some steps on, so that the greatest value is seen where that rounding is large.
         """
-        close = slack / 16 + 2 * self.rounding
+        close, more = slack / 16 + 2 * self.rounding, _MORE
         heap = [(-piece(a, b), a, b) for a, b in pieces]
         heapq.heapify(heap)
         for _ in range(_PIECES):
             top, a, b = heap[0]
             if -top <= max(limit, found + (slack if found > limit else min(slack, close))):
-                return max(-top, found), found
+                if -top <= limit or found > limit or not more:
+                    return max(-top, found), found
+                more -= 1
             heapq.heappop(heap)
             middle = .5 * (a + b)
             found = max(found, value(middle))
@@ -257,19 +261,32 @@ class _Outline:
 
     def reach(self, ends):
         """``(least, greatest, past)``: the heights of the outline, bounded from outside where it matters, and whether it
-        goes past ``ends``. That is decided on the bound, and far from the origin, where the rounding of the enclosures is
-        no longer small against the tolerance, on the heights seen: that rounding is not material."""
+        goes past ``ends`` (``_past``)."""
         low, high = min(row[0] for row in self.heights), max(row[1] for row in self.heights)
         slack, spare = self.along / 4 + 2 * self.rounding, self.along + self.noise
-        sharp = self.rounding <= self.along / 8         # then a bound past the limit is taken as past it, whatever was seen
         past = low < ends[0] - spare or high > ends[1] + spare
         for least, most, curve in self.heights:
             if curve is not None:
                 top, seen = self._highest(curve, 1., most, max(high, ends[1] + spare), slack)
-                high, past = max(high, top), past or (top if sharp else seen) > ends[1] + spare
+                high, past = max(high, top), past or self._past(top - ends[1], seen - ends[1], spare, self.rounding)
                 top, seen = self._highest(curve, -1., -least, max(-low, spare - ends[0]), slack)
-                low, past = min(low, -top), past or -(top if sharp else seen) < ends[0] - spare
+                low, past = min(low, -top), past or self._past(top + ends[0], seen + ends[0], spare, self.rounding)
         return low, high, past
+
+    def _past(self, bound, seen, spare, rounding):
+        """Whether an outline goes past an end, of which its ``bound`` and the greatest value ``seen`` lie this far past.
+
+        Between the two lies next to nothing but the rounding of the enclosures. It is not material: where it is all that
+        reaches past the allowance ``spare``, the outline ends at the end. Seen in the outer half of the allowance and
+        with that rounding too large to tell, it is refused.
+        """
+        if seen > spare or bound <= spare:
+            return seen > spare
+        if rounding <= spare / 8:
+            return True
+        if seen > spare / 2:
+            self.refuse("the coordinates are too large to decide whether the outline goes past the stored patch")
+        return False
 
     def _highest(self, curve, way, found, limit, slack):
         """``outer`` for ``way`` (1 or -1) times the height."""
@@ -465,11 +482,9 @@ class _Outline:
                 (last, most), (first, least) = (self.greatest(row, sign, home[1] + allowed - shift),
                                                 self.greatest(row, -sign, allowed - home[0] + shift))
                 last, first = last + shift, shift - first
-                if self.rounding / row[4] > self.tolerance / row[3] / 8:            # as in ``reach``
-                    low_end, high_end = shift - least, most + shift
-                else:
-                    low_end, high_end = first, last
-                leaves = low_end < home[0] - allowed or high_end > home[1] + allowed
+                rounding = self.rounding / row[4]
+                leaves = (self._past(last - home[1], most + shift - home[1], allowed, rounding)
+                          or self._past(home[0] - first, home[0] - shift + least, allowed, rounding))
                 past = past or leaves
                 if found is not None and leaves:
                     self.refuse("a hole reaches past the outline round the axis")

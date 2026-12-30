@@ -164,3 +164,20 @@ def test_normal_keeps_its_side_past_the_unit_square(surface):
         along, across = (rows[0] for rows in model.face_derivatives_many(face, [(u, v)]))
         exact = np.cross(along, across)
         np.testing.assert_allclose(model.face_normal(face, u, v), exact / np.linalg.norm(exact), rtol=0., atol=1e-3)
+
+
+@pytest.mark.parametrize("size", [1., 1e4, 1e8])
+def test_the_edge_of_a_large_frame_is_where_the_edge_is(size):
+    """Code review, round 3: next to an edge the distance in the model decides, not a band in the units of the chart."""
+    model = GeometryModel()
+    corners = model.add_points([(0., 0., 0.), (2 * size, 0., 0.), (2 * size, size, 0.), (0., size, 0.)])
+    face = model.add_face([model.add_line(a, b) for a, b in zip(corners, corners[1:] + corners[:1])],
+                          surface=Plane((0., 0., 0.), (size, 0., 0.), (0., size, 0.)))
+    gap = .005 * min(size, 1.)
+    for x, distance in ((2 * size + gap, gap), (2 * size - gap, 0.), (2 * size, 0.), (-gap, gap), (gap, 0.)):
+        place = (x, .5 * size, 0.)
+        exact = abs(x - min(max(x, 0.), 2 * size))
+        assert distance == pytest.approx(exact, abs=1e-7)
+        for made in (model.project_to_face(face, place)[2], model.project_to_face_many(face, [place])[2][0]):
+            assert made == pytest.approx(exact, abs=1e-12 + 4e-16 * size)
+        assert model.face_contains_uv(face, (x / size, .5)) == (exact == 0.)
