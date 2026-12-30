@@ -183,7 +183,7 @@ def require_plates_apart(first, second, tolerance, check):
     """Refuse two plates that touch, cross or come within the tolerance of each other. Exact, on the plates' material:
     the distance of the polygons must be larger than the tolerance and what the stored boundaries can be beside them.
     ``check()`` is asked before each comparison of an edge with the other plate or with one of its edges."""
-    from .bounded_cut_graph import in_polygon
+    from .plane_section_plate import in_polygon
     refusal = 'plates that touch or cross each other are not yet cut against a NURBS face in one call'
     n, m = first.normal, second.normal
     parallel = all(n[i]*m[j] == n[j]*m[i] for i, j in ((0, 1), (0, 2), (1, 2)))
@@ -215,8 +215,7 @@ def require_plates_apart(first, second, tolerance, check):
 
 def _plate_clear(plate, lower, upper, check):
     """Whether the box is certified clear of the plate's material."""
-    from .bounded_cut_graph import in_polygon
-    from .plane_section_plate import _box, _line_box_clear
+    from .plane_section_plate import _box, _line_box_clear, in_polygon
     lower, upper = tuple(x-plate.slack for x in lower), tuple(x+plate.slack for x in upper)
     heights = [_dot(plate.normal, corner)-plate.offset for corner in product(*zip(lower, upper))]
     if min(heights) > 0 or max(heights) < 0:
@@ -812,7 +811,7 @@ def _plate_pieces(model, plate, cuts, events, check):
         check()
         box = _curve_box(model, walk[0].edge, frame, .5, .5)
         _outside_joints(joined.values(), box, check)
-        return _witness_inside(model, outer, box, frame, check)
+        return _witness_inside(model, outer, box, frame, check, check)
     areas = []
     for loop in loops:
         ends = [_line_endpoints(model, use, frame) for use in loop]

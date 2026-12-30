@@ -728,6 +728,9 @@ def test_every_question_about_one_edge_of_a_plate_is_asked_for(monkeypatch, side
         vertices = [model.add_point(*point) for point in ring]
         model.add_face_from_loop(tuple(OrientedEdge(model.add_line(a, b), True) for a, b in zip(
             vertices, vertices[1:]+vertices[:1])), surface=Plane((x, 0., 0.), (0., 1., 0.), (0., 0., 1.)))
+    first = next(face for face in model.faces.values() if is_plate(face))
+    model._put_entity('face', replace(first, holes=(tuple(OrientedEdge(edge, True) for edge in model.add_polyline(
+        [model.add_point(1., y, z) for y, z in ((-.5, .3), (-.4, .3), (-.4, .6), (-.5, .6))], close=True)),)))
     # its first edge lies in the plane x = 1, beyond the slanted side of the plate there but inside its box
     add_plate(model, ((1., 1.75, .75), (1.5, 1.75, .75), (1.5, 1.75, .875), (1., 1.75, .875)))
     since, most, cutting = [0], Counter(), []
@@ -735,7 +738,7 @@ def test_every_question_about_one_edge_of_a_plate_is_asked_for(monkeypatch, side
     def asked():
         since[0] = 0
         return False
-    clear, apart, polygon = plane_section_plate._line_box_clear, several_plates._segments2, bounded_cut_graph.in_polygon
+    clear, apart, polygon = plane_section_plate._line_box_clear, several_plates._segments2, plane_section_plate.in_polygon
 
     def counted(name, function):
         def call(*given):
@@ -748,6 +751,8 @@ def test_every_question_about_one_edge_of_a_plate_is_asked_for(monkeypatch, side
         monkeypatch.setattr(module, '_line_box_clear', counted('box', clear))
     monkeypatch.setattr(several_plates, '_segments2', counted('edges', apart))
     # the point in the material of the shell: its edges and the pieces that close the loop
+    monkeypatch.setattr(plane_section_plate, '_ray_segment_crossing',          # which piece of the plate holds its hole
+                        counted('ray', plane_section_plate._ray_segment_crossing))
     monkeypatch.setattr(nurbs_section_faces, '_segment_distance2',
                         counted('shell', nurbs_section_faces._segment_distance2))
     stage = several_plates.stage_several
@@ -763,7 +768,7 @@ def test_every_question_about_one_edge_of_a_plate_is_asked_for(monkeypatch, side
             cutting.clear()
     monkeypatch.setattr(several_plates, 'stage_several', staged)
     plan_intersections(model, tuple(model.handle('face', i) for i in model.faces), policy=CONNECT)
-    assert most == {'box': 1, 'edges': 1, 'shell': 1}
+    assert most == {'box': 1, 'edges': 1, 'shell': 1, 'ray': 1}
     questions = [0]
 
     def ask():
@@ -786,3 +791,31 @@ def test_an_edge_in_the_plane_of_the_other_plate():
         else:
             cut(model)
             assert counts(model)[0] == 1+3*2+1
+
+
+def test_a_limit_or_a_cancellation_while_a_hole_of_a_plate_is_placed(monkeypatch):
+    from anygeometry import plane_section_plate
+    model, _shell, _plates = frames((), sheets='none')
+    ring = [(1., -1.+3*i/8, .125) for i in range(9)]+[(1., 2.-3*i/8, .875) for i in range(9)]
+    vertices = [model.add_point(*point) for point in ring]
+    plate = model.add_face_from_loop(tuple(OrientedEdge(model.add_line(a, b), True) for a, b in zip(
+        vertices, vertices[1:]+vertices[:1])), surface=Plane((1., 0., 0.), (0., 1., 0.), (0., 0., 1.)))
+    model._put_entity('face', replace(model.faces[plate], holes=(tuple(OrientedEdge(edge, True) for edge in model.add_polyline(
+        [model.add_point(1., y, z) for y, z in ((-.5, .3), (-.4, .3), (-.4, .6), (-.5, .6))], close=True)),)))
+    add_plate(model, upright(3., (-1., 2.), (.125, .875)))
+    crossing, done, questions = plane_section_plate._ray_segment_crossing, [], []
+
+    def counted(*given):
+        done.append(len(questions))
+        return crossing(*given)
+    monkeypatch.setattr(plane_section_plate, '_ray_segment_crossing', counted)
+
+    def cancelled():
+        questions.append(0)
+        return bool(done)
+    refused_unchanged(model, 'cancelled', replace(CONNECT, cancellation_check=cancelled))
+    assert len(done) == 1
+    limit = done[0]
+    done.clear()
+    refused_unchanged(model, 'predicate budget', replace(CONNECT, max_predicates=limit-1))
+    assert not done

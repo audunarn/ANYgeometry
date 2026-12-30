@@ -33,7 +33,7 @@ import weakref
 from .branch_predicates import attempt, fine_bounds, plain_bounds, second_try
 from .errors import GeometryError
 from .plane_nurbs import charge_split, depth_limit
-from .plane_section_plate import PlateBoundaryCrossingRequired, _box, _line_box_clear
+from .plane_section_plate import PlateBoundaryCrossingRequired, _box, _line_box_clear, in_polygon
 
 AUXILIARY_TAG = 'anygeometry.auxiliary_partition'
 
@@ -110,18 +110,6 @@ def _ledger_gaps(ledger, curve, frame, loops):
         previous = hi
     result.append((previous, Q(1)))
     return tuple(result)
-
-
-def in_polygon(point, loops, check):
-    """Exact, for a point that is not on the boundary. ``check()`` is asked before each edge."""
-    x, y = point
-    found = False
-    for loop in loops:
-        for (ax, ay), (bx, by) in zip(loop, loop[1:]+loop[:1]):
-            check()
-            if (ay > y) != (by > y) and ((bx-ax)*(y-ay)-(by-ay)*(x-ax) > 0) == (by > ay):
-                found = not found
-    return found
 
 
 def _gap_inside(ledger, curve, frame, loops, lo, hi, check, each=None):
