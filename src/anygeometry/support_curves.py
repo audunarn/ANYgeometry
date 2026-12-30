@@ -1015,14 +1015,16 @@ def _restriction(degree, lo: Fraction, hi: Fraction):
     return rows, q ** degree
 
 
-def _bisected(values: list, halvings: int):
+def _bisected(values: list, halvings: int, tick=None):
     """``(lo, hi)`` in ``[0, 1]`` after bisecting ``halvings`` times for the zero of the polynomial with the integer
     Bernstein coefficients ``values``, whose ends have opposite signs; ``lo == hi`` where a middle is the zero.
 
-    Exact: ``values`` are always those over ``[at, at + 1] / 2**done``, times a positive number."""
+    Exact: ``values`` are always those over ``[at, at + 1] / 2**done``, times a positive number. ``tick()`` is called
+    before each halving; the evaluation of a point counts none."""
     positive, at = values[0] > 0, 0
     for done in range(1, halvings + 1):
-        _cooperative_tick()
+        if tick is not None:
+            tick()
         left, right = _halve_scaled(values)
         at *= 2
         if right[0] == 0:

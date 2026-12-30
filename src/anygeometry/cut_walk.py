@@ -14,7 +14,7 @@ class CutWalkRefused(GeometryError):
     """The cuts do not divide the face into pieces that the given facts certify."""
 
 
-def closed_walks(boundary, cuts, order=None):
+def closed_walks(boundary, cuts, order=None, check=lambda: None):
     """The closed walks along the pieces, each with its piece to the left.
 
     ``boundary``: ``(use, start, end)`` of every boundary edge, material to the left. ``cuts``: ``(edge, start, end)``;
@@ -65,6 +65,7 @@ def closed_walks(boundary, cuts, order=None):
         seed = item = next(iter(open_))
         walk = []
         while item in open_:
+            check()
             del open_[item]
             walk.append(item)
             item = following[item]
@@ -96,13 +97,11 @@ def pieces(boundary, cuts, holes, source_area, area, contains, check, order=None
 
     ``holes``: how many holes the face has. ``area(walk)``: an interval that holds the signed area of the walk, joints
     included (see ``several_plates``). ``source_area``: the same of the whole face. ``contains(outer, walk)``: whether
-    the walk lies inside the other; it raises when that is not certified. ``check()`` is asked once for every half edge.
+    the walk lies inside the other; it raises when that is not certified. ``check()`` is asked at every half edge as it is walked.
     """
-    walks = closed_walks(boundary, cuts, order)
+    walks = closed_walks(boundary, cuts, order, check)
     outer, inner, low, high = [], [], 0, 0
     for walk in walks:
-        for _use in walk:
-            check()
         least, most = area(walk)
         if not least <= most or least <= 0 <= most:
             raise CutWalkRefused('the direction of a piece is not certified by its area')

@@ -113,3 +113,31 @@ def test_bracket_and_sign_at_a_station(degrees):
         assert arc.bracket(s, width) == (x0+lo*(x1-x0), x0+hi*(x1-x0))
         lo, hi = bisection(g1, 60)                      # far enough for these coefficients: g2 is not nearly zero there
         assert arc.sign_at(s) == (value(g2, lo) > 0)-(value(g2, lo) < 0)
+
+
+def test_the_work_units_of_one_plate_are_those_of_main():
+    """The public work limit counts the same steps as before the arithmetic in integers (numbers from main ce5e9dff).
+
+    Evaluating a point counts one unit, and none for the bisection inside it; a bracket counts each halving."""
+    from anygeometry import ConnectionIntent, GeometryModel, IntersectionBatchPolicy, apply_intersections, plan_intersections
+    from anygeometry.curve_parameter_matching import bounded_section_work
+    from anygeometry.nurbs import NurbsSurface
+    from test_several_plates import add_face, add_plate, upright
+    from anygeometry.support_curves import PlaneNurbsCurve
+    model = GeometryModel()
+    add_face(model, NurbsSurface(2, 2, (0.,)*3+(1.,)*3, (0.,)*3+(1.,)*3, tuple(
+        tuple((x, y, z) for z, y in zip((0., 1.5, 3.), row)) for x, row in zip(
+            (0., 2., 4.), ((0., .5, .25), (.25, 0., .5), (.5, .25, .125))))))
+    add_plate(model, upright(1.625, (-1., 2.), (.3, 2.7), .1875))
+    policy, used = IntersectionBatchPolicy(ConnectionIntent.CONNECT), []
+    with bounded_section_work(max_work=10**9) as work:
+        plan = plan_intersections(model, tuple(model.handle('face', i) for i in model.faces), policy=policy)
+    used.append(work.work_used)
+    apply_intersections(model, plan, policy=policy)
+    curve = next(edge.curve for edge in model.edges.values() if type(edge.curve) is PlaneNurbsCurve)
+    for ask in (lambda: curve.evaluate(.5), lambda: curve.evaluate(.4375), lambda: curve.derivative(.4375),
+                lambda: curve.bounds(.125, .625), lambda: curve.chart_enclosure(.40625)):
+        with bounded_section_work(max_work=10**9) as work:
+            ask()
+        used.append(work.work_used)
+    assert used == [199204, 1, 1, 1, 25, 1]

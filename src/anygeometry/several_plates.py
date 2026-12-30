@@ -179,22 +179,11 @@ def _world_edges(plate):
     return [(a, b) for loop in loops for a, b in zip(loop, loop[1:]+loop[:1])]
 
 
-def _in_polygon(point, loops, check):
-    """Exact, for a point that is not on the boundary. ``check()`` is asked before each edge."""
-    x, y = point
-    found = False
-    for loop in loops:
-        for (ax, ay), (bx, by) in zip(loop, loop[1:]+loop[:1]):
-            check()
-            if (ay > y) != (by > y) and ((bx-ax)*(y-ay)-(by-ay)*(x-ax) > 0) == (by > ay):
-                found = not found
-    return found
-
-
 def require_plates_apart(first, second, tolerance, check):
     """Refuse two plates that touch, cross or come within the tolerance of each other. Exact, on the plates' material:
     the distance of the polygons must be larger than the tolerance and what the stored boundaries can be beside them.
     ``check()`` is asked before each comparison of an edge with the other plate or with one of its edges."""
+    from .bounded_cut_graph import in_polygon
     refusal = 'plates that touch or cross each other are not yet cut against a NURBS face in one call'
     n, m = first.normal, second.normal
     parallel = all(n[i]*m[j] == n[j]*m[i] for i, j in ((0, 1), (0, 2), (1, 2)))
@@ -215,7 +204,7 @@ def require_plates_apart(first, second, tolerance, check):
         size = _dot(other.normal, other.normal)
 
         def inside(point):
-            return _in_polygon(other.frame.uv(point), other.loops, check)
+            return in_polygon(other.frame.uv(point), other.loops, check)
         for a, b in own:
             check()
             at, to = _dot(other.normal, a)-other.offset, _dot(other.normal, b)-other.offset
@@ -226,6 +215,7 @@ def require_plates_apart(first, second, tolerance, check):
 
 def _plate_clear(plate, lower, upper, check):
     """Whether the box is certified clear of the plate's material."""
+    from .bounded_cut_graph import in_polygon
     from .plane_section_plate import _box, _line_box_clear
     lower, upper = tuple(x-plate.slack for x in lower), tuple(x+plate.slack for x in upper)
     heights = [_dot(plate.normal, corner)-plate.offset for corner in product(*zip(lower, upper))]
@@ -234,7 +224,7 @@ def _plate_clear(plate, lower, upper, check):
     box = _box(plate.frame, (lower, upper))
     return (not any(check() or not _line_box_clear(a, b, box)
                     for loop in plate.loops for a, b in zip(loop, loop[1:]+loop[:1]))
-            and not _in_polygon(tuple((lo+hi)/2 for lo, hi in box), plate.loops, check))
+            and not in_polygon(tuple((lo+hi)/2 for lo, hi in box), plate.loops, check))
 
 
 # ---------------------------------------------------------------------------------------------- the events
@@ -292,13 +282,6 @@ def _plate_events(model, plate, tolerance, check):
                 float(sum(root.isolator)/2), carrier=along, position=position)
 
 
-def _count_edges(loops, check):
-    """Ask once for every edge before a containment test that compares a point with all of them."""
-    for loop in loops:
-        for _use in loop:
-            check()
-
-
 def _stations(plate, path, events):
     """``[(parameter, key, interval)]`` along one section curve: its events and arc joints, certified apart."""
     count = len(plate.section.paths[path].arcs)
@@ -337,8 +320,7 @@ def _material_blocks(model, face, plate, events, check):
             point = tuple(map(Q, curve.chart(witness)))
             rect = chart.rect(*curve.chart_enclosure(witness))
             radius = max(sum(abs(p[i]-point[i]) for i in (0, 1)) for p in _corners(rect))
-            _count_edges(loops, check)
-            material = _inside(model, loops, point, radius)
+            material = _inside(model, loops, point, radius, check)
             if material is None:
                 raise GeometryError('section material interval is not certified')
             if before is not None and (before != material) != (start[0] == 'event'):
@@ -564,6 +546,7 @@ def _certify_cuts_apart(cut, check):
                 else:
                     spans.append((block.lo, block.hi))
             for lo, hi in spans:
+                check()
                 piece = curve.subcurve(float(lo), float(hi))
                 runs.append((plate, piece, _piece_rect(piece, chart, 0., 1.)))
     for (first, one, rect), (second, other, box) in combinations(runs, 2):
@@ -691,7 +674,7 @@ def _segments_area(ends):
     return sum(a[0]*b[1]-a[1]*b[0] for a, b in ends)/2
 
 
-def chart_area(model, chart, loop, level, known, check):
+def _chart_area(model, chart, loop, level, known, check):
     """An interval that holds what the edges of a loop on the NURBS face add to its signed area in the chart.
 
     In rational numbers, no rounding. A section curve is taken in pieces, each a graph over one chart direction: the area
@@ -724,9 +707,9 @@ def chart_area(model, chart, loop, level, known, check):
     return low, high
 
 
-def _outside_joints(boxes, point):
+def _outside_joints(boxes, point, check):
     """The side of a point says the side of its hole only outside the boxes that hold the stored ends at a joint."""
-    if any(all(lo <= p[1] and p[0] <= hi for (lo, hi), p in zip(box, point)) for box in boxes):
+    if any(check() or all(lo <= p[1] and p[0] <= hi for (lo, hi), p in zip(box, point)) for box in boxes):
         raise GeometryError('the point that places a hole is not certified clear of a joint')
 
 
@@ -769,7 +752,7 @@ def _nurbs_pieces(model, parent, cuts, events, check):
         joints = [small[vertex] for use in walk if (vertex := model.oriented_start_vertex(use)) in small
                   and vertex in at_trim]
         for level in (2, 4, 6, 8):
-            found = with_joints(chart_area(model, chart, walk, level, known, check),
+            found = with_joints(_chart_area(model, chart, walk, level, known, check),
                                 [(ends[i-1][1], ends[i][0]) for i in range(len(ends))], joints, (Q(0), Q(0)))
             if found[0] > 0 or found[1] < 0:
                 break
@@ -785,15 +768,14 @@ def _nurbs_pieces(model, parent, cuts, events, check):
         else:
             point = tuple(curve.pcurve.exact_point(Q(1, 2)))
             box = tuple((x, x) for x in point)
-        _outside_joints(joined.values(), box)
-        _count_edges((outer,), check)
-        answer = _inside(model, (outer,), point, radius)
+        _outside_joints(joined.values(), box, check)
+        answer = _inside(model, (outer,), point, radius, check)
         if answer is None:
             raise GeometryError('plane arrangement hole owner is not uniquely certified')
         return answer
     # where the plate's edge meets the curve inside the NURBS face, two pieces of ONE curve end at the same parameter
     at_trim = {event.vertex for event in events if event.trim is not None}
-    source = [chart_area(model, chart, loop, 0, known, check) for loop in loops]
+    source = [_chart_area(model, chart, loop, 0, known, check) for loop in loops]
     total = [sum(row[i] if (sum(row) > 0) == (index == 0) else -row[1-i] for index, row in enumerate(source)) for i in (0, 1)]
     found = pieces(_directed(model, loops, [sum(row) for row in source]), cuts, len(face.holes), total, area, contains, check)
     return _build_face(model, face, found, sum(source[0]) < 0)
@@ -829,7 +811,7 @@ def _plate_pieces(model, plate, cuts, events, check):
     def contains(outer, walk):
         check()
         box = _curve_box(model, walk[0].edge, frame, .5, .5)
-        _outside_joints(joined.values(), box)
+        _outside_joints(joined.values(), box, check)
         return _witness_inside(model, outer, box, frame, check)
     areas = []
     for loop in loops:

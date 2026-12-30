@@ -304,7 +304,8 @@ class _Arc:
         if (low > 0) == (high > 0):
             return None
         size = x1 - x0
-        lo, hi = _bisected(g1, max(0, math.ceil(size / width) - 1).bit_length())      # until a cell is at most ``width``
+        halvings = max(0, math.ceil(size / width) - 1).bit_length()                   # until a cell is at most ``width``
+        lo, hi = _bisected(g1, halvings, _cooperative_tick)
         return (x0 + lo * size, x0 + hi * size)
 
     def rectangle(self, s_lo, s_hi, level=0, parent=None):

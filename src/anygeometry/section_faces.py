@@ -113,8 +113,8 @@ def _section_area(curve: PlaneNurbsCurve, frame: _Frame, forward: bool, pieces=_
     for lo, hi in zip(knots, knots[1:]):
         t = .5 * (hi - lo) * (nodes + 1.) + lo
         points = frame.xy(curve.evaluate(t))
-        slopes = [curve.derivative(float(item)) for item in t]
-        derivatives = np.stack([(slope @ frame.first, slope @ frame.second) for slope in slopes])
+        derivatives = np.stack([(curve.derivative(float(item)) @ frame.first,
+                                 curve.derivative(float(item)) @ frame.second) for item in t])
         first, second = points[:, 0] * derivatives[:, 1], points[:, 1] * derivatives[:, 0]
         gauss += .25 * (hi - lo) * weighted_sum(weights, first - second)
         magnitude += .25 * (hi - lo) * weighted_sum(weights, np.abs(first) + np.abs(second))

@@ -587,7 +587,7 @@ def test_the_area_of_a_thin_piece_of_the_shell_is_in_its_interval():
     """The shell (3u, 3u/4 + v**2/8, v); between x = 1 and x = 1 + 2**-20 its chart area is 2**-20/3 exactly."""
     from fractions import Fraction as Q
     from anygeometry.nurbs_section_faces import _Chart, _center, _ends
-    from anygeometry.several_plates import chart_area
+    from anygeometry.several_plates import _chart_area
     model = GeometryModel()
     surface = NurbsSurface(1, 2, (0., 0., 2., 3., 3.), (0., 0., 0., 1., 1., 1.), tuple(
         tuple((x, y+x/4, z) for y, z in zip((0., 0., .125), (0., .5, 1.))) for x in (0., 2., 3.)))
@@ -609,7 +609,7 @@ def test_the_area_of_a_thin_piece_of_the_shell_is_in_its_interval():
                 ends.append(pair if use.forward else pair[::-1])
         exact = sum(a[0]*b[1]-a[1]*b[0] for a, b in ends)/2
         for level in (0, 2, 4):
-            low, high = chart_area(model, chart, loop, level, {}, lambda: False)
+            low, high = _chart_area(model, chart, loop, level, {}, lambda: False)
             assert low <= exact <= high and high-low < 1e-12
         seen.append(abs(float(exact)))
     assert min(seen) == pytest.approx(2.**-20/3, rel=1e-6) and sum(seen) == pytest.approx(1.)
@@ -639,9 +639,9 @@ def test_a_ray_through_a_joint_gives_the_exact_side_and_a_point_in_a_joint_none(
         owner, = (model.faces[ref.id] for ref in model.resolve_ref(EntityRef('face', face)) if model.faces[ref.id].holes)
         assert max(point[0] for point in corners(model, owner.loop)) <= 2.+1e-9          # the piece 0 <= x <= 2
     box = (Q(0), Q(1)), (Q(0), Q(1))
-    _outside_joints([box], ((Q(2), Q(2)), (Q(0), Q(0))))
+    _outside_joints([box], ((Q(2), Q(2)), (Q(0), Q(0))), lambda: False)
     with pytest.raises(GeometryError, match='not certified clear of a joint'):
-        _outside_joints([box], ((Q(1), Q(2)), (Q(0), Q(0))))
+        _outside_joints([box], ((Q(1), Q(2)), (Q(0), Q(0))), lambda: False)
 
 
 @pytest.mark.parametrize('gap', (0., 1.8e-9))
@@ -721,7 +721,7 @@ def test_every_question_about_one_edge_of_a_plate_is_asked_for(monkeypatch, side
     """No scan along the edges of a plate does two exact comparisons without a question in between: neither where an edge
     lies in the plane of the other plate, nor at the plate's own crossings, nor when a stretch is found inside or outside."""
     from anygeometry import several_plates
-    from anygeometry import bounded_cut_graph, plane_section_plate
+    from anygeometry import bounded_cut_graph, nurbs_section_faces, plane_section_plate
     model, _shell, _plates = frames((), sheets='none')
     for x in (1., 2.):
         ring = [(x, -1.+3*i/sides, .125) for i in range(sides+1)]+[(x, 1.-2.5*i/sides, .875) for i in range(sides+1)]
@@ -730,32 +730,40 @@ def test_every_question_about_one_edge_of_a_plate_is_asked_for(monkeypatch, side
             vertices, vertices[1:]+vertices[:1])), surface=Plane((x, 0., 0.), (0., 1., 0.), (0., 0., 1.)))
     # its first edge lies in the plane x = 1, beyond the slanted side of the plate there but inside its box
     add_plate(model, ((1., 1.75, .75), (1.5, 1.75, .75), (1.5, 1.75, .875), (1., 1.75, .875)))
-    since, most = [0], Counter()
+    since, most, cutting = [0], Counter(), []
 
     def asked():
         since[0] = 0
         return False
-    clear, apart, polygon = plane_section_plate._line_box_clear, several_plates._segments2, several_plates._in_polygon
+    clear, apart, polygon = plane_section_plate._line_box_clear, several_plates._segments2, bounded_cut_graph.in_polygon
 
     def counted(name, function):
         def call(*given):
             since[0] += 1
-            most[name] = max(most[name], since[0])
+            if cutting:                                                       # not in the check of the finished faces
+                most[name] = max(most[name], since[0])
             return function(*given)
         return call
     for module in (plane_section_plate, bounded_cut_graph):
         monkeypatch.setattr(module, '_line_box_clear', counted('box', clear))
     monkeypatch.setattr(several_plates, '_segments2', counted('edges', apart))
+    # the point in the material of the shell: its edges and the pieces that close the loop
+    monkeypatch.setattr(nurbs_section_faces, '_segment_distance2',
+                        counted('shell', nurbs_section_faces._segment_distance2))
     stage = several_plates.stage_several
 
     def staged(model, plates, parents, qualification, check, *drafts):
         def noted():
             asked()
             return check()
-        return stage(model, plates, parents, qualification, noted, *drafts)
+        cutting.append(True)
+        try:
+            return stage(model, plates, parents, qualification, noted, *drafts)
+        finally:
+            cutting.clear()
     monkeypatch.setattr(several_plates, 'stage_several', staged)
-    cut(model)
-    assert most == {'box': 1, 'edges': 1}
+    plan_intersections(model, tuple(model.handle('face', i) for i in model.faces), policy=CONNECT)
+    assert most == {'box': 1, 'edges': 1, 'shell': 1}
     questions = [0]
 
     def ask():

@@ -163,3 +163,21 @@ def test_cancellation_is_asked_for_at_every_half_edge():
             raise RuntimeError('stop')
     with pytest.raises(RuntimeError, match='stop'):
         pieces(SQUARE, [(10, 'h', 'g')], 0, (4, 4), lambda _walk: (1, 1), never, check)
+
+
+@pytest.mark.parametrize('stop', range(1, 7))
+def test_the_walk_can_be_stopped_at_every_half_edge(stop):
+    """A square with one cut across: the walk is stopped before it takes the next half edge, not after the whole of it."""
+    from anygeometry.entities import OrientedEdge
+    asked = []
+
+    def check():
+        asked.append(0)
+        if len(asked) == stop:
+            raise RuntimeError('stopped')
+    boundary = [(OrientedEdge(i, True), i, (i+1) % 4) for i in range(4)]
+    with pytest.raises(RuntimeError, match='stopped'):
+        closed_walks(boundary, [(9, 0, 2)], check=check)
+    assert len(asked) == stop
+    asked.clear()
+    assert len(closed_walks(boundary, [(9, 0, 2)], check=lambda: asked.append(0))) == 2 and len(asked) == 6
