@@ -45,8 +45,10 @@ Hidden inputs, one by one:
 * Model content: the pair step sees only the tolerance policy and, for two cylinders, two cones or two extrusions,
   whether the faces are on one sheet, which is then part of the key (:class:`_PairModel`). That is all that patches
   side by side on one such surface need, so these pairs are stored. A pair that asks for more is calculated with the
-  model and not stored: two flat plates in one plane, and two native rectangles of one cylinder that touch and are not
-  on one sheet (their proof reads the faces and loops of the model). The other three steps get no model.
+  model and not stored: two flat plates in one plane, and two native rectangles of one cylinder that meet along a side
+  and are not on one sheet (their proof reads the faces and loops of the model). The other three steps get no model.
+  If a cancellation callback changes the sheets during a pair, the pair goes by the sheets of that moment, as without
+  a store, and is not stored; a stored pair is not used if the callback asked before it has changed them.
 * The kernel's plan caches (``quadric_algebra._cached_plan`` and ``branch_algebra._cached_poly_plan``, 512 entries of
   the process each): their keys hold the bits of the supports, so a plan has no value of an equal pair met earlier. But
   the cuts of one plate with the patches of a pipe or cone hold ONE quadric object from them, and the bytes of a plan
@@ -496,21 +498,25 @@ class _OutsideKey(BaseException):
 
 class _PairModel:
     """The model as the pair step's key knows it. Reading anything else ends the attempt; ``touched`` tells it even
-    if the exception is lost. The policy is read from the model each time: a callback can replace it. ``one_sheet``
-    is what the key says: whether the two faces are on one sheet, or None where the key does not hold it."""
-    __slots__ = ("_model", "_one_sheet", "touched")
+    if the exception is lost. The policy is read from the model each time: a callback can replace it. So can the
+    sheets: ``one_sheet`` is the state of the model, and ``changed`` tells that it is not the one of the key.
+    ``read_sheet`` reads it, and is None for a pair whose key does not hold it."""
+    __slots__ = ("_model", "_read_sheet", "_in_key", "changed", "touched")
 
-    def __init__(self, model, one_sheet=None):
+    def __init__(self, model, read_sheet=None, in_key=None):
         self._model = model
-        self._one_sheet = one_sheet
-        self.touched = False
+        self._read_sheet = read_sheet
+        self._in_key = in_key
+        self.changed = self.touched = False
 
     @property
     def one_sheet(self):
-        if self._one_sheet is None:
+        if self._read_sheet is None:
             self.touched = True
             raise _OutsideKey("one_sheet")
-        return self._one_sheet
+        answer = self._read_sheet()
+        self.changed |= answer is not self._in_key
+        return answer
 
     tolerance = property(lambda self: self._model.tolerance)
 
@@ -959,8 +965,9 @@ class _Session:
         (one, own), (two, other) = self._domain(first), self._domain(second)
         key = None
         # Only for these pairs: a sheet that is joined leaves the stored steps of all others valid.
-        one_sheet = (_on_one_sheet(model, first, second) if type(first.support) is type(second.support)
-                     and type(first.support) in (Cylinder, Cone, ExtrudedSurface) else None)
+        read_sheet = ((lambda: _on_one_sheet(model, first, second)) if type(first.support) is type(second.support)
+                      and type(first.support) in (Cylinder, Cone, ExtrudedSurface) else None)
+        one_sheet = None if read_sheet is None else read_sheet()
         if one is not None and two is not None:
             shared = sorted((own.places[item], other.places[item]) for item in own.places.keys() & other.places.keys())
             try:
@@ -978,7 +985,7 @@ class _Session:
             points = []
             if key is None:
                 return calculate(model, points), points
-            view = _PairModel(model, one_sheet)
+            view = _PairModel(model, read_sheet, one_sheet)
             curves = None
             try:
                 with _planning_transaction() as collected:
@@ -993,15 +1000,20 @@ class _Session:
                 points = []
                 return calculate(model, points), points
             _publish_planning(collected)
-            audited[0] = True
+            audited[0] = not view.changed
             return curves, points
+
+        def unpack(packet):
+            if read_sheet is not None and read_sheet() is not one_sheet:
+                raise _Unaudited                 # the callback that was just asked has changed the sheets
+            return _unpack(packet, inputs())
 
         def pack(result):
             curves, points = result
             if not audited[0] or type(curves) is not tuple or type(points) is not list:
                 raise _Unaudited
             return _pack((curves, points), inputs())
-        return self._step("face_pair", key, check, lambda packet: _unpack(packet, inputs()), attempt, pack)
+        return self._step("face_pair", key, check, unpack, attempt, pack)
 
     def axis_face(self, curve, domain, tolerance, check, calculate):
         """``calculate()`` -> (contacts, None) or (None, clipped parts), both tuples, for one axis and one face.

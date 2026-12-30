@@ -1126,9 +1126,11 @@ def test_the_sheet_of_two_patches_is_in_the_key(kind, monkeypatch):
     """A tagged seam between two patches is a crossing if they are on two sheets, and none within one sheet."""
     model, faces, _ = _shell(kind, seam=True)
     calls, store = _counted_pairs(monkeypatch), IntersectionReuse()
-    found = {}
+    found, sheets = {}, []
     for on_one_sheet in (False, True):
-        sheet = model.add_sheet(faces) if on_one_sheet else None
+        for sheet in sheets:
+            model.remove_sheet(sheet)
+        sheets = [model.add_sheet(group) for group in ([faces] if on_one_sheet else [[face] for face in faces])]
         fresh = _outcome(model)
         found[on_one_sheet] = sum(number for *_, number in calls)
         pairs = len(calls)
@@ -1137,9 +1139,54 @@ def test_the_sheet_of_two_patches_is_in_the_key(kind, monkeypatch):
         assert len(calls) == pairs                                          # nothing of the other answer is taken
         calls.clear()
     assert found[False] == found[True] + 1
-    model.remove_sheet(sheet)
+    for sheet in sheets:
+        model.remove_sheet(sheet)
     _same(model, store)
     assert store.report.face_pair == reuse.ReuseCount(pairs, 0, 0)
+
+
+@pytest.mark.parametrize("warm", [False, True])
+def test_a_callback_that_takes_the_sheet_away_during_a_pair_gets_the_plan_without_a_store(warm, monkeypatch):
+    """Found in review: the sheet was read before the pair, but the callback is asked before a calculation reads it."""
+    from anygeometry import batch_intersections as batch
+    model, faces, _ = _shell("pipe", seam=True)
+    sheet = model.add_sheet(faces)
+    state = dict(depth=0, away=None, done=True)
+
+    def check():
+        if state["depth"] and not state["done"]:                            # asked for the first time within the pair
+            state.update(done=True, away=model.transaction())
+            state["away"].__enter__()
+            model.remove_sheet(sheet)
+        return False
+
+    def within(real, place):
+        def step(*args, **options):
+            if tuple(face.face_id for face in args[place:place + 2]) != faces[:2]:
+                return real(*args, **options)
+            state["depth"] += 1
+            try:
+                return real(*args, **options)
+            finally:
+                state["depth"] -= 1
+                if state["away"] is not None and not state["depth"]:        # the sheet is back after the pair
+                    away, state["away"] = state["away"], None
+                    away.__exit__(GeometryError, GeometryError("back"), None)
+        return step
+    monkeypatch.setattr(batch, "_pair_paths", within(batch._pair_paths, 0))
+    monkeypatch.setattr(reuse._Session, "face_pair", within(reuse._Session.face_pair, 1))
+
+    def outcome(store=None):
+        state["done"] = False
+        answer = _outcome(model, store=store, policy=IntersectionBatchPolicy(cancellation_check=check))
+        assert state["done"] and sheet in model.sheets
+        return answer
+    plain, fresh, store = _outcome(model), outcome(), IntersectionReuse()
+    assert fresh != plain
+    if warm:
+        assert _outcome(model, store=store) == plain
+    assert outcome(store) == fresh
+    assert _outcome(model, store=store) == plain                            # nothing of it was stored
 
 
 def test_rectangles_that_touch_on_no_common_sheet_are_not_stored(monkeypatch):
@@ -1164,11 +1211,14 @@ def test_rectangles_that_touch_on_no_common_sheet_are_not_stored(monkeypatch):
 
 def test_a_joined_sheet_leaves_the_other_pairs_stored():
     model, faces, _ = _shell("pipe")
-    plates = [_plate(model, (-3, -3, z), (3, -3, z), (3, 3, z), (-3, 3, z)) for z in (-.3, .4)]
+    ends = model.add_points(((-3, -3, .4), (3, -3, .4), (3, 3, .4), (-3, 3, .4), (3, 4, 1.4), (-3, 4, 1.4)))
+    shared = model.add_line(ends[2], ends[3])                            # a plate across the pipe and one beside it
+    plates = [model.add_face([shared, *(model.add_line(a, b) for a, b in zip(loop, loop[1:]))]) for loop in (
+        (ends[3], ends[0], ends[1], ends[2]), (ends[3], ends[5], ends[4], ends[2]))]
     store = IntersectionReuse()
     _same(model, store)
     pairs = store.report.face_pair.calculated
-    model.add_sheet(plates)
+    model.add_sheet(plates, orientations=(1, -1))
     _same(model, store)
     assert store.report.face_pair == reuse.ReuseCount(pairs, 0, 0)
     model.add_sheet(faces)
@@ -1436,9 +1486,10 @@ def test_curve_provenance_is_in_the_key():
 
 
 def test_the_pair_step_reads_nothing_of_the_model_but_its_tolerance_and_the_sheet():
-    view = reuse._PairModel(GeometryModel(), True)
-    assert view.tolerance == TolerancePolicy() and view.one_sheet and not view.touched
-    assert not reuse._PairModel(GeometryModel(), False).one_sheet
+    for sheets in ([True], [False], [True, False]):
+        view = reuse._PairModel(GeometryModel(), iter(sheets).__next__, sheets[0])
+        assert view.tolerance == TolerancePolicy() and not view.touched
+        assert [view.one_sheet for _ in sheets] == sheets and view.changed == (len(sheets) > 1) and not view.touched
     view = reuse._PairModel(GeometryModel())                                     # the key does not hold it
     for read in (lambda: view.one_sheet, lambda: view.faces, lambda: getattr(view, "x", None), lambda: hasattr(view, "sheets")):
         view.touched = False
