@@ -6,6 +6,7 @@
 // buffers and write into caller-allocated outputs; they return None or raise.
 #include "common.hpp"
 #include "bspline.hpp"
+#include "cover.hpp"
 #include "walk.hpp"
 
 #include <cmath>
@@ -147,6 +148,49 @@ PyObject* walk_classify(PyObject*, PyObject* args) {
     Py_RETURN_NONE;
 }
 
+// cover_count(rows, queries, out): out[i] is the number of chart copies that hold the query queries[i] over the kept rows,
+// or -1.0 when a row is met or the query is not an ordered box of numbers (reference.cover.cover_count; layout in
+// include/cover.hpp). ``queries`` is (n, 4) boxes or (n, 2) points. Everything is validated before ``out`` is written.
+PyObject* cover_count(PyObject*, PyObject* args) {
+    PyObject *rows_object, *queries_object, *out_object;
+    if (!PyArg_ParseTuple(args, "OOO", &rows_object, &queries_object, &out_object)) {
+        return nullptr;
+    }
+    DoubleBuffer rows, queries, out;
+    if (!rows.acquire(rows_object, false, "rows") || !queries.acquire(queries_object, false, "queries")
+            || !out.acquire(out_object, true, "out")) {
+        return nullptr;
+    }
+    if (rows.ndim() != 3 || rows.extent(2) != anygeometry_core::kCoverColumns || queries.ndim() != 2
+            || (queries.extent(1) != 2 && queries.extent(1) != 4) || out.ndim() != 1
+            || out.extent(0) != queries.extent(0)) {
+        PyErr_SetString(PyExc_ValueError, "cover_count: inconsistent buffer shapes");
+        return nullptr;
+    }
+    if (shares_memory(out, rows) || shares_memory(out, queries)) {
+        PyErr_SetString(PyExc_ValueError, "cover_count: out must not overlap an input");
+        return nullptr;
+    }
+    const Py_ssize_t copies = rows.extent(0), per = rows.extent(1), width = queries.extent(1), count = queries.extent(0);
+    const char* problem = anygeometry_core::cover_prepare(rows.data(), copies * per);
+    if (problem != nullptr) {
+        PyErr_SetString(PyExc_ValueError, problem);
+        return nullptr;
+    }
+    const double* r = rows.data();
+    const double* q = queries.data();
+    double* o = out.mutable_data();
+    Py_BEGIN_ALLOW_THREADS
+    for (Py_ssize_t i = 0; i < count; ++i) {
+        const double* box = q + i * width;
+        o[i] = static_cast<double>(width == 4
+            ? anygeometry_core::cover_query(r, copies, per, box[0], box[1], box[2], box[3])
+            : anygeometry_core::cover_query(r, copies, per, box[0], box[0], box[1], box[1]));
+    }
+    Py_END_ALLOW_THREADS
+    Py_RETURN_NONE;
+}
+
 // build_info() -> dict describing how this module was compiled.
 PyObject* build_info(PyObject*, PyObject*) {
 #if defined(_MSC_VER)
@@ -171,6 +215,7 @@ PyMethodDef methods[] = {
     {"plane_evaluate", plane_evaluate, METH_VARARGS, "Evaluate plane points for (n, 2) parameters."},
     {"bspline_evaluate", bspline_evaluate, METH_VARARGS, "B-spline/NURBS curve points and derivatives."},
     {"walk_classify", walk_classify, METH_VARARGS, "Tri-state classification against kept walk pieces."},
+    {"cover_count", cover_count, METH_VARARGS, "Count of chart copies that hold a query over kept cover rows."},
     {"build_info", build_info, METH_NOARGS, "How this module was compiled."},
     {nullptr, nullptr, 0, nullptr},
 };

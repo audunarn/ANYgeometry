@@ -101,6 +101,33 @@ def main() -> None:
     if refused.tolist() != [7.0] * 5:
         sys.exit("walk_classify wrote before refusing")
 
+    # cover_count: a rectangle of rows (u low, u high, v low, v high, v at start, v at end), two chart copies, boxes and points.
+    square = [[.2, .2, .1, .9, .1, .9], [.2, .6, .9, .9, .9, .9], [.6, .6, .1, .9, .9, .1], [.2, .6, .1, .1, .1, .1]]
+    rows = np.array([square, [[left + .1, right + .1, *rest] for left, right, *rest in square]], dtype=np.float64)
+    boxes = np.array([(.4, .5, .3, .4), (.21, .29, .3, .4), (.1, .15, .3, .4), (.25, .35, .3, .4), (.4, .3, .3, .4),
+                      (np.nan, .4, .3, .4)])
+    expected_counts, counts = np.full(6, 7.0), np.full(6, 7.0)
+    reference.cover_count(rows, boxes, expected_counts)
+    backend.cover_count(rows, boxes, counts)
+    if expected_counts.tolist() != [2.0, 1.0, 0.0, -1.0, -1.0, -1.0] or counts.tobytes() != expected_counts.tobytes():
+        sys.exit("cover_count disagrees with its reference")
+    points = np.array([(.25, .35), (.45, .35), (.2, .3)])
+    expected_counts, counts = np.full(3, 7.0), np.full(3, 7.0)
+    reference.cover_count(rows, points, expected_counts)
+    backend.cover_count(rows, points, counts)
+    if expected_counts.tolist() != [1.0, 2.0, -1.0] or counts.tobytes() != expected_counts.tobytes():
+        sys.exit("cover_count disagrees with its reference on points")
+    refused, bent = np.full(6, 7.0), rows.copy()
+    bent[0, 0, 0] = np.nan
+    try:
+        backend.cover_count(bent, boxes, refused)
+    except ValueError:
+        pass
+    else:
+        sys.exit("cover_count accepted a row that is not an ordered number")
+    if refused.tolist() != [7.0] * 6:
+        sys.exit("cover_count wrote before refusing")
+
     model = anygeometry.GeometryModel()
     model.add_plate(model.add_points(((0, 0, 0), (2, 0, 0), (2, 1, 0), (0, 1, 0))))
     model.validate_topology()

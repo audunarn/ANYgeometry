@@ -1,7 +1,7 @@
 # Optional compiled core
 
 The optional C++17 extension `anygeometry._core` uses the CPython stable ABI.
-It provides three batch kernels. Each has a Python reference with the same
+It provides four batch kernels. Each has a Python reference with the same
 signature in `anygeometry.reference`.
 
 | Kernel | Operation |
@@ -9,6 +9,7 @@ signature in `anygeometry.reference`.
 | `plane_evaluate` | Evaluate plane points from UV coordinates |
 | `bspline_evaluate` | Evaluate B-spline and NURBS curve points and derivatives |
 | `walk_classify` | Classify projected points using previously certified boundary pieces |
+| `cover_count` | Count the chart copies that hold a query over the kept boundary rows of a full-turn cylinder face |
 
 See the [expansion plan](NATIVE_CORE_EXPANSION.md) for proposed next steps.
 The optional Windows planning helpers have separate build flags in `setup.py`.
@@ -50,6 +51,47 @@ The backend checks the selected classifier against the imported function
 before dispatch. A changed binding raises `RuntimeError`. The planner retains
 the Python B-spline reference namespace on both backends and verifies the
 selected evaluator separately. The set of trusted runtime stores is unchanged.
+
+## Counting chart copies over the boundary rows of a full-turn cylinder face
+
+`cover_count(rows, queries, out)` in `native/include/cover.hpp` repeats
+`LoopCover.count` (`anygeometry.r4_loop_cover`) over the rows that a cover
+keeps. It compares stored binary64 numbers. Python still constructs the pads,
+rounds the row and station bounds outwards, and checks that the cover can
+answer the question. Its reference is `anygeometry.reference.cover`.
+
+| Buffer | Float64 layout |
+| --- | --- |
+| `rows` | Shape `(copies, rows, 6)` with `u low, u high, v low, v high, v at start, v at end` per piece of each closed chain. |
+| `queries` | `(n, 4)` boxes `u low, u high, v low, v high`, or `(n, 2)` points, which are boxes of no area. |
+| `out` | The count of chart copies holding each query, or -1 for contact, unordered bounds or NaN. |
+
+If a query overlaps a row in both directions, including equality, the count
+is unresolved across all copies. `LoopCover.count` returns `None`. Python
+can still check an edge witness or ask the walk. When the count is definite,
+each copy with odd ray-crossing parity contributes one. Before it writes,
+the kernel checks shapes, output overlap, ordered row bounds and finite
+heights. The scan runs without the GIL on the borrowed buffers.
+Callers must leave the buffers unchanged until it returns.
+
+Two callers use the compiled kernel.
+
+- `StationCover` calls `LoopCover.count` to confirm the first walk and then
+  check intersection stations. The first use packs immutable rows into
+  `LoopCover.packed` as bytes. The field is excluded from construction,
+  comparison and display. A cover created with `dataclasses.replace` packs
+  again. Mutable, irregular or unsupported rows and non-binary64 queries
+  such as exact fractions retain the Python scan without conversion.
+- `CoverUse.all_inside(uv)` checks whether every projected point is inside.
+  A proved cover with at least 16 points (provisional) in an aligned,
+  C-contiguous binary64 `(n, 2)` array succeeds when every code is 1.
+  Cold or unproved covers, small batches and the Python backend keep the
+  original point-by-point checks and their side effects.
+
+An invalid code raises `ValueError`. An older extension without the kernel
+still serves the others. Using `cover_count` raises `ImportError` with
+instructions to rebuild or to disable native dispatch, and a changed binding
+raises `RuntimeError`, as for `walk_classify`.
 
 ## Backend selection and reporting
 
@@ -101,6 +143,8 @@ references.
 - `tests/test_native_backend.py`: backend reporting, the environment switches
   in fresh interpreters, differential agreement, buffer validation.
 - `tests/test_native_walk.py` compares the native classifier to its Python reference and checks projection against the uncached walk.
+- `tests/test_native_cover.py` compares `cover_count` and its reference with `LoopCover.count` and an exact rational
+  oracle, checks the refusals before writing, and compares warm projection and station questions with the walk.
 - `tools/native_wheel_smoke.py --require-native | --expect-python`: run against
   an installed distribution outside the source tree.
 - `.github/workflows/native-wheels.yml` (manual): abi3 wheels on Windows,

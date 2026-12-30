@@ -26,7 +26,7 @@ import numpy as np
 
 from . import reference
 
-__all__ = ["backend_info", "bspline_curve", "plane_evaluate", "walk_classify"]
+__all__ = ["backend_info", "bspline_curve", "cover_count", "plane_evaluate", "walk_classify"]
 
 _TRUE = {"1", "true", "TRUE", "yes", "YES"}
 
@@ -73,6 +73,25 @@ def _native_walk_classify(loops, pieces, uv, out):
             or getattr(_CORE, "walk_classify", _stale_walk_classify) is not _WALK_KERNEL):
         raise RuntimeError("walk_classify binding changed after backend selection")
     _WALK_KERNEL(loops, pieces, uv, out)
+
+
+def _stale_cover_count(*_arguments):
+    raise ImportError(
+        "the installed anygeometry._core predates the cover_count kernel: rebuild or reinstall the compiled core, or set "
+        "ANYGEOMETRY_DISABLE_NATIVE=1 to use the Python references")
+
+
+# As for walk_classify: an extension built before this kernel is refused when it is used, never replaced.
+cover_count = getattr(_KERNELS, "cover_count", _stale_cover_count)
+_COVER_KERNEL = cover_count
+
+
+def _native_cover_count(rows, queries, out):
+    """Check the cover kernel at dispatch, independently of the curve point cache."""
+    if (_CORE is not _RUNTIME_TRUSTED_CORE or cover_count is not _COVER_KERNEL
+            or getattr(_CORE, "cover_count", _stale_cover_count) is not _COVER_KERNEL):
+        raise RuntimeError("cover_count binding changed after backend selection")
+    _COVER_KERNEL(rows, queries, out)
 
 
 MAX_BSPLINE_DEGREE = 15

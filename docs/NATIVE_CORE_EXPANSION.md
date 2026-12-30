@@ -31,14 +31,33 @@ model ownership and validity with the current code.
   successful results. Check the same batch against the independent uncached
   walk, the Python reference and the installed native module where applicable.
 
-## Candidate order after this step
+## Second step — reuse span bounds for projections and intersection stations
+
+Full-turn cylindrical panels already have a second source of evidence. Python
+encloses each boundary span, rounding its bounds outwards, and closes the chain
+in each copy of the periodic chart. The new `cover_count` operation scans these
+rows for a whole batch of projected points or for the rectangle containing an
+intersection station and its published coordinates. Both callers use the same
+comparisons. A point is a rectangle of zero width and height.
+
+- Keep exact construction, outward rounding, confirmation by the first walk,
+  error and tolerance checks, work limits and edge witnesses in Python.
+  Reuse an immutable copy of the binary64 rows only for the life of that cover.
+- Count chart copies with odd crossing parity. Touching any row leaves the
+  decision open, even when an earlier copy held the query. A projection batch
+  can return early only if every point is in exactly one copy. The station
+  caller retains its existing rules for zero, one or several copies.
+- Check against exact rational comparisons, the original walk, closed bounds
+  and adjacent floats. Exercise invalidation and the installed Python-only
+  and native paths. The initial projection cutoff of 16 points is provisional.
+
+## Candidate order after these steps
 
 Choose the next operation from current profiles. The order below is a working
 hypothesis. No timings or improvement claims are attached to this change.
 
 | Candidate | Work to move together | Evidence needed before enabling |
 | --- | --- | --- |
-| Trimmed projection and intersection queries | Repeated enclosure and exclusion work over one group of spans | A conservative bound checked against exact arithmetic. Keep inconclusive cases, budgets, cancellation points and witness order with Python. |
 | NURBS surface evaluation | Batches of parameters sharing knots and control nets, building on the curve kernel | Independent rational examples, derivatives at repeated knots, scaling and endpoint tests. Adopt explicit error bounds before enabling. |
 | Spatial search | Many queries on one stable set of bounds | Exact candidate sets, deterministic ordering, work counters and invalidation after edits. Check downstream contact consumers separately. |
 
@@ -53,7 +72,9 @@ When the machine is available, compare the same revision with native dispatch
 enabled and disabled, keeping the inputs, worker counts, BLAS settings and
 machine load comparable. Separate cold calls, warm small and large batches,
 near-boundary points and repeated edits. Count native decisions and deferrals.
-Include snapshot preparation, allocation and conversion in the total. Measure
+Include snapshot preparation, allocation and conversion in the total. Check
+single-station dispatch and repeated row validation separately. If constructing
+the bounds dominates, investigate reusing the existing exact work first. Measure
 peak memory and the complete tripod workflow as well as the projection stage.
 Use the existing [performance and regression criteria](PERFORMANCE_ARCHITECTURE.md).
 If conversion dominates, revisit batch selection before considering any cache

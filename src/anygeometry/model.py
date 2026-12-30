@@ -8506,7 +8506,7 @@ class GeometryModel:
             if type(surface) is Cylinder and _default_r4_ambient():
                 from .r4_loop_cover import CoverUse
                 cover = CoverUse.of(self, face_id)
-                if cover is not None and all(cover.inside(float(u), float(v)) for u, v in uv):
+                if cover is not None and cover.all_inside(uv):
                     # Every foot is proved inside by the boxes an earlier walk on the same bits left.
                     return projected, uv, np.linalg.norm(projected - targets, axis=1)
             if type(surface) in (Cylinder, Cone):
