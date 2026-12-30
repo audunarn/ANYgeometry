@@ -67,8 +67,8 @@ def _namespace(module):
 # Node bound of the module-state census (owner decision 2026-11-24, 0.4.7 gate class C): the census
 # of a planning worker needed ~82,400 nodes against the former 80,000 and was truncated, so the
 # process route declined. A truncated census still declines; the bound only limits work (a full
-# census of a planning process takes ~80 ms). tests/test_planning_census_headroom_20261124.py keeps
-# a quarter of it free.
+# census of a planning process takes ~80 ms). tests/test_planning_census_headroom_20261124.py warns
+# when a set share of it is in use.
 INVENTORY_MAX_NODES = 160000
 
 

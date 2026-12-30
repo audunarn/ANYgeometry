@@ -4,6 +4,12 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Changed, same names and results:** `import anygeometry` loads 126 submodules instead of 174. The other 48 are loaded on the first use of one of
+  their names: `anygeometry.NAME`, `from anygeometry import NAME` and `anygeometry.MODULE` work as before and give the same objects. They are the
+  prepared and authored data queries, sketches, editing, overlaps and similar, which planning never needs. A planning process takes a
+  census of all loaded modules before it starts workers; it now has 99,666 objects to look at instead of 119,844 (limit 160,000). The import is
+  faster, and the first use of such a name takes the time that its module needs to load. **Seen only by code that reads
+  `vars(anygeometry)` or `sys.modules`:** such a name or module is not there before its first use; after it, the name stays bound.
 - **Faster, same results:** `plan_intersections(..., reuse=store)` now also remembers the pairs of neighbouring patches of one cylinder,
   cone or extruded wall. They were calculated again on every call, because their answer depends on whether the two faces are on one sheet;
   that is now part of the key. After a small edit of a pipe with 240 patches and 54 members the plan takes 2.4 s instead of 68 s. The first
