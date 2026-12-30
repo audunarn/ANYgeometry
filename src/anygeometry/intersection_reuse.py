@@ -47,8 +47,8 @@ Hidden inputs, one by one:
   side by side on one such surface need, so these pairs are stored. A pair that asks for more is calculated with the
   model and not stored: two flat plates in one plane, and two native rectangles of one cylinder that meet along a side
   and are not on one sheet (their proof reads the faces and loops of the model). The other three steps get no model.
-  If a cancellation callback changes the sheets during a pair, the pair goes by the sheets of that moment, as without
-  a store, and is not stored; a stored pair is not used if the callback asked before it has changed them.
+  A calculated pair goes by the sheets at the moment it asks for them. It is not stored if that answer is not the one
+  in its key, and a stored pair is not used if the callback asked just before has changed the answer.
 * The kernel's plan caches (``quadric_algebra._cached_plan`` and ``branch_algebra._cached_poly_plan``, 512 entries of
   the process each): their keys hold the bits of the supports, so a plan has no value of an equal pair met earlier. But
   the cuts of one plate with the patches of a pipe or cone hold ONE quadric object from them, and the bytes of a plan
@@ -71,7 +71,10 @@ the memo tables of the package (quadrature rules, bounds, constants) keep such v
 history also without a store. A reused step then has the values of the process that calculated it.
 
 Cancellation. The callback is asked once for a reused step, more often for a calculated one. A plan with a store asks
-it less often, so a callback that counts its calls can cancel one of the two and not the other.
+it less often, so a callback that counts its calls can cancel one of the two and not the other. For the same reason a
+callback that changes the model and puts it back before the call ends can meet other steps with a store than without,
+and the two plans can differ (a change that is not put back is refused in both). What such a call stores is right: later
+calls get the plan of a call without a store.
 
 Bytes. ``from_bytes`` finds damage and foreign installations, not forgery: whoever can write the bytes can write the
 results in them. They are a cache between processes of one user, not a file format. Read only what your own program

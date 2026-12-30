@@ -1189,6 +1189,45 @@ def test_a_callback_that_takes_the_sheet_away_during_a_pair_gets_the_plan_withou
     assert _outcome(model, store=store) == plain                            # nothing of it was stored
 
 
+@pytest.mark.parametrize("kind", ["pipe", "rectangles"])
+@pytest.mark.parametrize("warm", [False, True])
+def test_a_callback_that_changes_the_sheets_for_a_while_leaves_no_wrong_stored_pair(kind, warm):
+    """Its own plan may depend on how often it is asked (module text, "Cancellation"); later calls may not."""
+    model, faces, _ = _shell(kind, seam=True)
+    faces = faces[:2]
+    sheet, operands = model.add_sheet(faces), [model.handle("face", face) for face in faces]
+    plain = _outcome(model, operands=operands)
+
+    def call(store, first, last=None):
+        asked, away = [0], []
+
+        def back():
+            if away:
+                away.pop().__exit__(GeometryError, GeometryError("back"), None)
+
+        def check():
+            asked[0] += 1
+            if asked[0] == first:
+                away.append(model.transaction())
+                away[0].__enter__()
+                model.remove_sheet(sheet)
+            if asked[0] == last:
+                back()
+            return False
+        try:
+            return _outcome(model, store=store, operands=operands, policy=IntersectionBatchPolicy(cancellation_check=check))
+        finally:
+            back()
+    for first in range(3, 13):
+        store = IntersectionReuse()
+        if warm:
+            assert _outcome(model, store=store, operands=operands) == plain
+        call(store, first, first + 1 + first % 3)
+        assert _outcome(model, store=store, operands=operands) == plain
+    refused = [call(store, 5) for store in (None, IntersectionReuse())]     # not put back before the call ends
+    assert refused[0] == refused[1] and "changed" in str(refused[0])
+
+
 def test_rectangles_that_touch_on_no_common_sheet_are_not_stored(monkeypatch):
     """Their proof reads the faces of the model. That is noticed also when a handler on the way loses the exception."""
     from anygeometry import batch_intersections as batch
