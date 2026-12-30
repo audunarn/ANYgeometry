@@ -7,6 +7,13 @@ report are those of an audit that remembers nothing.
 from __future__ import annotations
 
 
+class _Kept(dict):
+    """A process cache that is never emptied: the arcs of the curves of one audit."""
+
+    def clear(self):
+        pass
+
+
 class _Watched:
     """A pair's value cache, and whether it was asked: what is found there is not charged, so the cost depends on the pair."""
 
@@ -37,7 +44,8 @@ def curve_value(name, curve, parameters, compute):
     caches = 'tight_x_cache', 'chart_point_cache'
     if memory is None or any(type(getattr(work, name)) is not dict for name in caches):
         return compute()
-    curve._arcs()                                                       # charged where the process does not hold them (any more)
+    from .support_curves import _SECTIONS, _runtime_cache
+    arcs = curve._arcs()                                                # charged where the process does not hold them (any more)
     key = name, curve.plane_record, id(curve.surface), curve.path, curve.domain, parameters, work.max_depth
     known = memory.get(key)
     if known is not None:
@@ -56,25 +64,32 @@ def curve_value(name, curve, parameters, compute):
     finally:
         for name, each in zip(caches, watched):
             setattr(work, name, each.cache)
-    if not any(each.asked for each in watched):
+    held = _runtime_cache('sections', _SECTIONS).get((curve.plane_record, curve.surface, curve.path))
+    if held is arcs and not any(each.asked for each in watched):        # else the arcs were dropped and charged again on the way
         memory[key] = value, work.boxes - boxes, work.subdivisions - subdivisions, curve.surface
     return value
 
 
-def remembered(work, key, compute):
+def remembered(work, key, compute, curves=()):
     """``compute(own)`` on a ``Work`` of its own, so that value and cost depend on the key alone. Every pair pays the whole cost;
-    nothing is kept from a budget that ran out."""
+    nothing is kept from a budget that ran out. ``curves``: the section curves that ``compute`` reads. Their arcs are asked for
+    here, so every pair pays for those that the process does not hold, and ``compute`` finds them whatever the process drops."""
     from .plane_nurbs import CURRENT_WORK
     from .section_audit import Work
+    from .support_curves import _RUNTIME_CACHE_BANK
+    arcs = [((curve.plane_record, curve.surface, curve.path), curve._arcs()) for curve in curves]
     key = key, work.max_depth
     known = work.memory.get(key)
     if known is None or work.boxes + known[1] > work.max_boxes:
         own = Work(max(0, work.max_boxes - work.boxes), work.max_depth)
         own.memory = work.memory
-        token = CURRENT_WORK.set(own)
+        bank = work.memory.setdefault('bank', {})
+        bank.setdefault('sections', _Kept()).update(arcs)
+        token, banked = CURRENT_WORK.set(own), _RUNTIME_CACHE_BANK.set(bank)
         try:
             value = compute(own)
         finally:
+            _RUNTIME_CACHE_BANK.reset(banked)
             CURRENT_WORK.reset(token)
             work.boxes += own.boxes
             work.subdivisions += own.subdivisions

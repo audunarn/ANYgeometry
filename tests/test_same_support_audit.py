@@ -16,7 +16,8 @@ import pytest
 from anygeometry import GeometryModel, OrientedEdge, Plane, strict_audit
 from anygeometry.joint_edges import declare_joint_edge
 from anygeometry.nurbs import CurveOnSurface, NurbsCurve, NurbsSurface
-from anygeometry.section_audit import Work, edge_face, face_face, plane_faces
+from anygeometry.plane_nurbs import PlaneNurbsNotCertified
+from anygeometry.section_audit import Work, _charging as charging, edge_face, face_face, plane_faces
 from anygeometry.serialization import from_dict, to_dict
 from anygeometry.support_curves import PlaneNurbsCurve
 from test_several_plates import add_face, add_plate, cut, frames, is_plate, places, upright, valley
@@ -303,6 +304,59 @@ def test_a_flat_crossing_at_a_shared_corner_is_refused():
         assert (face_face(model, plate, shell, TOL, Work()) is True) is clean
 
 
+def test_an_edge_on_several_vertices_of_a_face():
+    """Across a notch from corner to corner, out of a corner, out of the bottom of the notch, along a side, and through the face."""
+    from anygeometry._same_support_audit import edge_face_clean
+    notched = [(-100, -100), (100, -100), (100, 100), (40, 100), (0, 0), (-40, 100), (-100, 100)]
+    for ring, a, b, clean in ((notched, (40, 100), (-40, 100), True), (notched, (100, 100), (200, 200), True),
+                              (notched, (0, 0), (0, 200), False),
+                              (notched, (40, 100), (-100, 100), False), (notched, (-100, -100), (100, 100), False)):
+        model, (face,) = polygons(ring)
+        at = {tuple(np.rint(model.vertex_position(v)/TOL).astype(int)[:2]): v for v in model.vertices}
+        edge = model.add_line(at[a], at[b] if b in at else model.add_point(b[0]*TOL, b[1]*TOL, 0.))
+        assert edge_face_clean(model, edge, model.faces[face], TOL, Work()) is clean
+
+
+def test_two_faces_with_a_common_side_and_a_common_corner_elsewhere():
+    left = [(0, 0), (0, 100), (100, 200), (-100, 200), (-100, 0)]
+    for corner, clean in (((100, 200), True), ((60, 160), False)):     # the corner of both, and a corner on the other's side
+        assert faces_apart(left, [(0, 100), (0, 0), (200, 0), (200, 100), corner, (100, 100)]) is clean
+
+
+def test_a_section_that_crosses_its_own_joint_is_refused():
+    """The section of the plane of the plate starts along the common side x = 0, turns, and comes back through it at y = 30 into the
+    plate. The shell ends .06 above the plane there, far from the joint. The plate reaches 6 tolerances past the first turn, so
+    that only the second route is asked. Lengths are with a tolerance of .1."""
+    from anygeometry._same_support_audit import section_outside
+    from anygeometry.section_audit import _paths, _plane_shell_apart, _plane_shell_clean
+    from test_section_audit import Builder
+    plane = Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.))
+    for back, clean in ((60., False), (-10., True)):
+        corners = (0., 0.), (0., 100.), (-60., 100.), (-60., 30.), (back, 30.)
+        surface = NurbsSurface(1, 1, (0., 0., .25, .5, .75, 1., 1.), (0., 0., 1., 1.),
+                               tuple(((x, y, -50.), (x, y, 50.)) for x, y in corners))
+        path = PlaneNurbsCurve.from_plane(plane, surface, 0)
+        if path.evaluate(0.)[1] != 0.:
+            path = path.subcurve(1., 0.)
+        side = path.subcurve(0., .25)
+        builder = Builder(surface)
+        model = builder.model
+        a, z = map(tuple, side.chart(np.array([0., 1.])))
+        joint = builder.section(side, a, z)
+        ring = [builder.vertex(z), *(model.add_point(x, y, 0.) for x, y in (
+            (0., 100.6), (-20., 100.6), (-20., 200.), (200., 200.), (200., -100.), (0., -100.))), builder.vertex(a)]
+        plate = model.add_face([joint, *(model.add_line(i, k) for i, k in zip(ring, ring[1:]))], surface=plane)
+        ring = [z, (.5, .25), (1., .25), (1., .4996), (.5, .75), (0., .75), a]
+        shell = model.add_face([joint, *(builder.segment(i, k) for i, k in zip(ring, ring[1:]))], surface=surface)
+        faces, corners = (model.faces[plate], model.faces[shell]), {builder.vertex(a), builder.vertex(z)}
+        rest = path.subcurve(.25, 1.)
+        arguments = model, *faces, [side], corners, .1
+        assert not _plane_shell_clean(*arguments, Work(), _paths(plane, surface))
+        assert _plane_shell_apart(*arguments, Work(), _paths(plane, surface)) is clean
+        assert (face_face(model, plate, shell, .1, Work()) is True) is clean
+        assert section_outside(model, rest, faces[0], 3, 5, corners, {joint}, .1, Work()) is clean
+
+
 def test_a_plug_in_a_hole_of_a_plate():
     from anygeometry._same_support_audit import faces_clean
     outer, inner = [(-100, -100), (100, -100), (100, 100), (-100, 100)], [(-30, -30), (30, -30), (30, 30), (-30, 30)]
@@ -403,6 +457,71 @@ def test_curve_boxes_are_charged_as_if_nothing_were_remembered():
             if dropped:
                 _SECTIONS.clear()
             assert edge_edge(model, section, other, 1e-9, tight) is None
+
+
+def test_edges_apart_are_charged_as_if_nothing_were_remembered():
+    from anygeometry._same_support_audit import _apart
+    from anygeometry.support_curves import _SECTIONS
+    from fractions import Fraction
+    model, _shell, _plates = frames((1.,))
+    cut(model)
+    section = next(i for i, edge in model.edges.items() if isinstance(edge.curve, PlaneNurbsCurve))
+    ends = {model.edges[section].start, model.edges[section].end}
+    other = next(i for i, edge in model.edges.items() if i != section and not ends & {edge.start, edge.end}
+                 and not isinstance(edge.curve, PlaneNurbsCurve))
+    lengths = Fraction(13, 10**10), Fraction(67, 10**10)
+    warm = {}
+    for dropped in (False, True, False, True):
+        counts = []
+        for memory in ({}, warm):
+            work = Work()
+            work.memory = memory
+            if dropped:
+                _SECTIONS.clear()
+            answer = _apart(model, section, other, *lengths, work)
+            counts.append((answer, work.boxes, work.subdivisions))
+        assert counts[0] == counts[1] and counts[0][0]
+        for memory in ({}, warm):                                       # one box short
+            work = Work(max_boxes=counts[0][1]-1)
+            work.memory = memory
+            if dropped:
+                _SECTIONS.clear()
+            with charging(work):
+                try:
+                    answer = _apart(model, section, other, *lengths, work)
+                except PlaneNurbsNotCertified:
+                    answer = False
+            assert not (answer and work.boxes <= work.max_boxes)
+
+
+def test_the_area_of_a_loop_includes_its_closures():
+    """In the chart, three sides that end 1e-5 beside each other: the open sides have the opposite sign of the closed loop."""
+    from anygeometry._same_support_audit import _Support
+    from types import SimpleNamespace as Space
+    surface, h = NurbsSurface(1, 1, (0., 0., 1., 1.), (0., 0., 1., 1.), (((0., 0., 0.), (0., 1., 0.)), ((1., 0., 0.), (1., 1., 0.)))), 1e-5
+    sides = ((0., 0.), (.9, 0.)), ((.9, 3*h), (.9-h, h)), ((.9-2*h, 4*h), (0., 0.))
+    edges = {i: Space(curve=CurveOnSurface(surface, NurbsCurve(1, (0., 0., 1., 1.), side))) for i, side in enumerate(sides)}
+    support = Space(flat=False, surface=surface, model=Space(edges=edges))
+    for low, high in _Support.areas(support, tuple(OrientedEdge(i, True) for i in edges)):
+        assert 0 < low <= 1.800005e-5*(1+1e-9) and high >= 1.800005e-5*(1-1e-9)
+
+
+def test_the_sides_of_a_face_follow_the_depth_limit():
+    from anygeometry._same_support_audit import _Support
+    model, _shell, _plates = frames((1.,))
+    cut(model)
+    for face in model.faces.values():
+        counts = []
+        for depth in (1, 2, 32):
+            work = Work(max_depth=depth)
+            with charging(work):
+                support = _Support(model, face, 1e-9, work)
+                before = work.subdivisions
+                support.loop_signs(face)
+            counts.append(work.subdivisions-before)
+        assert counts == sorted(counts)
+        if not support.flat:
+            assert counts[0] == sum(isinstance(model.edges[item.edge].curve, PlaneNurbsCurve) for item in face.loop)
 
 
 def test_the_depth_limit_holds_also_for_what_was_remembered():

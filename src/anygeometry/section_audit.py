@@ -903,17 +903,18 @@ def _plane_shell_apart(model, first, second, shared, shared_vertices, tolerance,
     Let ``p`` in the NURBS face be closer than 1 to ``q`` in the plane face. ``p`` reaches the exact section at a point ``s`` within
     ``reach`` (``_descent_band_clean``). Then ``s`` is on a shared edge; or on a part of the section that is farther than ``JOINT_BALL`` from
     the NURBS face (``section_beyond``), which is impossible; or on a part that is outside the plane face and farther than
-    ``reach + 1`` from it but within ``JOINT_BALL - 1 - reach`` of a shared vertex (``section_outside``), so ``p`` and ``q`` are within
-    ``JOINT_BALL`` of the vertex.
-    Where such a part goes on from a shared edge of its own path, the way in the plane from ``s`` to ``q`` may cross that edge: within
-    ``reach + 1`` of ``s`` and of ``q``, and within ``2 reach + 1 <= JOINT_BALL`` of ``p``."""
+    ``reach + 1`` from its edges but the shared ones; or on a part within ``JOINT_BALL - 1 - reach`` of a shared vertex or edge
+    (``section_outside``), so ``p`` and ``q`` are within ``JOINT_BALL`` of it. In the third case the straight way in the plane from ``s`` to
+    ``q``, at most ``reach + 1``, must cross a shared edge: within ``reach + 1`` of ``q`` and ``2 reach + 1 <= JOINT_BALL`` of ``p``."""
     from ._same_support_audit import section_beyond, section_outside
     from .section_faces import _cross, _exact
     n = _cross(_exact(first.surface.u_vector), _exact(first.surface.v_vector))
+    joints = {item.edge for loop in (first.loop,) + tuple(first.holes) for item in loop} & {
+        item.edge for loop in (second.loop,) + tuple(second.holes) for item in loop}
     d, box = _dot(n, _exact(first.surface.origin)), _face_chart_box(model, second)
     pieces = [piece for piece in _uncovered(paths, shared) if not section_beyond(model, piece, second, tolerance, work)]
-    for reach in (Fraction(3), Fraction(9, 4), Fraction(7, 4), Fraction(5, 4)):             # the band is easier, the corners harder first
-        if all(section_outside(model, piece, first, reach + 1, JOINT_BALL - 1 - reach, shared_vertices, tolerance, work)
+    for reach in (Fraction(3), Fraction(11, 4), Fraction(9, 4), Fraction(7, 4), Fraction(5, 4)):       # the band is easier, the corners harder first
+        if all(section_outside(model, piece, first, reach + 1, JOINT_BALL - 1 - reach, shared_vertices, joints, tolerance, work)
                for piece in pieces):
             return _descent_band_clean(second.surface, box, n, d, tolerance, work, reach)
     return False
