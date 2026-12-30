@@ -14,7 +14,7 @@ from .branch_curves import BezierQuadricCurve
 from .quadric_curves import QuadricIntersectionCurve
 from .curves import LineRange
 from .errors import GeometryError
-from .exact_predicates import exact_vector
+from .exact_predicates import exact_dot, exact_vector
 from .nurbs import NurbsSurface
 from .material_arrangement import (ArrangementPath, ArrangementPoint, _beside, _chord_bound, _clear_of, _clip, _closest,
                                    on_face, segment_on_support)
@@ -188,8 +188,8 @@ def _support_roots(curve, support, tolerance, check, *, certify_roots=True):
                 return None
             raise GeometryError('implicit section has a different declared generating plane')
         if type(curve) is LineRange:
-            # the edge of a leaning plate: a retained piece of a straight line, read as the line between its ends
-            curve = LinePath(*(tuple(float(x) for x in curve.exact_point(t)) for t in (0, 1)))
+            check()
+            return _line_range_roots(curve, support, tolerance)
         return plane_roots(curve, support.normal, float(support.normal @ support.origin),
                            tolerance=tolerance, cancellation_check=lambda: (check() or False))
     if isinstance(support, Cone) or isinstance(curve, (QuadricIntersectionCurve, BezierQuadricCurve)):
@@ -217,6 +217,21 @@ def _support_roots(curve, support, tolerance, check, *, certify_roots=True):
         return certify_cylinder_support(curve, support, tolerance, published, check,
                                         certify_roots=certify_roots)
     return published
+
+
+def _line_range_roots(curve, plane, tolerance):
+    """``plane_roots`` for a retained piece of a straight line, with the exact residuals of its exact ends.
+
+    Rounded ends would not do: far from the origin a rounding is larger than the tolerance."""
+    normal = exact_vector(plane.normal)
+    offset = exact_dot(normal, exact_vector(plane.origin))
+    start, end = (sum(n*x for n, x in zip(normal, curve.exact_point(t)))-offset for t in (0, 1))
+    if max(abs(start), abs(end)) <= Fraction(tolerance):
+        return None
+    if start == end:
+        return ()
+    root = start/(start-end)
+    return (float(min(1, max(0, root))),) if -Fraction(tolerance) <= root <= 1+Fraction(tolerance) else ()
 
 
 def _legacy_cylinder_roots(curve, support, tolerance, check):

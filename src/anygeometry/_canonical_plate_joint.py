@@ -593,11 +593,12 @@ def source_joint(model, vertex, edge_id, check=None):
 
 
 def _source_joint(model, vertex, edge_id, check):
+    """The joint, and whether it is final: not when the closer isolation failed, which can be for lack of budget."""
     from .branch_predicates import refine_root
     from .regular_source_reference import path_transport
     joint = plate_joint(model, vertex, edge_id, check)
     if joint is None:
-        return None
+        return None, True
     tolerance = Q(float(model.tolerance.effective_length(1.)))
     fixed = path_transport(joint.full_curve, Q(0))
     rate = path_transport(joint.full_curve, Q(1)) - fixed                       # the bound is affine in the shift
@@ -606,14 +607,14 @@ def _source_joint(model, vertex, edge_id, check):
         return fixed + rate*max(abs(x - p) for x in root.exact[0] for p in joint.proxies) <= tolerance
 
     if fixed > tolerance or close(joint.root):
-        return joint
+        return joint, True
     finer = refine_root(joint.full_curve, joint.line[:3], joint.line[3], joint.root, close)
     if finer is None:
-        return joint
+        return joint, False
     # both boxes hold the one root, so their common part does
     lower = tuple(max(a, b) for a, b in zip(joint.lower, exact(finer.lower)))
     upper = tuple(min(a, b) for a, b in zip(joint.upper, exact(finer.upper)))
-    return replace(joint, lower=lower, upper=upper, isolator=tuple(finer.exact[0]), root=finer)
+    return replace(joint, lower=lower, upper=upper, isolator=tuple(finer.exact[0]), root=finer), True
 
 
 def _clear_incident_fragments(world, incident, own, lower, upper, check):

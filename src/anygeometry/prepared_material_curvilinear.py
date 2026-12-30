@@ -1300,7 +1300,7 @@ def _sampling_work_context():
     from .section_audit import Work
     from types import FunctionType
     rows=[]
-    for cls,names in ((Work,('__init__','take')),(_SamplingWork,('__init__','guard','take'))):
+    for cls,names in ((Work,('__init__','take')),(_SamplingWork,('__init__','guard','take','attempt_scope','_charge'))):
         if type(cls) is not type:
             raise GeometryError('boundary sampling work class changed')
         namespace=type.__getattribute__(cls,'__dict__')
@@ -1861,6 +1861,10 @@ class _SamplingWork:
             result = action() or None
         except PlaneNurbsNotCertified:
             result = None
+        except Exception:                       # another refusal goes on to the caller, and is a failed attempt too
+            for account in accounts:
+                account.extra_boxes = getattr(account, 'extra_boxes', 0)+min(own.boxes, own.max_boxes)
+            raise
         finally:
             CURRENT_WORK.reset(token)
         self.guard()

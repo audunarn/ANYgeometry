@@ -360,10 +360,19 @@ class PlaneReference:
         return PlaneSide(self.frame, source_side(edge.curve, parameters, *original), first, last)
 
 
+def _segment_distance2(a, b, point):
+    """The exact squared distance of ``point`` from the segment ``a .. b``."""
+    along, away = ([y-x for x, y in zip(a, p)] for p in (b, point))
+    length2 = sum(x*x for x in along)
+    t = min(Q(1), max(Q(0), sum(x*y for x, y in zip(along, away))/length2)) if length2 else Q(0)
+    return sum((y-t*x)**2 for x, y in zip(along, away))
+
+
 def contains_section_loop(plane, loop, point, tolerance, *, boundary=True):
     """Certified contact followed by exact branch-root parity, for loops of section edges and straight pieces.
 
-    A straight piece is the segment between its ends' exact projections on the plane, as in ``_line_endpoints``."""
+    A straight piece is the segment between its ends' exact projections on the plane, as in ``_line_endpoints``.
+    The boundary is the one ``_contains`` closes: with the straight pieces between edge ends that do not meet."""
     from .arrangement_geometry import LinePath
     from .nurbs_domain import ChartContainmentUndecided
     from .plane_section_plate import _contains
@@ -374,7 +383,7 @@ def contains_section_loop(plane, loop, point, tolerance, *, boundary=True):
         raise GeometryError('mixed planar implicit containment is not qualified')
     world = frame.world(*point)
     tol2 = Q(float(tolerance))**2
-    places, edges = {}, {}
+    places, edges, true_ends = {}, {}, []
     for i, curve in enumerate(curves):
         edges[i] = SimpleNamespace(id=i, curve=curve, start=(i, 0), end=(i, 1))
         if not isinstance(curve, PlaneNurbsCurve):
@@ -387,12 +396,11 @@ def contains_section_loop(plane, loop, point, tolerance, *, boundary=True):
             a, b = (tuple(frame.world(*frame.uv(p))) for p in ends)
             edges[i].curve = Straight()
             places[i, 0], places[i, 1] = a, b
-            along, away = ([y-x for x, y in zip(a, p)] for p in (b, world))
-            length2 = sum(x*x for x in along)
-            t = min(Q(1), max(Q(0), sum(x*y for x, y in zip(along, away))/length2)) if length2 else Q(0)
-            if sum((y-t*x)**2 for x, y in zip(along, away)) <= tol2:
+            true_ends.append(((a, a), (b, b)))
+            if _segment_distance2(a, b, world) <= tol2:
                 return boundary
             continue
+        true_ends.append(tuple(tuple(tuple(Q(float(x)) for x in corner) for corner in curve.end_box(end)) for end in (0, 1)))
         pending = [(Q(0), Q(1), 0)]
         while pending:
             lo, hi, depth = pending.pop()
@@ -410,6 +418,19 @@ def contains_section_loop(plane, loop, point, tolerance, *, boundary=True):
             charge_split()
             mid = (lo+hi)/2
             pending.extend(((lo, mid, depth+1), (mid, hi, depth+1)))
+    for i, (first, _last) in enumerate(true_ends):
+        last = true_ends[i-1][1]
+        if first == last:
+            continue
+        # the closing piece between two ends, each known within a box: the piece between the middles is off by the slack
+        middles = [tuple((a+b)/2 for a, b in zip(*box)) for box in (last, first)]
+        slack = max(sum(b-a for a, b in zip(*box)) for box in (last, first))/2
+        away2, reach = _segment_distance2(*middles, world), Q(float(tolerance))
+        if away2 > (reach+slack)**2:
+            continue
+        if slack <= reach and away2 <= (reach-slack)**2:
+            return boundary
+        raise ChartContainmentUndecided('planar implicit boundary contact is undecided')
     proxy = SimpleNamespace(edges=edges, vertex_position=places.__getitem__,
                             oriented_start_vertex=lambda use: (use.edge, 0 if use.forward else 1),
                             oriented_end_vertex=lambda use: (use.edge, 1 if use.forward else 0))

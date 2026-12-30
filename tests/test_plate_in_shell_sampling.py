@@ -102,6 +102,7 @@ def test_an_error_inside_the_retry_restores_the_account():
         with pytest.raises(KeyError):
             attempt(broken)
         assert CURRENT_WORK.get() is station and station.boxes == 0
+        assert station.local.extra_boxes == 1                                   # but it has had its extra work
 
 
 # ---------------------------------------------------------------- a plate outline of straight and section edges
@@ -160,6 +161,24 @@ def test_contact_with_the_straight_edge_is_decided_by_the_exact_distance(line):
     assert set(inside.values()) == {True, False}
 
 
+@pytest.mark.parametrize('line', (LinePath, LineRange))
+def test_contact_with_the_piece_that_closes_a_gap_between_two_ends(line):
+    """The outline is closed by straight pieces between ends that do not meet; they are boundary as the edges are."""
+    loop, first, last = half_disc(.1, .55, line)
+    gap, away = 2**-20, Q(9, 10)*Q(1, 2**20)
+    start = (last[0]+gap, last[1], last[2])
+    loop = loop[0], SimpleNamespace(curve=line(start, (first[0]+gap, first[1], first[2])))
+    a, b = (tuple(map(Q, p[:2])) for p in (last, start))
+    answers = set()
+    for i in range(-37, 44, 2):                 # up to 0.97 of the tolerance from the piece, some further from its ends
+        point = (a[0]+b[0])/2, (a[1]+b[1])/2+away*Q(i, 40)
+        far = min(sum((x-y)**2 for x, y in zip(point, end)) for end in (a, b)) > Q(gap)**2
+        got = tuple(contains_section_loop(LEVEL, loop, point, gap, boundary=flag) for flag in (True, False))
+        assert got == (True, False)
+        answers.add(far)
+    assert answers == {True, False}
+
+
 def test_other_edge_families_are_still_refused_in_such_an_outline():
     loop, _first, _last = half_disc(.1, .55, LinePath)
     with pytest.raises(GeometryError, match='not qualified'):
@@ -181,6 +200,16 @@ def test_a_retained_line_meets_a_plane_where_the_line_between_its_ends_does():
         roots = _support_roots(curve, plane, 1e-9, lambda: None)
         assert roots == _support_roots(LinePath(*ends), plane, 1e-9, lambda: None)
         assert roots is None and expected is None or roots == pytest.approx(expected)
+
+
+def test_a_retained_line_far_from_the_origin_is_not_rounded_onto_the_plane():
+    far, step = 2.**30, Q(1, 2**26)             # the ends are 3e-8 from the plane, a rounding there is 2.4e-7
+    plane = Plane((0., 0., far), (1., 0., 0.), (0., 1., 0.))
+    line = lambda *domain: LineRange((0., 0., far-1), (2., 0., far+1), domain)
+    half = Q(1, 2)
+    assert _support_roots(line(half-step, half+step), plane, 1e-9, lambda: None) == (.5,)
+    assert _support_roots(line(half+step, half+2*step), plane, 1e-9, lambda: None) == ()
+    assert _support_roots(line(half-step/64, half+step/64), plane, 1e-9, lambda: None) is None
 
 
 # ---------------------------------------------------------------- the joint's root at the end of a cell
@@ -379,3 +408,34 @@ def test_a_refusal_is_not_remembered(proofs):
         with under(Work()):
             assert source_joint(model, vertex, edge) is not None
         assert len(proofs) == 3
+
+
+def test_a_joint_that_could_not_be_isolated_closely_for_lack_of_budget_is_not_remembered():
+    from anygeometry._canonical_plate_joint import plate_joint, source_joint
+    from anygeometry.plate_joint_memory import proving_joints_once
+    model = applied(fixture(quadratic(.25), frame_plate(6.5), .25)[0])
+    for edge in (e for e in model.edges.values() if isinstance(e.curve, PlaneNurbsCurve)):
+        for vertex in (edge.start, edge.end):
+            with under(Work()) as work:
+                wide, enough = plate_joint(model, vertex, edge.id), work.boxes
+            with under(Work()):
+                close = source_joint(model, vertex, edge.id)
+            if wide is not None and close.isolator != wide.isolator:
+                with proving_joints_once():
+                    with under(Work(enough)):
+                        assert source_joint(model, vertex, edge.id).isolator == wide.isolator
+                    with under(Work()):
+                        assert source_joint(model, vertex, edge.id).isolator == close.isolator
+                return
+    pytest.fail('no joint of this model needs the closer isolation')
+
+
+def test_two_equal_models_do_not_share_a_joint(proofs):
+    from anygeometry._canonical_plate_joint import source_joint
+    from anygeometry.plate_joint_memory import proving_joints_once
+    (first, vertex, edge), (second, *_same) = deck(), deck()
+    with under(Work()), proving_joints_once():
+        joints = [source_joint(model, vertex, edge) for model in (first, second, first, second)]
+        assert joints[0] is joints[2] and joints[1] is joints[3] and len(proofs) == 2
+        for model, joint in zip((first, second), joints):
+            assert joint.full_curve.surface is model.edges[edge].curve.surface
