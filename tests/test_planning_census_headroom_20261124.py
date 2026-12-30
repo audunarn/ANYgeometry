@@ -1,13 +1,18 @@
 """Headroom of the planner's module-state census (0.4.7 gate class C, 2026-11-24).
 
 The process planning route admits a worker only after ``_planning_ledger`` has taken a complete census
-of the loaded ``anygeometry`` module state (``_planning_purity.inventory``). A census that reaches its
+of the loaded ``anygeometry`` module state (``_planning_purity.inventory``). A census that exceeds its
 node bound is truncated and the route declines to the serial planner. On d71c5bc the census inside a
 worker needed about 82,400 nodes against a bound of 80,000 (c3b2704: about 79,400), so the process
 route declined on every qualified Windows job of the weekly Tests run.
 
 Owner decision (2026-11-24): the bound is 160,000, and this test fails in ordinary CI once a fresh
-process that has planned needs more than 75% of it, so growth is seen in the change that causes it.
+process that has planned needs more than a set share of it, so growth is seen in the change that
+causes it. That share was 75% (120,000).
+
+Owner decision (2026-12-30): the share is 80% (128,000). Main 177d7ac7 needed 119,844, so only
+156 more nodes fitted under the old share. The planner is to be made smaller as separate work; the
+bound stays 160,000.
 """
 import json
 import pathlib
@@ -59,7 +64,7 @@ def test_the_census_bound_is_the_owner_value():
     assert inspect.signature(_planning_purity.inventory).parameters['max_nodes'].default == 160000
 
 
-def test_a_planning_process_census_is_complete_with_a_quarter_of_the_bound_left():
+def test_a_planning_process_census_is_complete_with_a_fifth_of_the_bound_left():
     facts = _probe()
     assert not facts['default_truncated'], facts
-    assert facts['needed'] <= .75*facts['bound'], facts
+    assert facts['needed'] <= .80*facts['bound'], facts
