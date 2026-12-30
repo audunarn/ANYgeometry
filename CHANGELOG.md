@@ -16,6 +16,8 @@ All notable user-visible changes to ANYgeometry are documented here.
   face now follows the right piece when the face is split. **Changed result:** the coordinates of a point of such a face past the unit
   square lie outside 0..1 (`face_point` of them is the point); they were cut off there. `face_local_uv` is bounded as before, and faces
   within the unit square of their `Plane` have the same answers to the last bit.
+- **Fixed (wrong answer):** `face_normal` at `u` or `v` above 1 pointed to the other side of the face: its difference step turned back to 1.
+  Such coordinates name points of a face that goes on past the unit square of its surface. Within 0..1 nothing changes.
 - **Faster, same results:** `project_to_face` and `project_to_face_many` on trimmed `Cylinder` and `Cone` faces whose
   edges are cut by a cylinder, a cone or a plane. Each point was decided by an exact walk along the whole boundary, 17 to
   190 ms per call. The pieces of the boundary that the walk halves are now kept with the face, with outward-rounded bounds,

@@ -12,7 +12,7 @@ from anygeometry import GeometryModel
 from anygeometry.closest_normals import closest_point_normals
 from anygeometry.errors import GeometryError
 from anygeometry.operations import closest_point, punch_hole, split_face_between
-from anygeometry.surfaces import Plane
+from anygeometry.surfaces import Cylinder, Plane
 
 RECTANGLE = ((0., 0.), (4., 0.), (4., 3.), (0., 3.))
 FRAMES = {
@@ -142,3 +142,25 @@ def test_nearest_points_of_random_outlines():
         points = rng.uniform((-4., -3., -1.), (4., 3., 1.), (8, 3))
         _made, _uv, away = model.project_to_face_many(face, [place(p, TURN, shift) for p in points])
         assert np.allclose(away, [nearest(p, corners) for p in points], rtol=0., atol=1e-9)
+
+
+@pytest.mark.parametrize("surface", ["Plane", "Cylinder"])
+def test_normal_keeps_its_side_past_the_unit_square(surface):
+    """``project_to_face`` can return such coordinates; the step of the difference must not turn back there."""
+    if surface == "Plane":
+        model, face = face_of(RECTANGLE, FRAMES["unit axes"])
+        places = [(u, v) for u in (-2., -1e-9, .5, 1., 1. + 1e-9, 3.) for v in (-1., .5, 2.)]
+    else:
+        model = GeometryModel()
+        lines = [model.add_point(math.cos(a), math.sin(a), z) for a, z in ((0., 0.), (1., 0.), (1., 1.), (0., 1.))]
+        wall = Cylinder(np.zeros(3), np.array((0., 0., 1.)), np.array((1., 0., 0.)), 1., 1., 0., 1.)
+        edges = [model.add_arc(lines[0], model.add_point(math.cos(.5), math.sin(.5), 0.), lines[1]),
+                 model.add_line(lines[1], lines[2]),
+                 model.add_arc(lines[2], model.add_point(math.cos(.5), math.sin(.5), 1.), lines[3]),
+                 model.add_line(lines[3], lines[0])]
+        face = model.add_face(edges, surface=wall)
+        places = [(u, v) for u in (-.5, .5, 1.5) for v in (-1., .5, 2.)]
+    for u, v in places:
+        along, across = (rows[0] for rows in model.face_derivatives_many(face, [(u, v)]))
+        exact = np.cross(along, across)
+        np.testing.assert_allclose(model.face_normal(face, u, v), exact / np.linalg.norm(exact), rtol=0., atol=1e-3)

@@ -9156,12 +9156,13 @@ class GeometryModel:
             if exact is not None:
                 return exact
         point = self.face_point(face_id, u0, v0)
-        du = self.face_point(face_id, min(1.0, u0 + step), v0) - point
-        dv = self.face_point(face_id, u0, min(1.0, v0 + step)) - point
+        # Past 1, where the face goes on beyond the unit square of its surface, the forward step is an ordinary one.
+        du = self.face_point(face_id, u0 + step if u0 > 1.0 else min(1.0, u0 + step), v0) - point
+        dv = self.face_point(face_id, u0, v0 + step if v0 > 1.0 else min(1.0, v0 + step)) - point
         if last < u0 < 1.0 or float(np.linalg.norm(du)) <= 0.0:
-            du = point - self.face_point(face_id, max(0.0, u0 - step), v0)
+            du = point - self.face_point(face_id, u0 - step if u0 < 0.0 else max(0.0, u0 - step), v0)
         if last < v0 < 1.0 or float(np.linalg.norm(dv)) <= 0.0:
-            dv = point - self.face_point(face_id, u0, max(0.0, v0 - step))
+            dv = point - self.face_point(face_id, u0, v0 - step if v0 < 0.0 else max(0.0, v0 - step))
         normal = np.cross(du, dv)
         length = float(np.linalg.norm(normal))
         if length <= 0.0:
