@@ -1598,3 +1598,47 @@ def test_an_overrun_at_the_fold_of_a_rim_is_seen():
                     surface.start_angle + end * surface.sweep_angle, abs=2e-9)
                 folded.add((face.id, bool(start), shorter))
     assert len(folded) >= 32 and not missed & {row[:2] for row in folded}
+
+
+def test_a_needle_of_a_rational_rim_is_not_taken_for_a_fold():
+    """Code review, round 16: 9.9 mm above the patch on a piece of 3e-8 of the parameter, between sampled places."""
+    low = .25 + 2.**-14 + 2.**-25
+    high = low + 2.**-25
+    angles = (0., .4, .8, math.pi / 2)
+    controls, weights = [(1., 0., 1.)], [1.]
+    for index, (a, b) in enumerate(zip(angles, angles[1:])):
+        c = math.cos((b - a) / 2)
+        controls += [(math.cos((a + b) / 2) / c, math.sin((a + b) / 2) / c, 1.02 if index == 1 else 1.), (math.cos(b), math.sin(b), 1.)]
+        weights += [c, 1.]
+    rim = NurbsCurve(2, (0., 0., 0., low, low, high, high, 1., 1., 1.), tuple(controls), tuple(weights))
+    assert rim.evaluate(np.array((.5 * (low + high),)))[0, 2] > 1.0098
+    model, face = quarter((0., 0., 0.), rim=rim, height=1.)
+    assert covering(model, model.faces[face]).surface.height > 1.0098
+    model, face = quarter((0., 0., 0.), rim=rim, height=1.02)
+    assert covering(model, model.faces[face]) is None
+
+
+@MANY_OR_ONE
+@pytest.mark.parametrize("undone", (False, True), ids=("kept", "undone"))
+def test_an_edit_within_a_transaction_of_a_subclass_is_noticed(monkeypatch, ask, undone):
+    """Code review, round 16: its cache may be shut there, so the journal counts the edits."""
+    from anygeometry import r4_cone_trim
+    model, wall, patch, moved = narrow_wall(False, *((2., 4.) if undone else (0., 1.)))
+    model.__class__ = ShutCache
+    original, made = r4_cone_trim.model_certificate, []
+
+    def edited(*args):
+        monkeypatch.undo()
+        if not undone:
+            made.append(original(*args))
+            moved(2., 4.)
+            return made[0]
+        moved(0., 1.)
+        made.append(original(*args))
+        moved(2., 4.)
+        return made[0]
+    with model.transaction(), experimental_trim_membership():
+        monkeypatch.setattr(r4_cone_trim, "model_certificate", edited)
+        with pytest.raises(GeometryError, match="changed while"):
+            ask(model, wall, [patch(0., 1.).evaluate(.5, .75), patch(0., 1.).evaluate(.5, .6)])
+    assert made[0] is not None

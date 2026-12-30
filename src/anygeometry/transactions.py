@@ -88,6 +88,7 @@ class _TransactionJournal:
 
     revision_before: int
     depth: int = 0
+    entered: int = 0                    # how often an edit began in it, also one that has ended or was undone
     entity_before: dict[EntityKey, object] = field(default_factory=dict)
     owner_writes: set[EntityKey] = field(default_factory=set)
     mapping_before: dict[tuple[str, Hashable], object] = field(default_factory=dict)

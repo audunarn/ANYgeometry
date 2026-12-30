@@ -30,6 +30,7 @@ from .surfaces import Cone, Cylinder
 
 _SAMPLES = 65
 _PIECES = 4000              # of one curve; most need fewer than 10, an extreme between the ends some 100
+_LEAST = 2. ** -44  # a piece on which such a curve goes no way: its enclosure is as wide as the rounding makes it
 PAST_WITH_OTHER_CHART = "the outline goes past the stored surface, and the face has another chart"
 _SHORT = 2. ** -12  # of a piece of a curve: how narrow the enclosure of a point is, is asked of shorter ones only
 _MORE = 64          # halvings after the bounds stop telling anything
@@ -226,7 +227,7 @@ class _Outline:
             return middle - half, middle + half
         return turned
 
-    def outer(self, piece, value, found, limit, slack, rounding, pieces=((0., 1.),)):
+    def outer(self, piece, value, found, limit, slack, rounding, pieces=((0., 1.),), folds=False):
         """``(bound, seen)``: a number no less than the greatest value on the curve, and the greatest value seen on it.
 
         ``piece(a, b)``: no less than the values on that piece; ``value(t)``: the value at a station; ``found``: the greatest
@@ -234,8 +235,9 @@ class _Outline:
         while the limit lies between the two, until they are as close as the ``rounding`` of the enclosures allows, and
         some steps on, so that the greatest value is seen where that rounding is large.
 
-        Near a fold of a curve its own enclosure keeps a width, 1e-8 m for a wall of a metre, however short the piece is. A
-        short piece whose enclosure is that width, and not the way the curve goes on it, counts with the values seen on it.
+        Near a fold of a curve in which a spline wall meets another surface (``folds``) its own enclosure keeps a width, up to
+        some 1e-7 m for a wall of a metre, however short the piece is. A short piece that is shown to go no more than twice that
+        width past the values seen on it counts with these: the curve is one polynomial there, without a needle.
         """
         close, more, seen = slack / 16 + 2 * rounding, _MORE, {}
 
@@ -256,9 +258,8 @@ class _Outline:
             heapq.heappop(heap)
             middle = .5 * (a + b)
             found = max(found, at(middle))
-            if b - a < _SHORT:
-                shorter = min(b, middle + (b - a) / 1024)
-                width = piece(middle, shorter) - max(at(middle), at(shorter))
+            if folds and b - a < _SHORT:
+                width = piece(middle, middle + _LEAST) - at(middle)
                 values = [at(a + part * (b - a)) for part in (0., .25, .5, .75, 1.)]
                 found = max(found, *values)
                 if max(values) - min(values) <= width and -top - max(values) <= 2 * width:
@@ -272,6 +273,11 @@ class _Outline:
         if type(curve) is CylinderIntersectionCurve or type(curve).__name__ == "QuadricIntersectionCurve":
             return _Course(curve, self.frame, self.surface.origin).one_way
         return None
+
+    @staticmethod
+    def folds(curve):
+        """Whether the curve is a root over a polynomial, which folds where the root is zero: its enclosure is wide there."""
+        return type(curve).__name__ == "BezierQuadricCurve"
 
     def controls(self, curve, a, b):
         """Points, in the frame, whose hull holds the piece of a polynomial or rational curve, else None."""
@@ -355,7 +361,7 @@ class _Outline:
             if top > limit and course is not None and course(a, b)[1]:
                 return max(height(a), height(b))
             return top
-        return self.outer(piece, height, found, limit, slack, float(self.spread(curve)[2]))
+        return self.outer(piece, height, found, limit, slack, float(self.spread(curve)[2]), folds=self.folds(curve))
 
     # ------------------------------------------------------------------ azimuth
     def _turns_one_way(self, curve, greatest, least):
@@ -541,7 +547,7 @@ class _Outline:
                     return min(top, max(turns) + rounding)
             return top
         pieces = [(a, b) for a, b, *ends in zip(stations, stations[1:], lifted, lifted[1:]) if None not in ends]
-        return self.outer(piece, value, max(known), limit, slack, rounding, pieces)
+        return self.outer(piece, value, max(known), limit, slack, rounding, pieces, self.folds(curve))
 
     def sweep(self):
         """``(first, last, past)``: the turns of the outline from the start of a partial sweep, whether it leaves it."""

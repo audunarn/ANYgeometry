@@ -443,7 +443,9 @@ class _OneState:
             return
         model = self.model
         untouched = self.store.pop(self.token, None) is self
-        if kind is None and not (untouched and model._transaction_journal is records[2] and model._revision == records[3]
+        journal = model._transaction_journal
+        if kind is None and not (untouched and journal is records[2] and model._revision == records[3]
+                                 and (journal is None or journal.entered == records[4])
                                  and model._faces.get(self.face_id) is face):
             model._require_ordinary_through_edit(self.face_id, self.asked)
 
@@ -1128,6 +1130,7 @@ class GeometryModel:
         # of an open transaction that an edit runs into (``_undisturbed``).
         self._material_domain_cache.clear()
         journal.depth += 1
+        journal.entered += 1
 
     def _exit_transaction(self, error: BaseException | None) -> None:
         journal = self._transaction_journal
@@ -8636,7 +8639,8 @@ class GeometryModel:
         )
 
     def _noted_edits(self) -> dict:
-        """The store that an edit clears as it begins. A subclass may shut its cache within a transaction: then an empty one."""
+        """The store that an edit clears as it begins. A subclass may shut its cache within a transaction: then an empty one,
+        and the edits are those the journal counts."""
 
         return self._material_domain_cache if type(self) is GeometryModel or self._transaction_journal is None else {}
 
@@ -8645,11 +8649,12 @@ class GeometryModel:
         """Raise at the end when an edit began meanwhile, also one that was rolled back: what was made may mix two states."""
 
         token, journal, revision = ("building", object()), self._transaction_journal, self._revision
-        store = self._noted_edits()
+        store, entered = self._noted_edits(), None if journal is None else journal.entered
         store[token] = token                            # an edit that begins clears the store
         try:
             yield
-            if store.get(token) is not token or self._transaction_journal is not journal or self._revision != revision:
+            if (store.get(token) is not token or self._transaction_journal is not journal or self._revision != revision
+                    or journal is not None and journal.entered != entered):
                 raise GeometryError("the model changed while a question about it was answered")
         finally:
             store.pop(token, None)
@@ -8659,14 +8664,15 @@ class GeometryModel:
 
         for _ in range(8):
             journal, revision = self._transaction_journal, self._revision
+            entered = None if journal is None else journal.entered
             face = self._require_face(face_id)
             chart = face.surface if face.parameterization is None else face.parameterization
             if type(chart) not in (Cylinder, Cone):
                 return face, chart, None
             asked = self._outline_records(face)
             if (asked is not None and self._faces.get(face_id) is face and self._revision == revision
-                    and self._transaction_journal is journal):
-                return face, chart, (*asked, journal, revision)
+                    and self._transaction_journal is journal and (journal is None or journal.entered == entered)):
+                return face, chart, (*asked, journal, revision, entered)
         raise GeometryError("the model changed while a question about it was answered")
 
     def _outline_records(self, face):
