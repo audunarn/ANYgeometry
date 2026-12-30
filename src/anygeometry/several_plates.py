@@ -749,9 +749,9 @@ def stage_several(model, plate_faces, parents, qualification, check, edge_draft,
     _certify_neighbourhoods(model, parent, trims, cut, plates, events, tolerance, check)
     _certify_cuts_apart(cut, check)
     used = {key for plate in cut for block in plate.blocks for key in (block.start, block.end)}
-    events = {key: event for key, event in events.items() if key in used}
-    if any(key[0] == 'event' and key not in used for key in events):
+    if any(event.trim is not None and key not in used for key, event in events.items()):
         raise GeometryError('a crossing of an edge of the NURBS face has no material beside it')
+    events = {key: event for key, event in events.items() if key in used}
 
     tol, known = Q(float(tolerance)), {}
     for edge in trims:
