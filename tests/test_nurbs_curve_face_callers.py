@@ -1318,7 +1318,6 @@ def readers():
 READERS = list(readers())
 # What these say about the face is true or nothing: a list of its edges, a digest, or "not mine".
 HARMLESS = names("""
-    _covering_patch.covered_model _covering_patch.covering
     _straight_face_contacts._patch_corners _translational_pairs._sweep batch_intersections._authored_rectangles
     bounded_cut_cells._boundary_edges cleaner._polygon_data curves.has_certified_boundary curves.has_in_plane_curves
     existing_material_preparation.neighbour_edges

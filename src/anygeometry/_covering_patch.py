@@ -671,6 +671,8 @@ def covering(model, face):
     Raises ``TrimMembershipRefusal`` (``outline_past_patch``) when no patch can hold the outline: past the tip of a
     cone, or more than once round the axis on a partial sweep.
     """
+    from .nurbs_intersection_faces import require_not_curve_trimmed
+    require_not_curve_trimmed(model, face, "the reach of its outline")
     surface = face.surface
     if type(surface) not in (Cylinder, Cone) or not face.loop or _keeps_within(model, face):
         return None
@@ -816,9 +818,11 @@ def covered_model(model, face_ids, handles=()):
     """
     from .entities import EntityRef
     from .model import GeometryModel
+    from .nurbs_intersection_faces import require_not_curve_trimmed
     faces, covers = {}, {}
     for face_id in face_ids:
         face = model.faces[face_id]
+        require_not_curve_trimmed(model, face, "a question on a covering surface")
         made = covered_face(model, face) if type(face.surface) in (Cylinder, Cone) else None
         faces[face_id] = face if made is None else made[0]
         if made is not None:

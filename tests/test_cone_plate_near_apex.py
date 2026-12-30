@@ -1168,9 +1168,13 @@ def test_the_strip_of_a_cone_that_is_nearly_a_cylinder():
     assert np.linalg.norm(point - start - part * chord) <= bound <= 1e-8
 
 
-@pytest.mark.parametrize("below, deck, refusal", [(.6e-9, .7e-9, "nominal loop error exceeds the membership band"), (.1, -.001, REFUSAL)])
+@pytest.mark.parametrize("below, deck, refusal", [(.6e-9, .7e-9, "nominal loop error exceeds the membership band"), (.1, -.001, None)])
 def test_a_rim_that_was_drawn_beyond_the_end_of_its_cone_is_not_forgotten(below, deck, refusal):
-    """R12-1: the proof looked at the nominal cone alone, and a deck at the drawn rim got no message."""
+    """R12-1: the proof looked at the nominal cone alone, and a deck at the drawn rim got no message.
+
+    A rim .1 m past the end is the end of the face: the deck 1 mm inside it is joined, as on a cone stored from that rim
+    (owner, decision 326; it was refused before).
+    """
     model, at = GeometryModel(), lambda a, z: ((2. - z / 2) * math.cos(a), (2. - z / 2) * math.sin(a), z)
     p = model.add_points([at(0., -below), at(1., -below), at(1., 1.), at(0., 1.), at(.5, -below), at(.5, 1.)])
     model.add_face_from_loop([
@@ -1178,6 +1182,16 @@ def test_a_rim_that_was_drawn_beyond_the_end_of_its_cone_is_not_forgotten(below,
         OrientedEdge(model.add_arc(p[3], p[5], p[2]), False), OrientedEdge(model.add_line(p[0], p[3]), False)],
         surface=Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2., 1.5, 1., 0., 1.))
     model.add_plate(model.add_points([(x, y, -below - deck) for x, y in ((-1., -1.), (3., -1.), (3., 3.), (-1., 3.))]))
+    if refusal is None:
+        arc, = _shared(_plan(model))
+        points = arc.evaluate(np.linspace(0., 1., 33))
+        assert np.allclose(points[:, 2], -.099, rtol=0., atol=1e-9)
+        assert np.allclose(np.hypot(points[:, 0], points[:, 1]), 2.0495, rtol=0., atol=1e-9)       # 2 - z / 2
+        ends = sorted((points[0], points[-1]), key=lambda point: point[1])
+        assert np.allclose(ends, ((2.0495, 0., -.099), (2.0495 * math.cos(1.), 2.0495 * math.sin(1.), -.099)), rtol=0., atol=1e-9)
+        assert np.allclose(ends[1][:2], (1.10735, 1.724595), rtol=0., atol=1e-6)
+        assert min(math.dist(point, at(.5, -.099)) for point in points) <= 1e-9                    # the short way round
+        return
     with pytest.raises(GeometryError, match=refusal):
         _plan(model)
 
