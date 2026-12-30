@@ -38,12 +38,14 @@ from .curve_parameter_matching import _cooperative_tick
 from fractions import Fraction
 from itertools import product
 import math
+from operator import mul
 
 import numpy as np
 
 from .errors import GeometryError
 from .plane_nurbs import CURRENT_WORK, PlaneNurbsNotCertified, charge_box, charge_split, depth_limit, sub_patches_of
-from .support_curves import PlaneNurbsCurve, _de_casteljau, _split_at
+from .support_curves import (PlaneNurbsCurve, _bisected, _de_casteljau, _halve_scaled, _over_common_denominator, _restriction,
+                             _split_at)
 
 MAX_DEPTH = 48
 MAX_PIECES = 20000                  # per call: a total work bound (review B1-P4a round 1)
@@ -91,6 +93,16 @@ def _rect(coefficients, u_box, v_box, u_range, v_range):
     rows = [_segment(row, v0, v1) for row in coefficients]                      # along v
     columns = [_segment([row[j] for row in rows], u0, u1) for j in range(len(rows[0]))]   # along u
     return [[columns[j][i] for j in range(len(columns))] for i in range(len(columns[0]))]
+
+
+def _range_over(scaled, u_part, v_part):
+    """``_range`` of the rectangle's coefficients: ``scaled`` are integers and their denominator, the parts those of
+    ``_restriction`` along u and v. The same two rational numbers, without a rational number per step."""
+    (rows, denominator), (u_rows, u_scale), (v_rows, v_scale) = scaled, u_part, v_part
+    across = [[sum(map(mul, weights, row)) for row in rows] for weights in v_rows]         # [v][u]
+    flat = [sum(map(mul, weights, column)) for weights in u_rows for column in across]
+    denominator *= u_scale * v_scale
+    return Fraction(min(flat), denominator), Fraction(max(flat), denominator)
 
 
 def _range(coefficients):
@@ -210,6 +222,8 @@ def _affine_quadratic_exclusion(first, second):
 
 class _Arc:
     """One arc of the curve with the second plane's and the weight's box polynomials."""
+    _integers = None                                            # id: the coefficients, and they and their derivatives in integers
+    _parts = (None, None)                                       # the last rectangle and its restriction matrices
 
     def __init__(self, curve, arc, g2_patch, w_patch):
         self.curve, self.arc, box = curve, arc, arc.box
@@ -227,6 +241,47 @@ class _Arc:
         u_range, v_range = self.uv(s_range, x_range)
         return _rect(coefficients, self.u_box, self.v_box, u_range, v_range)
 
+    def _in_integers(self, coefficients):
+        """``(coefficients, values, d/du, d/dv)``: the last three in integers, for the polynomials of this arc."""
+        if self._integers is None:
+            self._integers = {}
+        known = self._integers.get(id(coefficients))
+        if known is None:
+            p, q = len(coefficients)-1, len(coefficients[0])-1
+            u_width, v_width = self.u_box[1]-self.u_box[0], self.v_box[1]-self.v_box[0]
+            du = [[p*(coefficients[i+1][j]-coefficients[i][j])/u_width
+                   for j in range(q+1)] for i in range(p)] if p else [[Fraction(0)]*(q+1)]
+            dv = [[q*(coefficients[i][j+1]-coefficients[i][j])/v_width
+                   for j in range(q)] for i in range(p+1)] if q else [[Fraction(0)] for _ in range(p+1)]
+            exact = [[Fraction(value) for value in row] for row in coefficients]
+            known = self._integers[id(coefficients)] = (coefficients, *map(_over_common_denominator, (exact, du, dv)))
+        return known
+
+    def _ranges(self, polynomials, s_range, x_range):
+        """``_range(self.over(...))`` of each of ``polynomials`` (of ``_in_integers``)."""
+        rectangle = self.uv(s_range, x_range)
+        if self._parts[0] != rectangle:
+            self._parts = rectangle, {}
+        parts = self._parts[1]
+
+        def part(axis, degree):
+            found = parts.get((axis, degree))
+            if found is None:
+                low, high = (self.u_box, self.v_box)[axis]
+                lo, hi = ((value - low) / (high - low) for value in rectangle[axis])
+                if lo >= 1 and lo != hi:                        # beyond the box: whatever ``_segment`` says there
+                    columns = [_segment([Fraction(i == j) for i in range(degree + 1)], lo, hi) for j in range(degree + 1)]
+                    found = _over_common_denominator(list(zip(*columns)))
+                else:
+                    found = _restriction(degree, lo, hi)
+                parts[axis, degree] = found
+            return found
+        return [_range_over(rows, part(0, len(rows[0])-1), part(1, len(rows[0][0])-1)) for rows in polynomials]
+
+    def range_over(self, coefficients, s_range, x_range):
+        """``_range(self.over(coefficients, s_range, x_range))``."""
+        return self._ranges(self._in_integers(coefficients)[1:2], s_range, x_range)[0]
+
     def derivative_ranges(self, coefficients, s_range, x_range):
         """Ambient knot derivatives restricted to a possibly degenerate box.
 
@@ -234,20 +289,13 @@ class _Arc:
         whose root rectangle has zero width in one coordinate. Differentiating
         the restricted polynomial would lose its transverse derivative.
         """
-        p, q = len(coefficients)-1, len(coefficients[0])-1
-        u_width, v_width = self.u_box[1]-self.u_box[0], self.v_box[1]-self.v_box[0]
-        du = [[p*(coefficients[i+1][j]-coefficients[i][j])/u_width
-               for j in range(q+1)] for i in range(p)] if p else [[Fraction(0)]*(q+1)]
-        dv = [[q*(coefficients[i][j+1]-coefficients[i][j])/v_width
-               for j in range(q)] for i in range(p+1)] if q else [[Fraction(0)] for _ in range(p+1)]
-        return (_range(self.over(du, s_range, x_range)),
-                _range(self.over(dv, s_range, x_range)))
+        return tuple(self._ranges(self._in_integers(coefficients)[2:], s_range, x_range))
 
     def bracket(self, s, width):
         """An exact x interval (knot units) of at most ``width`` containing the arc's x at ``s``, or
         ``None`` when ``s`` lies outside the gap (an end root's region)."""
-        g1 = self.column(self.g1, s)
-        low, high = _de_casteljau(g1, Fraction(0)), _de_casteljau(g1, Fraction(1))
+        g1 = self._column_signs(self.g1, s)
+        low, high = g1[0], g1[-1]
         x0, x1 = self.x_box
         if low == 0:
             return (x0, x0)
@@ -255,19 +303,9 @@ class _Arc:
             return (x1, x1)
         if (low > 0) == (high > 0):
             return None
-        lo, hi = Fraction(0), Fraction(1)
-        while (hi - lo) * (x1 - x0) > width:
-            _cooperative_tick()
-            middle = (lo + hi) / 2
-            value = _de_casteljau(g1, middle)
-            if value == 0:
-                lo = hi = middle
-                break
-            if (value > 0) == (low > 0):
-                lo = middle
-            else:
-                hi = middle
-        return (x0 + lo * (x1 - x0), x0 + hi * (x1 - x0))
+        size = x1 - x0
+        lo, hi = _bisected(g1, max(0, math.ceil(size / width) - 1).bit_length())      # until a cell is at most ``width``
+        return (x0 + lo * size, x0 + hi * size)
 
     def rectangle(self, s_lo, s_hi, level=0, parent=None):
         """A knot rectangle (s, x) containing ``C*`` for s in [s_lo, s_hi]; ``parent``: the x range of the
@@ -370,12 +408,21 @@ class _Arc:
             return [_de_casteljau([row[j] for row in coefficients], t) for j in range(len(coefficients[0]))]
         return [_de_casteljau(list(row), t) for row in coefficients]
 
+    def _column_signs(self, coefficients, s):
+        """``column`` times a positive number, in integers: for everything that asks for signs only."""
+        rows, _denominator = self._in_integers(coefficients)[1]
+        a, b = self.u_box if self.slicing == 0 else self.v_box
+        columns = list(zip(*rows)) if self.slicing == 0 else rows
+        t = (s - a) / (b - a)
+        (weights, *_), _scale = _restriction(len(columns[0]) - 1, t, t)
+        return [sum(map(mul, weights, column)) for column in columns]
+
     def sign_at(self, s):
         """Sign of G2 at the arc's point with slicing coordinate ``s`` (0: undecided to the budget)."""
-        g1, g2 = self.column(self.g1, s), self.column(self.g2, s)
-        low, high = _de_casteljau(g1, Fraction(0)), _de_casteljau(g1, Fraction(1))
+        g1, g2 = self._column_signs(self.g1, s), self._column_signs(self.g2, s)
+        low, high = g1[0], g1[-1]
         if low == 0 or high == 0:
-            value = _de_casteljau(g2, Fraction(0) if low == 0 else Fraction(1))
+            value = g2[0] if low == 0 else g2[-1]
             return (value > 0) - (value < 0)
         if (low > 0) == (high > 0):
             # outside the gap: C* sits at the end root whose slicing interval holds s
@@ -384,23 +431,17 @@ class _Arc:
                 if rs[0] <= s <= rs[1]:
                     return self.root_sign(root)
             raise PlaneNurbsNotCertified("section point outside its arc's gap and its end roots")
-        lo, hi = Fraction(0), Fraction(1)
+        # exact bisection in integers: both polynomials over the current interval, times positive numbers
+        first, second = g1, g2
         for _ in range(_SIGN_STEPS):
-            values = _segment(g2, lo, hi)
-            if all(value > 0 for value in values):
+            if min(second) > 0:
                 return 1
-            if all(value < 0 for value in values):
+            if max(second) < 0:
                 return -1
-            middle = (lo + hi) / 2
-            value = _de_casteljau(g1, middle)
-            if value == 0:
-                lo = hi = middle
-                g2_value = _de_casteljau(g2, middle)
-                return (g2_value > 0) - (g2_value < 0)
-            if (value > 0) == (low > 0):
-                lo = middle
-            else:
-                hi = middle
+            (g1_left, g1_right), (g2_left, g2_right) = _halve_scaled(first), _halve_scaled(second)
+            if g1_right[0] == 0:
+                return (g2_right[0] > 0) - (g2_right[0] < 0)
+            first, second = (g1_right, g2_right) if (g1_right[0] > 0) == (low > 0) else (g1_left, g2_left)
         return 0
 
     def point_rect(self, s):
@@ -506,7 +547,7 @@ class _Arc:
         - A (W_s G1_x - W_x G1_s)``, bounded by interval products of Bernstein ranges; ``G1_x`` has one
         sign over a regular box's rectangle (else ``None``).
         """
-        g1, a, w = (self.over(c, s_range, x_range) for c in (self.g1, self.g2, self.w))
+        a, w = (self.range_over(c, s_range, x_range) for c in (self.g2, self.w))
         (g1_u, g1_v), (a_u, a_v), (w_u, w_v) = (self.derivative_ranges(c, s_range, x_range)
                                                 for c in (self.g1, self.g2, self.w))
         if self.slicing == 0:
@@ -517,7 +558,7 @@ class _Arc:
             return None
         first = _subtract(_multiply(a_s, g1_x), _multiply(a_x, g1_s))
         second = _subtract(_multiply(w_s, g1_x), _multiply(w_x, g1_s))
-        total = _subtract(_multiply(first, _range(w)), _multiply(_range(a), second))
+        total = _subtract(_multiply(first, w), _multiply(a, second))
         if total[0] > 0:
             sign = 1
         elif total[1] < 0:
@@ -820,10 +861,10 @@ class _Context:
         return self.s_range[1] > self.s_range[0] and self.x_range[1] > self.x_range[0]
 
     def g2_range(self):
-        return _range(self.view.over(self.view.g2, self.s_range, self.x_range))
+        return self.view.range_over(self.view.g2, self.s_range, self.x_range)
 
     def w_max(self):
-        return _range(self.view.over(self.view.w, self.s_range, self.x_range))[1]
+        return self.view.range_over(self.view.w, self.s_range, self.x_range)[1]
 
     def world(self):
         return self.view.world(self.s_range, self.x_range)

@@ -113,8 +113,8 @@ def _section_area(curve: PlaneNurbsCurve, frame: _Frame, forward: bool, pieces=_
     for lo, hi in zip(knots, knots[1:]):
         t = .5 * (hi - lo) * (nodes + 1.) + lo
         points = frame.xy(curve.evaluate(t))
-        derivatives = np.stack([(curve.derivative(float(item)) @ frame.first,
-                                 curve.derivative(float(item)) @ frame.second) for item in t])
+        slopes = [curve.derivative(float(item)) for item in t]
+        derivatives = np.stack([(slope @ frame.first, slope @ frame.second) for slope in slopes])
         first, second = points[:, 0] * derivatives[:, 1], points[:, 1] * derivatives[:, 0]
         gauss += .25 * (hi - lo) * weighted_sum(weights, first - second)
         magnitude += .25 * (hi - lo) * weighted_sum(weights, np.abs(first) + np.abs(second))
@@ -399,6 +399,21 @@ def _sections_simple(model, loops, tolerance, max_level: int = 12, refined=None)
     return sorted({key[0] for key in loose}), pieces
 
 
+def _simple_once(model, loops, tolerance):
+    """``_sections_simple`` with refined joints, and the joints that needed it; see ``FaceCheckMemory.simple_sections``."""
+    from ._budget_provenance import FACE_CHECKS
+
+    def find():
+        refined: list = []
+        return _sections_simple(model, loops, tolerance, refined=refined), refined
+    memory = FACE_CHECKS.get()
+    if memory is None:
+        return find()
+    edges = sorted({item.edge for loop in loops for item in loop
+                    if isinstance(model.edges[item.edge].curve, PlaneNurbsCurve)})
+    return memory.simple_sections(model, edges, tolerance, find)
+
+
 def decide_with_pieces(model, loops, tolerance, decide):
     """The result of ``decide(loose, area_pieces, final)``, which returns ``(certified, result)``. ``loose`` and the
     pieces are those of ``_sections_simple``; ``area_pieces()`` gives them ever finer (sub-pieces stay monotone),
@@ -416,8 +431,7 @@ def decide_with_pieces(model, loops, tolerance, decide):
                    for edge, rows in spans.items()}
 
     def first():
-        refined: list = []
-        found = _sections_simple(model, loops, tolerance, refined=refined)
+        found, refined = _simple_once(model, loops, tolerance)
         if not refined:
             return found, None                                  # nothing extra: these are the pieces of halving
         loose, spans = found
