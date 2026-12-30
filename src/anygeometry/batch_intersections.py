@@ -5095,11 +5095,12 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
                 else:
                     midpoint = curve.evaluate(.5)
                 # The circle through three stored points of a short arc has a rounded center and radius (or none).
-                # Where it is not the circle of the plan, the arc is stored as it is: the other face finds it again.
+                # Where it is not the circle of the plan, by the least tolerance of any face (.99: rounding), the arc is
+                # stored as it is: the other face finds it again.
                 try:
                     frame = arc_frame(model.vertex_position(start), midpoint, model.vertex_position(end))
                     stored = _coincident(curve, EllipticArc(frame.center, frame.radius*frame.e1,
-                                                            frame.radius*frame.e2, 0., frame.sweep), .5*model.tolerance.length)
+                                                            frame.radius*frame.e2, 0., frame.sweep), .99*model.tolerance.length)
                 except DegenerateArcError:
                     stored = False
                 if stored:
