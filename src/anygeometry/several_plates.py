@@ -85,6 +85,13 @@ class _Block:
 # ---------------------------------------------------------------------------------------------- the plates
 
 
+def _each(rows, check):
+    """The rows, with a question before each. For every loop whose steps look at a curve or change the model."""
+    for row in rows:
+        check()
+        yield row
+
+
 def _slack(model, face, frame, loops, check):
     """How far the stored edges and vertices of a plate can be from the polygon ``loops``, which joins the start points
     of the edges in the plate's plane. An edge kept from an earlier cut can end beside the start of the next one."""
@@ -103,11 +110,11 @@ def _slack(model, face, frame, loops, check):
     return found
 
 
-def _edges_join(model, face, frame):
+def _edges_join(model, face, frame, check):
     """Whether every stored edge ends exactly where the next one starts, so that ``loops`` is the stored boundary."""
     from .plane_section_plate import _line_endpoints
     for loop in (face.loop, *face.holes):
-        ends = [_line_endpoints(model, use, frame) for use in loop]
+        ends = [_line_endpoints(model, use, frame) for use in _each(loop, check)]
         if any(ends[i-1][1] != ends[i][0] for i in range(len(ends))):
             return False
     return True
@@ -134,12 +141,13 @@ def _plate_record(model, face_id, support, qualification, check):
     if section.coincident or len(section.paths) > qualification.max_components:
         raise GeometryError('bounded section component budget or coincident support refused')
     frame, loops = plate_loops(model, face)
-    curves = [PlaneNurbsCurve.from_plane(face.surface, support, i) for i in range(len(section.paths))]
+    curves = [PlaneNurbsCurve.from_plane(face.surface, support, i)
+              for i in _each(range(len(section.paths)), check)]
     plate = _Plate(face_id, *plane_equation(face.surface), frame, loops, _slack(model, face, frame, loops, check),
                    section, curves)
-    if not _edges_join(model, face, frame):
+    if not _edges_join(model, face, frame, check):
         _require_clear_of_section(plate, check)
-    for i, curve in enumerate(curves):
+    for i, curve in enumerate(_each(curves, check)):
         ledger = plate_roots(model, face_id, face.surface, frame, curve, i, check, issue_ledger=True)
         plate.ledgers[i] = ledger
         plate.roots[i] = [root for root in ledger.rows if root.on_segment]
@@ -230,12 +238,12 @@ def _plate_clear(plate, lower, upper, check):
 # ---------------------------------------------------------------------------------------------- the events
 
 
-def _trims(model, face):
+def _trims(model, face, check):
     """``{edge: curve}`` of the NURBS face: its authored straight chart segments only."""
     from .nurbs import CurveOnSurface, _IDENTITY
     result = {}
     for loop in (face.loop, *face.holes):
-        for use in loop:
+        for use in _each(loop, check):
             curve = model.edges[use.edge].curve
             if (type(curve) is not CurveOnSurface or curve.support != face.surface or curve.transform != _IDENTITY
                     or curve.pcurve.degree != 1 or len(curve.pcurve.controls) != 2 or use.edge in result):
@@ -260,7 +268,8 @@ def _trim_events(plate, trims, check):
     for path, curve in enumerate(plate.curves):
         for edge, trim in trims.items():
             check()
-            for number, event in enumerate(section_segment_events(curve, trim)):
+            for number, event in enumerate(section_segment_events(
+                    curve, trim, cancellation_check=lambda: check() and False)):
                 check()
                 if plate.section.paths[path].closed and event.section_interval[0] in (0, 1):
                     raise SeveralPlatesRefused('a closed section starts exactly on an edge of the NURBS face')
@@ -318,7 +327,7 @@ def _material_blocks(model, face, plate, events, check):
     from .nurbs_section_faces import _Chart, _corners
     chart, loops = _Chart(face.surface), (face.loop, *face.holes)
     on_path = _grouped(events.items(), lambda row: row[1].path)
-    for path, curve in enumerate(plate.curves):
+    for path, curve in enumerate(_each(plate.curves, check)):
         rows, before = _stations(plate, path, on_path.get(path, ())), None
         found = []
         for (_lo, start, first), (_hi, end, last) in zip(rows, rows[1:]):
@@ -380,7 +389,7 @@ def _curve_clear_of_box(curve, lower, upper, check):
             and attempt(lambda: _edge_piece_clear(curve, lower, upper, Q(0), Q(1), check, _fine_world_bounds)))
 
 
-def _run_by_monotony(curve, stored, lower, upper, bounds, known):
+def _run_by_monotony(curve, stored, lower, upper, bounds, known, check):
     """The same as ``_run_in_box`` at a fraction of the work, where one world coordinate is monotone along the whole curve:
     once it is certified to have left the box on one side, it stays out. ``None``: use the general way."""
     ends = [tuple(map(_exact, bounds(curve, t, t))) for t in (0., 1.)]
@@ -392,7 +401,7 @@ def _run_by_monotony(curve, stored, lower, upper, bounds, known):
         return None
     rising, run = ends[1][0][axis] > ends[0][0][axis], []
     for end in (0, 1):
-        for exponent in range(44, -4, -4):
+        for exponent in _each(range(44, -4, -4), check):
             t = stored+(end-stored)*Q(1, 2**exponent) if exponent >= 0 else Q(end)
             t = Q(float(t))
             low, high = (_exact(side)[axis] for side in bounds(curve, float(t), float(t)))
@@ -463,14 +472,14 @@ def _passes_once(curve, event_interval, stored, lower, upper, check, known, plan
 
     Outside one interval the curve is clear of the box. On that interval each world coordinate is monotone, or never
     leaves the box: the parameters in the box are then an intersection of intervals. ``plane``: the normal and the offset
-    of the plane that a section curve lies in; across it the curve does not move, which boxes alone do not show. ``known``: a dictionary for this
-    call, which keeps the monotone coordinates of whole curves.
+    of the plane that a section curve lies in; across it the curve does not move, which boxes alone do not show.
+    ``known``: a dictionary for this call, which keeps the monotone coordinates of whole curves.
     """
     from ._canonical_plate_joint import _certified_world_bounds, _fine_world_bounds
     from .branch_predicates import attempt
 
     def certified(bounds):
-        run = (_run_by_monotony(curve, stored, lower, upper, bounds, known)
+        run = (_run_by_monotony(curve, stored, lower, upper, bounds, known, check)
                or _run_in_box(curve, lower, upper, bounds, check))
         if run is None or not (run[0] <= min(event_interval[0], stored) and max(event_interval[1], stored) <= run[1]):
             return False
@@ -708,7 +717,7 @@ def _chart_area(model, chart, loop, level, known, check):
             continue
         if (use.edge, level) not in known:
             spans = _section_pieces(curve, level)
-            points = [chart.rect(*curve.chart_enclosure(t)) for t in (spans[0][0], *(hi for _lo, hi in spans))]
+            points = [chart.rect(*curve.chart_enclosure(t)) for t in _each((spans[0][0], *(hi for _lo, hi in spans)), check)]
             least = most = Q(0)
             for (lo, hi), a, b in zip(spans, points, points[1:]):
                 check()
@@ -726,10 +735,10 @@ def _outside_joints(boxes, point, check):
         raise GeometryError('the point that places a hole is not certified clear of a joint')
 
 
-def _build_face(model, face, found, reverse):
+def _build_face(model, face, found, reverse, check):
     """Replace the face by its pieces."""
     children = []
-    for outer, inner in found:
+    for outer, inner in _each(found, check):
         if reverse:
             outer, *inner = (tuple(OrientedEdge(use.edge, not use.forward) for use in reversed(loop))
                              for loop in (outer, *inner))
@@ -754,14 +763,14 @@ def _nurbs_pieces(model, parent, cuts, events, check):
     face = model.faces[parent]
     chart, loops = _Chart(face.surface), (face.loop, *face.holes)
     small, joined, known = {}, {}, {}
-    for event in events:
+    for event in _each(events, check):
         curve_box = _piece_rect(event.plate.curves[event.path], chart, *_span(*_stored_span(event)))
         extra = [tuple((x, x) for x in event.stored)] if event.trim is not None else []
         joined[event.vertex] = _hull(curve_box, *extra, *([event.chart] if event.chart else []))
         small[event.vertex] = loop_at_joint(curve_box, joined[event.vertex])
 
     def area(walk):
-        ends = [_ends(model, use, chart) for use in walk]
+        ends = [_ends(model, use, chart) for use in _each(walk, check)]
         joints = [small[vertex] for use in walk if (vertex := model.oriented_start_vertex(use)) in small
                   and vertex in at_trim]
         for level in (2, 4, 6, 8):
@@ -791,7 +800,7 @@ def _nurbs_pieces(model, parent, cuts, events, check):
     source = [_chart_area(model, chart, loop, 0, known, check) for loop in loops]
     total = [sum(row[i] if (sum(row) > 0) == (index == 0) else -row[1-i] for index, row in enumerate(source)) for i in (0, 1)]
     found = pieces(_directed(model, loops, [sum(row) for row in source]), cuts, len(face.holes), total, area, contains, check)
-    return _build_face(model, face, found, sum(source[0]) < 0)
+    return _build_face(model, face, found, sum(source[0]) < 0, check)
 
 
 def _plate_pieces(model, plate, cuts, events, check):
@@ -799,7 +808,7 @@ def _plate_pieces(model, plate, cuts, events, check):
     from .support_curves import PlaneNurbsCurve
     face, frame = model.faces[plate.face], plate.frame
     loops, small, joined = (face.loop, *face.holes), {}, {}
-    for event in events:
+    for event in _each(events, check):
         curve = plate.curves[event.path]
         curve_box = _box(frame, curve.bounds(*_span(*_stored_span(event))))
         ends = [tuple((x, x) for x in frame.uv(point)) for point in (event.position, event.stored)]
@@ -813,12 +822,12 @@ def _plate_pieces(model, plate, cuts, events, check):
         return [tuple((x, x) for x in point) for point in _line_endpoints(model, use, frame)]
 
     def area(walk):
-        ends = [end_boxes(use) for use in walk]
+        ends = [end_boxes(use) for use in _each(walk, check)]
         joints = [small[vertex] for use in walk if (vertex := model.oriented_start_vertex(use)) in small]
         if any(isinstance(model.edges[use.edge].curve, PlaneNurbsCurve) for use in walk):
             alone = loop_area(model, walk, frame, check)
         else:
-            alone = (_segments_area([_line_endpoints(model, use, frame) for use in walk]),)*2
+            alone = (_segments_area([_line_endpoints(model, use, frame) for use in _each(walk, check)]),)*2
         return with_joints(alone, [(ends[i-1][1], ends[i][0]) for i in range(len(ends))], joints, (Q(0), Q(0)))
 
     def contains(outer, walk):
@@ -828,11 +837,11 @@ def _plate_pieces(model, plate, cuts, events, check):
         return _witness_inside(model, outer, box, frame, check, check)
     areas = []
     for loop in loops:
-        ends = [_line_endpoints(model, use, frame) for use in loop]
+        ends = [_line_endpoints(model, use, frame) for use in _each(loop, check)]
         areas.append(_segments_area(ends+[(ends[i-1][1], ends[i][0]) for i in range(len(ends))]))
     total = abs(areas[0])-sum(map(abs, areas[1:]))
     found = pieces(_directed(model, loops, areas), cuts, len(face.holes), (total, total), area, contains, check)
-    return _build_face(model, face, found, areas[0] < 0)
+    return _build_face(model, face, found, areas[0] < 0, check)
 
 
 def _require_one_shell(model, parents):
@@ -853,11 +862,11 @@ def stage_several(model, plate_faces, parents, qualification, check, edge_draft,
     from .bounded_cut_cells import split_generated_edge
     from .nurbs_intersection_faces import require_not_curve_trimmed
     from .prepared_material_source_transfer import _mark_generated_edges
-    for face_id in (*plate_faces, *parents):
+    for face_id in _each((*plate_faces, *parents), check):
         require_not_curve_trimmed(model, model.faces[face_id], 'an intersection')
     face = _require_one_shell(model, parents)
     parent, tolerance = face.id, model.tolerance.effective_length(1.)
-    trims = _trims(model, face)
+    trims = _trims(model, face, check)
     plates = [_plate_record(model, face_id, face.surface, qualification, check) for face_id in plate_faces]
     for first, second in combinations(plates, 2):
         check()
@@ -887,7 +896,7 @@ def stage_several(model, plate_faces, parents, qualification, check, edge_draft,
         rows = on_trim.get(edge, [])
         if rows:
             _split_trim(model, edge, rows, edge_draft, source_draft, check)
-        for event in rows:
+        for event in _each(rows, check):
             lower, upper = _grown(event, tol)
             if not all(lo <= x <= hi for x, lo, hi in zip(_exact(model.vertex_position(event.vertex)), lower, upper)):
                 raise GeometryError('the stored vertex is not in the neighbourhood of its crossing')
@@ -895,7 +904,7 @@ def stage_several(model, plate_faces, parents, qualification, check, edge_draft,
                 raise SeveralPlatesRefused('an edge of the NURBS face is not certified to pass once through its crossing with '
                                            'a section curve')
     vertices = {}
-    for key, event in events.items():
+    for key, event in _each(events.items(), check):
         if event.trim is None:
             event.vertex = model.add_point(*event.position)
         vertices[key] = event.vertex
@@ -906,7 +915,7 @@ def stage_several(model, plate_faces, parents, qualification, check, edge_draft,
         for block in plate.blocks:
             check()
             curve = plate.curves[block.path]
-            for t, key in ((block.lo, block.start), (block.hi, block.end)):
+            for t, key in _each(((block.lo, block.start), (block.hi, block.end)), check):
                 if key not in vertices:
                     vertices[key] = model.add_point(*curve.evaluate(float(t)))
             edge = model.add_curve(vertices[block.start], vertices[block.end], curve.subcurve(float(block.lo), float(block.hi)))

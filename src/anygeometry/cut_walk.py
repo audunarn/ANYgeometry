@@ -58,13 +58,14 @@ def closed_walks(boundary, cuts, order=None, check=lambda: None):
     following = {(edge, forward): before[edge, not forward] for edge, forward in half}
     if set(following.values()) != set(half):
         raise CutWalkRefused('a walk leaves the material of the face')
-    walks, open_ = [], dict.fromkeys(half)
-    while open_:
-        seed = item = next(iter(open_))
-        walk = []
-        while item in open_:
+    walks, walked = [], set()
+    for seed in half:
+        if seed in walked:
+            continue
+        item, walk = seed, []
+        while item not in walked:
             check()
-            del open_[item]
+            walked.add(item)
             walk.append(item)
             item = following[item]
         if item != seed or len({edge for edge, _forward in walk}) != len(walk):

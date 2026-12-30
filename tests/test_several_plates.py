@@ -877,3 +877,71 @@ def test_a_limit_or_a_cancellation_while_the_parts_are_counted(monkeypatch, limi
         entered.clear(), left.clear(), questions.clear()
     refused_unchanged(model, limit, policy)
     assert len(entered) == 1 and not left
+
+
+def spans_and_plates(spans, plates):
+    """The shell y = x/4 + z**2/8 written with ``spans`` knot spans each way, and upright plates across it."""
+    knots = (0.,)*2+tuple(i/spans for i in range(spans+1))+(1.,)*2
+    row = [((knots[i+1]+knots[i+2])/2, knots[i+1]*knots[i+2]) for i in range(spans+2)]       # controls of t and t**2
+    model = GeometryModel()
+    add_face(model, NurbsSurface(2, 2, knots, knots, tuple(tuple((4*a, a+c/8, b) for b, c in row) for a, _square in row)))
+    for i in range(plates):
+        add_plate(model, upright(.375+3.125*i/(plates-1), (-1., 2.), (.15625, .84375)))
+    return model
+
+
+@pytest.mark.parametrize('spans, plates', ((1, 2), (4, 2), (1, 5), (4, 5)))
+def test_no_loop_over_curves_runs_without_a_question(monkeypatch, spans, plates):
+    """A curve function goes through the arcs of the curve. Between two questions at most four are called, however many
+    plates, edges, crossings and knot spans there are, so that no loop multiplies them."""
+    from anygeometry import nurbs_section_faces, several_plates, support_curves
+    since, most, stage = [0], [0], several_plates.stage_several
+
+    def counted(owner, name):
+        function = getattr(owner, name)
+
+        def call(*given, **named):
+            since[0] += 1
+            return function(*given, **named)
+        monkeypatch.setattr(owner, name, call)
+    for name in ('bounds', 'chart_enclosure', 'evaluate', 'subcurve'):
+        counted(support_curves.PlaneNurbsCurve, name)
+    counted(nurbs_section_faces, '_piece_rect')
+
+    def staged(model, flat, parents, qualification, check, *drafts):
+        def noted():
+            most[0], since[0] = max(most[0], since[0]), 0
+            return check()
+        since[0] = 0
+        result = stage(model, flat, parents, qualification, noted, *drafts)
+        most[0] = max(most[0], since[0])
+        return result
+    monkeypatch.setattr(several_plates, 'stage_several', staged)
+    model = spans_and_plates(spans, plates)
+    plan_intersections(model, tuple(model.handle('face', i) for i in model.faces), policy=CONNECT)
+    assert 0 < most[0] <= 4
+
+
+@pytest.mark.parametrize('limit', ('cancelled', 'predicate budget'))
+@pytest.mark.parametrize('at', (1, 9))
+def test_a_limit_or_a_cancellation_while_the_boxes_at_the_joints_are_made(monkeypatch, limit, at):
+    """``at`` 1: the first of the eight crossings, all used on the shell. 9: the first of the four on the edges of the plates."""
+    from anygeometry import several_plates
+    model, made, questions, joint = spans_and_plates(4, 2), [], [], several_plates.loop_at_joint
+
+    def noted(*given):
+        made.append(len(questions))
+        return joint(*given)
+    monkeypatch.setattr(several_plates, 'loop_at_joint', noted)
+
+    def asked():
+        questions.append(0)
+        return limit == 'cancelled' and len(made) >= at
+    policy = replace(CONNECT, cancellation_check=asked)
+    if limit != 'cancelled':
+        plan_intersections(model, tuple(model.handle('face', i) for i in model.faces), policy=policy)
+        assert len(made) == 12
+        policy = replace(CONNECT, max_predicates=made[at-1])
+        made.clear(), questions.clear()
+    refused_unchanged(model, limit, policy)
+    assert len(made) == at
