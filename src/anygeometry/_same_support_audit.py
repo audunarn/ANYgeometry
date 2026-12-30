@@ -22,14 +22,20 @@ also for the two heights (``2 g``).
    an edge's end, so the edge is outside ``G`` but for the departures. The same with ``F`` and ``G`` exchanged.
 3. *Sides.* At each shared edge the two faces lie on opposite sides (signed chart areas of their loops with the closures).
 
-*An edge and a face.* Let ``p`` on the edge and ``q`` in the face be closer than the tolerance. The path between them, at most
-``STRETCH`` long, first meets the face's boundary at a point ``c``. ``c`` or, on a closure, the edge's end beside it is within ``near`` of
-``p``, so ``p`` is in a departure by 2: near points lie in the stretch, and after it the edge is farther than the tolerance from the
-whole face. Here all boundary edges at the shared vertex ``X`` take the same direction ``w`` (``_direction``). Measured along ``w`` from
-``X``, and but for the offsets of the ends at ``X`` that the stretch pays for, ``p`` lies at 0 or above and ``c`` at 0 or below. The path is
-straight on a plane, so ``q``, behind ``c``, lies at 0 or below as well: the edge and the face as a whole leave on the two sides of ``w``. On a
-NURBS surface the path's direction turns by ``EPS`` at most, and ``q`` lies at most ``2 EPS/(1 - EPS) = 2/7`` above 0: the small intrusion
-that the contract allows a patch.
+*An edge and a face.* Let ``p`` on the edge and ``q`` in the face be closer than the tolerance. All boundary edges at a shared vertex ``X``
+take the same unit direction ``w`` (``_direction``). Heights are measured along ``w`` from ``X``; ``o`` bounds the heights of the edges' ends
+at ``X`` (``offsets`` in ``_departs``). In a departure the edge rises from ``-o`` or above and the boundary falls from ``o`` or below.
+
+- ``p`` is outside the face. The path from ``p`` to ``q``, at most ``STRETCH`` long, first meets the boundary at ``c``. ``c`` or, on a closure, the
+  edge's end beside it is within ``near`` of ``p``, so by 2 both are in a departure, and the height of ``c`` is at most ``o + STRETCH g``. ``c`` is no
+  farther from ``q`` than ``p`` is, by 1, so the height of ``q`` is less than ``o + STRETCH g + 1``.
+- ``p`` is in the face. By 2 the edge is outside but for its departures, so ``p`` is in one, and going up it from ``p`` one leaves the face at some
+  ``c`` on the boundary: ``p`` is not higher than ``c``, and the height of ``q`` is again less than ``o + STRETCH g + 1``.
+
+So ``p`` is in the stretch, within ``ball`` of ``X``, and ``p`` and ``q`` both lie before the planes at height ``-(o + near)`` and ``o + near`` that end
+the two stretches. A point of the edge beyond its plane is farther than the tolerance from the whole face, and a point of the
+face beyond its plane from the edge: the contract, with ``E = o + near``, and an intrusion of the face of about a tolerance as for a
+patch.
 
 *Two faces.* For a boundary point ``c`` let ``c'`` be ``c`` itself, or on a closure the end of an edge within ``STRETCH g`` of it. Let ``U``
 be the interior of the common part of ``F`` and ``G``. No point of a shared edge away from its ends is on the boundary of ``U`` by 3, so by 2
@@ -56,6 +62,7 @@ import math
 import numpy as np
 
 from ._audit_memory import remembered
+from .errors import GeometryError
 from .plane_nurbs import PlaneNurbsNotCertified
 from .support_curves import PlaneNurbsCurve
 from .section_audit import (JOINT_BALL, _box_gap2, _curve_of, _definitely_close, _dot, _ex, _norm_up, _offsets, _Piece, _Section,
@@ -505,7 +512,7 @@ class _Support:
         for index, loop in enumerate((face.loop,) + tuple(face.holes)):
             try:
                 sign = next((1 if low > 0 else -1 for low, high in self.areas(loop) if low > 0 or high < 0), None)
-            except PlaneNurbsNotCertified:
+            except GeometryError:                                       # not certified, or an end beside the plane
                 return None
             if sign is None:
                 return None
@@ -535,27 +542,24 @@ class _Support:
                 value, bound = chart_loop_area(self.model, loop, self.surface, level)
                 yield Fraction(value) - Fraction(bound) + low, Fraction(value) + Fraction(bound) + high
             return
-        from .section_faces import _edge_points, _Frame, _sections_simple, loop_area
-        frame = _Frame(self.surface, self.model.vertices[self.model.oriented_start_vertex(loop[0])].position)
+        from .plane_section_plate import _line_endpoints, _project_interval, loop_area
+        from .planar_exact import ExactPlane
+        from .surfaces import Plane
+        about = self.model.vertices[self.model.oriented_start_vertex(loop[0])].position
+        frame = ExactPlane.from_plane(Plane(about, self.surface.u_vector, self.surface.v_vector))
         ends = []
         for item, curve in zip(loop, curves):
             if isinstance(curve, PlaneNurbsCurve):
-                points, error = curve.evaluate(np.array([0., 1.] if item.forward else [1., 0.])), math.sqrt(float(curve._world_bound()[3]))
+                ends.append([_project_interval(frame, tuple(zip(*map(_ex, curve.end_box(end)))))
+                             for end in ((0, 1) if item.forward else (1, 0))])
             else:
-                points, error = np.asarray(_edge_points(self.model, item, self.surface), dtype=float), 0.
-            points = frame.xy(points)
-            error = 2 * error + 16 * np.finfo(float).eps * float(np.max(np.abs(points)))
-            ends.append([tuple((float(x) - error, float(x) + error) for x in point) for point in points])
+                ends.append([tuple((x, x) for x in point) for point in _line_endpoints(self.model, item, frame)])
         low, high = _closing_area(ends)
-        loose, pieces = _sections_simple(self.model, [loop], float(self.tolerance), refined=[])
-        if loose:                                                       # the area's bound asks for monotone pieces
-            return
-        for level in sorted({depth_limit(level) for level in (0, 2, 4, 6)}):
-            parts = {edge: [(a + (b - a) * k / 2 ** level, a + (b - a) * (k + 1) / 2 ** level)
-                            for a, b in rows for k in range(2 ** level)] for edge, rows in pieces.items()}
-            split(sum(len(rows) for rows in parts.values()) - sum(len(rows) for rows in pieces.values()))
-            value, bound = loop_area(self.model, loop, self.surface, parts)
-            yield Fraction(value) - Fraction(bound) + low, Fraction(value) + Fraction(bound) + high
+        if sections:
+            area = loop_area(self.model, loop, frame, lambda: None)     # ever narrower until its own sign is certain
+        else:
+            area = [sum(p[0][0] * q[1][0] - p[1][0] * q[0][0] for p, q in ends) / 2] * 2
+        yield area[0] + low, area[1] + high
 
     def opposite(self, first, second, shared) -> bool:
         """Step 3."""

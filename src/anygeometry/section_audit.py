@@ -740,6 +740,8 @@ def edge_face(model, edge_id: int, face_id: int, tolerance: float, work: Work | 
                         for loop in (face.loop,) + tuple(face.holes):
                             for item in loop:
                                 other = model.edges[item.edge].curve
+                                if type(other).__name__ == 'LineRange':
+                                    return same_plane()
                                 if not isinstance(other, PlaneNurbsCurve):
                                     continue
                                 if (other.plane_record, other.surface, other.path) != own:
@@ -905,7 +907,9 @@ def _plane_shell_apart(model, first, second, shared, shared_vertices, tolerance,
     the NURBS face (``section_beyond``), which is impossible; or on a part that is outside the plane face and farther than
     ``reach + 1`` from its edges but the shared ones; or on a part within ``JOINT_BALL - 1 - reach`` of a shared vertex or edge
     (``section_outside``), so ``p`` and ``q`` are within ``JOINT_BALL`` of it. In the third case the straight way in the plane from ``s`` to
-    ``q``, at most ``reach + 1``, must cross a shared edge: within ``reach + 1`` of ``q`` and ``2 reach + 1 <= JOINT_BALL`` of ``p``."""
+    ``q``, at most ``reach + 1``, must cross the boundary, and an edge that is not shared is farther from ``s``, with the closures at its ends.
+    So it crosses a shared edge, or a closure between two of them within a tolerance of an end: within ``reach + 2`` of ``q`` and
+    ``2 reach + 2 <= JOINT_BALL`` of ``p``."""
     from ._same_support_audit import section_beyond, section_outside
     from .section_faces import _cross, _exact
     n = _cross(_exact(first.surface.u_vector), _exact(first.surface.v_vector))
@@ -962,8 +966,8 @@ def _outside_plane_face(model, face, piece, tolerance, work, shared_vertices=(),
                     return False
                 continue
             line = _curve_of(model, item.edge)
-            if not isinstance(line, _Line):
-                return False
+            if not isinstance(line, _Line) or not isinstance(edge.curve, Straight):
+                return False                            # retained parts of lines: only the rules of ``_same_support_audit``
             shared = sorted({line.start, line.end} & {curve.start, curve.end})
             if not _curves_clean(curve, line, shared, tolerance, 1e-10, work):
                 return False

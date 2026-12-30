@@ -15,6 +15,7 @@ import pytest
 
 from anygeometry import GeometryModel, OrientedEdge, Plane, strict_audit
 from anygeometry.joint_edges import declare_joint_edge
+from anygeometry.line_ranges import LineRange
 from anygeometry.nurbs import CurveOnSurface, NurbsCurve, NurbsSurface
 from anygeometry.plane_nurbs import PlaneNurbsNotCertified
 from anygeometry.section_audit import Work, _charging as charging, edge_face, face_face, plane_faces
@@ -331,7 +332,7 @@ def test_a_section_that_crosses_its_own_joint_is_refused():
     from anygeometry.section_audit import _paths, _plane_shell_apart, _plane_shell_clean
     from test_section_audit import Builder
     plane = Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.))
-    for back, clean in ((60., False), (-10., True)):
+    for back, clean, retained in ((60., False, False), (-10., True, False), (60., False, True), (-10., True, True)):
         corners = (0., 0.), (0., 100.), (-60., 100.), (-60., 30.), (back, 30.)
         surface = NurbsSurface(1, 1, (0., 0., .25, .5, .75, 1., 1.), (0., 0., 1., 1.),
                                tuple(((x, y, -50.), (x, y, 50.)) for x, y in corners))
@@ -345,7 +346,10 @@ def test_a_section_that_crosses_its_own_joint_is_refused():
         joint = builder.section(side, a, z)
         ring = [builder.vertex(z), *(model.add_point(x, y, 0.) for x, y in (
             (0., 100.6), (-20., 100.6), (-20., 200.), (200., 200.), (200., -100.), (0., -100.))), builder.vertex(a)]
-        plate = model.add_face([joint, *(model.add_line(i, k) for i, k in zip(ring, ring[1:]))], surface=plane)
+        if retained:                                                    # no overhang, and a retained side
+            del ring[1:3]
+        plate = model.add_face([joint, *(straight_or_retained(model, i, k, retained and n == 1)
+                                         for n, (i, k) in enumerate(zip(ring, ring[1:])))], surface=plane)
         ring = [z, (.5, .25), (1., .25), (1., .4996), (.5, .75), (0., .75), a]
         shell = model.add_face([joint, *(builder.segment(i, k) for i, k in zip(ring, ring[1:]))], surface=surface)
         faces, corners = (model.faces[plate], model.faces[shell]), {builder.vertex(a), builder.vertex(z)}
@@ -355,6 +359,55 @@ def test_a_section_that_crosses_its_own_joint_is_refused():
         assert _plane_shell_apart(*arguments, Work(), _paths(plane, surface)) is clean
         assert (face_face(model, plate, shell, .1, Work()) is True) is clean
         assert section_outside(model, rest, faces[0], 3, 5, corners, {joint}, .1, Work()) is clean
+
+
+def straight_or_retained(model, a, b, retained):
+    """A side of a plate: a line, or the same line as a retained part of an authored one."""
+    if not retained:
+        return model.add_line(a, b)
+    return model.add_curve(a, b, LineRange(tuple(model.vertex_position(a)), tuple(model.vertex_position(b))))
+
+
+@pytest.mark.parametrize('end, clean', [((128., -128.), False), ((128., 0.), True)])
+def test_a_section_out_of_a_notch_of_a_plate_with_a_retained_side(end, clean):
+    """The notch is the corner of 270 degrees at (0, 0). Out of a corner of 135 degrees the section may leave. In tolerances."""
+    ring = [(-128, -128), (0, -128), (0, 0), *([] if clean else [(128, 0), (128, 128)]), (-128, 128)]
+    model = GeometryModel()
+    vertices = [model.add_point(x*TOL, y*TOL, 0.) for x, y in ring]
+    plane = Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.))
+    plate = model.add_face([straight_or_retained(model, a, b, i == 0) for i, (a, b) in
+                            enumerate(zip(vertices, vertices[1:]+vertices[:1]))], surface=plane)
+    x, y = (value*TOL for value in end)
+    wall = NurbsSurface(1, 1, (0., 0., 1., 1.), (0., 0., 1., 1.), (((0., 0., -1.), (0., 0., 1.)), ((x, y, -1.), (x, y, 1.))))
+    section = PlaneNurbsCurve.from_plane(plane, wall, 0)
+    corner = vertices[ring.index((0, 0))]
+    ends = [corner if np.linalg.norm(point) < 1e-9 else model.add_point(*point) for point in section.evaluate(np.array([0., 1.]))]
+    edge = model.add_curve(*ends, section)
+    assert (edge_face(model, edge, plate, TOL, Work()) is True) is clean
+
+
+def test_plates_with_a_retained_side_keep_to_the_joint_ball():
+    """The plate has a retained side. Its sharp corner stands 5/32 of the slope beside the shell: (9, 5, 0) and (9, 5, 25/32) in
+    tolerances are closer than 1 and more than 10 from the common side y = 0, x <= 0. A steep shell is clean."""
+    from test_section_audit import Builder
+    plane = Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.))
+    for slope, clean in ((5/32, False), (4., True)):
+        surface = NurbsSurface(1, 1, (0., 0., 1., 1.), (0., 0., 1., 1.), tuple(tuple(
+            (x, y, slope*y) for y in (-128., 128.)) for x in (-128., 128.)))
+        path = PlaneNurbsCurve.from_plane(plane, surface, 0)
+        if path.evaluate(0.)[0] > 0:
+            path = path.subcurve(1., 0.)
+        side = path.subcurve(0., .5)
+        builder = Builder(surface)
+        model = builder.model
+        a, z = map(tuple, side.chart(np.array([0., 1.])))
+        joint = builder.section(side, a, z)
+        tip = model.add_point(128., 64., 0.)
+        plate = model.add_face([joint, straight_or_retained(model, builder.vertex(z), tip, True),
+                                model.add_line(tip, builder.vertex(a))], surface=plane)
+        ring = [z, (1., .5), (1., 1.), (0., 1.), a]
+        shell = model.add_face([joint, *(builder.segment(i, k) for i, k in zip(ring, ring[1:]))], surface=surface)
+        assert (face_face(model, plate, shell, 1., Work()) is True) is clean
 
 
 def test_a_plug_in_a_hole_of_a_plate():
@@ -504,6 +557,25 @@ def test_the_area_of_a_loop_includes_its_closures():
     support = Space(flat=False, surface=surface, model=Space(edges=edges))
     for low, high in _Support.areas(support, tuple(OrientedEdge(i, True) for i in edges)):
         assert 0 < low <= 1.800005e-5*(1+1e-9) and high >= 1.800005e-5*(1-1e-9)
+
+
+def test_the_area_of_retained_lines_is_exact():
+    """Far from the origin, a triangle between exact points that no float holds: rounding its corners turns it over."""
+    from fractions import Fraction as Q
+    from types import SimpleNamespace as Space
+    from anygeometry._same_support_audit import _Support
+    x, u = 2.**10, 2.**-42
+    model = GeometryModel()
+    lines = (LineRange((x, 0., 0.), (x+80+11*u, 80., 0.), (Q(0), Q(1, 8))),
+             LineRange((x+7+u, 7., 0.), (x+23+3*u, 23., 0.), (Q(3, 16), Q(13, 16))),
+             LineRange((x, 0., 0.), (x+160+21*u, 160., 0.), (Q(1, 8), Q(0))))
+    corners = [model.add_point(*(float(value) for value in line.exact_point(0))) for line in lines]
+    loop = tuple(OrientedEdge(model.add_curve(a, b, line), True) for a, b, line in zip(corners, corners[1:]+corners[:1], lines))
+    plane = Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.))
+    points = [[Q(value) for value in line.exact_point(t)] for line in lines for t in (0, 1)]
+    area = sum(p[0]*q[1]-p[1]*q[0] for p, q in zip(points, points[1:]+points[:1]))/2
+    assert [low <= area <= high and low > 0 for low, high in
+            _Support.areas(Space(flat=True, surface=plane, model=model), loop)] == [True]
 
 
 def test_the_sides_of_a_face_follow_the_depth_limit():
