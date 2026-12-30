@@ -43,8 +43,10 @@ The kernel defers out-of-chart or unordered coordinates, missing pieces,
 queries requiring further subdivision, multiple containing chart copies and
 queries exceeding 1,024 visits in one loop. Python processes deferrals in
 input order, preserving cache growth and any errors. An invalid code raises
-`ValueError` before refinement. An older API 1 extension still serves the
-first two kernels. Calling the missing kernel raises `ImportError` with
+`ValueError` before refinement. The build field `core_api = 1` identifies the interface
+version. Older and current builds share that version. Check for individual
+functions on the extension to determine availability. Older builds still
+serve their existing kernels. Calling a missing kernel raises `ImportError` with
 instructions to rebuild the extension or disable native dispatch.
 
 The backend checks the selected classifier against the imported function
@@ -153,6 +155,10 @@ references.
   does not publish; the release workflow is unchanged.
 
 ## Kernel input contract
+
+The raw walk and cover kernels and their Python references accept compatible
+buffer exporters, including NumPy arrays and memoryviews. They borrow storage
+without copying. Outputs must be writable and disjoint from inputs.
 
 Kernels assume validated input and check their own buffers (float64,
 C-contiguous, aligned, consistent sizes, parameters in the domain); offsets use

@@ -69,6 +69,22 @@ def oracle(copies, box):
 
 
 @pytest.mark.parametrize("kernel", KERNELS)
+def test_cover_count_borrows_buffers_without_copying(kernel):
+    inputs = (np.array([SQUARE]),)
+    points = np.array([[.2, .5], [.5, .5], [.35, .5]])
+    args = [memoryview(a).toreadonly() for a in (*inputs, points)]
+    result = np.full(3, 7.)
+    kernel(*args, memoryview(result))
+    assert result.tolist() == [-1., 1., 1.]
+    with pytest.raises((ValueError, BufferError)):
+        kernel(*args, memoryview(result).toreadonly())
+    before = points.tobytes()
+    with pytest.raises(ValueError):
+        kernel(*args, memoryview(points.ravel()[:3]))
+    assert points.tobytes() == before
+
+
+@pytest.mark.parametrize("kernel", KERNELS)
 def test_closed_boundaries_and_the_next_binary64_number(kernel):
     boxes = [(.3, .4, .3, .4), (.0, .1, .3, .4), (.7, .8, .3, .4),
              (.2, .2, .3, .3), (below(.2), below(.2), .3, .3), (above(.2), above(.2), .3, .3),    # the left edge of the rows

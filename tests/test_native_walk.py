@@ -41,6 +41,22 @@ QUERIES = [(.2, .5), (.5, .5), (.35, .5), (.2, 1.5), (math.nan, .5), (.3, .5), (
 
 
 @pytest.mark.parametrize("kernel", KERNELS)
+def test_walk_classify_borrows_buffers_without_copying(kernel):
+    inputs = (np.array([0., 1.]), np.array([CROSSING]))
+    points = np.array([[.2, .5], [.5, .5], [.35, .5]])
+    args = [memoryview(a).toreadonly() for a in (*inputs, points)]
+    result = np.full(3, 7.)
+    kernel(*args, memoryview(result))
+    assert result.tolist() == [1., 0., -1.]
+    with pytest.raises((ValueError, BufferError)):
+        kernel(*args, memoryview(result).toreadonly())
+    before = points.tobytes()
+    with pytest.raises(ValueError):
+        kernel(*args, memoryview(points.ravel()[:3]))
+    assert points.tobytes() == before
+
+
+@pytest.mark.parametrize("kernel", KERNELS)
 def test_one_loop_inclusive_bounds_and_unknowns(kernel):
     assert run(kernel, [0, 1], [CROSSING], QUERIES) == [1., 0., -1., -1., -1., -1., -1., 0., -1.]
 

@@ -12,15 +12,9 @@ from __future__ import annotations
 
 import numpy as np
 
+from ._buffers import double_buffer as _buffer
+
 _COLUMNS = 6
-
-
-def _buffer(value, name, writable=False):
-    if not isinstance(value, np.ndarray) or value.dtype != np.float64:
-        raise TypeError(f"{name} must be a float64 buffer")
-    if not value.flags.c_contiguous or not value.flags.aligned or (writable and not value.flags.writeable):
-        raise ValueError(f"{name} must be a C-contiguous, aligned{' and writable' if writable else ''} float64 buffer")
-    return value
 
 
 def check_rows(rows):
