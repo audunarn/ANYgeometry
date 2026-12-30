@@ -431,7 +431,7 @@ def test_a_turn_between_the_stations_is_not_lost():
     circle = NurbsCurve(2, knots, points, (1., 1., *([1., r] * 4), 1., 1., 1.))
     outline = object.__new__(_Outline)
     outline.surface, outline.face_id = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 1., 0., 1.), 1
-    outline.frame, outline.rounding, outline.tolerance = np.eye(3), 1e-15, 1e-9
+    outline.frame, outline.rounding, outline.tolerance, outline.shares = np.eye(3), 1e-15, 1e-9, np.ones(3)
     _stations, lifted, _reach = outline.lift(circle)
     assert lifted[-1] - lifted[0] == pytest.approx(TAU, abs=1e-9)
 
@@ -680,7 +680,7 @@ def test_a_small_rim_is_not_taken_for_the_tip():
 
 
 def test_an_answer_made_during_an_edit_that_is_rolled_back_is_not_kept(monkeypatch):
-    """Point 3: the revision is the same again after the rollback."""
+    """Point 3, and round 7: the revision is the same again after the rollback; no answer is given, and none is kept."""
     from anygeometry import _covering_patch
     model, wall = short_wall("cylinder, above")
     original = _covering_patch.covered_model
@@ -692,8 +692,9 @@ def test_an_answer_made_during_an_edit_that_is_rolled_back_is_not_kept(monkeypat
                 raise RuntimeError("rolled back")
         return made
     monkeypatch.setattr(_covering_patch, "covered_model", meanwhile)
-    assert model._past_patch(wall) is not None
-    assert not any(isinstance(key, tuple) and "past" in key for key in model._material_domain_cache)
+    with pytest.raises(GeometryError, match="changed while"):
+        model._past_patch(wall)
+    assert not any(isinstance(key, tuple) and key[0] in ("past", "building") for key in model._material_domain_cache)
     monkeypatch.undo()
     kept = model._past_patch(wall)
     assert model._past_patch(wall) is kept
@@ -1090,3 +1091,73 @@ def test_the_controls_of_a_spline_show_an_ordinary_face():
         model, face = quarter((0., 0., 0.), rim=rim)
         assert _keeps_within(model, model.faces[face]) is ordinary
         assert (covering(model, model.faces[face]) is None) is ordinary
+
+
+# ---------------------------------------------------------------- code review, round 7
+@pytest.mark.parametrize("way", ["height", "sweep"])
+def test_that_a_wall_stands_far_away_does_not_hide_what_its_coordinates_show(way):
+    """Point 1: the large coordinate lies across the one that is decided."""
+    x, z = (2e6, 0.) if way == "height" else (0., 2e6)
+    up, turn = (2.6e-9, 0.) if way == "height" else (0., 2.6e-9)
+    model = GeometryModel()
+    points = [(x + math.cos(a), math.sin(a), z + h) for a, h in ((0., 0.), (1. + turn, 0.), (1. + turn, 1. + up), (0., 1. + up))]
+    a, b, c, d = (model.add_point(*point) for point in points)
+
+    def rim(height):
+        return EllipticArc((x, 0., z + height), (1., 0., 0.), (0., 1., 0.), 0., 1. + turn)
+    wall = model.add_face_from_loop([
+        OrientedEdge(model.add_curve(a, b, rim(0.)), True), OrientedEdge(model.add_line(b, c), True),
+        OrientedEdge(model.add_curve(d, c, rim(1. + up)), False), OrientedEdge(model.add_line(a, d), False)],
+        surface=Cylinder((x, 0., z), (0., 0., 1.), (1., 0., 0.), 1., 1., 0., 1.))
+    try:
+        made = covering(model, model.faces[wall])
+    except TrimMembershipRefusal as error:
+        assert "outline_past_patch" in str(error)
+    else:
+        assert made is not None
+    model, face = quarter((x, 0., z))
+    assert covering(model, model.faces[face]) is None
+
+
+@pytest.mark.parametrize("ask", [lambda model, wall: model.project_to_face(wall, (0., 0., 2.)),
+                                 lambda model, wall: model.face_trim_loops_uv(wall),
+                                 lambda model, wall: model.face_contains_uv(wall, (.5, 4.))])
+def test_an_edit_during_a_direct_question_is_noticed_in_an_open_transaction(monkeypatch, ask):
+    """Point 3: the copy with the covering surface was made of the wall before the edit."""
+    from anygeometry import _covering_patch
+    model, wall = short_wall("cylinder, above")
+    original, face = _covering_patch.covered_model, model.faces[wall]
+
+    def meanwhile(*args):
+        made = original(*args)
+        model.set_face_surface(wall, replace(face.surface, height=.5 * face.surface.height))
+        return made
+    with pytest.raises(KeyError):
+        with model.transaction():
+            model.add_point(9., 9., 9.)
+            monkeypatch.setattr(_covering_patch, "covered_model", meanwhile)
+            with pytest.raises(GeometryError, match="changed while"):
+                ask(model, wall)
+            monkeypatch.undo()
+            ask(model, wall)
+            raise KeyError("rolled back")
+    ask(model, wall)
+
+
+def test_a_part_of_a_spline_is_judged_by_the_controls_of_that_part():
+    """Point 5: the generator is the second half of a longer line."""
+    height = 1e6
+    model = GeometryModel()
+    side = NurbsCurve(1, (0., 0., 1., 1.), ((2e-8 - 1., 0., height - 1.), (1., 0., height + 1.)), None, (.5, 1.))
+    ends = [tuple(map(float, side.evaluate(np.array((t,)))[0])) for t in (0., 1.)]
+    a, d = (model.add_point(*point) for point in ends)
+    b, c = (model.add_point(r * math.cos(1.), r * math.sin(1.), z) for r, _y, z in ends)
+
+    def rim(r, z):
+        return EllipticArc((0., 0., z), (r, 0., 0.), (0., r, 0.), 0., 1.)
+    face = model.add_face_from_loop([
+        OrientedEdge(model.add_curve(a, b, rim(ends[0][0], height)), True), OrientedEdge(model.add_line(b, c), True),
+        OrientedEdge(model.add_curve(d, c, rim(1., height + 1.)), False), OrientedEdge(model.add_curve(a, d, side), False)],
+        surface=Cone((0., 0., height), (0., 0., 1.), (1., 0., 0.), 1e-8, 1., 1., 0., 1.))
+    assert covering(model, model.faces[face]) is None
+    assert len(model.face_trim_loops_uv(face)[0]) == 49

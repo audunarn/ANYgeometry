@@ -8495,7 +8495,7 @@ class GeometryModel:
         try:
             yield
             if store.get(token) is not token or self._transaction_journal is not journal or self._revision != revision:
-                raise GeometryError("the model changed while an intersection was asked for")
+                raise GeometryError("the model changed while a question about it was answered")
         finally:
             store.pop(token, None)
 
@@ -8514,20 +8514,12 @@ class GeometryModel:
         if held is not None:
             return held[3]
         from ._covering_patch import covered_model
-        # As in ``_material_domain``: an edit that began meanwhile clears the token, also when it was rolled back.
-        cache, building, token = self._material_domain_cache, ("building", "past", int(face_id)), object()
-        cache[building] = token
-        committed = committed and self._transaction_journal is None
-        try:
+        with self._undisturbed():
             made = covered_model(self, (face_id,))
             found = None if made is None else (made[0], made[1][face_id])
-            if (committed and cache.get(building) is token and self._transaction_journal is None
-                    and self._revision == revision and self._faces.get(face_id) is face and _default_r4_ambient()
-                    and (found is not None or keep)):
-                cache["past", int(face_id)] = revision, self._tolerance, face, found
-        finally:
-            if cache.get(building) is token:
-                cache.pop(building, None)
+        if (committed and self._transaction_journal is None and self._revision == revision
+                and self._faces.get(face_id) is face and _default_r4_ambient() and (found is not None or keep)):
+            self._material_domain_cache["past", int(face_id)] = revision, self._tolerance, face, found
         return found
 
     def _kept_past_patch(self, face):

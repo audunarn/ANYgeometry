@@ -874,8 +874,9 @@ def _angular_local_uv(support, point) -> tuple[float, float]:
 def _stored_apex(support, point, origin, axis, height) -> float | None:
     """``v`` of the tip of a ``Cone`` (0 or 1) when ``point`` is that tip, to the rounding of its own coordinates.
 
-    The rule of ``MaterialDomain.at_apex``: an end radius of exactly zero, and the point the apex as ``evaluate``
-    forms it, or within its radial screen and ``8 eps max(|origin|, |apex|)`` (max norms) of it. No other point is.
+    An end radius of exactly zero, and the point the apex as ``evaluate`` forms it, or within the radial screen of
+    ``MaterialDomain.at_apex`` and ``8 eps (|origin| + |apex|)`` of it in each coordinate by itself: a large one says
+    nothing about the others. No other point is.
     """
     if not isinstance(support, Cone):
         return None
@@ -889,8 +890,8 @@ def _stored_apex(support, point, origin, axis, height) -> float | None:
             return end
         if not float(np.linalg.norm(offset - float(offset @ axis) * axis)) <= 1e-9 * max(start, radius_end):
             return None
-        rounding = 8.0 * np.finfo(float).eps * max(float(np.abs(origin).max()), float(np.abs(apex).max()))
-        return end if float(np.abs(gap).max()) <= rounding else None
+        rounding = 8.0 * np.finfo(float).eps * (np.abs(origin) + np.abs(apex))
+        return end if bool(np.all(np.abs(gap) <= rounding)) else None
     except FloatingPointError:
         return None
 

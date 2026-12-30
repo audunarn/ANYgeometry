@@ -81,3 +81,11 @@ def test_a_point_that_the_radial_screen_resolves_is_not_the_tip():
     tip = cone.origin + cone.height * cone.axis
     with pytest.raises(AngularWindowRefusal):
         cone.local_uv(tip + np.array((0., 1e-12, 0.)))
+
+
+def test_a_large_coordinate_does_not_hide_the_others():
+    """Code review, round 7: 2.7e-9 m from the tip, across the axis, where the coordinates resolve that."""
+    cone = Cone((2e6, 0., 0.), (3., 4., 0.), (0., 0., 1.), 1e6, 0., 1e6, 0., math.tau)
+    with pytest.raises(AngularWindowRefusal):
+        cone.local_uv(cone.evaluate(.125, 1. - 2e-15))
+    assert cone.local_uv(cone.evaluate(.125, 1.))[1] == 1.
