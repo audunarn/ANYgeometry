@@ -73,21 +73,26 @@ def _candidate(model, handles, policy, qualification, *, require_cells):
         _qualify_sheet_ownership(model, handle.id)
     flat = [h.id for h in handles if isinstance(model.faces[h.id].surface, Plane)]
     parents = tuple(h.id for h in handles if h.id not in flat)
-    if len(flat) != 1 or not parents:
+    several = require_cells and len(flat) > 1 and bool(parents)
+    if not several and len(flat) != 1 or not parents:
         raise GeometryError('bounded section currently requires one authored plate and NURBS operands')
     from .face_check_memory import caller_says
     examined = [0]
+    # Several plates ask for each pair and each half edge. Without a callback no code but this call runs meanwhile, so the
+    # source is then compared at the start and at the end only; with one, at every question, as for one plate.
+    alone = [False]
     def check(*_phase):
         examined[0] += 1
         if policy.cancellation_check is not None and caller_says(policy.cancellation_check):
             raise GeometryError('bounded intersection planning cancelled')
-        if (model.revision != source_revision or _checksum(model) != checksum or capture_native_supports(model) != native
+        if not alone[0] and (model.revision != source_revision or _checksum(model) != checksum or capture_native_supports(model) != native
                 or tuple(getattr(policy, f.name) for f in fields(policy)) != original_policy):
             raise GeometryError('bounded intersection source or policy changed during callback')
         if policy.max_predicates is not None and examined[0] > policy.max_predicates:
             raise GeometryError('bounded intersection predicate budget exhausted')
         return False
     check()
+    alone[0] = several and policy.cancellation_check is None
     pairs = len(handles)*(len(handles)-1)//2
     if policy.max_candidate_pairs is not None and pairs > policy.max_candidate_pairs:
         raise GeometryError('bounded intersection candidate pair budget exhausted')
@@ -100,18 +105,32 @@ def _candidate(model, handles, policy, qualification, *, require_cells):
     work.max_newton_iterations = qualification.max_newton_iterations
     token = CURRENT_WORK.set(work)
     try:
-        frame, loops = plate_loops(candidate, candidate.faces[flat[0]])
+        if several:
+            from .several_plates import _require_one_shell
+            _require_one_shell(candidate, parents)
+        else:
+            frame, loops = plate_loops(candidate, candidate.faces[flat[0]])
         certify_trace_embedding(model, parents)
         auxiliary = ()
         with candidate.transaction():
             routed = None
-            if len(parents) == 1:
+            if several:
+                # two or more plates have a route of their own; one plate never comes there
+                from .several_plates import stage_several
+                from .bounded_cut_graph import tag_auxiliary
+                mappings, traces, auxiliary = stage_several(candidate, flat, parents, qualification, check,
+                                                            edge_draft, source_edge_draft)
+                statuses = [True for _trace in traces]
+                tag_auxiliary(candidate, auxiliary)
+            elif len(parents) == 1:
                 # plate-boundary events present: the connected shared-station route (clips in both domains);
                 # otherwise None and the legacy all-inside/all-outside route below decides, unchanged
                 from .bounded_cut_graph import stage_bounded, tag_auxiliary
                 routed = stage_bounded(candidate, flat[0], parents[0], qualification, check,
                                        edge_draft, source_edge_draft)
-            if routed is not None:
+            if several:
+                pass
+            elif routed is not None:
                 mappings, traces, plate_children, auxiliary = routed
                 traces = list(traces)
                 # every created trace interval passed ``_Clip.keep`` (certified inside the plate with its end
@@ -153,6 +172,7 @@ def _candidate(model, handles, policy, qualification, *, require_cells):
         changes = candidate.last_change_set.replacements if candidate.revision != source_revision else ()
         face_preimages = _compose_application_preimages(candidate, face_preimages, changes)
         edge_preimages = _finalize_edge_subcurve_preimages(candidate, edge_draft, cancellation_check=check)
+        alone[0] = False
         check()
         return (candidate, tuple(traces), tuple(mappings), face_preimages, edge_preimages, native, qualification,
                 edge_partition, tuple(auxiliary))

@@ -4,6 +4,16 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Added:** several flat plates that do not cross each other can be cut against one NURBS shell in one call of `plan_intersections`
+  and `apply_intersections`. Before, two or more plates with a NURBS face were refused. The plates end inside the shell; each cut is
+  continued to the edge of the shell, as for one plate. The result does not depend on the order of the plates, and a plate that meets
+  nothing is left as it is. Refused by name: plates that touch or cross (or are within the length tolerance of each other), plates in one
+  plane, a plate that reaches past the edge of the shell or into a hole of it, a plate with a closed cut inside it, cuts that would meet
+  on the shell when continued to its edge, more than one NURBS face, and a shell that was cut before.
+  `plan_imprint` and `query_intersection` take two faces and are unchanged.
+- **Faster, same results:** everything that uses the exact section of a plane and a NURBS face. The exact arithmetic now uses whole numbers
+  with one common denominator. The numbers, the refusals and the work counted against a limit are the same. One plate against a
+  NURBS shell takes a quarter to a third of the time.
 - **Faster, same results:** `plan_intersections` and `apply_intersections` with a NURBS face. One call looked at every face again
   each time it looked at the model, up to 64 times. A face that was found valid is now not checked again in the same call, as long as
   the face, its edges, their end points, the tolerance and the work limits are the same. One frame in a 12 x 6 m shell takes about

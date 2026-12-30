@@ -591,3 +591,66 @@ def test_a_check_reads_only_what_the_key_holds(name, request):
     assert used <= set(stores) | {'_validate_face_geometry', 'tolerance', '_tolerance', 'oriented_start_vertex',
                                   'oriented_end_vertex', 'vertex_position', '_require_edge', '_require_vertex',
                                   '_segments_intersect_2d'}
+
+
+# ------------------------------------------------------- several plates: the curves beside a cut are certified simple once
+def section_edges(model):
+    from anygeometry.support_curves import PlaneNurbsCurve
+    return sorted({use.edge for face in model.faces.values() if type(face.surface) is Plane for use in face.loop
+                   if type(model.edges[use.edge].curve) is PlaneNurbsCurve})
+
+
+def asked(memory, model, tolerance=1e-9, found=((), ), work=None):
+    """How often the certificate runs when two pieces of a plate ask for the same curves."""
+    runs, edges = [], section_edges(model)
+
+    def find():
+        runs.append(1)
+        return (list(found[0]), {edge: [(0., 1.)] for edge in edges}), ['joint']
+    token = CURRENT_WORK.set(work)
+    try:
+        for _ in range(2):
+            (loose, spans), refined = memory.simple_sections(model, edges, tolerance, find)
+            assert loose == list(found[0]) and spans == {edge: [(0., 1.)] for edge in edges} and refined == ['joint']
+            spans[edges[0]].append('changed by the reader')
+            refined.append('changed by the reader')
+    finally:
+        CURRENT_WORK.reset(token)
+    return len(runs)
+
+
+def test_the_curves_beside_a_cut_are_certified_once_for_several_plates_only(applied_open):
+    model = applied_open.clone(preserve_identity=True)
+    memory = FaceCheckMemory()
+    assert asked(memory, model) == 2                             # one plate: every time, as before
+    memory._simple = {}
+    assert asked(memory, model) == 1 and asked(memory, model) == 0
+    assert asked(memory, model, tolerance=2e-9) == 1
+    limited = Work(100, 20)
+    assert asked(memory, model, work=limited) == 1               # what holds under limits is not used without, nor the other way
+    assert asked(memory, model, work=Work(50, 20)) == 0          # the boxes left do not change the result
+    assert asked(memory, model, work=Work(100, 21)) == 1
+    vertex = model.edges[section_edges(model)[0]].start
+    with model.transaction():
+        model._put_entity('vertex', replace(model.vertices[vertex], position=model.vertices[vertex].position+1e-12))
+    assert asked(memory, model) == 1
+
+
+def test_curves_that_are_not_certified_simple_are_asked_every_time(applied_open):
+    memory = FaceCheckMemory()
+    memory._simple = {}
+    assert asked(memory, applied_open, found=([1],)) == 2
+    denied = Work(100, 20)
+    denied.denied = 1
+    assert asked(memory, applied_open, work=denied) == 2
+    memory.close()
+    assert asked(memory, applied_open) == 2
+
+
+@pytest.mark.parametrize('count', (1, 2))
+def test_the_memory_of_curves_opens_for_several_plates(count):
+    model = cut(quadratic(.1), frame_plate(6.031), .1)[0]
+    if count == 2:
+        model.add_plate([model.add_point(x, 5., z) for x, z in ((0., 0.), (1., 0.), (1., 1.), (0., 1.))])
+    with checking_faces_once(model, faces(model), POLICY):
+        assert (FACE_CHECKS.get()._simple is not None) == (count == 2)

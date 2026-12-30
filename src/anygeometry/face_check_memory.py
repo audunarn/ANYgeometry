@@ -40,14 +40,15 @@ _EDGES = {NurbsSurface: (Straight, CurveOnSurface, PlaneNurbsCurve),
 class FaceCheckMemory:
     """The keys of the faces that this call has checked and found nothing wrong with."""
 
-    __slots__ = ("_accepted",)
+    __slots__ = ("_accepted", "_simple")
 
     def __init__(self):
         self._accepted = set()
+        self._simple = None                    # for several plates: see ``simple_sections``
 
     def close(self):
         """The call is over. A context that was saved during it holds nothing any more."""
-        self._accepted = None
+        self._accepted = self._simple = None
 
     def problems(self, model, face_id):
         """What ``model._validate_face_geometry(face_id)`` returns, from the memory where that is safe."""
@@ -64,6 +65,35 @@ class FaceCheckMemory:
             self._accepted.add(key)
         return problems
 
+    def simple_sections(self, model, edges, tolerance, find):
+        """``find()``: the pieces in which the section curves ``edges`` of a face are certified simple, and the joints
+        that needed a refinement. The two pieces of a plate beside a cut have the same curves: they are certified once.
+        For calls with several plates only; what is not certified is never kept. The limits are those that the result
+        depends on: not the boxes left, which decide only whether it is reached."""
+        work, key = CURRENT_WORK.get(), None
+        limits = None if work is None else (work.max_depth, getattr(work, "max_newton_iterations", None))
+        if (self._simple is not None and _ACTIVE_WORK.get() is None
+                and (work is None or type(work) is Work and not work.denied)):
+            key = _content(model, (tolerance,), edges, limits)
+            if key in self._simple:
+                spans, refined = self._simple[key]
+                return ([], {edge: list(rows) for edge, rows in spans.items()}), list(refined)
+        (loose, spans), refined = find()
+        if (key is not None and not loose and (work is None or not work.denied)
+                and _content(model, (tolerance,), edges, limits) == key):
+            self._simple[key] = {edge: tuple(rows) for edge, rows in spans.items()}, tuple(refined)
+        return (loose, spans), refined
+
+
+def _content(model, more, names, limits):
+    """The checksum of the edges, their end vertices, the tolerance policy, the ``limits`` and ``more``."""
+    edges = [model.edges[name] for name in names]
+    ends = [model.vertices[name] for name in sorted({end for edge in edges for end in (edge.start, edge.end)})]
+    try:
+        return definition_checksum((*more, edges, ends, model.tolerance, limits))
+    except (TypeError, ValueError):            # content without a checksum, such as a value that is not finite
+        return None
+
 
 def _key(model, face_id, work):
     """The content that the check of the face reads, or ``None`` for a face that is always checked."""
@@ -77,15 +107,10 @@ def _key(model, face_id, work):
         return None
     if type(face.surface) is Plane and PlaneNurbsCurve not in curves:
         return None
-    names = sorted({end for edge in edges for end in (edge.start, edge.end)})
-    if not all(name in model.vertices for name in names):
+    if not all(end in model.vertices for edge in edges for end in (edge.start, edge.end)):
         return None
-    ends = [model.vertices[name] for name in names]
     limits = None if work is None else (work.max_boxes, work.max_depth, getattr(work, "max_newton_iterations", None))
-    try:
-        return definition_checksum((face.id, face.loop, face.holes, face.surface, edges, ends, model.tolerance, limits))
-    except (TypeError, ValueError):            # content without a checksum, such as a value that is not finite
-        return None
+    return _content(model, (face.id, face.loop, face.holes, face.surface), names, limits)
 
 
 def _of_the_library(model, policy):
@@ -104,6 +129,8 @@ def checking_faces_once(model, handles, policy=None):
         yield
         return
     memory = FaceCheckMemory()
+    if sum(type(surface) is Plane for surface in surfaces) > 1:
+        memory._simple = {}
     token = FACE_CHECKS.set(memory)
     try:
         yield

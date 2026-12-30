@@ -399,6 +399,21 @@ def _sections_simple(model, loops, tolerance, max_level: int = 12, refined=None)
     return sorted({key[0] for key in loose}), pieces
 
 
+def _simple_once(model, loops, tolerance):
+    """``_sections_simple`` with refined joints, and the joints that needed it; see ``FaceCheckMemory.simple_sections``."""
+    from ._budget_provenance import FACE_CHECKS
+
+    def find():
+        refined: list = []
+        return _sections_simple(model, loops, tolerance, refined=refined), refined
+    memory = FACE_CHECKS.get()
+    if memory is None:
+        return find()
+    edges = sorted({item.edge for loop in loops for item in loop
+                    if isinstance(model.edges[item.edge].curve, PlaneNurbsCurve)})
+    return memory.simple_sections(model, edges, tolerance, find)
+
+
 def decide_with_pieces(model, loops, tolerance, decide):
     """The result of ``decide(loose, area_pieces, final)``, which returns ``(certified, result)``. ``loose`` and the
     pieces are those of ``_sections_simple``; ``area_pieces()`` gives them ever finer (sub-pieces stay monotone),
@@ -416,8 +431,7 @@ def decide_with_pieces(model, loops, tolerance, decide):
                    for edge, rows in spans.items()}
 
     def first():
-        refined: list = []
-        found = _sections_simple(model, loops, tolerance, refined=refined)
+        found, refined = _simple_once(model, loops, tolerance)
         if not refined:
             return found, None                                  # nothing extra: these are the pieces of halving
         loose, spans = found
