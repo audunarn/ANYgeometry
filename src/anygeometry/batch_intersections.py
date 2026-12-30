@@ -905,18 +905,18 @@ def _event_subpath(path, start, end, *, source_parameters=False):
 
 
 def _takes_place_of(first, second, tolerance):
-    """Whether a straight piece and an arc (or two straight pieces) have the same ends and lie within the tolerance.
+    """Whether a straight piece and an arc (or another straight piece) have the same ends and lie within the tolerance.
 
-    An arc of less than half a turn is convex: nowhere is it farther from its chord than 8/3 of the distance at a
-    station over the middle quarter of the chord. Other pairs of curves have no such bound and are not decided."""
-    if not (type(first) is LinePath and type(second) in (LinePath, EllipticArc)
-            or type(second) is LinePath and type(first) is EllipticArc):
+    An arc of less than half a turn is C + cos(h) M + sin(h) N, h from -H to H: no point is farther from its chord
+    than its middle is from the middle of the chord, (1 - cos H) |M|. Other pairs of curves have no such bound here
+    and are not decided."""
+    line, other = (first, second) if type(first) is LinePath else (second, first)
+    if type(line) is not LinePath or not (
+            type(other) is LinePath or type(other) is EllipticArc and abs(other.sweep_angle) <= 3.):
         return False
-    if any(type(curve) is EllipticArc and abs(curve.sweep_angle) > 3. for curve in (first, second)):
-        return False
-    one, other = (curve.evaluate(np.asarray((0., 1., .5))) for curve in (first, second))
-    return bool(np.linalg.norm(one[2]-other[2]) <= .25*tolerance and any(
-        np.linalg.norm(one[:2]-ends, axis=1).max() <= .25*tolerance for ends in (other[:2], other[1::-1])))
+    one, two = (curve.evaluate(np.asarray((0., 1., .5))) for curve in (line, other))
+    return bool(np.linalg.norm(one[2]-two[2]) <= .25*tolerance and any(
+        np.linalg.norm(one[:2]-ends, axis=1).max() <= .25*tolerance for ends in (two[:2], two[1::-1])))
 
 
 def _normalise_cells(arrangement):
@@ -935,12 +935,12 @@ def _normalise_cells(arrangement):
                     first = second
                 split.add(first)
     # A cell too small for the area tolerance of its face is left out. Beside a joint the face then has a hole, or
-    # no joint at all, without a message: every joint, member line and seam inside a face has a cell on both sides,
-    # or nothing is planned. (A boundary has one; a rebuilt cap names no source edge.) One cell is right where the
+    # no joint at all, without a message: every joint and member line inside a face has a cell on both sides,
+    # or nothing is planned. (Seams join nothing; a rebuilt cap names no source edge.) One cell is right where the
     # path takes the place of a piece of the boundary, as a plate does that touches the rim of a round plate.
     counted = tuple(zip(arrangement.paths, sides.values(), strict=True))
     for path, count in counted:
-        if (count != 2 and path.source_edge is None and (path.owners or path.member_ids or path.decomposition)
+        if (count != 2 and path.source_edge is None and (path.owners or path.member_ids)
                 and not (count and any(_takes_place_of(path.curve, rim.curve, arrangement.world_tolerance)
                                        for rim, left in counted if not left and rim.source_edge is not None))):
             raise GeometryError(f"intersection material arrangement face:{arrangement.face_id}: "
