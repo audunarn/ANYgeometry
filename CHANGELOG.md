@@ -4,6 +4,34 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Fixed (wrong answer, missed contact):** a `Cylinder` or `Cone` face whose outline goes past the stored height or sweep of its surface, as
+  the walls of a SAT import do (stored height 1). The stored patch was taken for the face: a plate crossing past it was missed without a message
+  or cut partly, `query_intersection` said `DISJOINT`, and `project_to_face` was wrong by the distance to the patch. The planner, the queries,
+  the projections, containment, the sampled trim, the survey, the volume cut, the plate fields and the trimmed charts now decide such a face over what its outline
+  encloses. The stored face is not changed by a question; faces cut by the planner get a fitting patch as before. **Changed result:** parameters of
+  such a face past its patch lie outside 0..1 (`face_support_point` of them is the point), and `support` of its trimmed chart is the surface that reaches round
+  the outline. **Refused** (`outline_past_patch`): an outline past the tip of the cone or more than once round a partial sweep, a face with another chart than its
+  surface, a saved contact inside the face, and outlines whose reach cannot be decided. With the
+  experimental trim options on such a face is refused too, unless the answer names the end where the contact is cut. Faces within their
+  stored patch are decided as before, to the last bit.
+- **Fixed (wrong coordinates):** the contact of a straight member with a flat face that goes on past the unit square of its `Plane`. The point was right, its
+  face parameters were those of the nearest point of the unit square ((1, 1) for (2, 1.5, 0) on unit axes). **Changed result:** they are those of the point, as
+  for an edge. An attachment still holds 0..1, and such a station is still refused with `AttachmentStationMismatch`.
+- **Fixed (refused):** `Cone.local_uv` and `project_to_face` at the tip of a cone whose axis is tilted. The tip lies off the axis by the
+  rounding of its coordinates, and the direction of that rounding could not be certified: `the reported turn of the azimuth is not
+  certified`. Every azimuth names the tip, so none is asked for there. Points beside the tip are decided as before. **Not changed:** a
+  wedge with the tip of its cone as a corner is still refused by the boundary walk (`angular_loop_membership`, `angular_loop_lift`)
+  where the tip is rounded off the axis or the end of the cone, mostly away from the origin.
+- **Fixed (wrong answer):** `project_to_face`, `project_to_face_many`, `closest_point`, `face_contains_uv`, `face_trim_loops_uv` and
+  `punch_hole` on a flat face that goes on past the unit square of its stored `Plane`: a face made by `add_face` with unit axes, or with
+  the axes that a SAT or GeniE import gives it, and a plate of `add_plate` whose four corners are no parallelogram. They answered only
+  inside the parallelogram of the two axes: the point (2, 1.5, 0) of a 4 x 3 m plate with unit axes had the distance 1.5 m. A hole of such a
+  face now follows the right piece when the face is split. **Changed result:** the coordinates of a point of such a face past the unit
+  square lie outside 0..1 (`face_point` of them is the point); they were cut off there. `face_local_uv` is bounded as before, and faces
+  within the unit square of their `Plane` have the same answers to the last bit. **Refused:** a point of such a face whose
+  axes are so nearly parallel that no pair of coordinates names it within the tolerance.
+- **Fixed (wrong answer):** `face_normal` at `u` or `v` above 1 pointed to the other side of the face: its difference step turned back to 1.
+  Such coordinates name points of a face that goes on past the unit square of its surface. Within 0..1 nothing changes.
 - **Added:** several flat plates that do not cross each other can be cut against one NURBS shell in one call of `plan_intersections`
   and `apply_intersections`. Before, two or more plates with a NURBS face were refused. The plates end inside the shell; each cut is
   continued to the edge of the shell, as for one plate. The result does not depend on the order of the plates, and a plate that meets

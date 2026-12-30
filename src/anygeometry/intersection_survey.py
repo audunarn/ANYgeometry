@@ -213,7 +213,10 @@ def _survey(model, faces, members, policy, seam_policy, session):
             domain = MaterialDomain.from_model(model, face)
             boxes[face] = _domain_bounds(domain)
             domains[face] = domain
-        except _REFUSALS:
+        except _REFUSALS as refusal:
+            if getattr(refusal, "predicate", None) == "outline_past_patch":
+                refuse(refusal, ("face", face))         # no surface between its four corners stands for it
+                continue
             try:
                 points = bilinear_boundary(model, face)
             except _REFUSALS as error:

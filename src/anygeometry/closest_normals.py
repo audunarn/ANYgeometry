@@ -11,7 +11,7 @@ import numpy as np
 
 from .errors import GeometryError
 from .identity import validate_local_id
-from .model import GeometryModel, _evaluate_surface_many
+from .model import GeometryModel, _evaluate_surface_many, _leaves_unit_square
 from .surfaces import Cone, Cylinder, Plane
 
 __all__ = ["closest_point_normals"]
@@ -53,6 +53,8 @@ def closest_point_normals(model, face_id, points):
         # What the single calls would report, they report themselves.
         with np.errstate(divide="raise", over="raise", invalid="raise"):
             uv, inside = chart(surface, points)
+            if type(surface) is Cylinder:
+                inside &= uv[:, 1] > 0.0        # clipped to the patch, where the face may go on; at 1 no step is left
             foot = _evaluate_surface_many(surface, uv)
             if not np.isfinite(_lengths(foot - points)).all():      # the distance of ``project_to_face``
                 return normals, known
@@ -87,7 +89,10 @@ def _plane_chart(surface, points):
 
 
 def _plane_material(model, face_id, uv, _points):
-    return model._points_in_face_trim(uv, model.face_trim_loops_uv(face_id))
+    loops = model.face_trim_loops_uv(face_id)
+    if _leaves_unit_square(loops):
+        return np.zeros(len(uv), dtype=bool)        # past the unit square of its frame: decided by the single calls
+    return model._points_in_face_trim(uv, loops)
 
 
 def _cylinder_chart(surface, points):

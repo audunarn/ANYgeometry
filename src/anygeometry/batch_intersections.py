@@ -2054,7 +2054,11 @@ def _authored_rectangles(model, *domains):
     try:
         with experimental_trim_membership():
             for domain in domains:
-                face = model.faces[domain.face_id]
+                owner, face = model, model.faces[domain.face_id]
+                if domain.support is not face.surface:
+                    from ._covering_patch import owner_of
+                    owner = owner_of(model, domain)
+                    face = owner.faces[domain.face_id]
                 if (domain.support is not face.surface or len(domain.boundaries) != 1
                         or len(domain.boundaries[0]) != len(face.loop)):
                     return False
@@ -2064,7 +2068,7 @@ def _authored_rectangles(model, *domains):
                         curve = curve.subcurve(1., 0.)
                     if path.source_edge != use.edge or not _same_path_curve(path.curve, curve):
                         return False
-                certificate = certificate_for(model, domain.face_id)
+                certificate = certificate_for(owner, domain.face_id)
                 if type(certificate) is not CylinderTrim or oblique_trim_bound(certificate):
                     return False
             return True
@@ -3607,6 +3611,11 @@ def plan_intersections(model, operands, *, policy, reuse=None, _parallel_control
     from .intersections import _normalize_operand, _require_ordinary_operands
     handles = tuple(sorted(set(_normalize_operand(model, value) for value in operands)))
     _require_ordinary_operands(model, handles)
+    from .r4_trim_membership import trim_membership_enabled
+    if trim_membership_enabled():
+        from .intersections import _reaches_past_patch, _require_plan_past_patch
+        if _reaches_past_patch(model, handles):
+            _require_plan_past_patch(model, handles)
     effective = _policy(policy)
     mode = resolve_planning_mode(effective)         # once per planning call (ADR-T2 v2 section 1)
     seam = resolve_seam_policy(effective)           # once per planning call (RS-0)
@@ -3733,11 +3742,18 @@ def _prepare_intersections(model, operands, *, policy, route,
     from .boundary_contacts import bilinear_boundary, plane_boundary_contacts
     from .r4_angular_patch import AngularPatchRefusal
     from .r4_trim_membership import TrimMembershipRefusal
-    domains, boundary_only = {}, {}
+    from ._covering_patch import PAST_WITH_OTHER_CHART
+    from .material_arrangement import StoredPatchOf
+    domains, boundary_only, other_chart = {}, {}, None
     for face_id in sorted(faces):
         try:
             domains[face_id] = MaterialDomain.from_model(model, face_id)
-        except (AngularPatchRefusal, TrimMembershipRefusal):
+        except TrimMembershipRefusal as refusal:
+            if refusal.predicate != "outline_past_patch" or refusal.reason != PAST_WITH_OTHER_CHART:
+                raise
+            # Refused in any case, after what the stored patch itself refuses first.
+            domains[face_id], other_chart = MaterialDomain.from_model(model, StoredPatchOf(face_id)), other_chart or refusal
+        except AngularPatchRefusal:
             raise
         except GeometryError:
             boundary_only[face_id] = bilinear_boundary(model, face_id)
@@ -4033,6 +4049,8 @@ def _prepare_intersections(model, operands, *, policy, route,
             face_contacts.append(FacePointContact((first_id,second_id),point,tolerance))
             for face_id in (first_id,second_id):
                 points[face_id].append(ArrangementPoint(point))
+    if other_chart is not None:
+        raise other_chart
     if _stages is not None:
         def serial_pair(task,check=check):
             found=[]

@@ -287,7 +287,7 @@ def _partition_face_holes(
         return (), ()
     from .r4_trim_membership import trim_membership_enabled
 
-    local_uv = geometry.face_local_uv
+    local_uv = geometry._face_trim_local_uv  # noqa: SLF001
     if (isinstance(face.surface, Plane) and isinstance(face.parameterization, (Cylinder, Cone))
             and trim_membership_enabled()):
         # The divider is straight on the physical plane. An angular display map

@@ -13,6 +13,7 @@ metadata; they are not a restriction on neutral face topology.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from copy import deepcopy
 from fractions import Fraction
 import math
@@ -336,6 +337,124 @@ def _material_domain_inputs(model, face: Face) -> Any:
             for vertex in vertices:
                 parts.append((vertex, _array_fingerprint(model._vertices[vertex].position)))
     return tuple(parts)
+
+
+def _leaves_unit_square(loops) -> bool:
+    """Whether a trim loop has a coordinate outside 0..1. Short loops as plain numbers, which is quicker."""
+    for loop in loops:
+        if loop.size > 64:
+            if loop.min() < 0.0 or loop.max() > 1.0:
+                return True
+        elif loop.size:
+            values = loop.ravel().tolist()
+            if min(values) < 0.0 or max(values) > 1.0:
+                return True
+    return False
+
+
+def _plane_steps(surface: Plane, uv, points) -> np.ndarray:
+    """The last steps of the numbers of points of a plane, and of the products that make them, for each coordinate."""
+
+    products = np.abs(uv) @ np.abs(np.vstack((surface.u_vector, surface.v_vector)))
+    return np.spacing(np.maximum(np.abs(points), np.abs(surface.origin))) + 2.0 * np.finfo(float).eps * products
+
+
+def _named_on_plane(surface: Plane, point: np.ndarray, tolerance: float):
+    """The coordinates that name a point of a plane best, solved exactly and rounded once; ``None`` if they miss it.
+
+    With axes at a small angle the coordinates are large numbers that nearly cancel. Then the plain inverse is some steps
+    off, and the steps themselves can be coarser than the tolerance: no pair of numbers names the point.
+    """
+
+    axes = [[Fraction(float(value)) for value in axis] for axis in (surface.u_vector, surface.v_vector)]
+    way = [Fraction(float(p)) - Fraction(float(o)) for p, o in zip(point, surface.origin)]
+
+    def dot(a, b):
+        return sum(x * y for x, y in zip(a, b))
+    (a, b, c), e, f = (dot(axes[0], axes[0]), dot(*axes), dot(axes[1], axes[1])), dot(axes[0], way), dot(axes[1], way)
+    size = a * c - b * b
+    if not size:
+        return None
+    u, v = float((c * e - b * f) / size), float((a * f - b * e) / size)
+    best = None
+    for pair in ((u, v), (u, float((f - b * Fraction(u)) / c)), (float((e - b * Fraction(v)) / a), v)):
+        gap = surface.evaluate(*pair) - point
+        length = float(np.linalg.norm(gap - float(gap @ surface.normal) * surface.normal))
+        if best is None or length < best[0]:
+            best = length, pair
+    largest = max(float(np.max(np.abs(point))), float(np.max(np.abs(surface.origin))), float(np.linalg.norm(point - surface.origin)))
+    return best[1] if best[0] <= max(tolerance, 2.0 * float(np.spacing(largest))) else None
+
+
+def _goes_past_square(surface: Plane, points: np.ndarray, tolerance: float) -> bool:
+    """Whether a point of a flat face lies past the parallelogram of its axes, by more than the tolerance and its last steps.
+
+    Measured in space: with axes at a small angle a point on a side has a coordinate well past 0 or 1 by rounding alone.
+    """
+
+    raw = np.asarray([surface.local_uv(point) for point in points], dtype=float).reshape((-1, 2))
+    outside = np.any((raw < 0.0) | (raw > 1.0), axis=1)
+    if not np.any(outside):
+        return False
+    raw, points = raw[outside], points[outside]
+    first = surface.u_vector / np.linalg.norm(surface.u_vector)
+    frame = np.column_stack((first, np.cross(surface.normal, first)))
+    places = (points - surface.origin) @ frame
+    u, v = surface.u_vector @ frame, surface.v_vector @ frame
+    nearest, gaps = np.full(len(places), np.inf), np.zeros((len(places), 2))
+    for start, along in ((np.zeros(2), u), (np.zeros(2), v), (u, v), (v, u)):
+        offset = places - start
+        share = np.clip(offset @ along / float(along @ along), 0.0, 1.0)
+        gap = offset - share[:, None] * along
+        length = np.linalg.norm(gap, axis=1)
+        nearer = length < nearest
+        nearest[nearer], gaps[nearer] = length[nearer], gap[nearer]
+    # The last steps count along the overrun only: large numbers along the plate say nothing about its width.
+    steps = np.sum(np.abs(gaps @ frame.T) * _plane_steps(surface, raw, points), axis=1)
+    return bool(np.any((nearest > tolerance) & (nearest * nearest > steps)))
+
+
+def _within_patch(surface, uv) -> np.ndarray:
+    """Which rows lie strictly within the stored patch of a cylinder or cone (all round, for a full turn)."""
+
+    if len(uv) == 1:
+        (u, v), = uv.tolist()
+        return np.array((0.0 < v < 1.0 and (0.0 < u < 1.0 or (abs(surface.sweep_angle) >= math.tau and 0.0 <= u <= 1.0)),))
+    u, v = uv[:, 0], uv[:, 1]
+    return (0.0 < v) & (v < 1.0) & ((0.0 < u) & (u < 1.0) | (abs(surface.sweep_angle) >= math.tau) & (0.0 <= u) & (u <= 1.0))
+
+
+class _OneState:
+    """See ``GeometryModel._one_state``."""
+
+    __slots__ = ("model", "face_id", "asked", "store", "token")
+
+    def __init__(self, model, face_id, asked):
+        self.model, self.face_id, self.asked = model, face_id, asked
+
+    def __enter__(self):
+        if self.asked[2] is not None:
+            self.token, self.store = ("building", self), self.model._noted_edits()
+            self.store[self.token] = self               # an edit that begins clears the store
+
+    def __exit__(self, kind, _error, _trace):
+        face, _chart, records = self.asked
+        if records is None:
+            return
+        model = self.model
+        untouched = self.store.pop(self.token, None) is self
+        journal = model._transaction_journal
+        if kind is None and not (untouched and journal is records[2] and model._revision == records[3]
+                                 and (journal is None or journal.entered == records[4])
+                                 and model._faces.get(self.face_id) is face):
+            model._require_ordinary_through_edit(self.face_id, self.asked)
+
+
+def _trim_candidates_on() -> bool:
+    """Whether the candidate trim decisions are asked for, which refuse material past the stored patch themselves."""
+
+    from .r4_trim_membership import trim_membership_enabled
+    return trim_membership_enabled()
 
 
 def _default_r4_ambient() -> bool:
@@ -1006,10 +1125,12 @@ class GeometryModel:
                                   self._last_structural_validation_diagnostics),
             )
             self._transaction_journal = journal
-            # A material domain still being built may read this edit's
-            # intermediate state; see ``_material_domain``.
-            self._material_domain_cache.clear()
+        # A material domain still being built may read this edit's
+        # intermediate state; see ``_material_domain``. So may a query
+        # of an open transaction that an edit runs into (``_undisturbed``).
+        self._material_domain_cache.clear()
         journal.depth += 1
+        journal.entered += 1
 
     def _exit_transaction(self, error: BaseException | None) -> None:
         journal = self._transaction_journal
@@ -8111,6 +8232,92 @@ class GeometryModel:
 
         return closest_uv(_TopologySurface(), point)
 
+    def _plane_trim_uv(self, surface: Plane, points: Sequence[Sequence[float]] | np.ndarray) -> np.ndarray:
+        """Coordinates of a flat face's own points in its frame, which need not reach round the face.
+
+        A ``Plane`` is ``origin + u*u_vector + v*v_vector`` without an end: a face made with unit axes, with the
+        axes of an importer, or with more than a parallelogram between its corners goes on past ``0 <= u, v <= 1``.
+        Its coordinates there are the plain inverse, as in ``face_support_local_uv``. Only what lies past the unit
+        square by rounding, or by no more than the length tolerance, is put on its side, as ``face_local_uv`` does.
+        """
+
+        values = np.asarray(points, dtype=float).reshape((-1, 3))
+        raw = np.asarray([surface.local_uv(point) for point in values], dtype=float).reshape((-1, 2))
+        made = np.clip(raw, 0.0, 1.0)
+        past = np.abs(raw - made)
+        if np.any(past):
+            # Each coordinate by itself, with the last step of the numbers that go into it: a long axis says nothing about
+            # the other one.
+            axes = np.column_stack((surface.u_vector, surface.v_vector))
+            sizes = np.linalg.norm(axes, axis=0)
+            with np.errstate(all="ignore"):
+                rows = np.abs(np.linalg.pinv(axes / sizes))
+                rounding = (np.spacing(np.maximum(np.abs(values), np.abs(surface.origin)))
+                            + 2.0 * np.finfo(float).eps * np.abs(values - surface.origin)) @ rows.T
+                beyond = ~(past * sizes <= self.tolerance.length + rounding)
+            made[beyond] = raw[beyond]
+            # Two coordinates, each put on its side, can move the point farther than the tolerance together.
+            moved = np.linalg.norm((made - raw) @ axes.T, axis=1) > self.tolerance.length
+            made[moved] = raw[moved]
+        return made
+
+    def _face_trim_local_uv(self, face_id: int, point: Sequence[float]) -> Tuple[float, float]:
+        """Coordinates of a point of the face in the chart of ``face_trim_loops_uv``.
+
+        ``face_local_uv`` stays inside the unit square; this one follows a flat face past the square of its ``Plane``, and
+        there names the point in space within the tolerance or its last steps, or refuses.
+        """
+
+        face = self._require_face(face_id)
+        evaluable = face.parameterization if face.parameterization is not None else face.surface
+        if not isinstance(evaluable, Plane):
+            asked = self._asked_outline(face_id)
+            evaluable = asked[1]
+            with self._one_state(face_id, asked):
+                found = self.face_local_uv(face_id, point)
+                if (type(evaluable) in (Cylinder, Cone) and not _trim_candidates_on()
+                        and not _within_patch(evaluable, np.reshape(found, (1, 2)))[0]):
+                    with self._undisturbed():
+                        past = self._past_patch(face_id)
+                        if past is not None:
+                            u, v = past[1].to_stored(past[0].face_local_uv(face_id, point))
+                            found = float(u), float(v)
+            return found
+        self._require_ordinary_trims(face, "a local coordinate")
+        point = _vector3(point, "point")
+        raw = np.array(evaluable.local_uv(point))
+        found = np.clip(raw, 0.0, 1.0)
+        if not np.array_equal(found, raw):
+            def away(uv):
+                gap = evaluable.evaluate(*uv) - point
+                return gap - float(gap @ evaluable.normal) * evaluable.normal
+            limit = self.tolerance.length
+            distance = float(np.linalg.norm(away(found)))
+            if distance > limit and self._flat_face_goes_past(face_id, face, evaluable):
+                # Two coordinates put on their sides, or one of two axes at a small angle, can name a point farther off.
+                for uv in (self._plane_trim_uv(evaluable, point)[0], raw):
+                    if float(np.linalg.norm(away(uv))) <= limit:
+                        return float(uv[0]), float(uv[1])
+                return self._require_named(face_id, evaluable, point)
+        return float(found[0]), float(found[1])
+
+    def _require_named(self, face_id: int, surface: Plane, point: np.ndarray) -> Tuple[float, float]:
+        found = _named_on_plane(surface, point, self.tolerance.length)
+        if found is None:
+            raise GeometryError(f"face {face_id}: the axes of its Plane are so nearly parallel that no coordinates name "
+                                "a point of it within the tolerance")
+        return found
+
+    def _flat_face_goes_past(self, face_id: int, face: Face, surface: Plane) -> bool:
+        """Whether the outline goes past the parallelogram of the ``Plane``, also between its sampled points."""
+
+        if _leaves_unit_square(self.face_trim_loops_uv(face_id)):
+            return True
+        if all(isinstance(self.edges[use.edge].curve, Straight) for loop in (face.loop, *face.holes) for use in loop):
+            return False
+        from ._covering_patch import goes_past_sides
+        return goes_past_sides(self, face, surface)
+
     def _validation_face_local_uv_many(self, face_id, points):
         """Project validation samples without caching uncommitted geometry."""
         face = self._require_face(face_id)
@@ -8216,13 +8423,19 @@ class GeometryModel:
     def project_to_face(
         self, face_id: int, point: Sequence[float]
     ) -> Tuple[np.ndarray, Tuple[float, float], float]:
-        """Project a point to a face and return point, UV and distance."""
+        """Project a point to a face and return point, UV and distance.
+
+        ``face_point`` of the UV is the point. Where the unit square of a
+        ``Plane``, or the stored height or sweep of a ``Cylinder`` or ``Cone``,
+        does not reach round the face, a UV can lie outside ``0..1``.
+        """
 
         face_id = validate_local_id(face_id, name="face ID")
         target = np.asarray(point, dtype=float)
         if target.shape != (3,) or not np.all(np.isfinite(target)):
             raise GeometryError("projection point must be a finite 3-vector")
-        face = self._require_face(face_id)
+        asked = self._asked_outline(face_id)
+        face = asked[0]
         self._require_ordinary_trims(face, "a nearest point")
         evaluable = (
             face.parameterization
@@ -8241,14 +8454,17 @@ class GeometryModel:
                     require_supported_input(self, face_id, face)
                     certificate = None
                 else:
-                    certificate = model_certificate(self, face_id, evaluable)
+                    with self._one_state(face_id, asked):
+                        certificate = model_certificate(self, face_id, evaluable)
+                        found = None if certificate is None else project(certificate, target, self.tolerance.length)
                 if certificate is not None:
-                    return project(certificate, target, self.tolerance.length)
+                    return found
         trim_loops = None if type(evaluable) in (Cylinder, Cone) else self.face_trim_loops_uv(face_id)
         if isinstance(evaluable, (Plane, Cylinder, Cone)):
-            projected, uv, distances = self._project_builtin_face_many(
-                face_id, evaluable, target.reshape(1, 3), trim_loops
-            )
+            with self._one_state(face_id, asked):
+                projected, uv, distances = self._project_builtin_face_many(
+                    face_id, evaluable, target.reshape(1, 3), trim_loops
+                )
             return projected[0], (float(uv[0, 0]), float(uv[0, 1])), float(distances[0])
         return self._project_to_face_with_trim(face_id, target, trim_loops)
 
@@ -8422,6 +8638,123 @@ class GeometryModel:
             (delta / surface.sweep_angle, axial / surface.height)
         )
 
+    def _noted_edits(self) -> dict:
+        """The store that an edit clears as it begins. A subclass may shut its cache within a transaction: then an empty one,
+        and the edits are those the journal counts."""
+
+        return self._material_domain_cache if type(self) is GeometryModel or self._transaction_journal is None else {}
+
+    @contextmanager
+    def _undisturbed(self):
+        """Raise at the end when an edit began meanwhile, also one that was rolled back: what was made may mix two states."""
+
+        token, journal, revision = ("building", object()), self._transaction_journal, self._revision
+        store, entered = self._noted_edits(), None if journal is None else journal.entered
+        store[token] = token                            # an edit that begins clears the store
+        try:
+            yield
+            if (store.get(token) is not token or self._transaction_journal is not journal or self._revision != revision
+                    or journal is not None and journal.entered != entered):
+                raise GeometryError("the model changed while a question about it was answered")
+        finally:
+            store.pop(token, None)
+
+    def _asked_outline(self, face_id: int):
+        """``(face, chart, asked)``: the face with its chart, and for a wall the immutable records of its outline, of one state."""
+
+        for _ in range(8):
+            journal, revision = self._transaction_journal, self._revision
+            entered = None if journal is None else journal.entered
+            face = self._require_face(face_id)
+            chart = face.surface if face.parameterization is None else face.parameterization
+            if type(chart) not in (Cylinder, Cone):
+                return face, chart, None
+            asked = self._outline_records(face)
+            if (asked is not None and self._faces.get(face_id) is face and self._revision == revision
+                    and self._transaction_journal is journal and (journal is None or journal.entered == entered)):
+                return face, chart, (*asked, journal, revision, entered)
+        raise GeometryError("the model changed while a question about it was answered")
+
+    def _outline_records(self, face):
+        edges, vertices, every, points = {}, {}, self._edges, self._vertices
+        try:
+            for loop in (face.loop, *face.holes):
+                for use in loop:
+                    edge = edges[use.edge] = every[use.edge]
+                    vertices[edge.start], vertices[edge.end] = points[edge.start], points[edge.end]
+                    if type(edge.curve) in (Arc, Spline):
+                        for vertex in getattr(edge.curve, "control_vertices", None) or (edge.curve.via_vertex,):
+                            vertices[vertex] = points[vertex]
+        except KeyError:                                # an edit is taking the outline away
+            return None
+        return edges, vertices
+
+    def _one_state(self, face_id: int, asked):
+        """Raise at the end when an edit began meanwhile, and the wall goes past its patch as it was asked about or as it is now.
+
+        ``asked``: what ``_asked_outline`` gave. What was made may mix two states, also where the chart is the same. A wall
+        within its patch before and after such an edit keeps its answer, and so does a flat face.
+        """
+
+        return _OneState(self, face_id, asked)
+
+    def _require_ordinary_through_edit(self, face_id: int, asked) -> None:
+        from ._covering_patch import covering
+        from .r4_trim_membership import TrimMembershipRefusal
+        face, chart, records = asked
+        now = self._require_face(face_id)
+        before = GeometryModel(tolerance=self._tolerance)
+        for kind, kept in zip(("edge", "vertex"), records):
+            for identifier, record in kept.items():
+                before._set_entity_unjournalled(kind, identifier, record)
+        try:
+            past = (covering(self, now) is not None
+                    or covering(before, replace(face, surface=chart, parameterization=None)) is not None)
+        except (TrimMembershipRefusal, KeyError):
+            past = True
+        if past:
+            raise GeometryError("the model changed while a question about it was answered")
+
+    def _covered_query(self, first, second):
+        """``_covering_patch.covered_query``. A method, as ``_past_patch``: a query names no model class of its own."""
+
+        from ._covering_patch import covered_query
+        return covered_query(self, first, second)
+
+    def _past_patch(self, face_id: int, keep: bool = False):
+        """``(model, Covering)`` of a cylinder or cone face whose outline goes past its stored patch, else ``None``.
+
+        The model holds only that face, on a surface whose patch ends with the outline (``_covering_patch``); its
+        coordinates are those of the ``Covering``. Kept while the committed document is unchanged; that a face is an
+        ordinary one is kept for ``keep``.
+        """
+
+        face = self._require_face(face_id)
+        if type(face.surface) not in (Cylinder, Cone):
+            return None
+        held, revision, committed = self._kept_past_patch(face), self._revision, self._transaction_journal is None
+        if held is not None:
+            return held[3]
+        from ._covering_patch import covered_model
+        with self._undisturbed():
+            made = covered_model(self, (face_id,))
+            found = None if made is None else (made[0], made[1][face_id])
+        if (committed and self._transaction_journal is None and self._revision == revision
+                and self._faces.get(face_id) is face and _default_r4_ambient() and (found is not None or keep)):
+            self._material_domain_cache["past", int(face_id)] = revision, self._tolerance, face, found
+        return found
+
+    def _kept_past_patch(self, face):
+        """The entry ``_past_patch`` keeps for this face of the committed document, if it still holds."""
+
+        if self._transaction_journal is not None:
+            return None
+        held = self._material_domain_cache.get(("past", int(face.id)))
+        if (held is not None and held[2] is face and held[0] == self._revision and held[1] is self._tolerance
+                and self._transaction_journal is None and _default_r4_ambient()):
+            return held                                 # in another context the stored face may not be supported input
+        return None
+
     def _material_domain(self, face_id: int):
         """``MaterialDomain.from_model``, reused for default users while nothing it reads changed.
 
@@ -8435,7 +8768,7 @@ class GeometryModel:
 
         from . import material_arrangement as ma
         if self._transaction_journal is not None or not _default_r4_ambient():
-            return ma.MaterialDomain.from_model(self, face_id)
+            return ma.MaterialDomain.from_model(self, ma.StoredPatchOf(face_id))
         face = self._require_face(face_id)
         from .entities import EntityRef
         def current_key():
@@ -8464,7 +8797,7 @@ class GeometryModel:
         committed = self._transaction_journal is None
         before = current_key()
         try:
-            domain = ma.MaterialDomain.from_model(self, face_id)
+            domain = ma.MaterialDomain.from_model(self, ma.StoredPatchOf(face_id))
             after = current_key()
         finally:
             undisturbed = cache.pop(building, None) is token
@@ -8489,6 +8822,22 @@ class GeometryModel:
             object.__setattr__(domain, "_angular_setup_proof", slot)
         return domain
 
+    def _project_past_patch(self, face_id, surface, targets, within, past):
+        """Nearest points of a face that goes on past its stored patch.
+
+        A foot within the stored patch is the foot on the whole surface, and is decided there as for any other face.
+        The others were clipped to the patch and are found on the surface that reaches round the face.
+        """
+
+        projected, uv, distances = np.empty((len(targets), 3)), np.empty((len(targets), 2)), np.empty(len(targets))
+        if np.any(within):
+            projected[within], uv[within], distances[within] = self._project_builtin_face_many(
+                face_id, surface, targets[within], None)        # its caller compares the charts
+        if not np.all(within):
+            made, rows, lengths = past[0].project_to_face_many(face_id, targets[~within])
+            projected[~within], uv[~within], distances[~within] = made, past[1].to_stored(rows), lengths
+        return projected, uv, distances
+
     def _project_builtin_face_many(
         self,
         face_id: int,
@@ -8499,6 +8848,18 @@ class GeometryModel:
         """Admit built-in candidates against their material trims."""
 
         uv, inside_domain = self._builtin_projection_uv_many(surface, targets)
+        if type(surface) in (Cylinder, Cone) and not _trim_candidates_on():
+            # A foot at an end of the stored patch may have been clipped to it, and the face may go on there.
+            within = _within_patch(surface, uv)
+            if not np.all(within):
+                with self._undisturbed():
+                    past = self._past_patch(face_id)
+                    if past is not None:
+                        now = self._require_face(face_id)
+                        if (now.surface if now.parameterization is None else now.parameterization) is not surface:
+                            # The feet are on the chart from before an edit, and what follows would be on that after it.
+                            raise GeometryError("the model changed while a question about it was answered")
+                        return self._project_past_patch(face_id, surface, targets, within, past)
         projected = _evaluate_surface_many(surface, uv).reshape((-1, 3))
         cover = pieces = None
         known = [None]*len(uv)
@@ -8549,12 +8910,25 @@ class GeometryModel:
                 if pieces is not None:
                     pieces.walked(domain)
         else:
-            inside_trim = self._points_in_face_trim(uv, trim_loops)
+            if isinstance(surface, Plane) and _leaves_unit_square(trim_loops):
+                # The face goes on past the unit square of its frame: only its trim bounds it.
+                uv = self._builtin_local_uv_many(surface, targets)
+                projected = _evaluate_surface_many(surface, uv).reshape((-1, 3))
+                inside_domain = np.ones(len(uv), dtype=bool)
+                gaps = targets - projected
+                gaps -= np.outer(gaps @ surface.normal, surface.normal)
+                for index in np.flatnonzero(np.linalg.norm(gaps, axis=1) > self.tolerance.length):
+                    foot = targets[index] - float((targets[index] - surface.origin) @ surface.normal) * surface.normal
+                    uv[index] = self._require_named(face_id, surface, foot)
+                    projected[index] = surface.evaluate(*uv[index])
+                inside_trim = self._points_round_trim(uv, trim_loops)
+            else:
+                inside_trim = self._points_in_face_trim(uv, trim_loops)
         boundary_indices = np.flatnonzero(~(inside_domain & inside_trim))
         for index in boundary_indices:
             boundary = self._closest_face_boundary_point(face_id, targets[index])
             projected[index] = boundary
-            uv[index] = np.asarray(self.face_local_uv(face_id, boundary), dtype=float)
+            uv[index] = np.asarray(self._face_trim_local_uv(face_id, boundary), dtype=float)
         distances = np.linalg.norm(projected - targets, axis=1)
         return projected, uv, distances
 
@@ -8624,7 +8998,8 @@ class GeometryModel:
         """Vectorized projection returning points, UVs, and distances."""
 
         face_id = validate_local_id(face_id, name="face ID")
-        face = self._require_face(face_id)
+        asked = self._asked_outline(face_id)
+        face = asked[0]
         self._require_ordinary_trims(face, "a nearest point")
         points = np.asarray(xyz, dtype=float)
         if points.ndim == 1 and points.size == 0:
@@ -8658,18 +9033,22 @@ class GeometryModel:
                     require_supported_input(self, face_id, face)
                     certificate = None
                 else:
-                    certificate = model_certificate(self, face_id, evaluable)
+                    with self._one_state(face_id, asked):
+                        certificate = model_certificate(self, face_id, evaluable)
+                        rows = None if certificate is None else [
+                            project(certificate, point, self.tolerance.length) for point in points]
                 if certificate is not None:
-                    rows = [project(certificate, point, self.tolerance.length) for point in points]
                     return tuple(np.asarray(column) for column in zip(*rows))
         trim_loops = None if type(evaluable) in (Cylinder, Cone) else self.face_trim_loops_uv(face_id)
         if isinstance(evaluable, (Plane, Cylinder, Cone)):
             # Exact analytical projection does not need an iterative seed. A
             # supplied seed is still validated above, but cannot alter the
             # deterministic closest result.
-            return self._project_builtin_face_many(
-                face_id, evaluable, points, trim_loops
-            )
+            with self._one_state(face_id, asked):
+                answer = self._project_builtin_face_many(
+                    face_id, evaluable, points, trim_loops
+                )
+            return answer
 
         if initials is None and not face.holes and self._batch_topology_supported(face):
             uv = self.face_local_uv_many(face_id, points)
@@ -8722,6 +9101,12 @@ class GeometryModel:
         from .r4_angular_patch import require_trim_decision_frame
         evaluable = face.parameterization if face.parameterization is not None else face.surface
         require_trim_decision_frame(evaluable, face_id)
+        if (type(evaluable) in (Cylinder, Cone) and not _trim_candidates_on()
+                and not _within_patch(evaluable, candidate.reshape(1, 2))[0]):
+            with self._undisturbed():
+                past = self._past_patch(face_id)
+                if past is not None:
+                    return past[0].face_contains_uv(face_id, past[1].to_cover(candidate))
         if isinstance(evaluable, Cone) or isinstance(face.surface, Cylinder) or type(face.surface) is Cone:
             from .r4_trim_membership import (
                 ConeTrim, CylinderTrim, TrimMembershipRefusal, certificate_for, trim_membership_enabled,
@@ -8761,9 +9146,35 @@ class GeometryModel:
             domain = self._material_domain(face_id)
             tolerance = self.tolerance.length
             return domain.contains_uv(candidate, tolerance)
-        return self._face_contains_uv_polygons(
-            candidate, self.face_trim_loops_uv(face_id)
-        )
+        loops = self.face_trim_loops_uv(face_id)
+        if type(evaluable) is Plane and _leaves_unit_square(loops):
+            if not np.all(np.isfinite(candidate)):
+                return False
+            if self._points_round_trim(candidate.reshape(1, 2), loops)[0]:
+                return True
+            place = np.asarray(evaluable.evaluate(float(candidate[0]), float(candidate[1])), dtype=float)
+            return float(np.linalg.norm(self._closest_face_boundary_point(face_id, place) - place)) <= self.tolerance.length
+        return self._face_contains_uv_polygons(candidate, loops)
+
+    def _points_round_trim(self, candidates: np.ndarray, polygons: Tuple[np.ndarray, ...]) -> np.ndarray:
+        """Which points of a plane the loops go round, without a band along them.
+
+        ``_points_in_face_trim`` takes a band of 1e-10 in the units of the chart as material, centimetres on a large frame.
+        For a face past the unit square of its frame the distance in the model decides next to an edge instead.
+        """
+
+        inside = np.zeros(len(candidates), dtype=bool)
+        if polygons and len(polygons[0]) >= 3 and all(np.all(np.isfinite(loop)) for loop in polygons):
+            x, y = candidates[:, 0], candidates[:, 1]
+            for number, loop in enumerate(polygons):
+                crossed = np.zeros(len(candidates), dtype=bool)
+                for (x1, y1), (x2, y2) in zip(np.roll(loop, 1, axis=0).tolist(), loop.tolist()):
+                    if y1 != y2:
+                        # On which side of the edge: a product keeps the sign that the quotient of the crossing can lose.
+                        side = (x2 - x1) * (y - y1) - (y2 - y1) * (x - x1)
+                        crossed ^= ((y1 > y) != (y2 > y)) & ((side > 0.0) == (y2 > y1))
+                inside = crossed if number == 0 else inside & ~crossed
+        return inside
 
     def _face_contains_uv_polygons(
         self, candidate: np.ndarray, polygons: Tuple[np.ndarray, ...]
@@ -8869,7 +9280,11 @@ class GeometryModel:
 
         This is the authoritative public bridge for trim-aware tessellation,
         hit testing, and planar export. Curves are sampled deterministically;
-        straight segments contribute only their start vertex.
+        straight segments contribute only their start vertex. On a ``Plane``
+        whose unit square does not reach round the face the coordinates go
+        below 0 and above 1 (``origin + u*u_vector + v*v_vector`` has no end),
+        and so they do on a ``Cylinder`` or ``Cone`` whose stored height or
+        sweep does not reach round it.
         """
 
         face = self._require_face(face_id)
@@ -8889,11 +9304,24 @@ class GeometryModel:
             cached = self._trim_loops_cache.get(key)
             if cached is not None and cached[0] == self._revision and cached[1] is face:
                 return tuple(loop.copy() for loop in cached[2])
-        loops = self._compute_face_trim_loops_uv(face_id, face, count)
+        # The guard of ``_material_domain``: an edit that began meanwhile clears the token, also when it was rolled back.
+        store, building, token = self._noted_edits(), ("building", "trim", int(face_id)), object()
+        revision = self._revision
         if committed:
-            self._trim_loops_cache[key] = (
-                self._revision, face, tuple(loop.copy() for loop in loops)
-            )
+            store[building] = token
+            committed = self._transaction_journal is None
+        try:
+            loops = self._compute_face_trim_loops_uv(face_id, face, count)
+            evaluable = face.parameterization if face.parameterization is not None else face.surface
+            # Past the patch they are decided in the context of each call, and kept by the model of the cover.
+            if (committed and not (type(evaluable) in (Cylinder, Cone) and self._past_patch(face_id) is not None)
+                    and store.get(building) is token and self._revision == revision):
+                self._trim_loops_cache[key] = (
+                    revision, face, tuple(loop.copy() for loop in loops)
+                )
+        finally:
+            if store.get(building) is token:
+                store.pop(building, None)
         return loops
 
     def _compute_face_trim_loops_uv(
@@ -8922,7 +9350,15 @@ class GeometryModel:
                 self._topology_coons_outer_loop_uv(face_id, sample_counts),
             )
 
-        def polygon(loop: Sequence[OrientedEdge]) -> np.ndarray:
+        evaluable = face.parameterization if face.parameterization is not None else face.surface
+        if type(evaluable) in (Cylinder, Cone):
+            with self._undisturbed():
+                past = self._past_patch(face_id)
+                if past is not None:
+                    return tuple(past[1].to_stored(loop) if len(loop) else loop
+                                 for loop in past[0].face_trim_loops_uv(face_id, curve_samples=count))
+
+        def polygon(loop: Sequence[OrientedEdge]) -> np.ndarray | List[np.ndarray]:
             points: List[np.ndarray] = []
             for item in loop:
                 edge = self.edges[item.edge]
@@ -8939,9 +9375,16 @@ class GeometryModel:
                 points.extend(samples[:-1])
             if not points:
                 return np.asarray([], dtype=float)
+            if isinstance(evaluable, Plane):
+                placed.extend(points)
+                return self._plane_trim_uv(evaluable, points)
             return self._face_local_uv_rows(face_id, points)
 
-        return tuple(polygon(loop) for loop in (face.loop,) + tuple(face.holes))
+        placed: List[np.ndarray] = []
+        made = tuple(polygon(loop) for loop in (face.loop,) + tuple(face.holes))
+        if placed and _leaves_unit_square(made) and not _goes_past_square(evaluable, np.asarray(placed), self.tolerance.length):
+            return tuple(np.clip(loop, 0.0, 1.0) for loop in made)      # past it by rounding only
+        return made
 
     @staticmethod
     def _point_in_polygon(
@@ -9111,12 +9554,18 @@ class GeometryModel:
             if exact is not None:
                 return exact
         point = self.face_point(face_id, u0, v0)
-        du = self.face_point(face_id, min(1.0, u0 + step), v0) - point
-        dv = self.face_point(face_id, u0, min(1.0, v0 + step)) - point
+        # A plane, a cylinder and a cone go on past 0..1, and a face with them: the step is an ordinary one there. Any
+        # other surface stays at its end.
+        goes_on = False
+        if not (0.0 <= u0 <= 1.0 and 0.0 <= v0 <= 1.0):
+            face = self._faces[face_id]
+            goes_on = type(face.parameterization if face.parameterization is not None else face.surface) in (Plane, Cylinder, Cone)
+        du = self.face_point(face_id, u0 + step if goes_on and u0 > 1.0 else min(1.0, u0 + step), v0) - point
+        dv = self.face_point(face_id, u0, v0 + step if goes_on and v0 > 1.0 else min(1.0, v0 + step)) - point
         if last < u0 < 1.0 or float(np.linalg.norm(du)) <= 0.0:
-            du = point - self.face_point(face_id, max(0.0, u0 - step), v0)
+            du = point - self.face_point(face_id, u0 - step if goes_on and u0 < 0.0 else max(0.0, u0 - step), v0)
         if last < v0 < 1.0 or float(np.linalg.norm(dv)) <= 0.0:
-            dv = point - self.face_point(face_id, u0, max(0.0, v0 - step))
+            dv = point - self.face_point(face_id, u0, v0 - step if goes_on and v0 < 0.0 else max(0.0, v0 - step))
         normal = np.cross(du, dv)
         length = float(np.linalg.norm(normal))
         if length <= 0.0:
