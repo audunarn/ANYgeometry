@@ -2,8 +2,9 @@
 
 The normal worker route records every object that the planner and its workers can reach (``LoadedManifest``) and declines
 when there are more than 120,000. Planning is then still correct, but it runs without worker processes, and only the
-record of the run says so. Main e4300703 needs 98,615. The owner raised the bound from 100,000 to 120,000 on 2026-12-30
-(decision 333). This test fails from 108,000 (90 %), while there is still time to act.
+record of the run says so. Main e4300703 needs 98,780 (98,615 without a model; the size of the model does not matter).
+The owner raised the bound from 100,000 to 120,000 on 2026-12-30 (decision 333). This test fails from 108,000 (90 %),
+while there is still time to act.
 """
 import json
 import os
@@ -20,8 +21,12 @@ SOURCE = pathlib.Path(_planning_manifest.__file__).resolve()
 BOUND, WARNING = 120000, 108000
 PROBE = r'''
 import json
+from anygeometry import GeometryModel
+from anygeometry._planning_executor import freeze_model, thaw_model
 from anygeometry._planning_manifest import LoadedManifest
-manifest = LoadedManifest(include_host=True)
+model = GeometryModel()
+model.add_plate(model.add_points(((0., 0., 0.), (4., 0., 0.), (4., 3., 0.), (0., 3., 0.))))
+manifest = LoadedManifest(thaw_model(freeze_model(model)), include_host=True)      # as for a real plan
 parts = {'common': manifest.callables, **manifest.roles}
 print(json.dumps(dict(nodes=manifest.nodes, edges=max(part.graph['assembled_edges'] for part in parts.values()),
                       parts={name: part.nodes for name, part in parts.items()})))
