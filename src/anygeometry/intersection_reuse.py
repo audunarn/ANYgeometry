@@ -70,13 +70,13 @@ calculated geometry with another rounding mode or without denormal numbers befor
 the memo tables of the package (quadrature rules, bounds, constants) keep such values, so there a plan depends on that
 history also without a store. A reused step then has the values of the process that calculated it.
 
-Cancellation. The callback is asked once for a reused step, more often for a calculated one, and again for a pair that is
-calculated a second time with the model. So a plan with a store asks it another number of times, mostly fewer, and at
-other moments. A callback that cancels or raises at its n-th call, or after some time, can end one of the two calls and
-not the other: a plan that is finished sooner is not cancelled. For the same reason a callback that changes the model
-and puts it back before the call ends can meet other steps with a store than without, and the two plans can differ (a
-change that is not put back is refused in both). What such a call stores is right: later calls get
-the plan of a call without a store.
+Cancellation. The callback is asked once for a reused step; a calculated one asks it as often as its own work does,
+which can be never or many times. So a store can raise or lower the number of times it is asked, and changes when. A
+callback that cancels or raises at its n-th call, or after some time, can end one of the two calls and not the other:
+a plan that is finished sooner is not cancelled. For the same reason a callback that changes the model and puts it
+back before the call ends can meet other steps with a store than without, and the two plans can differ (a change that
+is not put back is refused in both). What such a call stores is right: later calls get the plan of a call without a
+store.
 
 Bytes. ``from_bytes`` finds damage and foreign installations, not forgery: whoever can write the bytes can write the
 results in them. They are a cache between processes of one user, not a file format. Read only what your own program
