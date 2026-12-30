@@ -6,6 +6,7 @@ library; the bad ones are the same models with one thing wrong, or shapes whose 
 """
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 import math
 
@@ -58,6 +59,12 @@ def test_a_plate_cut_along_two_branches_audits_clean():
         model.add_sheet((face,))
     cut(model)
     assert_clean(model)
+    plates, shells = ([i for i, face in model.faces.items() if is_plate(face) is kind] for kind in (True, False))
+    paths = {i: {(edge.curve.path) for use in model.faces[i].loop if isinstance((edge := model.edges[use.edge]).curve, PlaneNurbsCurve)}
+             for i in plates}
+    assert sorted(map(len, paths.values())) == [1, 1, 2]                 # the piece between the branches has both
+    middle = max(paths, key=lambda i: len(paths[i]))
+    assert [face_face(model, middle, shell, 1e-9, Work()) for shell in shells] == [True]*3
 
 
 def test_leaning_plates_close_together_audit_clean():
@@ -159,6 +166,8 @@ def test_a_plate_that_crosses_too_flatly_is_reported():
         model.add_sheet((face,))
     cut(model)
     assert len(model.faces) > 2 and problems(model)
+    faces = {kind: [i for i, face in model.faces.items() if is_plate(face) is kind] for kind in (True, False)}
+    assert {face_face(model, a, b, 1e-9, Work()) for a in faces[True] for b in faces[False]} == {None}
 
 
 # ------------------------------------------------------------------------------------------- shapes on one plane, by hand
@@ -266,6 +275,44 @@ def test_an_edge_that_comes_back_to_the_face_is_refused(bend, clean):
     assert (edge_face(model, edge, face, TOL, Work()) is True) is clean
 
 
+def test_an_edge_in_a_corner_of_more_than_180_degrees_is_refused():
+    """The edge leaves between the two sides of a notch: no single direction has the edge on one side and the face on the other."""
+    from anygeometry._same_support_audit import edge_face_clean, faces_clean
+    square = [(-128, -128), (0, -128), (0, 0), (128, 0), (128, 128), (-128, 128)]
+    for ring, end, clean in ((square, (128, -128), False), (square[2:], (128, -128), True), (square[2:], (0, -128), True),
+                             ([(0, 0), (128, 0), (128, 128), (-128, 128), (-128, 0)], (0, -128), False)):
+        model, (face,) = polygons(ring)
+        corner = next(v for v in model.vertices if not any(model.vertex_position(v)))
+        edge = model.add_line(corner, model.add_point(end[0]*TOL, end[1]*TOL, 0.))
+        assert edge_face_clean(model, edge, model.faces[face], TOL, Work()) is clean
+        assert (edge_face(model, edge, face, TOL, Work()) is True) is clean
+    # two faces may meet there: their contract has no direction, only the 8 tolerances about the corner
+    model, faces = polygons(square, [(0, 0), (60, -128), (128, -60)])
+    assert faces_clean(model, *(model.faces[i] for i in faces), TOL, Work())
+
+
+def test_a_flat_crossing_at_a_shared_corner_is_refused():
+    """In tolerances, the plate (0, 0), (128, 64), (128, 128) at z = 0 and the shell z = 5 y/32, y >= 0, share one corner. (9, 5, 0) and
+    (9, 5, 25/32) are 25/32 apart and more than 10 from it. Where the shell is steep, the same pair is clean."""
+    for slope, clean in ((5/32, False), (4., True)):
+        model = GeometryModel()
+        shell = add_face(model, NurbsSurface(1, 1, (0., 0., 1., 1.), (0., 0., 1., 1.), tuple(tuple(
+            (x*TOL, y*TOL, slope*y*TOL) for y in (-128., 128.)) for x in (0., 256.))), ((0., .5), (1., .5), (1., 1.), (0., 1.)))
+        corner = next(v for v in model.vertices if float(np.linalg.norm(model.vertex_position(v))) < 1e-12)
+        plate = model.add_plate([corner, model.add_point(128*TOL, 64*TOL, 0.), model.add_point(128*TOL, 128*TOL, 0.)])
+        assert (face_face(model, plate, shell, TOL, Work()) is True) is clean
+
+
+def test_a_plug_in_a_hole_of_a_plate():
+    from anygeometry._same_support_audit import faces_clean
+    outer, inner = [(-100, -100), (100, -100), (100, 100), (-100, 100)], [(-30, -30), (30, -30), (30, 30), (-30, 30)]
+    for holes in (True, False):
+        model, (plate, plug) = polygons(outer, inner)
+        if holes:
+            model._put_entity('face', replace(model.faces[plate], holes=(model.faces[plug].loop,)))
+        assert faces_clean(model, model.faces[plate], model.faces[plug], TOL, Work()) is holes
+
+
 # ---------------------------------------------------------------------------------------------------- pieces of one shell
 def drop(gap):
     """A shell bent round to a drop: its two ends u = 0 and u = 1 are ``gap`` apart."""
@@ -332,6 +379,53 @@ def test_the_verdict_and_the_work_do_not_depend_on_what_was_remembered():
     assert all(counts)
 
 
+def test_curve_boxes_are_charged_as_if_nothing_were_remembered():
+    """Also where the process has dropped the arcs of a section curve in between, so that they are built and charged again."""
+    from anygeometry.section_audit import edge_edge
+    from anygeometry.support_curves import _SECTIONS
+    model, _shell, _plates = frames((1.,))
+    cut(model)
+    section = next(i for i, edge in model.edges.items() if isinstance(edge.curve, PlaneNurbsCurve))
+    ends = {model.edges[section].start, model.edges[section].end}
+    others = [i for i, edge in model.edges.items() if i != section and ends & {edge.start, edge.end}]
+    memory = {}
+    for dropped in (False, True, True):
+        for other in others:
+            works = [Work(), Work()]
+            works[1].memory = memory
+            for work in works:
+                if dropped:
+                    _SECTIONS.clear()
+                assert edge_edge(model, section, other, 1e-9, work) is True
+            assert len({(work.boxes, work.subdivisions) for work in works}) == 1
+            tight = Work(max_boxes=works[0].boxes-1)
+            tight.memory = memory
+            if dropped:
+                _SECTIONS.clear()
+            assert edge_edge(model, section, other, 1e-9, tight) is None
+
+
+def test_the_depth_limit_holds_also_for_what_was_remembered():
+    from anygeometry._same_support_audit import _near_is_local
+    memory = {}
+    for depth, answer in ((32, True), (1, False), (32, True)):
+        work = Work(max_depth=depth)
+        work.memory = memory
+        assert _near_is_local(drop(.1), ((0., 1.), (0., 1.)), 16e-9, work) is answer and work.subdivisions > 0
+
+
+def test_a_surface_with_very_small_weights_has_sound_hulls():
+    from anygeometry._same_support_audit import _Cells
+    for weight in (1., 5e-324, 1e300):
+        surface = NurbsSurface(1, 1, (0., 0., 1., 1.), (0., 0., 1., 1.), (((0., 0., 0.), (0., .5, 0.)), ((.5, 0., 0.), (.5, .5, 0.))),
+                               ((weight,)*2,)*2)
+        cells = _Cells(surface)
+        low, high = cells.hull(((0., 1.), (0., 1.)))
+        centre = [float(value) for value in cells.centre]
+        assert all(a+c <= 0. and b+c >= top for a, b, c, top in zip(low, high, centre, (.5, .5, 0.)))
+        assert cells.local(((0., 1.), (0., 1.)))
+
+
 def test_a_budget_that_runs_out_refuses():
     model, _shell, _plates = frames((1.,))
     cut(model)
@@ -364,6 +458,9 @@ def test_a_part_of_the_chart_box_beyond_the_trim_is_told_apart():
     with _charging(work):
         def outside(u0, u1, v0, v1):
             return outside_face(model, face, ((u0, u1), (v0, v1)), 1e-9, work)
+        shallow = Work(max_depth=1)
+        assert not outside_face(model, face, ((.7, .72), (.32, .33)), 1e-9, shallow) and outside(.7, .72, .32, .33)
+        assert work.subdivisions > 0
         assert outside(.6, .9, .6, .9) and outside(.15, .2, .15, .2)      # beyond the slope, in the hole
         assert not outside(.6, .9, .3, .9) and not outside(.02, .05, .02, .05) and not outside(.5, .9, .5, .9)
         assert not outside(.0, .9, .0, .9)

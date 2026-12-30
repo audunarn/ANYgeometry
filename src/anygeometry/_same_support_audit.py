@@ -4,26 +4,37 @@ The contract is that of ``section_audit``, unchanged. Two faces: points closer t
 tolerances of a shared vertex or edge. An edge and a face: such points of the edge lie in its certified departure from a shared
 vertex, within ``JOINT_BALL`` tolerances; after it the edge is farther than the tolerance from the whole face.
 
-The proof, for pieces ``F`` and ``G`` of a support ``S`` (chart map; a plane is its own chart):
+The proof, for pieces ``F`` and ``G`` of a support ``S`` (chart map; a plane is its own chart). Lengths are in tolerances.
 
 ``g`` bounds the distance of the stored vertices from the ends of the edges, and of straight edges from the plane (``_Support.gap``;
-refused above half a tolerance). It adds at most ``4 g`` to a distance along the support, so ``near`` is ``STRETCH`` tolerances and ``4 g``.
+refused above 1/2). The boundary of a face is its edges and, between the ends of consecutive ones, straight closures in the chart.
+A closure joins two points ``2 g`` apart, so each of its points is within ``STRETCH g`` of an end of an edge. ``near`` is ``STRETCH + 4 g``
+(``1 + 4 g`` on a plane), ``ball`` is ``JOINT_BALL - near``, and ``4 g`` pays for one closure on each face (``2 STRETCH g``), or on a plane
+also for the two heights (``2 g``).
 
 1. *Near in space is near along the support* (``_near_is_local``; NURBS supports only). Any two chart points whose images are
-   within ``LOCAL_REACH`` tolerances span a chart rectangle on which ``|DS(x) d - D d| <= EPS |D d|`` for one matrix ``D`` and all
+   within ``LOCAL_REACH`` span a chart rectangle on which ``|DS(x) d - D d| <= EPS |D d|`` for one matrix ``D`` and all
    ``d``. The image of the chart segment between them is then at most ``STRETCH = (1 + EPS)/(1 - EPS)`` times as long as their
-   distance in space.
-2. *Edges.* Every edge of ``F`` that is not an edge of ``G`` is farther than ``near`` from every edge of ``G``, except in departures from shared vertices: both leave along a separating direction,
-   strictly monotone, within ``ball`` tolerances (``_apart``, the rule of ``section_audit._joint_curves``). One point of the edge
-   is certified outside ``G``, so the edge is outside ``G`` but for the departures. The same with ``F`` and ``G`` exchanged.
+   distance in space, and along it the distance in space from its start grows.
+2. *Edges.* Every edge of ``F`` that is not an edge of ``G`` is farther than ``near`` from every edge of ``G``, except in departures from
+   shared vertices: both leave along a separating direction, strictly monotone, within ``ball`` (``_apart``, the rule of
+   ``section_audit._joint_curves``). One point of the edge is certified outside ``G``, so the edge is outside ``G`` but for the
+   departures. The same with ``F`` and ``G`` exchanged.
 3. *Sides.* At each shared edge the two faces lie on opposite sides (signed chart areas of their loops).
 
-By 2 and 3 the boundary of the common part of ``F`` and ``G`` lies in the balls about the shared vertices. The balls are disjoint, and in
-the chart each is star-shaped about its vertex by 1, so what is outside them is connected, and the common part, being bounded, lies in the
-balls. Let ``p`` in ``F`` and ``q`` in ``G`` be closer than the tolerance. The path between them along the support is at most ``STRETCH``
-tolerances long. It meets the common part, or it leaves ``F`` at a point ``c`` and enters ``G`` at a point ``d``. If ``c`` or ``d`` is on
-a shared edge, ``p`` or ``q`` is within ``near`` of it. Otherwise both are in a departure by 2. As ``ball + near <= JOINT_BALL``, the
-points are in the joint band. For an edge and a face the path from the edge meets the face's boundary, and 2 applies directly.
+*An edge and a face.* A path of length ``STRETCH`` leads from a near point of the edge to the face and meets the face's boundary, so the
+point is within ``near`` of a boundary edge: it is in a departure by 2. Here all boundary edges at the shared vertex take the same
+direction (``_direction``), so the edge and the face as a whole leave on its two sides, as the contract asks.
+
+*Two faces.* Let ``U`` be the interior of the common part of ``F`` and ``G``. No point of a shared edge away from its ends is on the
+boundary of ``U`` by 3, so by 2 that boundary is in the departures and closures at the shared vertices: within ``ball + 2 g`` of the
+vertex. Take the chart segments to those points from the end of an edge at the vertex: a compact star, by 1 within ``ball + 2 g`` of the vertex
+too. The stars of different vertices are disjoint (the vertices are more than ``2 JOINT_BALL`` apart), so the plane without them is
+connected, and ``U``, being bounded, lies in them. Now let ``p`` in ``F`` and ``q`` in ``G`` be closer than the tolerance. The path between
+them, at most ``STRETCH`` long, meets the common part, or it leaves ``F`` at a boundary point ``c`` and enters ``G`` at a boundary point ``d``.
+In the first case ``p`` and ``q`` are within ``STRETCH + ball + 2 g`` of a shared vertex, or within ``STRETCH`` of a shared edge. In the second,
+if ``c`` or ``d`` belongs to a shared edge, ``p`` and ``q`` are within ``near`` of it; otherwise the edges of ``c`` and ``d`` are within ``near`` of each
+other there, so both points are in a departure by 2, and ``p`` and ``q`` within ``ball + near`` of the vertex. That is at most ``JOINT_BALL``.
 
 Everything is refused (``False``) that is not certified. Work is charged as in ``section_audit``; results kept for later pairs of
 one audit (``Work.memory``) are charged again, so the verdict does not depend on the order of the pairs.
@@ -36,6 +47,7 @@ import math
 import numpy as np
 
 from ._audit_memory import remembered
+from .plane_nurbs import PlaneNurbsNotCertified
 from .section_audit import (JOINT_BALL, _box_gap2, _curve_of, _definitely_close, _dot, _ex, _norm_up, _offsets, _Piece, _Section,
                             _within)
 
@@ -78,6 +90,9 @@ class _Cells:
         weights = _patches(surface, (zero,) * 3, Fraction(-1))
         self.centre = [Fraction(float(v)) for v in np.mean(np.asarray(surface.controls, dtype=float).reshape(-1, 3), axis=0)]
         axes = [_patches(surface, tuple(Fraction(int(i == k)) for i in range(3)), self.centre[k]) for k in range(3)]
+        scale = max(value for part in weights for row in part.coefficients for value in row)        # exact: the weights end at 1
+        if scale <= 0:
+            raise PlaneNurbsNotCertified('a weight is not positive')
         self.patches = []
         ranges = [tuple(Fraction(v) for v in r) for r in (surface.u_range, surface.v_range)]
         for parts in zip(*axes, weights):
@@ -91,7 +106,7 @@ class _Cells:
                 if Fraction(span[1]) < high:
                     span[1] = math.nextafter(span[1], math.inf)
                 spans.append(tuple(span))
-            net = np.array([[[float(value) for value in row] for row in part.coefficients] for part in parts]).transpose(1, 2, 0)
+            net = np.array([[[float(value / scale) for value in row] for row in part.coefficients] for part in parts]).transpose(1, 2, 0)
             self.patches.append((spans, net))
         steps = max(net.shape[0] + net.shape[1] for _spans, net in self.patches)
         largest = max(float(np.max(np.abs(net))) for _spans, net in self.patches)
@@ -209,6 +224,7 @@ def _near_is_local(surface, region, distance, work) -> bool:
                 continue
             if level >= min(_MAX_LEVEL, own.max_depth):
                 return False
+            own.subdivisions += 1
             if first == second:
                 parts = _quarters(first)
                 pending += [(parts[i], parts[j], level + 1) for i in range(4) for j in range(i, 4)]
@@ -225,7 +241,10 @@ def _curve(model, edge_id, work):
     key = 'curve', edge_id
     if key not in work.memory:
         work.memory[key] = _curve_of(model, edge_id)
-    return work.memory[key]
+    curve = work.memory[key]
+    if isinstance(curve, _Section):
+        curve.curve._arcs()                                             # charged to the pair where the process forgot them
+    return curve
 
 
 def _box(curve, a, b, work):
@@ -253,9 +272,10 @@ def _departure(curve, a, b, at_start, x, w, limit, side, slope, radius2, work) -
     return False
 
 
-def _departs(first, pa, second, pb, vertex, near, ball, work) -> bool:
-    """Both pieces leave the shared vertex on opposite sides of a direction ``w``, strictly monotone; the stretches where they may be
-    within ``near`` of each other lie within ``ball`` of the vertex (``section_audit._joint_curves`` with these two lengths)."""
+def _departs(first, pa, second, pb, vertex, near, ball, work, w=None) -> bool:
+    """Both pieces leave the shared vertex on opposite sides of a direction ``w`` (default: between their tangents), strictly
+    monotone; the stretches where they may be within ``near`` of each other lie within ``ball`` of the vertex
+    (``section_audit._joint_curves`` with these two lengths). ``first`` leaves against ``w``."""
     x = _ex(first.model.vertices[vertex].position)
     pieces = []
     for curve, (a, b) in ((first, pa), (second, pb)):
@@ -265,7 +285,7 @@ def _departs(first, pa, second, pb, vertex, near, ball, work) -> bool:
         if not norm or not math.isfinite(norm):
             return False
         pieces.append((curve, a, b, at_start, (tangent if at_start else -tangent) / norm, norm))
-    w = pieces[1][4] - pieces[0][4]
+    w = pieces[1][4] - pieces[0][4] if w is None else np.asarray(w)
     if not np.all(np.isfinite(w)) or float(np.linalg.norm(w)) <= 1e-12:
         return False
     exact, offsets = _ex(w), Fraction(0)
@@ -284,14 +304,16 @@ def _departs(first, pa, second, pb, vertex, near, ball, work) -> bool:
     return True
 
 
-def _apart(model, first_id, second_id, near, ball, work) -> bool:
-    """The edges are farther than ``near`` from each other but in certified departures from shared vertices within ``ball``."""
-    first_id, second_id = sorted((first_id, second_id))
-    return remembered(work, ('apart', first_id, second_id, near, ball),
-                      lambda own: _are_apart(model, first_id, second_id, near, ball, own))
+def _apart(model, first_id, second_id, near, ball, work, directions=()) -> bool:
+    """The edges are farther than ``near`` from each other but in certified departures from shared vertices within ``ball``.
+    ``directions``: ``(vertex, w)``, where the second edge must leave along ``w`` and the first against it."""
+    if not directions:
+        first_id, second_id = sorted((first_id, second_id))
+    return remembered(work, ('apart', first_id, second_id, near, ball, directions),
+                      lambda own: _are_apart(model, first_id, second_id, near, ball, own, dict(directions)))
 
 
-def _are_apart(model, first_id, second_id, near, ball, work) -> bool:
+def _are_apart(model, first_id, second_id, near, ball, work, directions) -> bool:
     first, second = _curve(model, first_id, work), _curve(model, second_id, work)
     if first is None or second is None:
         return False
@@ -306,7 +328,7 @@ def _are_apart(model, first_id, second_id, near, ball, work) -> bool:
 
     def joint(pa, pb, vertex):
         if (pa, pb, vertex) not in joints:
-            joints[pa, pb, vertex] = _departs(first, pa, second, pb, vertex, near, ball, work)
+            joints[pa, pb, vertex] = _departs(first, pa, second, pb, vertex, near, ball, work, directions.get(vertex))
         return joints[pa, pb, vertex]
 
     pending = [((0., 1.), (0., 1.), 0)]
@@ -338,6 +360,26 @@ def _are_apart(model, first_id, second_id, near, ball, work) -> bool:
             for b in ((pb[0], .5 * sum(pb)), (.5 * sum(pb), pb[1])):
                 pending.append((a, b, level + 1))
     return True
+
+
+def _direction(curve, vertex, others):
+    """A direction along which ``curve`` leaves the vertex and all the ``others`` leave it backwards, with the largest smallest
+    slope that one or two of the tangents give; ``None``: no such direction, as in a corner of 180 degrees or more."""
+    units = []
+    for item in (curve, *others):
+        parameter = item.end_param(vertex)
+        tangent = item.tangent(parameter)
+        norm = float(np.linalg.norm(tangent))
+        if not norm or not math.isfinite(norm):
+            return None
+        units.append(tangent / norm if (parameter == 0.) == (item is curve) else -tangent / norm)
+    best, slope = None, 1e-6
+    for i, a in enumerate(units):
+        for b in units[i:]:
+            norm = float(np.linalg.norm(a + b))
+            if norm > 1e-6 and min(float(unit @ (a + b)) for unit in units) > slope * norm:
+                best, slope = a + b, min(float(unit @ (a + b)) for unit in units) / norm
+    return None if best is None else tuple(map(float, best))
 
 
 # ------------------------------------------------------------------ the support and its faces
@@ -419,12 +461,22 @@ class _Support:
             return True
         return any(answer is True for answer in answers)
 
-    def edge_outside(self, edge_id, face) -> bool:
-        """Step 2 for one edge that is no edge of the face."""
-        for _index, item in _uses(face):
-            if not _apart(self.model, edge_id, item.edge, self.near, self.ball, self.work):
-                return False
+    def edge_outside(self, edge_id, face, one_direction=False) -> bool:
+        """Step 2 for one edge that is no edge of the face; ``one_direction``: the same at a vertex for all edges of the face."""
         curve = _curve(self.model, edge_id, self.work)
+        edges = sorted({item.edge for _index, item in _uses(face)})
+        ends = {edge: {self.model.edges[edge].start, self.model.edges[edge].end} for edge in edges}
+        directions = {}
+        if one_direction:
+            for vertex in {curve.start, curve.end}:
+                there = [_curve(self.model, edge, self.work) for edge in edges if vertex in ends[edge]]
+                directions[vertex] = _direction(curve, vertex, there) if there else None
+                if there and directions[vertex] is None:
+                    return False
+        for edge in edges:
+            own = tuple((vertex, directions[vertex]) for vertex in sorted(ends[edge] & set(directions)))
+            if not _apart(self.model, *((edge, edge_id) if own else (edge_id, edge)), self.near, self.ball, self.work, own):
+                return False
         vertices = {self.model.oriented_start_vertex(item) for _index, item in _uses(face)}
         middle = _box(curve, .5, .5, self.work)
         for vertex in {curve.start, curve.end} & vertices:              # the point must lie after the departures
@@ -524,7 +576,66 @@ def edge_face_clean(model, edge_id, face, tolerance, work) -> bool:
     """An edge lying on a face's support, and no edge of the face, against the face."""
     support = _Support(model, face, tolerance, work, edge_id)
     return (support.valid and support.is_local(face, curve=_curve(model, edge_id, work))
-            and support.edge_outside(edge_id, face))
+            and support.edge_outside(edge_id, face, one_direction=True))
+
+
+def section_outside(model, piece, face, clearance, radius, vertices, tolerance, work) -> bool:
+    """Whether every point of ``piece``, a section in the plane of the face, is outside the face and farther than ``clearance``
+    tolerances from it, or within ``radius`` tolerances of one of the ``vertices``.
+
+    The piece is cut until each part is in such a ball or clear of the boundary; one point of each run of clear parts is
+    outside the face. Edges of the face on the same path are left out: the path is simple, and they may not overlap the piece."""
+    support = _Support(model, face, tolerance, work)
+    if not support.flat or not support.valid:
+        return False
+    own, (low, high) = (piece.plane_record, piece.surface, piece.path), sorted(piece.domain)
+    others = []
+    for edge in sorted(support.edges):
+        curve = _curve(model, edge, work)
+        if isinstance(curve, _Section) and (curve.curve.plane_record, curve.curve.surface, curve.curve.path) == own:
+            start, end = sorted(curve.curve.domain)
+            if min(high, end) > max(low, start):
+                return False
+        else:
+            others.append(curve)
+    curve = _Piece(model, piece, -1, -2)
+    clear = clearance * support.tolerance + support.near - support.tolerance
+    centres = [_ex(model.vertices[vertex].position) for vertex in sorted(vertices)]
+    pending, runs = [((0., 1.), [(other, (0., 1.)) for other in others], 0)], []
+    while pending:                                                      # in the order of the parameter
+        part, near, level = pending.pop()
+        if not work.take():
+            return False
+        box = curve.box(*part)
+        if any(_within(box, centre, (radius * support.tolerance) ** 2) for centre in centres):
+            continue
+        close = []
+        for other, span in near:
+            if not work.take():
+                return False
+            if _box_gap2(box, _box(other, *span, work)) <= clear * clear:
+                close.append((other, span))
+        if not close:
+            if runs and runs[-1][1] == part[0]:
+                runs[-1][1] = part[1]
+            else:
+                runs.append(list(part))
+            continue
+        middle = .5 * sum(part)
+        point = curve.point(middle)
+        beyond = all(float(np.linalg.norm(point - np.asarray([float(x) for x in centre]))) > float(radius * support.tolerance) * 1.001
+                     for centre in centres)
+        if level >= min(40, work.max_depth) or beyond and any(
+                _definitely_close(point, other.point(.5 * sum(span)), float(clear)) for other, span in close):
+            return False
+        work.subdivisions += 1
+        halves = []
+        for other, span in close:                                       # pieces far smaller than the clearance decide nothing more
+            size = max(high - low for low, high in zip(*_box(other, *span, work)))
+            halves += [(other, span)] if 16 * size < clear else [
+                (other, (span[0], .5 * sum(span))), (other, (.5 * sum(span), span[1]))]
+        pending += [((middle, part[1]), halves, level + 1), ((part[0], middle), halves, level + 1)]
+    return all(support.outside(curve, .5 * sum(run), face) for run in runs)
 
 
 def section_beyond(model, piece, face, tolerance, work) -> bool:
@@ -532,7 +643,7 @@ def section_beyond(model, piece, face, tolerance, work) -> bool:
     face. It is farther than the path along the support for that distance from every boundary edge, and one point is outside."""
     support = _Support(model, face, tolerance, work)
     curve = _Piece(model, piece, -1, -2)
-    if support.flat or not support.valid or piece.surface != face.surface or not support.is_local(face, curve=curve):
+    if support.flat or not support.valid or piece.surface != face.surface:
         return False
     reach = support.near + (JOINT_BALL - 1) * STRETCH * support.tolerance
     pending = [((0., 1.), _curve(model, edge, work), (0., 1.), 0) for edge in sorted(support.edges)]
@@ -542,9 +653,10 @@ def section_beyond(model, piece, face, tolerance, work) -> bool:
             return False
         if _box_gap2(curve.box(*own), _box(other, *span, work)) > reach * reach:
             continue
-        if level >= 16:                                                 # pieces of 2**-16: not worth going on
+        if level >= min(16, work.max_depth) or _definitely_close(       # pieces of 2**-16: not worth going on
+                curve.point(.5 * sum(own)), other.point(.5 * sum(span)), float(reach)):
             return False
         work.subdivisions += 1
         pending += [(a, other, b, level + 1) for a in ((own[0], .5 * sum(own)), (.5 * sum(own), own[1]))
                     for b in ((span[0], .5 * sum(span)), (.5 * sum(span), span[1]))]
-    return support.outside(curve, .5, face)
+    return support.is_local(face, curve=curve) and support.outside(curve, .5, face)

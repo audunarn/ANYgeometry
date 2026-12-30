@@ -829,10 +829,8 @@ def face_face(model, first_id: int, second_id: int, tolerance: float, work: Work
     point of the NURBS face within the tolerance of the plane reaches the exact section along a certified
     monotone chart line within ``JOINT_BALL tol``, so its points within the tolerance of the plane face lie
     within the band of the shared edges (the section elsewhere being cleared by (1); near a shared corner
-    the clearance's own joint stretches reach JOINT_BALL (JOINT_BALL + 1) tolerances). In (1) a part of the section may instead
-    be farther than ``JOINT_BALL`` tolerances from the NURBS face (``section_beyond``): the points of (2) belong to that face, so
-    their way of at most ``JOINT_BALL tol`` cannot end there. Without shared edges (1) and either (2), or every surface patch of
-    the NURBS face's chart box farther than the tolerance from the plane."""
+    the clearance's own joint stretches reach JOINT_BALL (JOINT_BALL + 1) tolerances). Without shared edges every surface patch of the NURBS face's chart
+    box must be farther than the tolerance from the plane. What this refuses may pass ``_plane_shell_apart``."""
     from .surfaces import Plane
     from .nurbs import NurbsSurface
     from .section_faces import _cross, _exact, _same_plane
@@ -855,43 +853,70 @@ def face_face(model, first_id: int, second_id: int, tolerance: float, work: Work
               and model.edges[e].curve.surface == surface and _same_plane(plane, model.edges[e].curve)]
     if len({curve.plane_record for curve in shared}) > 1:
         return None
-    from ._same_support_audit import section_beyond
+    arguments = model, first, second, shared, shared_vertices, tolerance, work
     try:
         with _charging(work):
             paths = _paths(shared[0].plane if shared else plane, surface)
             if paths is None:
                 return None
-            for path in paths:
-                covering = sorted(sorted(curve.domain) for curve in shared
-                                  if curve.plane_record == path.plane_record and curve.path == path.path)
-                uncovered, reach = [], 0.0
-                for low, high in covering:
-                    if low > reach:
-                        uncovered.append((reach, low))
-                    reach = max(reach, high)
-                if reach < 1.0:
-                    uncovered.append((reach, 1.0))
-                # parts of the section outside the shared edges must lie outside the plane face (B1-P5b:
-                # the plane cuts the whole support, the faces only between their trims)
-                for low, high in uncovered:
-                    piece = path.subcurve(low, high)
-                    if not _outside_plane_face(model, first, piece, (JOINT_BALL + 1) * tolerance, work, shared_vertices,
-                                               tolerance) and not section_beyond(model, piece, second, tolerance, work):
-                        return None
-            if shared:
-                n = _cross(_exact(plane.u_vector), _exact(plane.v_vector))
-                d = _dot(n, _exact(plane.origin))
-                return True if _descent_band_clean(surface, _face_chart_box(model, second), n, d, tolerance,
-                                                   work) else None
-            n = _cross(_exact(plane.u_vector), _exact(plane.v_vector))
-            d = _dot(n, _exact(plane.origin))
-            # nothing shared: certified farther than the tolerance (no patch may approach the plane), or the band as above:
-            # its points lead to the exact section, which is clear of one of the faces
-            box = _face_chart_box(model, second)
-            return True if (_surface_band_clean(surface, box, n, d, tolerance, work, allow_crossing=False)
-                            or _descent_band_clean(surface, box, n, d, tolerance, work)) else None
+            return True if _plane_shell_clean(*arguments, paths) or _plane_shell_apart(*arguments, paths) else None
     except PlaneNurbsNotCertified:
         return None
+
+
+def _uncovered(paths, shared):
+    """The parts of the section paths outside the shared edges."""
+    for path in paths:
+        covering = sorted(sorted(curve.domain) for curve in shared
+                          if curve.plane_record == path.plane_record and curve.path == path.path)
+        reach = 0.0
+        for low, high in covering:
+            if low > reach:
+                yield path.subcurve(reach, low)
+            reach = max(reach, high)
+        if reach < 1.0:
+            yield path.subcurve(reach, 1.0)
+
+
+def _plane_shell_clean(model, first, second, shared, shared_vertices, tolerance, work, paths) -> bool:
+    from .section_faces import _cross, _exact
+    plane, surface = first.surface, second.surface
+    try:
+        # parts of the section outside the shared edges must lie outside the plane face (B1-P5b:
+        # the plane cuts the whole support, the faces only between their trims)
+        for piece in _uncovered(paths, shared):
+            if not _outside_plane_face(model, first, piece, (JOINT_BALL + 1) * tolerance, work, shared_vertices, tolerance):
+                return False
+        n = _cross(_exact(plane.u_vector), _exact(plane.v_vector))
+        d = _dot(n, _exact(plane.origin))
+        if shared:
+            return _descent_band_clean(surface, _face_chart_box(model, second), n, d, tolerance, work)
+        # nothing shared: certified farther than the tolerance (no patch may approach the plane)
+        return _surface_band_clean(surface, _face_chart_box(model, second), n, d, tolerance, work, allow_crossing=False)
+    except PlaneNurbsNotCertified:
+        return False
+
+
+def _plane_shell_apart(model, first, second, shared, shared_vertices, tolerance, work, paths) -> bool:
+    """The band of ``face_face`` with its true reach, for more pairs. All in tolerances.
+
+    Let ``p`` in the NURBS face be closer than 1 to ``q`` in the plane face. ``p`` reaches the exact section at a point ``s`` within
+    ``reach`` (``_descent_band_clean``). Then ``s`` is on a shared edge; or on a part of the section that is farther than ``JOINT_BALL`` from
+    the NURBS face (``section_beyond``), which is impossible; or on a part that is outside the plane face and farther than
+    ``reach + 1`` from it but within ``JOINT_BALL - 1 - reach`` of a shared vertex (``section_outside``), so ``p`` and ``q`` are within
+    ``JOINT_BALL`` of the vertex.
+    Where such a part goes on from a shared edge of its own path, the way in the plane from ``s`` to ``q`` may cross that edge: within
+    ``reach + 1`` of ``s`` and of ``q``, and within ``2 reach + 1 <= JOINT_BALL`` of ``p``."""
+    from ._same_support_audit import section_beyond, section_outside
+    from .section_faces import _cross, _exact
+    n = _cross(_exact(first.surface.u_vector), _exact(first.surface.v_vector))
+    d, box = _dot(n, _exact(first.surface.origin)), _face_chart_box(model, second)
+    pieces = [piece for piece in _uncovered(paths, shared) if not section_beyond(model, piece, second, tolerance, work)]
+    for reach in (Fraction(3), Fraction(9, 4), Fraction(7, 4), Fraction(5, 4)):             # the band is easier, the corners harder first
+        if all(section_outside(model, piece, first, reach + 1, JOINT_BALL - 1 - reach, shared_vertices, tolerance, work)
+               for piece in pieces):
+            return _descent_band_clean(second.surface, box, n, d, tolerance, work, reach)
+    return False
 
 
 def _outside_plane_face(model, face, piece, tolerance, work, shared_vertices=(), joint_tolerance=None) -> bool:
@@ -1176,7 +1201,7 @@ def _cross(a, b):
     return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
 
 
-def _descent_band_clean(surface, chart_box, n, d, tolerance, work) -> bool:
+def _descent_band_clean(surface, chart_box, n, d, tolerance, work, reach=JOINT_BALL) -> bool:
     """The band certificate for a NURBS face against the plane ``n . X = d`` (P4e-3, review P4e round 1).
 
     The face's chart box is cut into knot rectangles. Each is farther than the tolerance from the plane,
@@ -1188,7 +1213,8 @@ def _descent_band_clean(surface, chart_box, n, d, tolerance, work) -> bool:
     world speed bound ``M >= |dS/ds|`` and the slope bound ``m <= |d dist / ds|`` give ``M / m <=
     JOINT_BALL`` (exact). Then every point of the face within the tolerance of the plane reaches the
     exact section along its ``s``-line within ``JOINT_BALL`` tolerances, inside that region (no descent
-    through a knot crease or out of the chart). Subdivision to the work budget; refused otherwise."""
+    through a knot crease or out of the chart). Subdivision to the work budget; refused otherwise.
+    ``reach``: a smaller number of tolerances in place of ``JOINT_BALL``."""
     from .branch_predicates import _derivative_ranges, _multiply, _patches, _range, _rect, _subtract
     zero = Fraction(0)
     g_patches = _patches(surface, tuple(n), d)
@@ -1196,7 +1222,7 @@ def _descent_band_clean(surface, chart_box, n, d, tolerance, work) -> bool:
     x_patches = [_patches(surface, tuple(Fraction(int(i == k)) for i in range(3)), zero) for k in range(3)]
     norm_n2, norm_up = _dot(n, n), _norm_up(n)
     tol = Fraction(float(tolerance))
-    j2 = Fraction(JOINT_BALL) ** 2
+    j2 = Fraction(reach) ** 2
     limits = [tuple(sorted(Fraction(v) for v in surface.u_range)), tuple(sorted(Fraction(v) for v in surface.v_range))]
 
     def chart_to_knot(axis, value):

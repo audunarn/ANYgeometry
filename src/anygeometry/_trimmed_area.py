@@ -48,8 +48,9 @@ def outside_face(model, face, rect, tolerance, work) -> bool:
             return False
         if _rect_gap2(_edge_rect(model, edge_id, chart, a, b), rect) > 0:
             continue
-        if level >= _LEVELS:
+        if level >= min(_LEVELS, work.max_depth):
             return False
+        work.subdivisions += 1
         middle = .5 * (a + b)
         pending += [(edge_id, a, middle, level + 1), (edge_id, middle, b, level + 1)]
     limit = _chart_tolerance(face.surface, float(tolerance))

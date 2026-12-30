@@ -37,7 +37,8 @@ def curve_value(name, curve, parameters, compute):
     caches = 'tight_x_cache', 'chart_point_cache'
     if memory is None or any(type(getattr(work, name)) is not dict for name in caches):
         return compute()
-    key = name, curve.plane_record, id(curve.surface), curve.path, curve.domain, parameters
+    curve._arcs()                                                       # charged where the process does not hold them (any more)
+    key = name, curve.plane_record, id(curve.surface), curve.path, curve.domain, parameters, work.max_depth
     known = memory.get(key)
     if known is not None:
         value, boxes, subdivisions, _surface = known                    # the surface is kept, so its id stays its own
@@ -46,7 +47,6 @@ def curve_value(name, curve, parameters, compute):
         work.boxes += boxes
         work.subdivisions += subdivisions
         return value
-    curve._arcs()                                                       # charged once per process, not per call
     boxes, subdivisions = work.boxes, work.subdivisions
     watched = [_Watched(getattr(work, name)) for name in caches]
     try:
@@ -66,6 +66,7 @@ def remembered(work, key, compute):
     nothing is kept from a budget that ran out."""
     from .plane_nurbs import CURRENT_WORK
     from .section_audit import Work
+    key = key, work.max_depth
     known = work.memory.get(key)
     if known is None or work.boxes + known[1] > work.max_boxes:
         own = Work(max(0, work.max_boxes - work.boxes), work.max_depth)
