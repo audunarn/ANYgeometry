@@ -53,7 +53,8 @@ against the surfaces themselves.
   was not passed to `evaluate_checked` is not covered.
 - Nothing about `evaluate()`. Until December 2026 `QuadricIntersectionCurve.evaluate` returned points far off
   the supports (hundreds of units and more in the rotated sample and the adversarial family) where a fold lies on
-  the base curve of the first support. It no longer does, and no point of the samples below is off a support any
+  the base curve of the first support. That is corrected apart from the limits in
+  [quadric intersections](QUADRIC_INTERSECTIONS.md), and no point of the samples below is off a support any
   more; that is a measurement, not a promise. `evaluate_checked` refuses such a point; it does not repair it.
 - Past a fold, "on the branch piece" means within `4*sqrt(r_small*tolerance)`, not within
   `tolerance` (the float fold anchor is not the exact fold).

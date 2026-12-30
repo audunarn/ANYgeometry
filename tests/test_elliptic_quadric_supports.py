@@ -568,16 +568,18 @@ def _crossing(centre, start, sweep):
     return [curve for curve in charts_support(first, second).curves if curve.parameterization != "linear"]
 
 
-def test_a_chart_clipped_just_before_its_fold_keeps_the_quotient():
-    """The patch ends 1.5e-11 rad before the fold: the end point lies on the edge of the patch, not at the fold."""
-    height = -2.**-18
+@pytest.mark.parametrize("height", (-2.**-18, -2.**-23, -2.**-25, -2.**-27, -2.**-30))
+def test_a_chart_clipped_just_before_its_fold_ends_at_the_edge_of_the_patch(height):
+    """The patch ends height**2 before the fold, 1.5e-11 rad and less, and its end point is the lower edge, z = 0.
+    From about sqrt(eps) of the size on, the edge and the fold are one point to rounding."""
     curves = _crossing((0., height), 0., math.asin(math.sqrt(.36 - height**2)))
     ends = [curve.evaluate(1.)[2] for curve in curves if curve.parameterization == "right_square"]
-    assert ends and min(abs(z) for z in ends) < 1e-9
+    assert ends and min(abs(z) for z in ends) < 2e-8 and min(ends) > -4e-9
 
 
-def test_bounds_hold_the_first_point_past_the_span():
-    curves = _crossing((0., -2.**-18), float.fromhex("0x1.702cb6d1defd8p-4"), float.fromhex("0x1.1b7363580c80bp-1"))
+@pytest.mark.parametrize("height", (-2.**-18, -2.**-29, 0.))
+def test_bounds_hold_the_first_points_past_the_span(height):
+    curves = _crossing((0., height), float.fromhex("0x1.702cb6d1defd8p-4"), float.fromhex("0x1.1b7363580c80bp-1"))
     t = float.fromhex("0x1.ea7f03db22d0ep-1")
     assert curves
     for curve in curves:
@@ -600,3 +602,11 @@ def test_nearly_tangent_pipes_and_their_slices_end_at_the_fold(height):
             for cut in (.3, .9, .999):
                 part = curve.subcurve(end, 1 - cut if end == 0. else cut)
                 assert np.max(np.abs(part.evaluate(0.) - point)) < 1e-14
+
+
+def test_a_small_pipe_clipped_beside_the_base_curve_ends_on_both_supports():
+    u = 2.**-26
+    first = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 4., 0., math.asin(4*u))
+    curves = charts_support(first, Cylinder((-2., 0., -3*u), (1, 0, 0), (0, 1, 0), 5*u, 4.), tolerance=2e-8).curves
+    ends = [curve.evaluate_checked(1., 1e-10) for curve in curves if curve.parameterization == "right_square"]
+    assert ends and all(end[2] == 0. for end in ends)

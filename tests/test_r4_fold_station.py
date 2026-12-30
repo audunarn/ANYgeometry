@@ -229,15 +229,15 @@ def test_quadric_small_root_is_the_published_c_over_q(ratio_everywhere):
     assert ranges is not None and _contains(ranges[2], published(mp.mpf(1)), mp.mpf(10)**-40)
 
 
-@pytest.mark.parametrize("z0", (-1e-13, -1e-10, -1e-7, -5.38e-6, -5.40e-6, -1e-3))
+@pytest.mark.parametrize("z0", (-1e-13, -1e-10, -5.2e-9, -5.4e-9, -1e-7, -1e-3))
 def test_quadric_small_root_station_follows_the_evaluator_beside_the_base_curve(z0):
-    """|B| = 2 |z0| at the fold: the direct root up to 2**-16*sqrt(.5), ``c/q`` above. Station, jet and range follow both."""
+    """|B| = 2 |z0| at the fold: the direct root up to 2**-26*sqrt(.5), ``c/q`` above. Station, jet and range follow both."""
     from anygeometry.quadric_curves import QuadricIntersectionCurve, base_fold
     from anygeometry.r4_quadric_station import fold_branch_enclosure, station_from_definition
 
     curve = QuadricIntersectionCurve(_UNIT, _cylinder((-2, 0, z0), 0.6), 0.0, _FOLD, 1, "right_square")
     direct = base_fold(curve.plan().floats(), _FOLD)
-    assert direct == (z0 >= -5.38e-6)
+    assert direct == (z0 >= -5.2e-9)
     for t in (F(1), F(1)-F(1, 2**40), F(1)-F(1, 2**27), F(3, 4)):
         jet = _first_level(station_from_definition, curve, t, second_order=True)
         assert jet is not None

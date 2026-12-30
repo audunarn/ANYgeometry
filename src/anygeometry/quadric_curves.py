@@ -38,7 +38,7 @@ def base_fold(fs, anchor):
     """Whether the discriminant has a fold at the angle ``anchor`` that lies on the base curve of the first support.
 
     ``b = c = 0`` there, so near it ``c / q`` is the ratio of two rounding residues and the point can be anywhere on
-    the ruling. Within ``BASE_SPAN`` of such a fold the evaluator takes ``(-b + branch*radical) / (2a)``, whose error is
+    the ruling. (With ``b`` above the square root of the rounding, 2**-26 of the size, the quotient is on both supports.) Within ``BASE_SPAN`` of such a fold the evaluator takes ``(-b + branch*radical) / (2a)``, whose error is
     a few ulp of the coefficients; every proof that follows the evaluator asks here too. The fold itself decides, not
     the chart: a chart clipped just before its fold and a double contact keep ``c / q``.
     """
@@ -48,7 +48,7 @@ def base_fold(fs, anchor):
     if found is None:
         square, slope = fs.size * fs.size, abs(fs.discriminant_scalar(anchor, 1))
         # Zero at the fold up to the rounding of the coefficients and of the angle itself (times the slope).
-        found = (abs(fs.abc_scalar(anchor)[1]) <= 2.0**-16 * fs.size and slope >= 2.0**-30 * square
+        found = (abs(fs.abc_scalar(anchor)[1]) <= 2.0**-26 * fs.size and slope >= 2.0**-30 * square
                  and abs(fs.discriminant_scalar(anchor)) <= 2.0**-45 * (square + slope))
         if len(fs.base_folds) >= 64:
             fs.base_folds.clear()
