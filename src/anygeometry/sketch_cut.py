@@ -197,11 +197,14 @@ def apply_sketch_cut(geometry,face_id,wire_edges):
     Outlines inside become holes. Where one meets an edge of the plate or of a hole, ``_opening_over_edge`` cuts what lies on
     the plate. One piece keeps the face: ``{'face': ref}``. Several replace it, all with its properties: ``{'face/0': ref, ...}``.
     """
-    return _cut_and_name(geometry,face_id,wire_edges)
+    return _cut_and_name(geometry,face_id,wire_edges)[0]
 
 
-def _cut_and_name(geometry,face_id,wire_edges,previous=None):
-    """``apply_sketch_cut``; pieces that ``previous`` knows (``_cut_lineage.piece_sides``, by place in the outlines) keep their numbers."""
+def _cut_and_name(geometry,face_id,wire_edges,previous=None,renamed=()):
+    """``apply_sketch_cut``, and ``{key: {place in the outlines: place on the line}}`` of the lines beside each piece.
+
+    Pieces that ``previous`` knows in the same way keep their keys, and those in ``renamed`` are not used again.
+    """
     wire_edges=tuple(tuple(edges) for edges in wire_edges)
     with geometry.transaction():
         try:
@@ -213,12 +216,13 @@ def _cut_and_name(geometry,face_id,wire_edges,previous=None):
             from ._cut_lineage import name_pieces
             pieces,sides=cut_over_edge(geometry,face_id,outlines,face_sketch_plane(geometry,face_id),_require_clear_loops)
             place={edge:i for i,edge in enumerate(edge for edges in wire_edges for edge in edges)}
-            names=name_pieces([{place[edge]:at for edge,at in lines.items()} for lines in sides],previous or {})
-            return dict(sorted((name,EntityRef('face',piece)) for name,piece in zip(names,pieces)))
+            sides=[{place[edge]:at for edge,at in lines.items()} for lines in sides]
+            names=name_pieces(sides,previous or {},renamed)
+            return dict(sorted((name,EntityRef('face',piece)) for name,piece in zip(names,pieces))),dict(zip(names,sides))
         # Face mutation currently requires three edges per trim loop. Split a
         # private boundary copy, leaving the driving sketch and its output
         # identities untouched.
         added=tuple(_with_three_edges(geometry,loop) if len(loop)==2 else loop for loop in added)
         face=geometry.faces[face_id]
         geometry._put_entity('face',replace(face,holes=face.holes+added))
-    return {'face':EntityRef('face',face_id)}
+    return {'face':EntityRef('face',face_id)},{}

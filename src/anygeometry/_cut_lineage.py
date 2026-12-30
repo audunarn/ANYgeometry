@@ -8,7 +8,7 @@ the roles that ``features`` compares one to one do not apply. The rules here are
   are alike. A piece whose number is gone leads to the pieces that hold a part of it, if any;
 * a part of a plate edge leads to the part in its place when the edge has the same parts as before, else to the parts that
   it overlaps, and the points between the old parts lead nowhere;
-* an edge that the cut made on a line of the opening leads to the edges on that line now;
+* an edge of the plate on a line of the opening leads to the edges of the plate on that line now;
 * sheets and members of the plate go along: a member on a divided edge takes all the new parts of it;
 * what the replaced run recorded for a plate or edge of the baseline is not history any more: the new run records its own.
 
@@ -17,7 +17,6 @@ Openings inside the plate never come here.
 from __future__ import annotations
 
 from dataclasses import fields, replace
-from weakref import WeakKeyDictionary
 
 from .arrangement_geometry import freeze_edge, point_parameters
 from .entities import EntityRef
@@ -26,18 +25,37 @@ from .material_arrangement import MaterialDomain
 from .structural import MemberEdgeUse, Orientation, ParameterRange
 
 CUT = "geometry.sketch.cut"
+PIECES = "pieces"
 
 
-def piece_sides(record, model):
-    """``{key: {line: place}}`` of the pieces that a cut has left: the lines of the opening beside each, by their output keys."""
-    if record.kind != CUT or len(record.outputs) < 2:
-        return {}
-    from ._opening_over_edge import lines_beside
-    lines = {name: freeze_edge(model, edge) for name, edge in _drawn_lines(record, model, model.features).items()}
-    return {key: lines_beside([freeze_edge(model, use.edge) for item in model.resolve_ref(ref) if item.id in model.faces
-                               for loop in (model.faces[item.id].loop, *model.faces[item.id].holes) for use in loop],
-                              lines, 4*model.tolerance.length)
-            for key, ref in record.outputs.items()}
+def _known(record):
+    """What a cut that has divided its plate remembers in its parameters, for later edits and for a saved file.
+
+    ``lines``: for each piece, by its output key, the lines of the opening beside it and where on the line that begins.
+    ``renamed``: for each key that is not in use any more, the keys of the pieces that hold a part of what it named.
+    """
+    known = record.parameters.get(PIECES) or {}
+    return ({key: {(owner, name): at for owner, name, at in lines} for key, lines in known.get("lines", {}).items()},
+            {key: list(names) for key, names in known.get("renamed", {}).items()})
+
+
+def _remember(record, lines, renamed):
+    record.parameters[PIECES] = {
+        "lines": {key: [[owner, name, float(at)] for (owner, name), at in sorted(beside.items(), key=repr)]
+                  for key, beside in sorted(lines.items())},
+        "renamed": {key: list(names) for key, names in sorted(renamed.items())}}
+
+
+def cut_as_before(geometry, face_id, wire_edges, record):
+    """The outputs of the cut feature ``record``; its pieces keep the keys that they had before an edit."""
+    from .sketch_cut import _cut_and_name
+    names = [(ref.feature_id, ref.output_key) if hasattr(ref, "feature_id") else (None, ref.id) for ref in record.inputs["profile"]]
+    lines, renamed = _known(record)
+    outputs, sides = _cut_and_name(geometry, face_id, wire_edges, {
+        key: {names.index(line): at for line, at in beside.items() if line in names} for key, beside in lines.items()}, renamed)
+    if len(outputs) > 1 or PIECES in record.parameters:
+        _remember(record, {key: {names[i]: at for i, at in beside.items()} for key, beside in sides.items()}, renamed)
+    return outputs
 
 
 def _drawn_lines(record, model, features):
@@ -54,16 +72,14 @@ def _drawn_lines(record, model, features):
 
 
 def _notch_edges(record, model, features):
-    """``{name: edges}``: the edges that the cut made on each line of its outline, also those that a later opening took the
-    plate from.  A whole line of the sketch is an output of the sketch and is not here."""
+    """``{name: edges}``: the edges of the plate on each line of the outline, and those that a later opening took the plate from."""
     from ._opening_over_edge import LOOSE_EDGE_TAG
-    lines = _drawn_lines(record, model, features)
     around = {use.edge for ref in record.outputs.values() for item in model.resolve_ref(ref) if item.id in model.faces
               for loop in (model.faces[item.id].loop, *model.faces[item.id].holes) for use in loop}
     around |= {ref.id for ref, tags in model.tags.items() if LOOSE_EDGE_TAG in tags and ref.id in model.edges}
-    middles = {edge: freeze_edge(model, edge).evaluate(.5) for edge in sorted(around-set(lines.values()))}
+    middles = {edge: freeze_edge(model, edge).evaluate(.5) for edge in sorted(around)}
     made = {}
-    for name, line in lines.items():
+    for name, line in _drawn_lines(record, model, features).items():
         curve = freeze_edge(model, line)
         on = [(at[0], edge) for edge, middle in middles.items()
               if (at := point_parameters(curve, middle, tolerance=4*model.tolerance.length))]
@@ -71,26 +87,7 @@ def _notch_edges(record, model, features):
     return made
 
 
-_PIECES_BEFORE = WeakKeyDictionary()
-
-
-def remember_pieces(working, geometry, records):
-    """Let the replay in ``working`` name the pieces of each cut as they are named in ``geometry``."""
-    _PIECES_BEFORE[working] = {record.feature_id: piece_sides(record, geometry) for record in records if len(record.outputs) > 1}
-
-
-def pieces_before(working, record):
-    return _PIECES_BEFORE.get(working, {}).get(record.feature_id, {})
-
-
-def by_place(sides, record):
-    """The sides from ``piece_sides`` with each line named by its place in the profile that the cut has now."""
-    place = {(ref.feature_id, ref.output_key) if hasattr(ref, "feature_id") else (None, ref.id): i
-             for i, ref in enumerate(record.inputs["profile"])}
-    return {key: {place[line]: at for line, at in lines.items() if line in place} for key, lines in sides.items()}
-
-
-def name_pieces(sides, previous):
+def name_pieces(sides, previous, renamed=()):
     """The output keys of the pieces of a cut.
 
     A piece is known by the lines of the opening beside it, which stay when the opening moves: a new piece takes the name of the
@@ -105,8 +102,8 @@ def name_pieces(sides, previous):
         return sorted(items, key=lambda key: min(items[key].items(), default=(1 << 30, 0.)))
     new = {index: lines for index, lines in enumerate(sides)}
     order, before = ranked(new), ranked(previous)
-    if len(before) < 2:
-        return [f"face/{index}" for index in new]
+    used = {int(key.partition("/")[2]) for key in (*previous, *renamed) if key != "face"}
+    free = (number for number in range(len(new)+len(used)+max(used, default=0)+1) if number not in used)
     pairs = sorted((-len(set(new[i]) & set(previous[key])), abs(order.index(i)-before.index(key)), order.index(i), i, key)
                    for i in new for key in before if set(new[i]) & set(previous[key]))
     names = {}
@@ -117,22 +114,17 @@ def name_pieces(sides, previous):
                 other[0] == shared and (other[3] == i) != (other[4] == key) for other in pairs):
             continue
         names[i] = key
-    used = {int(key.partition("/")[2]) for key in previous}
-    free = (number for number in range(len(new)+len(previous)+max(used)+1) if number not in used)
     return [names[i] if i in names else f"face/{next(free)}" for i in new]
 
 
 def renamed_pieces(record, key):
-    """The outputs that an output of a cut had before its last edit now goes by: the plate is ``face``, or ``face/0``, ``face/1``, ...
-
-    What names the plate acts on all its pieces, and what names a piece acts on the plate once the pieces are one again, as
-    the lineage says.  A piece that is gone while others are left has no other name.
+    """The outputs that a key of a cut, not in use now, stands for: ``face`` is the whole plate, so all its pieces; a piece that
+    became one with others stands for what holds it.  A piece that is gone stands for nothing.
     """
     if record.kind != CUT:
         return ()
-    if key == "face":
-        return tuple(record.outputs[name] for name in sorted(record.outputs, key=lambda name: (len(name), name)))
-    return (record.outputs["face"],) if key.startswith("face/") and set(record.outputs) == {"face"} else ()
+    names = record.outputs if key == "face" else _known(record)[1].get(key, ())
+    return tuple(record.outputs[name] for name in sorted(names, key=lambda name: (len(name), name)) if name in record.outputs)
 
 
 def _inside(record, model):
@@ -257,23 +249,26 @@ def cut_lineage(records, replayed, geometry, working, baseline=()):
         if record.kind != CUT:
             continue
         new = replayed[record.feature_id]
-        joined = {}
+        joined, names = {}, {}
         for key, ref in record.outputs.items():
             olds = geometry.resolve_ref(ref)
+            names[key] = ([key] if key in new.outputs else list(new.outputs) if key == "face" else
+                          [name for name, value in new.outputs.items() if _covering(geometry, olds, working, value)])
             if len(olds) != 1:                                      # a later feature took this piece apart
                 continue
-            if key in new.outputs:
-                made = working.resolve_ref(new.outputs[key])
-            elif key == "face" or set(new.outputs) == {"face"}:
-                made = tuple(dict.fromkeys(item for value in new.outputs.values() for item in working.resolve_ref(value)))
-            else:
-                made = _covering(geometry, olds[0], working, new.outputs.values())
+            made = tuple(dict.fromkeys(item for name in names[key] for item in working.resolve_ref(new.outputs[name])))
             leads.pop(olds[0], None)
             lead(olds[0], made)
             for ref in made:
                 joined.setdefault(ref, []).append(olds[0])
         for pieces in joined.values():
             _require_alike(geometry, pieces)
+        if new.outputs:
+            lines, renamed = _known(new)
+            renamed = {key: sorted({now for name in stands for now in names.get(name, ())}) for key, stands in renamed.items()}
+            renamed |= {key: sorted(now) for key, now in names.items() if key != "face" and key not in new.outputs}
+            if renamed:
+                _remember(new, lines, renamed)
         if not baseline and new.outputs == record.outputs:          # nothing was made again
             continue
         after = _notch_edges(new, working, replayed)
@@ -285,22 +280,24 @@ def cut_lineage(records, replayed, geometry, working, baseline=()):
     return leads, superseded, divided
 
 
-def _covering(old_model, old, new_model, outputs):
-    """The new pieces that hold a part of an old one whose number is gone: it became one with them."""
-    curves = [freeze_edge(old_model, use.edge) for loop in (old_model.faces[old.id].loop, *old_model.faces[old.id].holes)
-              for use in loop]
-    made = []
-    for new in dict.fromkeys(ref for output in outputs for ref in new_model.resolve_ref(output)):
-        domain, tolerance = MaterialDomain.from_model(new_model, new.id), new_model.tolerance.length
+def _covering(old_model, olds, new_model, output):
+    """Whether the new piece ``output`` holds a part of the old faces ``olds``: the outline of one goes through the other."""
+    def region(model, face):
+        domain = MaterialDomain.from_model(model, face)
         outer, *holes = domain.boundaries
 
         def holds(point):
             at = domain.support.local_uv(point)
-            return (domain.contains_loop(outer, at, tolerance, boundary=True)
-                    and not any(domain.contains_loop(hole, at, tolerance, boundary=False) for hole in holes))
-        if any(holds(curve.evaluate(.5)) for curve in curves):
-            made.append(new)
-    return tuple(made)
+            return (domain.contains_loop(outer, at, model.tolerance.length, boundary=False)
+                    and not any(domain.contains_loop(hole, at, model.tolerance.length, boundary=True) for hole in holes))
+        return holds, [path.curve.evaluate((i+.5)/16) for loop in domain.boundaries for path in loop for i in range(16)]
+    for new in new_model.resolve_ref(output):
+        new_holds, new_points = region(new_model, new.id)
+        for old in olds:
+            old_holds, old_points = region(old_model, old.id)
+            if any(map(new_holds, old_points)) or any(map(old_holds, new_points)):
+                return True
+    return False
 
 
 def _require_alike(model, pieces):
@@ -309,15 +306,16 @@ def _require_alike(model, pieces):
     Groups and tags are names, and go over to the plate as they do in any replacement.
     """
     def about(ref):
-        sheets = [model.sheets[model.face_uses[use].sheet_id] for use in model._face_structural_uses.get(ref.id, ())]
+        uses = [model.face_uses[use] for use in model._face_structural_uses.get(ref.id, ())]
         return {
-            "on different sheets": sorted(repr([(field.name, getattr(sheet, field.name)) for field in fields(sheet) if field.name not in (
-                "id", "face_use_ids", "declared_non_manifold_edges")]) for sheet in sheets),
+            "on different sheets": sorted(repr([use.orientation, use.metadata, *(
+                (field.name, getattr(model.sheets[use.sheet_id], field.name)) for field in fields(model.sheets[use.sheet_id])
+                if field.name not in ("id", "face_use_ids", "declared_non_manifold_edges"))]) for use in uses),
             "with different metadata": model.faces[ref.id].metadata}
     known = {}
     for piece in pieces:
         for what, value in about(piece).items():
-            if value and known.setdefault(what, (piece, value))[1] != value:
+            if known.setdefault(what, (piece, value))[1] != value:
                 raise GeometryError(f"the edited opening joins parts of the plate that are {what}: {known[what][0]} and {piece}")
 
 

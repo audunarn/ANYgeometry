@@ -1342,7 +1342,9 @@ class FeatureHistory:
                     raise ValueError("a feature name cannot be empty")
                 record.name = str(name)
             if parameters is not None:
-                record.parameters = deepcopy(dict(parameters))
+                from ._cut_lineage import CUT, PIECES
+                kept = {PIECES: record.parameters[PIECES]} if record.kind == CUT and PIECES in record.parameters else {}
+                record.parameters = deepcopy(kept | dict(parameters))
             if inputs is not None:
                 record.inputs = {
                     str(port): tuple(references)
@@ -1969,8 +1971,6 @@ class FeatureHistory:
             )
             for record in replayed[:dirty_index]
         ]
-        from ._cut_lineage import remember_pieces
-        remember_pieces(working, geometry, self._records)
         discard_new: set[EntityRef] = set()
         retire_old: set[EntityRef] = set()
         discarded_roles: Dict[EntityRef, tuple[EntityRef, ...]] = {}
@@ -2455,8 +2455,6 @@ class FeatureHistory:
         by_id = {record.feature_id: record for record in replayed}
         results: list[FeatureResult] = []
 
-        from ._cut_lineage import remember_pieces
-        remember_pieces(working, geometry, self._records)
         for record in replayed:
             record.outputs = {}
             record.diagnostic = None
@@ -2800,8 +2798,7 @@ def builtin_feature_registry() -> FeatureRegistry:
         return materialize_sketch_on_plane(geometry, plane, definition)
 
     def sketch_cut(geometry,feature,inputs):
-        from ._cut_lineage import by_place, pieces_before
-        from .sketch_cut import _cut_and_name
+        from ._cut_lineage import cut_as_before
         target=_one(inputs,'target','face')
         profile=inputs.get('profile',())
         sizes=tuple(int(n) for n in feature.parameters.get('wire_sizes',()))
@@ -2810,7 +2807,7 @@ def builtin_feature_registry() -> FeatureRegistry:
         groups=[]; offset=0
         for n in sizes:
             groups.append(tuple(r.id for r in profile[offset:offset+n])); offset+=n
-        return _cut_and_name(geometry,target.id,groups,by_place(pieces_before(geometry,feature),feature))
+        return cut_as_before(geometry,target.id,groups,feature)
 
     def fragment_overlaps(geometry, feature, inputs):
         from .overlaps import OverlapOwnershipPolicy, fragment_coplanar_overlaps

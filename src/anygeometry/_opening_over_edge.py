@@ -50,6 +50,21 @@ def _on(curve, point, tolerance):
     return bool(point_parameters(curve, point, tolerance=tolerance))
 
 
+def _distance(curve, point):
+    """From a point to a straight line or a circular arc in its plane."""
+    ends = [float(np.linalg.norm(np.subtract(point, curve.evaluate(t)))) for t in (0., 1.)]
+    if isinstance(curve, LinePath):
+        start, along = np.asarray(curve.evaluate(0.)), np.subtract(curve.evaluate(1.), curve.evaluate(0.))
+        t = float(np.dot(np.subtract(point, start), along)/np.dot(along, along))
+        return min(ends) if not 0. < t < 1. else float(np.linalg.norm(np.subtract(point, start+t*along)))
+    outward, radius = np.subtract(point, curve.center), float(np.linalg.norm(np.subtract(curve.evaluate(0.), curve.center)))
+    far = float(np.linalg.norm(outward))
+    if far == 0.:
+        return radius
+    nearest = np.asarray(curve.center)+outward*(radius/far)
+    return min(*ends, abs(far-radius)) if _on(curve, nearest, 1e-9*radius) else min(ends)
+
+
 def _same_line(first, second, tolerance):
     """Two curves with a part in common lie on one line or one circle."""
     if isinstance(first, LinePath) or isinstance(second, LinePath):
@@ -312,9 +327,11 @@ def cut_over_edge(model, face_id, outlines, plane, _require_clear_loops):
             if held and not model.members_using_edge(edge):
                 raise GeometryError(f"attachment {held[0]} is on the part of the plate's edge that the opening takes away")
     _check(model, children, cells, left, plane, tolerance, _require_clear_loops)
-    return tuple(children), tuple(lines_beside(
-        [cells.paths[index].curve for loop in (cell.outer, *cell.holes) for index, _forward in loop], lines, tolerance)
-        for cell in cells.kept)
+
+    def beside(loops):
+        return lines_beside([cells.paths[index].curve for loop in loops for index, _forward in loop], lines, tolerance)
+    # Its own outline tells a piece apart; the openings within it may be moved to another piece.
+    return tuple(children), tuple(beside([cell.outer]) or beside(cell.holes) for cell in cells.kept)
 
 
 def _parts_of_sheet(model, sheet):
@@ -438,7 +455,7 @@ def require_holes_on_plate(model, face, holes):
     """Refuse a hole that reaches over the outline of a flat plate by more than the length tolerance.
 
     Every edge of the hole is taken apart where it meets the outline. A part whose middle is on the plate is on it wholly; along
-    any other part 33 points may lie on the plate or within the tolerance of its outline. Only flat faces with lines and circular
+    any other part the farthest point out, sought from 33 points, may lie within the tolerance of its outline. Only flat faces with lines and circular
     arcs are decided here; for others the sampled test of ``validate_topology`` stays the only one.
     """
     if not _lines_and_arcs(model, (face.loop, *holes)):
@@ -454,6 +471,9 @@ def require_holes_on_plate(model, face, holes):
 
     def within(point):
         return domain.contains_loop(outline, domain.support.local_uv(point), tolerance, boundary=False)
+
+    def distance_out(point):
+        return 0. if within(point) else min(_distance(path.curve, point) for path in outline)
 
     def refuse_outside(number, use, point):
         if not (within(point) or any(_on(path.curve, point, tolerance) for path in outline)):
@@ -471,5 +491,13 @@ def require_holes_on_plate(model, face, holes):
                 if within(curve.evaluate((a+b)/2)):                 # nothing meets the outline between a and b
                     continue
                 # Along the outline, or over it: a round line goes farthest out somewhere between, at a corner not in the middle.
-                for step in range(1, 32):
-                    refuse_outside(number, use, curve.evaluate(a+(b-a)*step/32))
+                out = [distance_out(curve.evaluate(a+(b-a)*step/32)) for step in range(33)]
+                worst = out.index(max(out))
+                low, high = (a+(b-a)*step/32 for step in (max(worst-1, 0), min(worst+1, 32)))
+                while high-low > 1e-12:                             # one top between the neighbours of the farthest point
+                    third = (high-low)/3
+                    first, second = low+third, high-third
+                    low, high = (first, high) if (distance_out(curve.evaluate(first)) < distance_out(curve.evaluate(second))
+                                                  ) else (low, second)
+                for t in (a+(b-a)*worst/32, (low+high)/2):
+                    refuse_outside(number, use, curve.evaluate(t))
