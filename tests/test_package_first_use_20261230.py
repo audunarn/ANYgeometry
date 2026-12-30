@@ -278,7 +278,6 @@ print(json.dumps([asked >= 5, plan.content_checksum, to_dict(model)]))
     assert never[0] and all(other == never for other in others)
 
 
-@numpy_profile_test
 def test_the_census_of_a_planning_process_refuses_nothing_new():
     """The table must not be mutable module state, and loaded modules of the table must not hold any that is refused."""
     code = MODEL + r'''
