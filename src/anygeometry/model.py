@@ -8520,10 +8520,23 @@ class GeometryModel:
             store.pop(token, None)
 
     def _require_chart(self, face_id: int, chart) -> None:
-        """Raise when the face has got another chart than the one a question about it was answered on."""
+        """Raise when a wall that goes past its patch, on the chart it was asked on or the one it has now, got another meanwhile.
 
+        A face within its patch before and after such an edit keeps its answer.
+        """
+
+        if type(chart) not in (Cylinder, Cone):
+            return
         face = self._require_face(face_id)
-        if (face.surface if face.parameterization is None else face.parameterization) is not chart:
+        if (face.surface if face.parameterization is None else face.parameterization) is chart:
+            return
+        from ._covering_patch import covering
+        from .r4_trim_membership import TrimMembershipRefusal
+        try:
+            past = any(covering(self, item) is not None for item in (face, replace(face, surface=chart, parameterization=None)))
+        except TrimMembershipRefusal:
+            past = True
+        if past:
             raise GeometryError("the model changed while a question about it was answered")
 
     def _past_patch(self, face_id: int, keep: bool = False):

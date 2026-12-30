@@ -1365,3 +1365,30 @@ def test_an_edit_after_feet_that_all_lie_within_the_patch_is_noticed(monkeypatch
     with pytest.raises(GeometryError, match="changed while"):
         ask(model, wall, points)
     ask(model, wall, points)
+
+
+@pytest.mark.parametrize("ask", (
+    lambda model, wall, points: model.project_to_face_many(wall, points)[1],
+    lambda model, wall, points: np.array([model.project_to_face(wall, points[0])[1]])), ids=("many", "one"))
+def test_an_edit_that_keeps_an_ordinary_wall_ordinary_leaves_its_answer(monkeypatch, ask):
+    """Such a wall answers as it did: on the surface it had when it was asked."""
+    model, _short = short_wall("cylinder, above")
+    points = model.add_points([(1., 0., 0.), (0., 1., 0.), (0., 1., 1.), (1., 0., 1.)])
+    wall = model.add_face_from_loop([
+        OrientedEdge(model.add_curve(points[0], points[1], EllipticArc((0., 0., 0.), (1., 0., 0.), (0., 1., 0.), 0., math.pi / 2)), True),
+        OrientedEdge(model.add_line(points[1], points[2]), True),
+        OrientedEdge(model.add_curve(points[3], points[2], EllipticArc((0., 0., 1.), (1., 0., 0.), (0., 1., 0.), 0., math.pi / 2)), False),
+        OrientedEdge(model.add_line(points[0], points[3]), False)],
+        surface=Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 1., 0., math.pi / 2))
+    surface = model.faces[wall].surface
+    asked = [surface.evaluate(.5, .25)]
+    before, original = ask(model, wall, asked), GeometryModel._builtin_projection_uv_many
+
+    def edited(self, *args):
+        found = original(self, *args)
+        monkeypatch.undo()
+        model.set_face_surface(wall, replace(surface, height=2., origin=(0., 0., -.5)))
+        return found
+    monkeypatch.setattr(GeometryModel, "_builtin_projection_uv_many", edited)
+    assert np.array_equal(ask(model, wall, asked), before)
+    assert model.faces[wall].surface is not surface
