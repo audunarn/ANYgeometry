@@ -106,8 +106,8 @@ def _candidate(model, handles, policy, qualification, *, require_cells):
     token = CURRENT_WORK.set(work)
     try:
         if several:
-            from .several_plates import require_one_shell
-            require_one_shell(candidate, parents)
+            from .several_plates import _require_one_shell
+            _require_one_shell(candidate, parents)
         else:
             frame, loops = plate_loops(candidate, candidate.faces[flat[0]])
         certify_trace_embedding(model, parents)

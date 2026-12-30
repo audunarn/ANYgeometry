@@ -42,9 +42,9 @@ class FaceCheckMemory:
 
     __slots__ = ("_accepted", "_simple")
 
-    def __init__(self, several=False):
+    def __init__(self):
         self._accepted = set()
-        self._simple = {} if several else None
+        self._simple = None                    # for several plates: see ``simple_sections``
 
     def close(self):
         """The call is over. A context that was saved during it holds nothing any more."""
@@ -128,7 +128,9 @@ def checking_faces_once(model, handles, policy=None):
             type(surface) is Plane for surface in surfaces) or CURRENT_WORK.get() is not None or _ACTIVE_WORK.get() is not None or not _of_the_library(model, policy):
         yield
         return
-    memory = FaceCheckMemory(several=sum(type(surface) is Plane for surface in surfaces) > 1)
+    memory = FaceCheckMemory()
+    if sum(type(surface) is Plane for surface in surfaces) > 1:
+        memory._simple = {}
     token = FACE_CHECKS.set(memory)
     try:
         yield

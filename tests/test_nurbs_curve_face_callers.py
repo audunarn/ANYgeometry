@@ -894,7 +894,7 @@ MODULE_REFUSES = names("""
 # They need a plan, a domain, a proof or another object that a refused function makes, or refuse the twin with these
 # arguments too. Volume cuts, selections, display and moments are called on their own below.
 MODULE_OTHERS = names("""
-    bounded_cut_graph.stage_bounded bounded_cut_graph.tag_auxiliary
+    bounded_cut_graph.stage_bounded bounded_cut_graph.tag_auxiliary several_plates.stage_several
     attachment_remapping.capture_face_attachments attachment_remapping.remap_face_attachments
     attachment_stations.certified_angular_attachment_station
     attachment_stations.certified_tangent_attachment_station attachment_stations.has_qualified_vertex_attachment

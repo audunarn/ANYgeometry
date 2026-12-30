@@ -708,7 +708,7 @@ def _plate_pieces(model, plate, cuts, events, check):
     return _build_face(model, face, found, areas[0] < 0)
 
 
-def require_one_shell(model, parents):
+def _require_one_shell(model, parents):
     from .nurbs import NurbsSurface
     face = model.faces[parents[0]]
     if len(parents) != 1 or not isinstance(face.surface, NurbsSurface) or (
@@ -728,7 +728,7 @@ def stage_several(model, plate_faces, parents, qualification, check, edge_draft,
     from .prepared_material_source_transfer import _mark_generated_edges
     for face_id in (*plate_faces, *parents):
         require_not_curve_trimmed(model, model.faces[face_id], 'an intersection')
-    face = require_one_shell(model, parents)
+    face = _require_one_shell(model, parents)
     parent, tolerance = face.id, model.tolerance.effective_length(1.)
     trims = _trims(model, face)
     plates = [_plate_record(model, face_id, face.surface, qualification, check) for face_id in plate_faces]
