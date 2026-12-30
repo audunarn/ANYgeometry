@@ -5,9 +5,11 @@ with section curves is a certificate in exact arithmetic and takes from a tenth 
 
 * **Scope.** ``checking_faces_once`` opens the memory for one call. It is held by a context variable only, so it ends
   with the call. It is hidden while code of the caller runs: ``caller_says`` for cancellation, and the change hooks.
-  A call with two NURBS faces (``nurbs_pair_imprint``) has none: the faces it makes are not among those below.
-* **Key.** Everything the check reads: the face, its edges, their end vertices, the tolerance policy and the work limits,
-  by content and never by identity or revision. A changed vertex, neighbour, tolerance or limit is another key.
+  A call with two NURBS faces (``nurbs_pair_imprint``) has none: the faces it makes are not among those below. Nor has a
+  call inside a work context of the caller (``bounded_section_work``), which runs their checkpoint while a face is checked.
+* **Key.** Everything the check reads: the loops and the surface of the face, its edges, their end vertices, the tolerance
+  policy and the work limits, by content and never by identity or revision. A changed vertex, neighbour, tolerance or limit
+  is another key. Metadata is not read, and is the caller's, so it is no part of the key.
 * **What is kept.** Only that a check found nothing. Not kept: a check with a message, one that raised (a cancellation),
   one during which a box was denied (the work limit), and one during which the model changed.
 * **When it is asked.** Not after a box has been denied, and not under a work object of someone else, which asks
@@ -40,11 +42,16 @@ class FaceCheckMemory:
     def __init__(self):
         self._accepted = set()
 
+    def close(self):
+        """The call is over. A context that was saved during it holds nothing any more."""
+        self._accepted = None
+
     def problems(self, model, face_id):
         """What ``model._validate_face_geometry(face_id)`` returns, from the memory where that is safe."""
         work = CURRENT_WORK.get()
         key = None
-        if _ACTIVE_WORK.get() is None and (work is None or type(work) is Work and not work.denied):
+        if (self._accepted is not None and _ACTIVE_WORK.get() is None
+                and (work is None or type(work) is Work and not work.denied)):
             key = _key(model, face_id, work)
             if key in self._accepted:
                 return []
@@ -73,24 +80,26 @@ def _key(model, face_id, work):
     ends = [model.vertices[name] for name in names]
     limits = None if work is None else (work.max_boxes, work.max_depth, getattr(work, "max_newton_iterations", None))
     try:
-        return definition_checksum((face, edges, ends, model.tolerance, limits))
-    except (TypeError, ValueError):             # content without a checksum (metadata of the caller)
+        return definition_checksum((face.id, face.loop, face.holes, face.surface, edges, ends, model.tolerance, limits))
+    except (TypeError, ValueError):            # content without a checksum, such as a value that is not finite
         return None
 
 
 @contextmanager
 def checking_faces_once(model, handles):
-    """One memory for the call in progress, if one of its operands is a NURBS face and it is not a pair of them."""
+    """One memory for the call in progress, if it cuts a plane face and a NURBS face, outside any other work context."""
     surfaces = [model.faces[handle.id].surface for handle in handles if handle.kind == "face" and handle.id in model.faces]
     if not any(isinstance(surface, NurbsSurface) for surface in surfaces) or not any(
-            type(surface) is Plane for surface in surfaces):
+            type(surface) is Plane for surface in surfaces) or CURRENT_WORK.get() is not None or _ACTIVE_WORK.get() is not None:
         yield
         return
-    token = FACE_CHECKS.set(FaceCheckMemory())
+    memory = FaceCheckMemory()
+    token = FACE_CHECKS.set(memory)
     try:
         yield
     finally:
         FACE_CHECKS.reset(token)
+        memory.close()
 
 
 def caller_says(question) -> bool:

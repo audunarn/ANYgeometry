@@ -4,6 +4,7 @@ from collections.abc import Mapping
 from contextlib import nullcontext
 from contextvars import copy_context
 from dataclasses import replace
+from enum import Enum
 
 import pytest
 
@@ -12,8 +13,8 @@ import anygeometry.face_check_memory as memory_module
 from anygeometry import (ConnectionIntent, GeometryError, GeometryModel, IntersectionBatchPolicy, apply_intersections,
                          plan_imprint, plan_intersections, query_intersection)
 from anygeometry._budget_provenance import FACE_CHECKS
-from anygeometry.curve_parameter_matching import _ACTIVE_WORK
-from anygeometry.entities import Vertex
+from anygeometry.curve_parameter_matching import _ACTIVE_WORK, bounded_section_work
+from anygeometry.entities import Face, Vertex
 from anygeometry.face_check_memory import FaceCheckMemory, caller_says, checking_faces_once
 from anygeometry.nurbs import NurbsSurface
 from anygeometry.plane_nurbs import CURRENT_WORK
@@ -334,6 +335,61 @@ def test_no_code_of_the_caller_sees_the_memory(made):
     assert set(seen) == {None} and FACE_CHECKS.get() is None
 
 
+def nested(depth):
+    value = 'wall'
+    for _ in range(depth):
+        value = {'tag': value}
+    return value
+
+
+class Label(str, Enum):
+    WALL = 'wall'
+
+    @property
+    def value(self):
+        raise RuntimeError('code of the caller')
+
+
+@pytest.mark.parametrize('label', (nested(330), Label.WALL), ids=('deep', 'a value that is code of the caller'))
+def test_metadata_is_no_part_of_the_key(label):
+    """No check reads it, and what it holds is the caller's: main answers for such a model, and so does this."""
+    model, wall, plate = closed_cut()
+    model.set_face_metadata(wall, {'label': label})
+    assert memory_module._key(model, wall, None) is not None
+    with pytest.raises(GeometryError, match='bounded intersection planning cancelled'):
+        plan_intersections(model, faces(model), policy=replace(POLICY, cancellation_check=lambda: True))
+
+
+def test_a_call_inside_a_work_context_of_the_caller_has_no_memory():
+    """Its checkpoint runs while a face is checked."""
+    class Stop(Exception):
+        pass
+    contexts = []
+
+    def checkpoint():
+        contexts.append(copy_context())
+        raise Stop
+    model = closed_cut()[0]
+    with pytest.raises(Stop), bounded_section_work(max_work=10**6, checkpoint=checkpoint):
+        plan_intersections(model, faces(model), policy=POLICY)
+    assert contexts and all(context.get(FACE_CHECKS) is None for context in contexts)
+    token = CURRENT_WORK.set(Work())
+    try:
+        with checking_faces_once(model, faces(model)):
+            assert FACE_CHECKS.get() is None
+    finally:
+        CURRENT_WORK.reset(token)
+
+
+def test_a_saved_context_holds_nothing_after_the_call(checks):
+    model = ran(closed_cut()[0])
+    with checking_faces_once(model, [model.handle('face', f) for f in certified(model)]):
+        checks.clear()
+        assert not model.validate_topology() and not model.validate_topology() and set(checks.values()) == {1}
+        context = copy_context()
+    assert not context.run(model.validate_topology) and set(checks.values()) == {2}
+
+
 def test_a_call_with_two_nurbs_faces_has_no_memory():
     model = model_pair()[0]
     with checking_faces_once(model, faces(model)):
@@ -424,13 +480,20 @@ def test_the_memory_opens_for_a_nurbs_operand_only():
 # ---------------------------------------------------------------------- the key holds all that a check reads
 
 
+class NotedFace:
+    """Gives what the key holds of a face, and nothing else."""
+    def __init__(self, face):
+        self.id, self.loop, self.holes, self.surface = face.id, face.loop, face.holes, face.surface
+
+
 class Noted(Mapping):
     def __init__(self, entities, notes):
         self.entities, self.notes = entities, notes
 
     def __getitem__(self, key):
         self.notes.add(key)
-        return self.entities[key]
+        entity = self.entities[key]
+        return NotedFace(entity) if type(entity) is Face else entity
 
     def __iter__(self):
         raise AssertionError('the check of one face looks at all entities')
