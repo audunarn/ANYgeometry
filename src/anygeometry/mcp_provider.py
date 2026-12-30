@@ -217,9 +217,9 @@ _SELECTORS = {
 
 _QUERIES = {
     "measure": "1 handle: position (vertex), length, radius (edge), area, perimeter, normal (face), centroid. "
-               "2 handles: distance (vertices and edges only; faces are refused), "
+               "2 handles: distance (vertices, edges and faces as trimmed), "
                "angle (two edges, acute, at mid-points). distance and normal come with accuracy: exact, or approximate "
-               "(from samples; method says why and what is known of the number)",
+               "(method says why and what is known of the number)",
     "intersection": "2 handles; returns kind, dimension, quality and residual without changing the model",
 }
 
@@ -449,9 +449,6 @@ class Session:
 
         model = self._document()
         handles = self._full(handles)
-        if quantity == "distance" and any(item.get("kind") == "face" for item in handles):
-            raise ProviderError("UNSUPPORTED", "this provider does not offer the distance to a face; "
-                                "use vertices or edges")
         if operation == "measure":
             if quantity is None:
                 raise ProviderError("BAD_ARGUMENTS", "measure requires quantity")

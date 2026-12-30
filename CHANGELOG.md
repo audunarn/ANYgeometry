@@ -18,6 +18,7 @@ All notable user-visible changes to ANYgeometry are documented here.
   - A normal has the point it is taken at as its witness (none before). It is taken at the `(u, v)` middle as before where that is on the face, and
     otherwise at another point of the face. On cylinders and cones the calculated normal differs from the old one by up to about 3e-6, the error of the
     difference it was read by. It is the normal of the stored surface; where a display map differs from that, it is marked approximate or refused.
+- **New:** the MCP server answers the distance to a face, with the mark and its reason in words. It refused it while the number ignored the trim.
 - **New refusals:** `measure` raises `GeometryError` for a distance too large for a number, and for the distance to or the normal of a face
   whose trim cannot be sampled (such as a tube closed by rings without a seam against an edge) or whose display map cannot be shown to
   follow its stored surface; also for the distance to an intersection curve that evaluates off the two surfaces it is the cut of. Two
