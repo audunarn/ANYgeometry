@@ -310,6 +310,35 @@ def test_a_query_of_a_wall_that_no_patch_holds_is_unclassified(contexts):
                 assert reason in answer.diagnostics[1]
 
 
+@pytest.mark.parametrize("degree", (2, 3, 5, 9))
+def test_the_normal_of_a_spline_extrusion_is_held_over_a_piece(degree):
+    """Code review, round 17: the bound of ``_Course`` with several control rows, against exact arithmetic."""
+    from fractions import Fraction
+    from types import SimpleNamespace
+    from anygeometry._covering_patch import _Course
+    numbers = np.random.default_rng(degree)
+    for size, far in ((1., 0.), (1., 1e7), (1e4, 1e7), (1e-3, 10.)):
+        controls = far * numbers.normal(size=3) + size * numbers.normal(size=(degree + 1, 3))
+        ruling = numbers.normal(size=3)
+        course = object.__new__(_Course)
+        course.ruling, course.tangents = ruling, degree * np.diff(controls, axis=0)
+        course.loss = 64 * degree ** 2 * float(np.finfo(float).eps) * np.max(np.abs(controls), axis=0)
+        course.plain = SimpleNamespace(_chart=lambda tau: (tau,))
+        exact = [[Fraction(float(value)) for value in row] for row in controls]
+        by, bz, bx = (Fraction(float(ruling[k])) for k in (1, 2, 0))
+        for _ in range(12):
+            first = float(numbers.uniform(0., 1.)) if numbers.random() < .7 else 0.
+            last = min(1., first + 10. ** float(numbers.uniform(-9., 0.)))
+            middle, spare = course._extrusion(last, first) if numbers.random() < .5 else course._extrusion(first, last)
+            for part in np.linspace(0., 1., 7):
+                t = min(max(Fraction(first) + Fraction(float(part)) * (Fraction(last) - Fraction(first)), Fraction(0)), Fraction(1))
+                x, y, z = (degree * sum(math.comb(degree - 1, k) * (1 - t) ** (degree - 1 - k) * t ** k * (exact[k + 1][axis] - exact[k][axis])
+                                        for k in range(degree)) for axis in range(3))
+                normal = by * z - bz * y, bz * x - bx * z, bx * y - by * x
+                assert all(abs(value - Fraction(float(held))) <= Fraction(float(width))
+                           for value, held, width in zip(normal, middle, spare))
+
+
 @pytest.fixture(scope="module")
 def pipe_cut():
     """Faces of a wall that a level pipe of radius 0.4 goes through at z = 2: outlines of intersection curves."""
