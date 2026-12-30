@@ -4,8 +4,8 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
-- **Changed limit, same results:** the planner's record of its own code and of the model's incidence may hold up to 120,000 entries instead of
-  100,000. When it needs more, a plan that was asked to use worker processes is made without them. Measured with a plate and straight
+- **Changed limit, same results:** the planner's record of its own code and of the model's incidence may hold up to 120,000 objects, and as many
+  references between them, instead of 100,000 of each. When it needs more, a plan that was asked to use worker processes is made without them. Measured with a plate and straight
   members of one axis edge: up to 785 members fit, before up to 45. Owner decision 333, 2026-12-30.
 - **Faster, same results:** `plan_intersections(..., reuse=store)` now also remembers the pairs of neighbouring patches of one cylinder,
   cone or extruded wall. They were calculated again on every call, because their answer depends on whether the two faces are on one sheet;
