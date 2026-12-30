@@ -4964,7 +4964,10 @@ def _query_intersection(geometry, first, second, *, qualification=None):
     if undecided is not None:
         return undecided
     refusal = _query_admission(geometry, (first_handle, second_handle))
-    with_ends = refusal is None and _ends_named(geometry, first_handle, second_handle)
+    try:
+        with_ends = refusal is None and _ends_named(geometry, first_handle, second_handle)
+    except GeometryError as error:                      # a wall past its patch that no other patch holds
+        with_ends, refusal = False, str(error)
     if refusal is None and not with_ends:
         covered = _on_covers(geometry, first_handle, second_handle, lambda made: _query_intersection(
             made, first_handle, second_handle, qualification=qualified_policy))

@@ -4,7 +4,9 @@ The patch of a ``Cylinder`` or ``Cone`` is where its coordinates run from 0 to 1
 and ``validate_topology`` accepts an outline past the patch (SAT import stores every cylinder with the height 1).
 The planner, the queries and the projections stopped at the patch: a plate crossing the wall past it was missed.
 """
+import itertools
 import math
+from contextlib import nullcontext
 from dataclasses import replace
 
 import numpy as np
@@ -285,6 +287,27 @@ def test_refused_with_another_chart_that_ends():
     assert not answer.classified and "another chart" in answer.diagnostics[1]
     refused("another chart", lambda: model.project_to_face(wall, (2., 0., .5)))
     assert to_dict(model) == before
+
+
+@pytest.mark.parametrize("contexts", list(itertools.product((False, True), repeat=2)))
+def test_a_query_of_a_wall_that_no_patch_holds_is_unclassified(contexts):
+    """Code review, round 16: with both candidate contexts the refusal left the query as an exception."""
+    from anygeometry.r4_angular_patch import experimental_angular_patch
+    chart, wall = short_wall("cylinder, above")
+    with chart.transaction():
+        chart._put_entity("face", replace(chart.faces[wall], parameterization=stored(False, 0., 2.)))
+    tip, cone = short_wall("cone, above")
+    plates = level(chart, UPRIGHT, .5), level(tip, UPRIGHT, .5)
+    # An outline of which the patch ends past its tip: put in place without the check of the transaction.
+    tip._faces[cone] = replace(tip.faces[cone], surface=Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2., 1., 1.))
+    for model, face, plate, reason in ((chart, wall, plates[0], "another chart"), (tip, cone, plates[1], "past the tip")):
+        pair = model.handle("face", face), model.handle("face", plate)
+        with experimental_angular_patch() if contexts[0] else nullcontext(), \
+                experimental_trim_membership() if contexts[1] else nullcontext():
+            for handles in (pair, pair[::-1]):
+                answer = query_intersection(model, *handles)
+                assert not answer.classified and answer.diagnostics[0] == "r4_support_precondition"
+                assert reason in answer.diagnostics[1]
 
 
 @pytest.fixture(scope="module")
