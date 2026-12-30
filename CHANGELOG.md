@@ -11,7 +11,9 @@ All notable user-visible changes to ANYgeometry are documented here.
   encloses. The stored face is not changed by a question; faces cut by the planner get a fitting patch as before. **Changed result:** parameters of
   such a face past its patch lie outside 0..1 (`face_support_point` of them is the point), and `support` of its trimmed chart is the surface that reaches round
   the outline. **Refused** (`outline_past_patch`): an outline past the tip of the cone or more than once round a partial sweep, a face with another chart than its
-  surface, a saved contact inside the face, and outlines whose reach cannot be decided. Faces within their stored patch are decided as before, to the last bit.
+  surface, a saved contact inside the face, and outlines whose reach cannot be decided. With the
+  experimental trim options on such a face is refused too, unless the answer names the end where the contact is cut. Faces within their
+  stored patch are decided as before, to the last bit.
 - **Fixed (wrong coordinates):** the contact of a straight member with a flat face that goes on past the unit square of its `Plane`. The point was right, its
   face parameters were those of the nearest point of the unit square ((1, 1) for (2, 1.5, 0) on unit axes). **Changed result:** they are those of the point, as
   for an edge. An attachment still holds 0..1, and such a station is still refused with `AttachmentStationMismatch`.
@@ -26,9 +28,20 @@ All notable user-visible changes to ANYgeometry are documented here.
   inside the parallelogram of the two axes: the point (2, 1.5, 0) of a 4 x 3 m plate with unit axes had the distance 1.5 m. A hole of such a
   face now follows the right piece when the face is split. **Changed result:** the coordinates of a point of such a face past the unit
   square lie outside 0..1 (`face_point` of them is the point); they were cut off there. `face_local_uv` is bounded as before, and faces
-  within the unit square of their `Plane` have the same answers to the last bit.
+  within the unit square of their `Plane` have the same answers to the last bit. **Refused:** a point of such a face whose
+  axes are so nearly parallel that no pair of coordinates names it within the tolerance.
 - **Fixed (wrong answer):** `face_normal` at `u` or `v` above 1 pointed to the other side of the face: its difference step turned back to 1.
   Such coordinates name points of a face that goes on past the unit square of its surface. Within 0..1 nothing changes.
+- **Added:** several flat plates that do not cross each other can be cut against one NURBS shell in one call of `plan_intersections`
+  and `apply_intersections`. Before, two or more plates with a NURBS face were refused. The plates end inside the shell; each cut is
+  continued to the edge of the shell, as for one plate. The result does not depend on the order of the plates, and a plate that meets
+  nothing is left as it is. Refused by name: plates that touch or cross (or are within the length tolerance of each other), plates in one
+  plane, a plate that reaches past the edge of the shell or into a hole of it, a plate with a closed cut inside it, cuts that would meet
+  on the shell when continued to its edge, more than one NURBS face, and a shell that was cut before.
+  `plan_imprint` and `query_intersection` take two faces and are unchanged.
+- **Faster, same results:** everything that uses the exact section of a plane and a NURBS face. The exact arithmetic now uses whole numbers
+  with one common denominator. The numbers, the refusals and the work counted against a limit are the same. One plate against a
+  NURBS shell takes a quarter to a third of the time.
 - **Faster, same results:** `plan_intersections` and `apply_intersections` with a NURBS face. One call looked at every face again
   each time it looked at the model, up to 64 times. A face that was found valid is now not checked again in the same call, as long as
   the face, its edges, their end points, the tolerance and the work limits are the same. One frame in a 12 x 6 m shell takes about

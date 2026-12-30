@@ -455,10 +455,23 @@ def _ray_segment_crossing(point, direction, a, b):
     return True
 
 
-def _contains(model, loop, point, frame, check):
+def in_polygon(point, loops, check):
+    """Exact, for a point that is not on the boundary. ``check()`` is asked before each edge."""
+    x, y = point
+    found = False
+    for loop in loops:
+        for (ax, ay), (bx, by) in zip(loop, loop[1:]+loop[:1]):
+            check()
+            if (ay > y) != (by > y) and ((bx-ax)*(y-ay)-(by-ay)*(x-ax) > 0) == (by > ay):
+                found = not found
+    return found
+
+
+def _contains(model, loop, point, frame, check, each=None):
     """Exact branch-root parity in the plane, never a sampled polygon.
 
-    The boundary is the loop's true edges, closed at each joint by the straight piece between their ends."""
+    The boundary is the loop's true edges, closed at each joint by the straight piece between their ends. The point is
+    not on it. ``each()``, if given, is asked before the point is compared with an edge or with such a piece."""
     if all(type(model.edges[e.edge].curve) in (Straight, LineRange) for e in loop):
         ends = [_line_endpoints(model, e, frame) for e in loop]
         polygon = []
@@ -466,6 +479,8 @@ def _contains(model, loop, point, frame, check):
             if ends[i-1][1] != start:
                 polygon.append(ends[i-1][1])
             polygon.append(start)
+        if each is not None:
+            return in_polygon(point, (tuple(polygon),), each)
         return point_in_region(point, (tuple(polygon),)) is Outcome.ABOVE
     from .branch_predicates import BoundaryEnd, _engine, closing_crossings, point_end, world_end
     for slope in (Q(0), Q(1, 3), Q(-2, 5), Q(7, 11)):
@@ -480,6 +495,8 @@ def _contains(model, loop, point, frame, check):
             return slope*(p[0]-point[0])-(p[1]-point[1])
         try:
             for use in loop:
+                if each is not None:
+                    each()
                 curve = model.edges[use.edge].curve
                 if type(curve) in (Straight, LineRange):
                     # exact ray/segment parity term of a straight piece in a mixed loop
@@ -510,7 +527,7 @@ def _contains(model, loop, point, frame, check):
                 passed = [world_end(end) for end in _engine(curve, normal, offset, classify, 32)]
                 passed = [BoundaryEnd(end.side, lambda end=end: [frame.uv(p) for p in end.corners()]) for end in passed]
                 ends.append(tuple(passed if use.forward else passed[::-1]))
-            closing = closing_crossings(ends, height, ahead)
+            closing = closing_crossings(ends, height, ahead, each=each)
             if closing is None:
                 continue
             return bool((count[0]+closing)%2)
@@ -519,7 +536,7 @@ def _contains(model, loop, point, frame, check):
     raise GeometryError('bounded plate cycle nesting is not certified')
 
 
-def _witness_inside(model, loop, witness, frame, check):
+def _witness_inside(model, loop, witness, frame, check, each=None):
     # The witness is an ENCLOSURE of a true source boundary point. Prove
     # the entire box clear of the candidate boundary before using parity
     # at its rational centre; approximate station coordinates never decide
@@ -537,7 +554,7 @@ def _witness_inside(model, loop, witness, frame, check):
             charge_split()
             mid = (lo+hi)/2
             pending.extend(((lo, mid, depth+1), (mid, hi, depth+1)))
-    return _contains(model, loop, tuple((a+b)/2 for a, b in witness), frame, check)
+    return _contains(model, loop, tuple((a+b)/2 for a, b in witness), frame, check, each)
 
 
 def fragment_plate(model, parent, traces, frame, check):
