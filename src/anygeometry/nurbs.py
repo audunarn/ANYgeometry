@@ -34,6 +34,7 @@ import numpy as np
 from . import backend
 from .errors import GeometryError
 from .reference import bspline as _reference
+from .reference import surface as _surface_reference
 
 __all__ = [
     "cylinder_to_nurbs",
@@ -521,24 +522,25 @@ class NurbsSurface:
         flat = uv.reshape(-1, 2)
         u = _map(flat[:, 0], *self.u_range)
         v = _map(flat[:, 1], *self.v_range)
-        knots_u, knots_v = np.asarray(self.knots_u), np.asarray(self.knots_v)
-        count_u, count_v = len(self.controls), len(self.controls[0])
-        spans_u = _reference.find_spans(self.degree_u, knots_u, count_u, u)
-        spans_v = _reference.find_spans(self.degree_v, knots_v, count_v, v)
-        basis_u = _reference.basis_derivatives(self.degree_u, knots_u, spans_u, u, 0)[:, 0, :]
-        basis_v = _reference.basis_derivatives(self.degree_v, knots_v, spans_v, v, 0)[:, 0, :]
-        points = np.asarray(self.controls)
-        weights = np.ones((count_u, count_v)) if self.weights is None else np.asarray(self.weights)
-        weights = _scaled_weights(weights)
-        homogeneous = np.concatenate((points * weights[..., None], weights[..., None]), axis=-1)
-        rows = spans_u[:, None] - self.degree_u + np.arange(self.degree_u + 1)[None, :]
-        cols = spans_v[:, None] - self.degree_v + np.arange(self.degree_v + 1)[None, :]
-        local = homogeneous[rows[:, :, None], cols[:, None, :]]                 # (m, p+1, q+1, 4)
-        values = np.einsum("mi,mj,mijd->md", basis_u, basis_v, local)
-        result = values[:, :3] / values[:, 3:]
-        if not np.all(np.isfinite(result)):
-            raise GeometryError("NURBS surface evaluation is not representable in float64")
+        result = np.ascontiguousarray(self._chart_values(u, v, 0, "evaluation")[:, 0, :])
         return result.reshape(uv.shape[:-1] + (3,))
+
+    def _chart_values(self, u: np.ndarray, v: np.ndarray, order: int, what: str) -> np.ndarray:
+        """Points (order 0) or chart derivatives, shape ``(m, order + 1, 3)``, at mapped parameters ``u`` and ``v``.
+
+        One kernel serves all three public methods: ``backend.bspline_surface`` runs the compiled kernel for a batch of at
+        least two samples and the Python reference (``reference.surface``) otherwise. Failures are ``GeometryError``.
+        """
+        weights = None if self.weights is None else _scaled_weights(np.asarray(self.weights))
+        ranges = np.array((*self.u_range, *self.v_range), dtype=float)
+        try:
+            return backend.bspline_surface(self.degree_u, self.degree_v, np.asarray(self.knots_u),
+                                           np.asarray(self.knots_v), np.asarray(self.controls), weights,
+                                           np.column_stack((u, v)), ranges, order)
+        except ValueError as error:
+            if "not representable" in str(error):
+                raise GeometryError(f"NURBS surface {what} is not representable in float64") from None
+            raise GeometryError(str(error)) from None
 
     def evaluate(self, u: float, v: float) -> np.ndarray:
         return self.evaluate_many(_pair(u, v)[None, :])[0]
@@ -556,32 +558,8 @@ class NurbsSurface:
             raise GeometryError("surface chart points must have shape (n, 2)")
         u = _map(uv[:, 0], *self.u_range)
         v = _map(uv[:, 1], *self.v_range)
-        knots_u, knots_v = np.asarray(self.knots_u), np.asarray(self.knots_v)
-        count_u, count_v = len(self.controls), len(self.controls[0])
-        spans_u = _inward_spans(self.degree_u, knots_u, count_u, u, self.u_range)
-        spans_v = _inward_spans(self.degree_v, knots_v, count_v, v, self.v_range)
-        basis_u = _reference.basis_derivatives(self.degree_u, knots_u, spans_u, u, 1)
-        basis_v = _reference.basis_derivatives(self.degree_v, knots_v, spans_v, v, 1)
-        points = np.asarray(self.controls)
-        weights = _scaled_weights(np.ones((count_u, count_v)) if self.weights is None else np.asarray(self.weights))
-        rows = spans_u[:, None] - self.degree_u + np.arange(self.degree_u + 1)[None, :]
-        cols = spans_v[:, None] - self.degree_v + np.arange(self.degree_v + 1)[None, :]
-        local_points = points[rows[:, :, None], cols[:, None, :]]                 # (m, p+1, q+1, 3)
-        local_weights = weights[rows[:, :, None], cols[:, None, :]]               # (m, p+1, q+1)
-        w = np.einsum("mi,mj,mij->m", basis_u[:, 0], basis_v[:, 0], local_weights)
-        # Local frame anchored at the first active control (as the curve kernel):
-        # offsets are small differences, so translation adds no rounding.
-        anchor = local_points[:, 0, 0, :]
-        delta = local_points - anchor[:, None, None, :]
-        offset = np.einsum("mi,mj,mij,mijd->md", basis_u[:, 0], basis_v[:, 0], local_weights, delta) / w[:, None]
-        differences = delta - offset[:, None, None, :]
-        s_u = np.einsum("mi,mj,mij,mijd->md", basis_u[:, 1], basis_v[:, 0], local_weights, differences) / w[:, None]
-        s_v = np.einsum("mi,mj,mij,mijd->md", basis_u[:, 0], basis_v[:, 1], local_weights, differences) / w[:, None]
-        s_u *= self.u_range[1] - self.u_range[0]
-        s_v *= self.v_range[1] - self.v_range[0]
-        if not (np.all(np.isfinite(s_u)) and np.all(np.isfinite(s_v))):
-            raise GeometryError("NURBS surface derivative is not representable in float64")
-        return s_u, s_v
+        result = self._chart_values(u, v, 1, "derivative")
+        return np.ascontiguousarray(result[:, 0, :]), np.ascontiguousarray(result[:, 1, :])
 
     def second_derivatives_many(self, uv) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Second chart derivatives ``(S_uu, S_uv, S_vv)`` for chart points of shape ``(n, 2)``.
@@ -596,40 +574,8 @@ class NurbsSurface:
             raise GeometryError("surface chart points must have shape (n, 2)")
         u = _map(uv[:, 0], *self.u_range)
         v = _map(uv[:, 1], *self.v_range)
-        knots_u, knots_v = np.asarray(self.knots_u), np.asarray(self.knots_v)
-        count_u, count_v = len(self.controls), len(self.controls[0])
-        spans_u = _inward_spans(self.degree_u, knots_u, count_u, u, self.u_range)
-        spans_v = _inward_spans(self.degree_v, knots_v, count_v, v, self.v_range)
-        nu = _reference.basis_derivatives(self.degree_u, knots_u, spans_u, u, 2)
-        nv = _reference.basis_derivatives(self.degree_v, knots_v, spans_v, v, 2)
-        points = np.asarray(self.controls)
-        weights = _scaled_weights(np.ones((count_u, count_v)) if self.weights is None else np.asarray(self.weights))
-        rows = spans_u[:, None] - self.degree_u + np.arange(self.degree_u + 1)[None, :]
-        cols = spans_v[:, None] - self.degree_v + np.arange(self.degree_v + 1)[None, :]
-        local_points = points[rows[:, :, None], cols[:, None, :]]
-        local_weights = weights[rows[:, :, None], cols[:, None, :]]
-
-        def weight(a, b):
-            return np.einsum("mi,mj,mij->m", nu[:, a], nv[:, b], local_weights)
-
-        def moment(a, b, vectors):
-            return np.einsum("mi,mj,mij,mijd->md", nu[:, a], nv[:, b], local_weights, vectors)
-
-        w, w_u, w_v = weight(0, 0), weight(1, 0), weight(0, 1)
-        anchor = local_points[:, 0, 0, :]
-        delta = local_points - anchor[:, None, None, :]
-        offset = moment(0, 0, delta) / w[:, None]
-        differences = delta - offset[:, None, None, :]
-        s_u = moment(1, 0, differences) / w[:, None]
-        s_v = moment(0, 1, differences) / w[:, None]
-        s_uu = (moment(2, 0, differences) - 2 * w_u[:, None] * s_u) / w[:, None]
-        s_uv = (moment(1, 1, differences) - w_u[:, None] * s_v - w_v[:, None] * s_u) / w[:, None]
-        s_vv = (moment(0, 2, differences) - 2 * w_v[:, None] * s_v) / w[:, None]
-        scale_u, scale_v = self.u_range[1] - self.u_range[0], self.v_range[1] - self.v_range[0]
-        result = (s_uu * (scale_u * scale_u), s_uv * (scale_u * scale_v), s_vv * (scale_v * scale_v))
-        if not all(np.all(np.isfinite(item)) for item in result):
-            raise GeometryError("NURBS surface second derivative is not representable in float64")
-        return result
+        result = self._chart_values(u, v, 2, "second derivative")
+        return tuple(np.ascontiguousarray(result[:, k, :]) for k in range(3))
 
     def exact_net(self) -> tuple[tuple[tuple[Fraction, ...], ...], ...]:
         """Homogeneous control net ``(w x, w y, w z, w)`` as exact rationals of the stored doubles."""
@@ -1478,13 +1424,7 @@ def _inward_spans(degree: int, knots: np.ndarray, count: int, s: np.ndarray, cha
     (ending at ``s``) is used: derivatives are the chart's inward one-sided ones,
     which the Jacobian bounds of chart boxes cover (review A3a round 3).
     """
-    spans = _reference.find_spans(degree, knots, count, s)
-    top = max(chart_range)
-    at_top = (s == top) & (knots[spans] == s)
-    if np.any(at_top):
-        left = np.searchsorted(knots, s, side="left") - 1
-        spans = np.where(at_top, np.maximum(left, degree), spans)
-    return spans
+    return _surface_reference.inward_spans(degree, knots, count, s, max(chart_range))
 
 
 # ------------------------------------------------------------- exact rational helpers (A2a/A3a)

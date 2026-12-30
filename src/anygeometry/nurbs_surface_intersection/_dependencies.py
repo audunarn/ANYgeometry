@@ -14,7 +14,7 @@ from ._source import NurbsSurfaceIntersectionIntegrityError
 
 
 PINS = (
-    ("nurbs.py","b5dddb9019cbc0527b8a3cceafae036cfe2c85d43aa84ce56caa7d43164a2f6f"),
+    ("nurbs.py","53efc1a5cce8312606ac70c92cea22e35c23fc2e2ce506469117a83af71d2654"),
     ("_cert_exact_runtime.py","68427a0294a160c10c32af712fb374eb4ac95d249fc719940f629e2a798c4afa"),
     ("plane_nurbs.py","77c8155418b33b7c1dbb22b5ee7f831ea43ef25ef89db206150b8fdf137868aa"),
     ("tolerance.py","994f4ce8306e796c5ac77b8e960e4cee917665a657ec0974059e32fca35b425e"),

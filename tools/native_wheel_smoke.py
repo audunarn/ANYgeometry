@@ -82,6 +82,86 @@ def main() -> None:
     if np.max(np.abs(values - expected_values)) > 1e-13:
         sys.exit("bspline_evaluate disagrees with its reference")
 
+    # walk_classify: one outer loop (a piece crossing v = .5 left of u = .3 .. .4) and a hole of one flat piece; -1 is unknown.
+    loops = np.array([0.0, 1.0, 2.0])
+    pieces = np.array([[1, 0, 1, .2, .8, .3, .4], [2, 0, 1, .1, .1, .9, .95]], dtype=np.float64)
+    queries = np.array([(.2, .5), (.5, .5), (.35, .5), (.2, 1.5), (np.nan, .5)])
+    expected_classes, classes = np.full(5, 7.0), np.full(5, 7.0)
+    reference.walk_classify(loops, pieces, queries, expected_classes)
+    backend.walk_classify(loops, pieces, queries, classes)
+    if expected_classes.tolist() != [1.0, 0.0, -1.0, -1.0, -1.0] or classes.tobytes() != expected_classes.tobytes():
+        sys.exit("walk_classify disagrees with its reference")
+    refused = np.full(5, 7.0)
+    try:
+        backend.walk_classify(np.array([0.0, 3.0]), pieces, queries, refused)
+    except ValueError:
+        pass
+    else:
+        sys.exit("walk_classify accepted offsets beyond its pieces")
+    if refused.tolist() != [7.0] * 5:
+        sys.exit("walk_classify wrote before refusing")
+
+    # cover_count: a rectangle of rows (u low, u high, v low, v high, v at start, v at end), two chart copies, boxes and points.
+    square = [[.2, .2, .1, .9, .1, .9], [.2, .6, .9, .9, .9, .9], [.6, .6, .1, .9, .9, .1], [.2, .6, .1, .1, .1, .1]]
+    rows = np.array([square, [[left + .1, right + .1, *rest] for left, right, *rest in square]], dtype=np.float64)
+    boxes = np.array([(.4, .5, .3, .4), (.21, .29, .3, .4), (.1, .15, .3, .4), (.25, .35, .3, .4), (.4, .3, .3, .4),
+                      (np.nan, .4, .3, .4)])
+    expected_counts, counts = np.full(6, 7.0), np.full(6, 7.0)
+    reference.cover_count(rows, boxes, expected_counts)
+    backend.cover_count(rows, boxes, counts)
+    if expected_counts.tolist() != [2.0, 1.0, 0.0, -1.0, -1.0, -1.0] or counts.tobytes() != expected_counts.tobytes():
+        sys.exit("cover_count disagrees with its reference")
+    points = np.array([(.25, .35), (.45, .35), (.2, .3)])
+    expected_counts, counts = np.full(3, 7.0), np.full(3, 7.0)
+    reference.cover_count(rows, points, expected_counts)
+    backend.cover_count(rows, points, counts)
+    if expected_counts.tolist() != [1.0, 2.0, -1.0] or counts.tobytes() != expected_counts.tobytes():
+        sys.exit("cover_count disagrees with its reference on points")
+    refused, bent = np.full(6, 7.0), rows.copy()
+    bent[0, 0, 0] = np.nan
+    try:
+        backend.cover_count(bent, boxes, refused)
+    except ValueError:
+        pass
+    else:
+        sys.exit("cover_count accepted a row that is not an ordered number")
+    if refused.tolist() != [7.0] * 6:
+        sys.exit("cover_count wrote before refusing")
+
+    # bspline_surface_evaluate: a rational quarter cylinder (degrees 2 and 1), every order, selected backend = reference.
+    surface_knots_u, surface_knots_v = np.array([0, 0, 0, 1, 1, 1.]), np.array([0, 0, 1, 1.])
+    surface_controls = np.array([[[x, y, z] for z in (0.0, 1.0)] for x, y in ((1.0, 0.0), (1.0, 1.0), (0.0, 1.0))])
+    surface_weights = np.array([[1.0, 1.0], [half, half], [1.0, 1.0]])
+    scaled_surface_weights = np.ldexp(surface_weights, -np.frexp(surface_weights.max())[1])
+    chart = np.column_stack((np.linspace(0.0, 1.0, 9), np.linspace(1.0, 0.0, 9)))
+    surface_ranges = np.array([0.0, 1.0, 0.0, 1.0])
+    for order in (0, 1, 2):
+        expected_surface = np.empty((9, order + 1, 3))
+        reference.bspline_surface_evaluate(2, 1, surface_knots_u, surface_knots_v, surface_controls, scaled_surface_weights,
+                                           chart, surface_ranges, order, expected_surface)
+        surface_values = backend.bspline_surface(2, 1, surface_knots_u, surface_knots_v, surface_controls,
+                                                 scaled_surface_weights, chart, surface_ranges, order)
+        if not np.allclose(surface_values, expected_surface, rtol=0, atol=1e-13):
+            sys.exit(f"bspline_surface_evaluate disagrees with its reference at order {order}")
+        if order == 0 and np.max(np.abs(np.hypot(surface_values[:, 0, 0], surface_values[:, 0, 1]) - 1.0)) > 8 * np.finfo(float).eps:
+            sys.exit("bspline_surface_evaluate quarter cylinder radius error exceeds 8 eps")
+    untouched = np.full((9, 2, 3), 7.0)
+    try:
+        backend.bspline_surface_evaluate(2, 1, surface_knots_u, surface_knots_v, surface_controls, scaled_surface_weights,
+                                         chart + 2.0, surface_ranges, 1, untouched)
+    except ValueError:
+        pass
+    else:
+        sys.exit("bspline_surface_evaluate accepted parameters outside the knot domain")
+    if untouched.tolist() != np.full((9, 2, 3), 7.0).tolist():
+        sys.exit("bspline_surface_evaluate wrote before refusing")
+    from anygeometry.nurbs import NurbsSurface
+    curved = NurbsSurface(2, 1, tuple(surface_knots_u), tuple(surface_knots_v),
+                          tuple(tuple(map(tuple, row)) for row in surface_controls.tolist()),
+                          tuple(map(tuple, surface_weights.tolist())))
+    if not np.allclose(np.hypot(*curved.evaluate_many(chart)[:, :2].T), 1.0, rtol=0, atol=8 * np.finfo(float).eps):
+        sys.exit("NurbsSurface.evaluate_many quarter cylinder radius error exceeds 8 eps")
+
     model = anygeometry.GeometryModel()
     model.add_plate(model.add_points(((0, 0, 0), (2, 0, 0), (2, 1, 0), (0, 1, 0))))
     model.validate_topology()

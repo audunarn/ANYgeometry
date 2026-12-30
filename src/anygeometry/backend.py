@@ -26,7 +26,7 @@ import numpy as np
 
 from . import reference
 
-__all__ = ["backend_info", "bspline_curve", "plane_evaluate"]
+__all__ = ["backend_info", "bspline_curve", "bspline_surface", "cover_count", "plane_evaluate", "walk_classify"]
 
 _TRUE = {"1", "true", "TRUE", "yes", "YES"}
 
@@ -54,6 +54,90 @@ _KERNELS = _CORE if _CORE is not None else reference
 
 plane_evaluate = _KERNELS.plane_evaluate
 bspline_evaluate = _KERNELS.bspline_evaluate
+
+
+def _stale_walk_classify(*_arguments):
+    raise ImportError(
+        "the installed anygeometry._core predates the walk_classify kernel: rebuild or reinstall the compiled core, or set "
+        "ANYGEOMETRY_DISABLE_NATIVE=1 to use the Python references")
+
+
+# An extension built before this kernel still serves the two older ones; the third is refused when used, never replaced.
+walk_classify = getattr(_KERNELS, "walk_classify", _stale_walk_classify)
+_WALK_KERNEL = walk_classify
+
+
+def _native_walk_classify(loops, pieces, uv, out):
+    """Check the projection kernel at dispatch, independently of the curve point cache."""
+    if (_CORE is not _RUNTIME_TRUSTED_CORE or walk_classify is not _WALK_KERNEL
+            or getattr(_CORE, "walk_classify", _stale_walk_classify) is not _WALK_KERNEL):
+        raise RuntimeError("walk_classify binding changed after backend selection")
+    _WALK_KERNEL(loops, pieces, uv, out)
+
+
+def _stale_cover_count(*_arguments):
+    raise ImportError(
+        "the installed anygeometry._core predates the cover_count kernel: rebuild or reinstall the compiled core, or set "
+        "ANYGEOMETRY_DISABLE_NATIVE=1 to use the Python references")
+
+
+# As for walk_classify: an extension built before this kernel is refused when it is used, never replaced.
+cover_count = getattr(_KERNELS, "cover_count", _stale_cover_count)
+_COVER_KERNEL = cover_count
+
+
+def _native_cover_count(rows, queries, out):
+    """Check the cover kernel at dispatch, independently of the curve point cache."""
+    if (_CORE is not _RUNTIME_TRUSTED_CORE or cover_count is not _COVER_KERNEL
+            or getattr(_CORE, "cover_count", _stale_cover_count) is not _COVER_KERNEL):
+        raise RuntimeError("cover_count binding changed after backend selection")
+    _COVER_KERNEL(rows, queries, out)
+
+
+def _stale_bspline_surface_evaluate(*_arguments):
+    raise ImportError(
+        "the installed anygeometry._core predates the bspline_surface_evaluate kernel: rebuild or reinstall the compiled core, or "
+        "set ANYGEOMETRY_DISABLE_NATIVE=1 to use the Python references")
+
+
+# As for cover_count: an extension built before this kernel is refused when it is used, never replaced.
+bspline_surface_evaluate = getattr(_KERNELS, "bspline_surface_evaluate", _stale_bspline_surface_evaluate)
+_SURFACE_KERNEL = bspline_surface_evaluate
+# A batch of at least this many samples is evaluated by the compiled kernel; smaller ones use the Python reference.
+SURFACE_BATCH_MINIMUM = 2
+
+
+def _native_bspline_surface_evaluate(*arguments):
+    """Check the surface kernel at dispatch, independently of the curve point cache."""
+    if (_CORE is not _RUNTIME_TRUSTED_CORE or bspline_surface_evaluate is not _SURFACE_KERNEL
+            or getattr(_CORE, "bspline_surface_evaluate", _stale_bspline_surface_evaluate) is not _SURFACE_KERNEL):
+        raise RuntimeError("bspline_surface_evaluate binding changed after backend selection")
+    _SURFACE_KERNEL(*arguments)
+
+
+def bspline_surface(degree_u, degree_v, knots_u, knots_v, controls, weights, uv, ranges, order=0):
+    """Surface points or chart derivatives, shape ``(m, order + 1, 3)`` (see :mod:`anygeometry.reference.surface`).
+
+    ``controls`` is ``(nu, nv, 3)``; ``weights`` is ``None`` or ``(nu, nv)`` positive, already scaled by an exact power of two;
+    ``uv`` holds the parameters already mapped onto the knot domains and ``ranges`` is ``(u0, u1, v0, v1)`` of the chart. Inputs
+    are copied to aligned storage only when needed and never modified. A batch of ``SURFACE_BATCH_MINIMUM`` or more samples runs
+    on the compiled kernel when the backend is native (an old build without it raises ``ImportError``); smaller ones run the
+    Python reference. Invalid inputs and nonfinite results raise ``ValueError``.
+    The accuracy bounds in ``docs/NATIVE_CORE.md`` assume the public coordinate limits, knot span floor and weight
+    ratio up to 1e6. Callers of this raw helper must enforce those limits.
+    """
+    degree_u, degree_v, order = reference.surface.checked_orders(degree_u, degree_v, order)
+    uv = _aligned(uv)
+    if uv.ndim != 2 or uv.shape[1] != 2:
+        raise ValueError("bspline_surface_evaluate: expected mapped parameters of shape (m, 2)")
+    weights = np.empty(0) if weights is None else _aligned(weights)
+    out = np.empty((len(uv), order + 1, 3))
+    run = (_native_bspline_surface_evaluate if _CORE is not None and len(out) >= SURFACE_BATCH_MINIMUM
+           else reference.bspline_surface_evaluate)
+    run(degree_u, degree_v, _aligned(knots_u), _aligned(knots_v), _aligned(controls),
+        weights, uv, _aligned(ranges), order, out)
+    return out
+
 
 MAX_BSPLINE_DEGREE = 15
 _MIN_SPAN = 2.0 ** -968
@@ -188,9 +272,10 @@ _RUNTIME_NUMPY_NAMES = ('abs', 'all', 'any', 'arange', 'array', 'asarray', 'atle
     'frombuffer', 'geterr', 'geterrcall', 'isfinite', 'ldexp', 'require', 'searchsorted', 'unique', 'where', 'zeros')
 _RUNTIME_OWNER_NAMES = ('_prepare_bspline_curve', '_evaluate_prepared_bspline_curve',
                         '_aligned', 'check_clamped_knots', 'bspline_evaluate')
-_RUNTIME_PYTHON_GLOBALS = getattr(bspline_evaluate, '__globals__', None)
-_RUNTIME_REFERENCE_NAMES = (('find_spans', 'basis_derivatives')
-                          if _CORE is None else ())
+# The planner validates the Python reference namespace independently of the
+# selected evaluator. The compiled function has no __globals__ of its own.
+_RUNTIME_PYTHON_GLOBALS = reference.bspline_evaluate.__globals__
+_RUNTIME_REFERENCE_NAMES = ('find_spans', 'basis_derivatives')
 _RUNTIME_TRUSTED_FUNCTIONS = tuple((name, globals()[name], getattr(globals()[name], '__code__', None))
                                  for name in _RUNTIME_OWNER_NAMES)
 _RUNTIME_TRUSTED_NUMPY = tuple((name, getattr(np, name), getattr(getattr(np, name), '__code__', None))

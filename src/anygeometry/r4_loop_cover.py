@@ -99,12 +99,13 @@ from __future__ import annotations
 import math
 import struct
 import threading
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from math import tau
 
 import numpy as np
 
+from . import backend as _backend
 from .arrangement_geometry import LinePath
 from .curves import Straight
 from .entities import Edge, Face, OrientedEdge
@@ -114,6 +115,7 @@ from . import exact_predicates as _predicates, r4_angular_loop as _loop
 from .r4_angular_loop import interval
 from .r4_angular_loop import AngularLoop, _coarse, _hull, _midpoint, _period, _rho_terms, _setup_idle, _setup_native
 from .r4_trim_membership import TrimMembershipRefusal
+from .reference.cover import check_rows
 from .surfaces import Cylinder
 
 #: Smallest pad in both chart directions, and largest metric error served.
@@ -131,6 +133,8 @@ _VISITS = 4096
 _LIMITS = _predicates._MAX_OPERATIONS, _loop._RENEW_OPERATIONS, _loop._CLEARANCE_VISITS
 #: Chart numbers of a station from this size on are left to the walk (they may not be binary64 numbers at all).
 _FAR = 1 << 20
+#: Warm point batches from this many points are counted by the compiled kernel (provisional, not tuned).
+_NATIVE_POINTS = 16
 _VECTORS = ("origin", "axis", "radial_direction", "circumferential_direction")
 _SCALARS = ("radius", "height", "start_angle", "sweep_angle")
 
@@ -139,12 +143,28 @@ _SCALARS = ("radius", "height", "start_angle", "sweep_angle")
 class LoopCover:
     """Per chart copy, the rows ``(u low, u high, v low, v high, v at start, v at end)`` of the closed chain; per row, the
     span it belongs to (-1: a connector); the ``SpanEdge`` of every span (None: its points are left to the walk).
-    ``proved``: a walk has answered Interior."""
+    ``proved``: a walk has answered Interior.
+
+    ``packed``: the rows of every copy as immutable bytes of binary64 numbers for the compiled ``cover_count`` kernel, made
+    at the first use on the compiled backend (None: not yet; False: the rows are not all binary64 numbers of equal length, and
+    stay with the Python scan). It is no part of the value: not an argument, not compared, and made again for a replaced cover."""
     copies: tuple
     owners: tuple
     edges: tuple
     tolerance: float
     proved: bool
+    packed: object = field(default=None, init=False, repr=False, compare=False)
+
+    def _rows(self):
+        """The rows as a read-only ``(copies, rows, 6)`` view of ``packed`` for the kernel, or None (Python scan)."""
+        packed = self.packed
+        if packed is None:
+            packed = _pack(self.copies)
+            object.__setattr__(self, "packed", packed)
+        if packed is False:
+            return None
+        rows = np.frombuffer(packed, dtype=np.float64).reshape(len(self.copies), -1, 6)
+        return rows if rows.flags.aligned else None
 
     def inside(self, u, v):
         """Whether the walk's verdict is proved Interior; False: not decided here (ask the walk)."""
@@ -163,6 +183,15 @@ class LoopCover:
 
     def count(self, low_u, high_u, low_v, high_v):
         """How many chart copies hold the box of queries, or None when it meets a row."""
+        box = low_u, high_u, low_v, high_v
+        # The compiled kernel compares the same binary64 numbers; any other number (a Fraction, an int) is compared here.
+        if _backend._CORE is not None and all(type(bound) is float or type(bound) is np.float64 for bound in box):
+            rows = self._rows()
+            if rows is not None:
+                out = np.empty(1)
+                _backend._native_cover_count(rows, np.array((box,), dtype=np.float64), out)
+                code = _checked(out, len(self.copies))[0]
+                return None if code < 0 else int(code)
         holding = 0
         for rows in self.copies:
             odd = False
@@ -207,6 +236,34 @@ class LoopCover:
             if len(held) == 1 and edge.descends(point, t) and edge.within(u, v, t):
                 return True
         return False
+
+
+def _pack(copies):
+    """The rows of ``copies`` as bytes of binary64 numbers (every chart copy the same rows' count, each row six floats,
+    ordered bounds, finite heights), or False when they are not: nothing is rounded or reordered on the way."""
+    # A frozen dataclass alone would not protect the snapshot from edits to a nested list.
+    if type(copies) is not tuple or not copies or any(type(rows) is not tuple for rows in copies):
+        return False
+    per = len(copies[0])
+    if not per or any(len(rows) != per for rows in copies):
+        return False
+    for rows in copies:
+        for row in rows:
+            if type(row) is not tuple or len(row) != 6 or any(type(number) is not float for number in row):
+                return False
+    packed = np.array(copies, dtype=np.float64).tobytes()
+    try:
+        check_rows(np.frombuffer(packed, dtype=np.float64).reshape(len(copies), per, 6))
+    except ValueError:
+        return False
+    return packed
+
+
+def _checked(out, copies):
+    """``out`` of the kernel when every code is -1 or a whole number of copies, else ``ValueError`` (as for ``walk_classify``)."""
+    if not np.all((out == -1.) | ((out >= 0.) & (out <= copies) & (out == np.floor(out)))):
+        raise ValueError("cover_count: invalid code")
+    return out
 
 
 @dataclass(frozen=True, slots=True)
@@ -390,6 +447,23 @@ class CoverUse:
         if type(self.state) is LoopParts:
             self._keep(loop_cover(self.state) or False)
         return type(self.state) is LoopCover and self.state.proved and self.state.inside(u, v)
+
+    def all_inside(self, uv):
+        """Whether the kept boxes prove every point of ``uv`` (an ``(n, 2)`` array) inside: ``inside`` of each, in order.
+
+        A warm batch (a proved ``LoopCover`` already formed, at least ``_NATIVE_POINTS`` points, compiled backend) is counted
+        by the ``cover_count`` kernel: all inside exactly when every point is held by one chart copy and meets no row.
+        Anything else, a cold ``LoopParts`` included, takes the point by point route of ``inside``, whose side effects it keeps."""
+        state = self.state
+        if (_backend._CORE is not None and type(state) is LoopCover and state.proved and type(uv) is np.ndarray
+                and uv.dtype == np.float64 and uv.ndim == 2 and uv.shape[1] == 2 and len(uv) >= _NATIVE_POINTS
+                and uv.flags.c_contiguous and uv.flags.aligned):
+            rows = state._rows()
+            if rows is not None:
+                out = np.empty(len(uv))
+                _backend._native_cover_count(rows, uv, out)
+                return bool(np.all(_checked(out, len(state.copies)) == 1.))
+        return all(self.inside(float(u), float(v)) for u, v in uv)
 
     def on_edge(self, u, v):
         """Whether the point is proved not inside, on an edge; False: not decided. Asked after ``inside``."""
