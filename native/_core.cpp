@@ -6,6 +6,7 @@
 // buffers and write into caller-allocated outputs; they return None or raise.
 #include "common.hpp"
 #include "bspline.hpp"
+#include "walk.hpp"
 
 #include <cmath>
 
@@ -92,6 +93,60 @@ PyObject* bspline_evaluate(PyObject*, PyObject* args) {
     Py_RETURN_NONE;
 }
 
+bool shares_memory(const DoubleBuffer& a, const DoubleBuffer& b) {
+    if (a.view.len == 0 || b.view.len == 0) {
+        return false;
+    }
+    const auto first = reinterpret_cast<std::uintptr_t>(a.view.buf), second = reinterpret_cast<std::uintptr_t>(b.view.buf);
+    return first < second + static_cast<std::uintptr_t>(b.view.len) && second < first + static_cast<std::uintptr_t>(a.view.len);
+}
+
+// walk_classify(loops, pieces, uv, out): out[i] is 1.0 (inside the material), 0.0 (outside) or -1.0 (not proved by
+// the kept pieces) for the query uv[i] (reference.walk.walk_classify; layout in include/walk.hpp). Everything is
+// validated, and the topology copied, before ``out`` is written.
+PyObject* walk_classify(PyObject*, PyObject* args) {
+    PyObject *loops_object, *pieces_object, *uv_object, *out_object;
+    if (!PyArg_ParseTuple(args, "OOOO", &loops_object, &pieces_object, &uv_object, &out_object)) {
+        return nullptr;
+    }
+    DoubleBuffer loops, pieces, uv, out;
+    if (!loops.acquire(loops_object, false, "loops") || !pieces.acquire(pieces_object, false, "pieces")
+            || !uv.acquire(uv_object, false, "uv") || !out.acquire(out_object, true, "out")) {
+        return nullptr;
+    }
+    if (loops.ndim() != 1 || pieces.ndim() != 2 || uv.ndim() != 2 || uv.extent(1) != 2 || out.ndim() != 1
+            || out.extent(0) != uv.extent(0)) {
+        PyErr_SetString(PyExc_ValueError, "walk_classify: inconsistent buffer shapes");
+        return nullptr;
+    }
+    if (shares_memory(out, loops) || shares_memory(out, pieces) || shares_memory(out, uv)) {
+        PyErr_SetString(PyExc_ValueError, "walk_classify: out must not overlap an input");
+        return nullptr;
+    }
+    anygeometry_core::WalkShape shape;
+    const char* problem = nullptr;
+    try {
+        problem = anygeometry_core::walk_prepare(loops.data(), loops.size(), pieces.data(), pieces.extent(0),
+                                                 pieces.extent(1), shape);
+    } catch (...) {
+        return PyErr_NoMemory();
+    }
+    if (problem != nullptr) {
+        PyErr_SetString(PyExc_ValueError, problem);
+        return nullptr;
+    }
+    const double* rows = pieces.data();
+    const double* p = uv.data();
+    double* o = out.mutable_data();
+    const Py_ssize_t count = uv.extent(0);
+    Py_BEGIN_ALLOW_THREADS
+    for (Py_ssize_t i = 0; i < count; ++i) {
+        o[i] = static_cast<double>(anygeometry_core::walk_point(shape, rows, p[2 * i], p[2 * i + 1]));
+    }
+    Py_END_ALLOW_THREADS
+    Py_RETURN_NONE;
+}
+
 // build_info() -> dict describing how this module was compiled.
 PyObject* build_info(PyObject*, PyObject*) {
 #if defined(_MSC_VER)
@@ -115,6 +170,7 @@ PyObject* build_info(PyObject*, PyObject*) {
 PyMethodDef methods[] = {
     {"plane_evaluate", plane_evaluate, METH_VARARGS, "Evaluate plane points for (n, 2) parameters."},
     {"bspline_evaluate", bspline_evaluate, METH_VARARGS, "B-spline/NURBS curve points and derivatives."},
+    {"walk_classify", walk_classify, METH_VARARGS, "Tri-state classification against kept walk pieces."},
     {"build_info", build_info, METH_NOARGS, "How this module was compiled."},
     {nullptr, nullptr, 0, nullptr},
 };

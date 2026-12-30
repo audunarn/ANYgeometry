@@ -1,16 +1,55 @@
 # Optional compiled core
 
-ANYgeometry can carry an optional compiled module, `anygeometry._core`, written
-in C++17 against the CPython stable ABI. It holds batch kernels only; every
-kernel has a pure-Python reference with the same signature in
-`anygeometry.reference`. Status on main (2026-12-17): `native/_core.cpp`
-registers two kernels, `plane_evaluate` and `bspline_evaluate` (B-spline/NURBS
-curve points and derivatives), plus `build_info`. Other kernels planned in the
-generality programme (`docs/agent_plans/GENERALITY_PROGRAMME_PLAN.md`, slices
-N1-N4) are not in this module. The Windows-only planning helpers
-`anygeometry._planning_native_core` and `anygeometry._planning_runtime_inspector`
-are separate optional modules with their own build flags (`setup.py`); they are
-not kernels of this backend.
+The optional C++17 extension `anygeometry._core` uses the CPython stable ABI.
+It provides three batch kernels. Each has a Python reference with the same
+signature in `anygeometry.reference`.
+
+| Kernel | Operation |
+| --- | --- |
+| `plane_evaluate` | Evaluate plane points from UV coordinates |
+| `bspline_evaluate` | Evaluate B-spline and NURBS curve points and derivatives |
+| `walk_classify` | Classify projected points using previously certified boundary pieces |
+
+See the [expansion plan](NATIVE_CORE_EXPANSION.md) for proposed next steps.
+The optional Windows planning helpers have separate build flags in `setup.py`.
+
+## Classifying projections onto trimmed cylinders and cones
+
+`walk_classify(loops, pieces, uv, out)` in `native/include/walk.hpp` reads the
+boundary pieces of one face in a snapshot from `WalkTree.snapshot()`.
+The kernel compares existing bounds, leaving the construction of geometric
+proofs to Python. Its reference is `anygeometry.reference.walk`.
+
+| Buffer | Float64 layout |
+| --- | --- |
+| `loops` | One offset per loop followed by the total row count. Loop k owns rows `loops[k]:loops[k + 1]`. |
+| `pieces` | One row per piece in stack-pop order. The columns give the exclusive subtree end, lower and upper bounds in v, first and last station heights, then the left and right bounds in u for each chart copy. There are 7 columns for one copy and 15 for five. |
+| `uv` | One pair of chart coordinates per query. |
+| `out` | One code per query. Inside is 1, outside is 0 and unresolved is -1. |
+
+The kernel checks the buffer layouts, output overlap, integral offsets,
+subtree nesting, ordered bounds and finite station heights before writing.
+Intervals may be unbounded. The kernel copies the validated offsets and subtree
+ends into private storage before releasing the GIL. Callers must leave the
+buffers unchanged until it returns.
+
+`TreeUse.known` selects this path on the compiled backend for batches of at
+least 16 points after a previous query has reached each loop of the face.
+The cutoff is provisional. A different visit limit, a small batch or a cold
+tree keeps the ordinary Python walk.
+
+The kernel defers out-of-chart or unordered coordinates, missing pieces,
+queries requiring further subdivision, multiple containing chart copies and
+queries exceeding 1,024 visits in one loop. Python processes deferrals in
+input order, preserving cache growth and any errors. An invalid code raises
+`ValueError` before refinement. An older API 1 extension still serves the
+first two kernels. Calling the missing kernel raises `ImportError` with
+instructions to rebuild the extension or disable native dispatch.
+
+The backend checks the selected classifier against the imported function
+before dispatch. A changed binding raises `RuntimeError`. The planner retains
+the Python B-spline reference namespace on both backends and verifies the
+selected evaluator separately. The set of trusted runtime stores is unchanged.
 
 ## Backend selection and reporting
 
@@ -61,6 +100,7 @@ references.
 
 - `tests/test_native_backend.py`: backend reporting, the environment switches
   in fresh interpreters, differential agreement, buffer validation.
+- `tests/test_native_walk.py` compares the native classifier to its Python reference and checks projection against the uncached walk.
 - `tools/native_wheel_smoke.py --require-native | --expect-python`: run against
   an installed distribution outside the source tree.
 - `.github/workflows/native-wheels.yml` (manual): abi3 wheels on Windows,

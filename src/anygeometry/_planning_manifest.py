@@ -944,14 +944,25 @@ def reference_namespace():
     from . import backend
     namespace=backend._RUNTIME_PYTHON_GLOBALS
     if namespace is None:
-        if backend._CORE is None:raise QualificationDecline('reference namespace missing')
-        return None
+        raise QualificationDecline('reference namespace missing')
     owner=sys.modules.get('anygeometry.reference.bspline')
-    if (not is_package_module(owner) or namespace is not vars(owner) or
-            type(backend.bspline_evaluate) is not types.FunctionType or
-            backend.bspline_evaluate.__globals__ is not namespace or
-            vars(owner).get('bspline_evaluate') is not backend.bspline_evaluate):
+    if not is_package_module(owner) or namespace is not vars(owner):
         raise QualificationDecline('reference namespace owner binding changed')
+    evaluator=namespace.get('bspline_evaluate')
+    if (type(evaluator) is not types.FunctionType or evaluator.__globals__ is not namespace or
+            backend.reference is not sys.modules.get('anygeometry.reference') or
+            not is_package_module(backend.reference) or
+            vars(backend.reference).get('bspline_evaluate') is not evaluator):
+        raise QualificationDecline('reference namespace evaluator changed')
+    # Native functions have no Python globals. Verify the selected evaluator
+    # separately so the Python reference cannot mask a changed kernel.
+    selected=backend.bspline_evaluate
+    if (backend._CORE is not backend._RUNTIME_TRUSTED_CORE or
+            backend._KERNELS is not backend._RUNTIME_TRUSTED_KERNELS or
+            vars(backend._KERNELS).get('bspline_evaluate') is not selected or
+            not any(name=='bspline_evaluate' and fn is selected
+                    for name,fn,_ in backend._RUNTIME_TRUSTED_FUNCTIONS)):
+        raise QualificationDecline('reference namespace backend binding changed')
     if backend._RUNTIME_REFERENCE_NAMES!=('find_spans','basis_derivatives'):
         raise QualificationDecline('reference namespace finite names changed')
     if namespace.get('np') is not backend.np:

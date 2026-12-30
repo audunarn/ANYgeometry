@@ -26,7 +26,7 @@ import numpy as np
 
 from . import reference
 
-__all__ = ["backend_info", "bspline_curve", "plane_evaluate"]
+__all__ = ["backend_info", "bspline_curve", "plane_evaluate", "walk_classify"]
 
 _TRUE = {"1", "true", "TRUE", "yes", "YES"}
 
@@ -54,6 +54,26 @@ _KERNELS = _CORE if _CORE is not None else reference
 
 plane_evaluate = _KERNELS.plane_evaluate
 bspline_evaluate = _KERNELS.bspline_evaluate
+
+
+def _stale_walk_classify(*_arguments):
+    raise ImportError(
+        "the installed anygeometry._core predates the walk_classify kernel: rebuild or reinstall the compiled core, or set "
+        "ANYGEOMETRY_DISABLE_NATIVE=1 to use the Python references")
+
+
+# An extension built before this kernel still serves the two older ones; the third is refused when used, never replaced.
+walk_classify = getattr(_KERNELS, "walk_classify", _stale_walk_classify)
+_WALK_KERNEL = walk_classify
+
+
+def _native_walk_classify(loops, pieces, uv, out):
+    """Check the projection kernel at dispatch, independently of the curve point cache."""
+    if (_CORE is not _RUNTIME_TRUSTED_CORE or walk_classify is not _WALK_KERNEL
+            or getattr(_CORE, "walk_classify", _stale_walk_classify) is not _WALK_KERNEL):
+        raise RuntimeError("walk_classify binding changed after backend selection")
+    _WALK_KERNEL(loops, pieces, uv, out)
+
 
 MAX_BSPLINE_DEGREE = 15
 _MIN_SPAN = 2.0 ** -968
@@ -188,9 +208,10 @@ _RUNTIME_NUMPY_NAMES = ('abs', 'all', 'any', 'arange', 'array', 'asarray', 'atle
     'frombuffer', 'geterr', 'geterrcall', 'isfinite', 'ldexp', 'require', 'searchsorted', 'unique', 'where', 'zeros')
 _RUNTIME_OWNER_NAMES = ('_prepare_bspline_curve', '_evaluate_prepared_bspline_curve',
                         '_aligned', 'check_clamped_knots', 'bspline_evaluate')
-_RUNTIME_PYTHON_GLOBALS = getattr(bspline_evaluate, '__globals__', None)
-_RUNTIME_REFERENCE_NAMES = (('find_spans', 'basis_derivatives')
-                          if _CORE is None else ())
+# The planner validates the Python reference namespace independently of the
+# selected evaluator. The compiled function has no __globals__ of its own.
+_RUNTIME_PYTHON_GLOBALS = reference.bspline_evaluate.__globals__
+_RUNTIME_REFERENCE_NAMES = ('find_spans', 'basis_derivatives')
 _RUNTIME_TRUSTED_FUNCTIONS = tuple((name, globals()[name], getattr(globals()[name], '__code__', None))
                                  for name in _RUNTIME_OWNER_NAMES)
 _RUNTIME_TRUSTED_NUMPY = tuple((name, getattr(np, name), getattr(getattr(np, name), '__code__', None))

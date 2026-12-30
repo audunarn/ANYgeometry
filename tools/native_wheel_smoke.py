@@ -82,6 +82,25 @@ def main() -> None:
     if np.max(np.abs(values - expected_values)) > 1e-13:
         sys.exit("bspline_evaluate disagrees with its reference")
 
+    # walk_classify: one outer loop (a piece crossing v = .5 left of u = .3 .. .4) and a hole of one flat piece; -1 is unknown.
+    loops = np.array([0.0, 1.0, 2.0])
+    pieces = np.array([[1, 0, 1, .2, .8, .3, .4], [2, 0, 1, .1, .1, .9, .95]], dtype=np.float64)
+    queries = np.array([(.2, .5), (.5, .5), (.35, .5), (.2, 1.5), (np.nan, .5)])
+    expected_classes, classes = np.full(5, 7.0), np.full(5, 7.0)
+    reference.walk_classify(loops, pieces, queries, expected_classes)
+    backend.walk_classify(loops, pieces, queries, classes)
+    if expected_classes.tolist() != [1.0, 0.0, -1.0, -1.0, -1.0] or classes.tobytes() != expected_classes.tobytes():
+        sys.exit("walk_classify disagrees with its reference")
+    refused = np.full(5, 7.0)
+    try:
+        backend.walk_classify(np.array([0.0, 3.0]), pieces, queries, refused)
+    except ValueError:
+        pass
+    else:
+        sys.exit("walk_classify accepted offsets beyond its pieces")
+    if refused.tolist() != [7.0] * 5:
+        sys.exit("walk_classify wrote before refusing")
+
     model = anygeometry.GeometryModel()
     model.add_plate(model.add_points(((0, 0, 0), (2, 0, 0), (2, 1, 0), (0, 1, 0))))
     model.validate_topology()

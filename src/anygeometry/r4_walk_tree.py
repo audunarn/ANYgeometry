@@ -72,6 +72,10 @@ from .tolerance import TolerancePolicy
 
 #: Pieces halved at most this often, pieces visited for one query, kept for one face and for all faces of a model.
 _DEPTH, _VISITS, _PIECES, _TOTAL = 16, 1024, 2048, 1 << 15
+#: Fewest queries of a batch that the compiled kernel classifies.
+_NATIVE_BATCH = 16
+#: The visits per loop that the compiled kernel allows (``native/include/walk.hpp``), which ``_VISITS`` must equal for it to be used.
+_KERNEL_VISITS = 1024
 #: Added to every widening: far above the rounding of the bounds (chart numbers below ``_FAR``) and of ``pi``.
 _SLACK = 2.0**-38
 #: Relative widening: far above ``1/(1-_METRIC)`` and the rounding of the pads.
@@ -395,6 +399,33 @@ class WalkTree:
                 return False
         return True
 
+    def snapshot(self):
+        """``(loops, pieces)``: the kept pieces as the raw arguments of ``backend.walk_classify`` (layout in
+        ``reference.walk``), or None while a loop has not been reached by a query. A loop the walk does not answer for
+        (``False``) has no rows. Reads only: halves added meanwhile by another thread are either seen whole or not at all."""
+        offsets, rows, ends = [0.], [], []
+        for index in range(len(self.bounds)):
+            roots = self.loops.get(index)
+            if roots is None:
+                return None
+            todo = list(roots) if roots else []
+            while todo:                                 # preorder in the order ``_inside`` pops its stack
+                piece = todo.pop()
+                if type(piece) is int:                  # the end of the subtree of that row
+                    ends[piece] = len(rows)
+                    continue
+                todo.append(len(rows))
+                rows.append([0., piece.low, piece.high, piece.first.height, piece.last.height,
+                             *(bound for side in piece.sides for bound in side)])
+                ends.append(0)
+                halves = piece.halves
+                if halves:
+                    todo += halves
+            offsets.append(float(len(rows)))
+        pieces = np.array(rows, dtype=np.float64).reshape(len(rows), 5+2*len(self.copies))
+        pieces[:, 0] = ends
+        return np.array(offsets, dtype=np.float64), pieces
+
     def _inside(self, index, u, v):
         roots = self.loops.get(index)
         if roots is None:
@@ -591,9 +622,38 @@ class TreeUse:
         tree = self.tree
         if not tree or cover is not None and cover.state is None:
             return [None]*len(uv)
-        count, answers = tree.count, [tree.holds(u, v) for u, v in uv.tolist()]
+        count = tree.count
+        answers = self._classified(tree, uv)
+        if answers is None:
+            answers = [tree.holds(u, v) for u, v in uv.tolist()]
         if tree.count != count:
             self._limit(tree)
+        return answers
+
+    @staticmethod
+    def _classified(tree, uv):
+        """Classify a warm batch, or return None to use the ordinary Python walk.
+
+        Definite answers use only existing pieces. Refinement for earlier unresolved points
+        cannot change a decision made from those pieces. Replay deferrals in input order.
+        """
+        from . import backend
+        # A different visit limit can change which queries are decided.
+        if backend._CORE is None or len(uv) < _NATIVE_BATCH or _VISITS != _KERNEL_VISITS:
+            return None
+        snapshot = tree.snapshot()
+        if snapshot is None:
+            return None
+        points = np.require(uv, dtype=np.float64, requirements=["C", "A"])
+        codes = np.full(len(points), np.nan)  # an unwritten answer must fail validation
+        backend._native_walk_classify(snapshot[0], snapshot[1], points, codes)
+        unresolved = codes == -1.
+        if not np.all(unresolved | (codes == 0.) | (codes == 1.)):      # NaN included
+            raise ValueError("walk_classify returned a code other than -1, 0 and 1")
+        answers = (codes == 1.).tolist()
+        for row in np.flatnonzero(unresolved).tolist():                 # only these become Python floats
+            u, v = points[row].tolist()
+            answers[row] = tree.holds(u, v)
         return answers
 
     def walked(self, domain):
