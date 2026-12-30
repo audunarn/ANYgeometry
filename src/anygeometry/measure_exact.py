@@ -137,7 +137,7 @@ def exact_curve(geometry, edge_id, e):
         size = float(np.max(np.abs(centre))) + r * (1.0 + abs(start) + abs(sweep))
         if not 4.0 * _EPS * size <= e:
             raise NotExact(f"the radius or the angles of edge {edge_id} are too large for its coordinates")
-        if not float(np.linalg.norm(v - r * y)) <= 256.0 * _EPS * r:    # the most any point is off the circle
+        if not float(np.linalg.norm(v - r * y)) <= min(256.0 * _EPS * r, e):    # the most a point is off it
             raise NotExact(f"edge {edge_id} is an ellipse")
         return Arc(centre, x, y, r, start, sweep)
     raise NotExact(f"edge {edge_id} is a {kind}, not a straight line or a circular arc")
@@ -173,11 +173,11 @@ def _segments(p0, p1, q0, q1):
     length = _dot(normal, normal)
     safe = np.where(length > 0.0, length, 1.0)
     s, t = _dot(np.cross(w, v), normal) / safe, _dot(np.cross(w, u), normal) / safe
-    meets = (length > 0.0) & (s >= 0.0) & (s <= 1.0) & (t >= 0.0) & (t <= 1.0)
     zero, one = np.zeros(len(p0)), np.ones(len(p0))
-    first = _onto(p0, q0, v)
-    s = np.stack((zero, one, _onto(q0, p0, u), _onto(q1, p0, u), np.where(meets, s, 0.0)))
-    t = np.stack((first, _onto(p1, q0, v), zero, one, np.where(meets, t, first)))
+    # Near-parallel lines leave both parameters uncertain: each is kept with the point nearest to it on the other line.
+    s, t = np.clip(s, 0.0, 1.0), np.clip(t, 0.0, 1.0)
+    s = np.stack((zero, one, _onto(q0, p0, u), _onto(q1, p0, u), s, _onto(q0 + t[:, None] * v, p0, u)))
+    t = np.stack((_onto(p0, q0, v), _onto(p1, q0, v), zero, one, _onto(p0 + s[4][:, None] * u, q0, v), t))
     away = np.linalg.norm(p0 + s[..., None] * u - q0 - t[..., None] * v, axis=2)
     k = np.argmin(away, axis=0)
     column = np.arange(len(p0))
@@ -208,7 +208,8 @@ def _arc_pair(arc, other, best, e, pad, swapped=False):
             return
     else:
         turned = np.linalg.norm(np.cross(np.cross(arc.x, arc.y), np.cross(other.x, other.y)))
-        if _on_axis(arc, other.centre[None], e) and turned * max(arc.r, other.r) <= e:
+        centred = _on_axis(arc, other.centre[None], e) or _on_axis(other, arc.centre[None], e)
+        if centred and turned * max(arc.r, other.r) <= e:
             # The distance grows with the angle between two points alone: one of the four ends is nearest.
             for end in arc.at((0.0, 1.0)):
                 _point_arc(end, other, best, swapped)
@@ -326,7 +327,7 @@ class FlatRegion(_Region):
     def __init__(self, uses, e, pad, origin, normal, first):
         super().__init__(uses, e, pad)
         self.origin, self.normal = origin, normal
-        self.tilt = 0.0         # how far, in radians, the normal may be off that of the edges
+        self.tilt = 0.0         # how far, in radians, the normal of the face may be off this one
         self.e1, self.e2 = first, np.cross(normal, first)
 
     def off(self) -> float:
@@ -563,7 +564,10 @@ def exact_region(geometry, face_id, curves, e, pad):
         region.tilt = 2.0 * math.sqrt(len(points)) * off / float(spread[1])
     if shape is not None and not isinstance(shape, Plane):
         hull, factor = _shape_points(face_id, shape)
-        off = max(off, factor * float(np.max(np.abs((hull - origin) @ normal))))
+        height = factor * float(np.max(np.abs((hull - origin) @ normal)))
+        off = max(off, height)
+        if not height <= pad:           # its slope can be anything between its data points
+            region.tilt = math.inf
     if not off <= e:
         if shape is not None and not isinstance(shape, Plane):
             raise NotExact(f"face {face_id} is on a {type(shape).__name__} that is not flat")
@@ -726,14 +730,15 @@ def exact_normal(geometry, face_id):
     """``(unit normal, point proved to be inside the face)``, or :class:`NotExact`.
 
     The sign is that of ``du x dv`` at the face's ``(u, v)`` middle, and so is
-    the value where the middle is on the face. The direction is right to 1e-6.
+    the value where the middle is on the face. The direction is right to 1e-6,
+    and that of the face's map must agree with it where the map is not flat to
+    rounding.
     """
 
     tol, pad = tolerance(geometry, (geometry.entity_ref("face", face_id),))
     region = exact_region(geometry, face_id, {}, 0.125 * tol, pad)
     flat = isinstance(region, FlatRegion)
-    if flat and not region.tilt <= _DIRECTION:
-        raise NotExact(f"face {face_id} is too narrow for how far its edges are off a plane")
+    one = not flat or region.tilt <= _DIRECTION             # one normal, wherever it is taken
     middle = np.asarray(geometry.face_point(face_id, 0.5, 0.5), dtype=float)
     foot, height = region.foot(middle)
 
@@ -744,11 +749,17 @@ def exact_normal(geometry, face_id):
         raise NotExact(f"the (u, v) middle of face {face_id} is too near the axis")
     outward = region.normal if flat else region.outward(middle)
     # From the derivatives of the face's map: the differences the model reads its normal by are lost far off.
-    turned = float(outward @ np.asarray(geometry.face_normal_many(face_id, ((0.5, 0.5),)), dtype=float)[0])
+    mapped = np.asarray(geometry.face_normal_many(face_id, ((0.5, 0.5),)), dtype=float)[0]
+    turned = float(outward @ mapped)
     if not abs(turned) >= 0.5:
         raise NotExact(f"the (u, v) map of face {face_id} does not follow its surface")
     sign = math.copysign(1.0, turned)
     true = sign * outward
+    face = geometry.faces[face_id]
+    # A map that is not flat to rounding can have a slope anywhere: its own normal at the point must agree.
+    if not one and not (flat_shape(face) is (face.parameterization or face.surface)
+                        and float(np.linalg.norm(true - mapped)) <= _DIRECTION):
+        raise NotExact(f"face {face_id} is not flat enough for its size to have one normal")
     try:                        # the model's own normal is kept, bit for bit, where it is right
         shown = np.asarray(geometry.face_normal(face_id, 0.5, 0.5), dtype=float)
     except GeometryError:
@@ -757,6 +768,8 @@ def exact_normal(geometry, face_id):
         true = shown
     if height <= 0.125 * tol and region.inside(foot):
         return true, middle
+    if not one:
+        raise NotExact(f"face {face_id} is not flat enough for its size to have one normal")
     for point in _between_crossings(region) if flat else _between_rings(region):
         if regular(point) and region.inside(point):
             return (true if flat else sign * region.outward(point)), point

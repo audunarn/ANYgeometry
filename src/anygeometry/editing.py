@@ -1216,6 +1216,9 @@ def _exact_or_sampled(exact, sampled, what, names):
 
 
 def _distance(geometry: GeometryModel, first: EntityRef, second: EntityRef) -> Measurement:
+    if (second.kind, second.id) < (first.kind, first.id):       # one answer, whichever way it is asked for
+        made = _distance(geometry, second, first)
+        return replace(made, witnesses=made.witnesses[::-1])
     (a, b), accuracy, note = _exact_or_sampled(
         lambda: exact_distance(geometry, first, second), lambda: sampled_distance(geometry, first, second),
         "this is the distance between the nearest sampled points, the real one can be smaller",

@@ -10,7 +10,7 @@ narrower than the samples can be missed.
 
 Several of the nearest samples are refined by samples around them, ever closer, so that a
 gap between smooth entities comes out far better than the first grid. The
-answer does not depend on the order the two are given in.
+caller gives the two in one order, whichever way they were asked for.
 
 A face whose sampled trim does not run along its edges, or holds no point, or
 whose display map leaves its stored surface, and an intersection curve that
@@ -38,6 +38,7 @@ _APART = 4.0        # steps between two of them
 _STENCIL = np.linspace(-1.0, 1.0, 5)
 _TRIM_SAMPLES = 33  # per curved edge
 _FLAT = 1e-6        # of a face's size: edges as near a plane as this can be sampled in it
+_CLOSE = 1e-5       # the model's own normal is kept where it is as near as this to the surface's
 _TRUE = 1e-6        # of an entity's size: how near its own surfaces a sample must be
 
 
@@ -54,6 +55,9 @@ class _Point:
     def around(self, _at, _step):
         return self.sample()
 
+    def confirm(self, _at):
+        """Raise where the point found is not one of the entity; the samples were checked, not those between."""
+
 
 class _Edge:
     def __init__(self, geometry, edge_id, count=65):
@@ -66,9 +70,9 @@ class _Edge:
             inner = spans[:-1, None] + np.diff(spans)[:, None] * np.asarray((0.25, 0.5, 0.75))
             self.t = np.unique(np.concatenate((self.t, spans, inner.ravel())))
         self.width = 1.0 / (count - 1)
-        self._require_on_supports()
+        self.confirm(self.t)
 
-    def _require_on_supports(self):
+    def confirm(self, at):
         """An intersection curve is only as good as its evaluation: some come out far off their own surfaces."""
 
         checked = getattr(self.geometry.edges[self.edge_id].curve, "evaluate_checked", None)
@@ -76,7 +80,7 @@ class _Edge:
             return
         size = float(np.linalg.norm(np.ptp(self._at(self.t)[1], axis=0)))
         try:
-            checked(self.t, max(self.geometry.tolerance.length, _TRUE * size))
+            checked(at, max(self.geometry.tolerance.length, _TRUE * size))
         except GeometryError as error:
             raise GeometryError(f"edge {self.edge_id} leaves the surfaces it is the intersection of ({error})") from error
 
@@ -96,6 +100,8 @@ class _Edge:
 
 class _Inside:
     """The inside of a face, in its own ``(u, v)`` coordinates."""
+
+    surface, limit = None, 0.0      # the stored surface, where a display map stands in for it
 
     def __init__(self, geometry, face_id):
         self.geometry, self.face_id = geometry, face_id
@@ -148,10 +154,35 @@ class _Inside:
         if (face.parameterization is None or surface is None or surface is face.parameterization
                 or isinstance(surface, CoonsSurface) and not surface.has_boundaries):
             return
-        points = self.points(self.grid())
-        size = float(np.linalg.norm(np.ptp(points, axis=0)))
-        if not _off_surface(surface, points, _TRUE * size) <= _TRUE * size:
+        uv = self.grid()
+        self.surface, self.limit = surface, _TRUE * float(np.linalg.norm(np.ptp(self.points(uv), axis=0)))
+        self.confirm(uv)
+
+    def confirm(self, at):
+        if self.surface is not None and not _off_surface(self.surface, self.points(at.reshape(-1, 2)), self.limit) <= self.limit:
             raise GeometryError(f"the display map of face {self.face_id} could not be shown to follow its surface")
+
+    def normal(self, at):
+        """The unit normal, in the direction of the model's own."""
+
+        u, v = map(float, at)
+        try:
+            shown = self.geometry.face_normal(self.face_id, u, v)
+        except GeometryError:           # far off, the differences it is read by are lost
+            shown = self.geometry.face_normal_many(self.face_id, ((u, v),))[0]
+        if self.surface is None:
+            return shown
+        self.confirm(at)
+        return self._towards(shown, _surface_normal(self.surface, self.points(at[None]), self.limit))
+
+    def _towards(self, shown, true):
+        """A display map can lie on a surface and still not run along it."""
+
+        turned = float(true @ shown)
+        if not abs(turned) >= 0.5:
+            raise GeometryError(f"the (u, v) map of face {self.face_id} does not follow its surface")
+        true = np.copysign(1.0, turned) * true
+        return shown if float(np.linalg.norm(true - shown)) <= _CLOSE else true
 
     def sample(self):
         uv = self.grid()
@@ -183,6 +214,10 @@ class _InPlane(_Inside):
 
     def chart(self, points):
         return (points - self.origin) @ self.axes.T / self.size
+
+    def normal(self, _at):
+        shown = super().normal(np.asarray((0.5, 0.5)))
+        return self._towards(shown, np.cross(*self.axes))
 
 
 def _in_plane(geometry, face_id):
@@ -255,6 +290,26 @@ def _off_lines(points, lines):
     return worst
 
 
+def _surface_normal(surface, point, limit):
+    """The unit normal of a stored surface that :func:`_off_surface` can read, at one point ``(1, 3)`` of it."""
+
+    if isinstance(surface, (Cylinder, Cone)):
+        axis = np.asarray(surface.axis, dtype=float)
+        out = point[0] - np.asarray(surface.origin, dtype=float)
+        out = out - float(out @ axis) * axis
+        rise = float(surface.radius_end) - float(surface.radius_start) if isinstance(surface, Cone) else 0.0
+        normal = float(surface.height) * out / np.linalg.norm(out) - rise * axis
+    elif isinstance(surface, Plane):
+        normal = np.cross(surface.u_vector, surface.v_vector)
+    else:
+        from .face_measures import _chart_on
+        from .model import _surface_derivatives_many
+
+        du, dv = _surface_derivatives_many(surface, _chart_on(surface, point, limit))
+        normal = np.cross(du[0], dv[0])
+    return normal / np.linalg.norm(normal)
+
+
 def _face_parts(geometry, face_id):
     face = geometry.faces[face_id]
     ids = list(dict.fromkeys(use.edge for loop in (face.loop, *face.holes) for use in loop))
@@ -323,8 +378,6 @@ def _starts(at_a, a, step_a, at_b, b, step_b):
 def sampled_distance(geometry, first, second):
     """``(point on first, point on second)``: the nearest pair of samples found."""
 
-    if (second.kind, second.id) < (first.kind, first.id):
-        return sampled_distance(geometry, second, first)[::-1]
     sides = [[(part, *part.sample()) for part in _parts(geometry, reference)] for reference in (first, second)]
     starts = []
     for a, at_a, points_a in sides[0]:
@@ -345,6 +398,8 @@ def sampled_distance(geometry, first, second):
     best = min(pairs, key=lambda pair: pair.distance, default=None)
     if best is None or not np.isfinite(best.distance):
         raise GeometryError("no finite point of them could be sampled")
+    best.a.confirm(best.at_a)
+    best.b.confirm(best.at_b)
     return best.p, best.q
 
 
@@ -376,12 +431,7 @@ def sampled_normal(geometry, face_id):
         at = inside.chart(np.asarray(geometry.face_point(face_id, 0.5, 0.5), dtype=float))
     if not len(inside._kept(at[None])):  # noqa: SLF001
         at = _deepest(inside)
-    u, v = (0.5, 0.5) if flat else map(float, at)
-    try:
-        normal = geometry.face_normal(face_id, u, v)
-    except GeometryError:           # far off, the differences it is read by are lost
-        normal = geometry.face_normal_many(face_id, ((u, v),))[0]
-    return normal, inside.points(at[None])[0]
+    return inside.normal(at), inside.points(at[None])[0]
 
 
 def _deepest(inside):

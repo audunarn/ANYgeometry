@@ -875,6 +875,63 @@ def test_a_slightly_warped_face_is_sampled_on_its_own_map(h):
     assert abs(made.value - .25 * h) <= 1e-3 * h
 
 
+@pytest.mark.parametrize("angle", [1e-6, 1e-8, 1e-10, 1e-13])
+def test_nearly_parallel_lines_that_cross(angle):
+    """9e-9 for two lines through the origin: the two parameters were rounded apart, each on its own."""
+
+    model = GeometryModel()
+
+    def line(way, low, high):
+        a, b = (model.add_point(*(scale * x for x in way)) for scale in (low, high))
+        return EntityRef("edge", model.add_line(a, b))
+
+    way = np.array((-4.3, 4.7, -4.8))
+    for k in range(30):
+        beside = np.array((math.cos(k), math.sin(k), math.cos(3. * k)))
+        a, b = line(way, -.25, .5), line(way + 8. * angle * beside, -.125, .5)
+        for pair in ((a, b), (b, a)):
+            made = measure(model, pair)
+            assert made.accuracy == "exact" and made.value <= 1e-14
+
+
+def test_a_short_piece_of_a_large_ellipse_is_not_a_circle():
+    """1.9e-9 for the end of the arc: the ellipse was as good as a circle for its radius, not for its place."""
+
+    model = GeometryModel()
+    r, d = 35000., 1.9e-9
+    curve = EllipticArc((0, -(r + d), 0), (r, 0, 0), (0, r + d, 0), Q, 1e-6)
+    a, b = (model.add_point(*curve.evaluate(t)) for t in (0., 1.))
+    made = measure(model, (EntityRef("vertex", a), EntityRef("edge", model.add_curve(a, b, curve))))
+    assert made.accuracy == "approximate" and made.value <= 1e-9
+
+
+def test_a_display_map_that_leaves_the_surface_between_the_samples_is_refused():
+    """0 instead of 0.05: only the first samples were compared with the surface."""
+
+    model = GeometryModel()
+    ids = [model.add_point(*p) for p in ((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0))]
+    first = model.add_curve(*ids[:2], NurbsCurve(1, (0, 0, 1, 1), ((0, 0, 0), (1, 0, 0))))
+    face = EntityRef("face", model.add_face([first] + [model.add_line(ids[k], ids[(k + 1) % 4]) for k in (1, 2, 3)],
+                                            surface=RuledSurface(((0, 0, 0), (1, 0, 0)), ((0, 1, 0), (1, 1, 0)))))
+    vertex = EntityRef("vertex", model.add_point(49 / 96, .5, .05))
+    assert abs(measure(model, (vertex, face)).value - .05) <= 1e-7
+    model.set_face_parameterization(face.id, RuledSurface(
+        *(tuple((i / 384, y, .05 if i == 196 else 0.) for i in range(385)) for y in (0., 1.))))
+    with pytest.raises(GeometryError, match="display map of face"):
+        measure(model, (vertex, face))
+
+
+def test_the_order_of_two_nearly_coaxial_arcs_does_not_matter():
+    model = GeometryModel()
+    edges = []
+    for curve in (EllipticArc((0, 0, 0), (1, 0, 0), (0, 1, 0), 0, math.pi),
+                  EllipticArc((0, 0, 2), (.5, 0, 5.5e-11), (0, .5, 0), 0, math.pi)):
+        edges.append(EntityRef("edge", model.add_curve(*(model.add_point(*curve.evaluate(t)) for t in (0., 1.)), curve)))
+    one, other = measure(model, edges), measure(model, edges[::-1])
+    assert one.accuracy == other.accuracy == "exact" and one.value == other.value
+    assert abs(one.value - math.hypot(.5, 2.)) <= 1e-9 and one.witnesses == other.witnesses[::-1]
+
+
 # ------------------------------------------------------------------ against an independent truth
 
 

@@ -17,8 +17,10 @@ All notable user-visible changes to ANYgeometry are documented here.
     otherwise at another point of the face. On cylinders and cones the exact normal differs from the old one by up to about 3e-6, the error of the
     difference it was read by.
 - **New:** the MCP server answers the distance to a face, with the mark. It refused it while the number ignored the trim.
-- **New refusals:** `measure` raises `GeometryError` for a distance that is not a finite number (`inf` before), and for the distance to or the
-  normal of a face whose trim cannot be sampled, such as a tube closed by rings without a seam against an edge.
+- **New refusals:** `measure` raises `GeometryError` for a distance too large for a number, and for the distance to or the normal of a face
+  whose trim cannot be sampled (such as a tube closed by rings without a seam against an edge) or whose display map cannot be shown to
+  follow its stored surface; also for the distance to an intersection curve that evaluates off the two surfaces it is the cut of. Two
+  vertices so far apart that the square of their distance overflows measured `inf` and now measure their distance.
 - **Faster, same results:** `plan_intersections(..., reuse=store)` now also remembers the pairs of neighbouring patches of one cylinder,
   cone or extruded wall. They were calculated again on every call, because their answer depends on whether the two faces are on one sheet;
   that is now part of the key. After a small edit of a pipe with 240 patches and 54 members the plan takes 2.4 s instead of 68 s. The first

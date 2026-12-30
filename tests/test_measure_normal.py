@@ -16,7 +16,7 @@ from anygeometry.entities import OrientedEdge
 from anygeometry.exact_curves import EllipticArc
 from anygeometry.extrusions import BezierDirectrix
 from anygeometry.operations import punch_hole
-from anygeometry.nurbs import NurbsCurve
+from anygeometry.nurbs import NurbsCurve, NurbsSurface
 from anygeometry.surfaces import Cone, Cylinder, ExtrudedSurface, Plane, RuledSurface
 
 from test_measure_distance import (FRAMES, H, L_SHAPE, Q, RECTANGLE, _Built, _bow, _cylinder_face, _quarter,
@@ -281,6 +281,42 @@ def test_a_narrow_face_that_is_not_quite_flat_has_no_exact_normal():
     ids = [model.add_point(*p) for p in ((0, 0, 0), (1, 0, 0), (1, w, off), (0, w, -off))]
     face = model.add_face([model.add_line(a, b) for a, b in zip(ids, ids[1:] + ids[:1])])
     assert measure(model, EntityRef("face", face), quantity="normal").accuracy == "approximate"
+
+
+def _unit_square(model, surface=None, spline=False):
+    ids = [model.add_point(*p) for p in ((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0))]
+    first = (model.add_curve(*ids[:2], NurbsCurve(1, (0, 0, 1, 1), ((0, 0, 0), (1, 0, 0)))) if spline
+             else model.add_line(*ids[:2]))
+    return model.add_face([first] + [model.add_line(ids[k], ids[(k + 1) % 4]) for k in (1, 2, 3)], surface=surface)
+
+
+def test_a_crease_of_the_map_leaves_no_exact_normal():
+    """The map is flat to 1e-10 and has a slope of 2.5e-5 at its middle; the normal of its edges was called exact."""
+
+    model = GeometryModel()
+    face = EntityRef("face", _unit_square(model))
+    for xs, zs in (((0, .5 - 1e-6, .5 + 1e-6, 1), (0, 0, 1e-10, 0)), ((0, .3, .6, 1), (0, 0, 1e-10, 0))):
+        model.set_face_parameterization(face.id, NurbsSurface(
+            1, 2, (0, 0, .49, .51, 1, 1), (0, 0, 0, 1, 1, 1),
+            tuple(((x, 0, 0), (x, .5, z), (x, 1, 0)) for x, z in zip(xs, zs))))
+        if xs[1] == .3:                 # as flat as before, and without a crease
+            assert measure(model, face, quantity="normal").accuracy == "exact"
+            continue
+        with pytest.raises(GeometryError, match="cannot measure the normal"):
+            measure(model, face, quantity="normal")
+
+
+def test_a_sampled_normal_is_that_of_the_stored_plane():
+    """(1, 0, 0) for a horizontal plate, from a display map that stands on it."""
+
+    model = GeometryModel()
+    face = _unit_square(model, Plane((0, 0, 0), (1, 0, 0), (0, 1, 0)), spline=True)
+    assert measure(model, EntityRef("face", face), quantity="normal").value == (0., 0., 1.)
+    model.set_face_parameterization(face, Plane((.5, 0, -.5), (0, 1, 0), (0, 0, 1)))
+    with pytest.raises(GeometryError, match="does not follow its surface"):
+        measure(model, EntityRef("face", face), quantity="normal")
+    model.set_face_parameterization(face, Plane((0, 0, 0), (0, 1, .1), (1, 0, 0)))
+    np.testing.assert_allclose(measure(model, EntityRef("face", face), quantity="normal").value, (0., 0., -1.), atol=1e-12)
 
 
 def test_other_quantities_state_no_accuracy():
