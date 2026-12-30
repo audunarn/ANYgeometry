@@ -182,3 +182,58 @@ def test_an_edge_that_joins_nothing_is_refused(monkeypatch):
     trace = ArrangementPath(EllipticArc((2., 2., 0.), (1., 0., 0.), (0., 1., 0.), 0., .5), owners=(1, 2))
     with pytest.raises(GeometryError, match="unresolved bridge"):
         arrange_material(domain, (trace,), tolerance=TOLERANCE)
+
+
+def level_plate(seed, *, sweep, size, corner=None):
+    """A wall of radius 1.3 and a level plate of half width ``size`` through its middle; ``corner``: a vertex that the
+    side of the wall has so far above the end of the joint."""
+    turn, origin = frame(seed)
+
+    def place(x, y, z):
+        return tuple(map(float, origin + turn @ np.array((x, y, z))))
+
+    def rim(start, end, z):
+        return model.add_curve(start, end, EllipticArc(place(0, 0, z), *(tuple(1.3 * turn[:, k]) for k in (0, 1)), 0., sweep))
+
+    model = GeometryModel()
+    a, b, c, d = (model.add_point(*place(1.3 * math.cos(t), 1.3 * math.sin(t), z))
+                  for t, z in ((0., 0.), (sweep, 0.), (sweep, 1.), (0., 1.)))
+    side = [d, a] if corner is None else [d, model.add_point(*place(1.3, 0., .5 + corner)), a]
+    wall = model.add_face_from_loop([
+        OrientedEdge(rim(a, b, 0.), True), OrientedEdge(model.add_line(b, c), True), OrientedEdge(rim(d, c, 1.), False),
+        *(OrientedEdge(model.add_line(*ends), True) for ends in zip(side, side[1:]))],
+        surface=Cylinder(place(0, 0, 0), turn[:, 2], turn[:, 0], 1.3, 1., 0., sweep))
+    plate = model.add_plate(model.add_points([place(x * size, y * size, .5) for x, y in ((-1, -1), (1, -1), (1, 1), (-1, 1))]))
+    return model, wall, plate
+
+
+def test_a_joint_whose_end_moves_to_a_corner_of_the_wall_is_one_edge():
+    for seed in range(3):
+        for corner in (5e-11, 5e-10):
+            model, wall, plate = level_plate(seed, sweep=1e-2, size=9., corner=corner)
+            assert joint(model, (wall,), plate) == 1, (seed, corner)
+
+
+@pytest.mark.parametrize("size", [1e4, 1e5])
+def test_a_joint_too_small_for_a_large_plate_is_refused(size):
+    """The cells beside the joint are below the area tolerance of the plate, which left them and the joint out."""
+    for seed in range(3):
+        model, wall, plate = level_plate(seed, sweep=1e-4, size=size)
+        with pytest.raises(GeometryError, match="too small for the tolerances of this face"):
+            joint(model, (wall,), plate)
+    model, wall, plate = level_plate(0, sweep=1.7, size=size)
+    assert joint(model, (wall,), plate) >= 1
+
+
+def test_a_joint_that_apply_does_not_share_is_refused(monkeypatch):
+    """Whatever keeps the second face from finding the edge of the first, the model is not returned with two edges."""
+    from anygeometry import batch_intersections
+    model, wall, plate = level_plate(0, sweep=1., size=9.)
+    handles = [model.handle("face", face) for face in (wall, plate)]
+    plan = plan_intersections(model, handles, policy="connect")
+    real, edges = batch_intersections._coincident, len(model.edges)
+    monkeypatch.setattr(batch_intersections, "_coincident", lambda first, second, tolerance: (
+        isinstance(first, LinePath) and real(first, second, tolerance)))
+    with pytest.raises(GeometryError, match="one edge of both of its faces"):
+        apply_intersections(model, plan, policy="connect")
+    assert len(model.edges) == edges                       # nothing was changed

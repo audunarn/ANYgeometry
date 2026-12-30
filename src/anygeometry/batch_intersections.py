@@ -907,9 +907,11 @@ def _event_subpath(path, start, end, *, source_parameters=False):
 def _normalise_cells(arrangement):
     # Kernel loops have at least three edges. Analytic lenses and circles can
     # have two mathematical edges; split one chart without adding a seam.
-    split = set()
+    split, sides = set(), dict.fromkeys(range(len(arrangement.paths)), 0)
     for cell in arrangement.cells:
         for loop in (cell.outer, *cell.holes):
+            for index, _ in loop:
+                sides[index] += 1
             if len(loop) == 2:
                 first,second = (index for index,_ in loop)
                 # A certified cap carries the same source interval on both
@@ -917,6 +919,11 @@ def _normalise_cells(arrangement):
                 if arrangement.paths[first].event is not None and arrangement.paths[second].event is None:
                     first = second
                 split.add(first)
+    # A cell too small for the area tolerance of its face is left out. Beside a joint the face then has a hole, or
+    # no joint at all, without a message: every path inside a face has a cell on both sides, or nothing is planned.
+    if any(count != 2 and arrangement.paths[index].source_edge is None for index, count in sides.items()):
+        raise GeometryError(f"intersection material arrangement face:{arrangement.face_id}: "
+                            "a cell beside a joint is too small for the tolerances of this face")
     if not split:
         return arrangement
     paths, mapping = [], {}
@@ -5095,12 +5102,13 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
                 else:
                     midpoint = curve.evaluate(.5)
                 # The circle through three stored points of a short arc has a rounded center and radius (or none).
-                # Where it is not the circle of the plan, by the least tolerance of any face (.99: rounding), the arc is
-                # stored as it is: the other face finds it again.
+                # Where it is not the circle of the plan, by the least tolerance of the joined faces (.99: rounding), the
+                # arc is stored as it is: the other face finds it again.
                 try:
                     frame = arc_frame(model.vertex_position(start), midpoint, model.vertex_position(end))
                     stored = _coincident(curve, EllipticArc(frame.center, frame.radius*frame.e1,
-                                                            frame.radius*frame.e2, 0., frame.sweep), .99*model.tolerance.length)
+                                                            frame.radius*frame.e2, 0., frame.sweep), .99*min(
+                                                                tolerances_by_face.get(owner, tolerance) for owner in (face_id, *path.owners)))
                 except DegenerateArcError:
                     stored = False
                 if stored:
@@ -5121,6 +5129,7 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
         from .r4_member_decomposition import MemberJunctionArrangement, prepare_junction, retire_caps
         exact_contacts = {}
         certified_cells = []
+        joint_faces = {}
         for arrangement in plan.arrangements:
             check()
             tolerance = arrangement.world_tolerance
@@ -5132,6 +5141,9 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
                 exact_contacts[(arrangement.face_id,arrangement.root_edge)] = root_id
             else:
                 mapping = {index: edge(path, arrangement.face_id,index) for index, path in enumerate(arrangement.paths)}
+            for index, path in enumerate(arrangement.paths):
+                if path.owners:
+                    joint_faces.setdefault(mapping[index].edge, (path.owners, set()))[1].add(arrangement.face_id)
             strip = strip_sources.get(face.id)
             if isinstance(strip,NotchedSource):
                 for index, use in mapping.items():
@@ -5229,6 +5241,8 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
             if cone_contact is not None:
                 from .r4_cone_interior import apply_cone_interior_contact
                 joint_ids.add(apply_cone_interior_contact(model,cone_contact,children,check))
+        if any(owner in tolerances_by_face and owner not in used for owners, used in joint_faces.values() for owner in owners):
+            raise GeometryError("a joint did not become one edge of both of its faces")
         if cone_interiors:
             raise GeometryError("paired cone graph is missing its two-cell arrangement")
         if any(set(owners)!={pair[0],pair[1]} for pair,owners in notched_caps.items()):

@@ -11,7 +11,9 @@ All notable user-visible changes to ANYgeometry are documented here.
   crossing; a short circular joint was compared through the circle of three rounded points, which is another circle, and was stored twice; the same
   for a short piece of a divided rim. **Changed result:** these contacts are joined, also many that were refused with `arrangement contains an
   unresolved bridge`. A new joint so short that three points do not give its circle is stored as an `EllipticArc` instead of an `Arc`. **Refused:**
-  a contact that would still be left out of a face (`arrangement contains an unresolved bridge`); such a face was returned undivided.
+  a contact that would still be left out of a face, which was returned undivided or with a hole beside the joint: `arrangement contains an
+  unresolved bridge`, `a cell beside a joint is too small for the tolerances of this face` (joints of a millimetre on a face of kilometres, or in
+  a model in millimetres on a face of metres) or `a joint did not become one edge of both of its faces`.
 - **Faster, same results:** `plan_intersections(..., reuse=store)` now also remembers the pairs of neighbouring patches of one cylinder,
   cone or extruded wall. They were calculated again on every call, because their answer depends on whether the two faces are on one sheet;
   that is now part of the key. After a small edit of a pipe with 240 patches and 54 members the plan takes 2.4 s instead of 68 s. The first
