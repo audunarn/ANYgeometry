@@ -645,8 +645,8 @@ def test_a_ray_through_a_joint_gives_the_exact_side_and_a_point_in_a_joint_none(
 
 @pytest.mark.parametrize('gap', (0., 1.8e-9))
 def test_a_plate_with_edges_from_an_earlier_cut(gap):
-    """It is cut like any other. If a kept edge ends beside the start of the next one, the check of the finished faces refuses
-    the piece, for one plate as for several."""
+    """It is cut like any other. If a kept edge ends beside the start of the next one it is refused, for one plate by the check
+    of the finished faces."""
     from anygeometry.line_ranges import LineRange
     for count in (1, 2):
         model, _shell, _plates = frames((), sheets='none')
@@ -659,7 +659,27 @@ def test_a_plate_with_edges_from_an_earlier_cut(gap):
         if count == 2:
             add_plate(model, upright(2., (-1., 2.), (.125, .875)))
         if gap:
-            refused_unchanged(model, 'not certified disjoint')
+            refused_unchanged(model, 'not certified disjoint' if count == 1 else 'do not join exactly')
         else:
             cut(model)
             assert counts(model) == (1+3*count, 4+11*count, 4+8*count, count)
+
+
+@pytest.mark.parametrize('origin', (0., 1000.))
+def test_a_section_between_the_stored_edge_and_the_polygon_is_not_missed(origin):
+    """The shell crosses the plate in x = 1 in the strip of 1.8e-9 between its kept right edge and the polygon through the
+    start points of its edges. Cutting only the other plate would leave out a crossing without a message."""
+    from anygeometry.line_ranges import LineRange
+    gap, y = 2.**-29, 3.+2.**-29*.625
+    at = lambda *point: tuple(value+origin for value in point)                                        # noqa: E731
+    model = GeometryModel()
+    add_face(model, NurbsSurface(1, 1, (0., 0., 1., 1.), (0., 0., 1., 1.), tuple(
+        tuple(at(x, y+(x-1.)/4, z) for z in (.6875, .8125)) for x in (0., 3.))))
+    a, b, c, d = (model.add_point(*at(*point)) for point in
+                  ((1., 2., .125), (1., 3., .125), (1., 3.+gap/2, .875), (1., 2., .875)))
+    edges = (model.add_line(a, b), model.add_curve(b, c, LineRange(at(1., 3., .125), at(1., 3.+gap, .875))),
+             model.add_curve(c, d, LineRange(at(1., 3., .875), at(1., 2., .875))), model.add_line(d, a))
+    model.add_face_from_loop(tuple(OrientedEdge(edge, True) for edge in edges),
+                             surface=Plane(at(1., 2., .125), (0., 1., 0.), (0., 0., .75)))
+    add_plate(model, tuple(at(*point) for point in upright(1.5, (2., 4.), (.703125, .796875))))
+    refused_unchanged(model, 'do not join exactly')

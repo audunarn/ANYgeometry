@@ -101,6 +101,27 @@ def _slack(model, face, frame, loops):
     return found
 
 
+def _edges_join(model, face, frame):
+    """Whether every stored edge ends exactly where the next one starts, so that ``loops`` is the stored boundary."""
+    from .plane_section_plate import _line_endpoints
+    for loop in (face.loop, *face.holes):
+        ends = [_line_endpoints(model, use, frame) for use in loop]
+        if any(ends[i-1][1] != ends[i][0] for i in range(len(ends))):
+            return False
+    return True
+
+
+def _require_clear_of_section(plate, check):
+    """A plate whose edges do not join exactly has two boundaries, the stored one and ``loops``: crossings are found on one
+    and sides on the other. It can be left as it is, when its box is clear of its whole section, but it is not cut."""
+    points = [point for edge in _world_edges(plate) for point in edge]
+    lower = tuple(min(point[k] for point in points)-plate.slack for k in range(3))
+    upper = tuple(max(point[k] for point in points)+plate.slack for k in range(3))
+    if not all(_curve_clear_of_box(curve, lower, upper, check) for curve in plate.curves):
+        raise SeveralPlatesRefused('a plate whose edges from an earlier cut do not join exactly is not cut together with other '
+                                   'plates')
+
+
 def _plate_record(model, face_id, support, qualification, check):
     from .bounded_cut_graph import clip_path, plane_equation, plate_roots
     from .plane_nurbs import plane_nurbs_section
@@ -113,6 +134,8 @@ def _plate_record(model, face_id, support, qualification, check):
     frame, loops = plate_loops(model, face)
     curves = [PlaneNurbsCurve.from_plane(face.surface, support, i) for i in range(len(section.paths))]
     plate = _Plate(face_id, *plane_equation(face.surface), frame, loops, _slack(model, face, frame, loops), section, curves)
+    if not _edges_join(model, face, frame):
+        _require_clear_of_section(plate, check)
     for i, curve in enumerate(curves):
         ledger = plate_roots(model, face_id, face.surface, frame, curve, i, check, issue_ledger=True)
         plate.ledgers[i] = ledger
