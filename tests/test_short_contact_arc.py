@@ -15,7 +15,9 @@ from anygeometry.entities import OrientedEdge
 from anygeometry.errors import GeometryError
 from anygeometry.exact_curves import EllipticArc
 from anygeometry.material_arrangement import ArrangementPath, MaterialDomain, arrange_material
+from anygeometry.operations import punch_hole
 from anygeometry.surfaces import Cone, Cylinder, Plane
+from anygeometry.tolerance import TolerancePolicy
 
 TOLERANCE = 1e-9
 SLOPE = .2
@@ -184,7 +186,7 @@ def test_an_edge_that_joins_nothing_is_refused(monkeypatch):
         arrange_material(domain, (trace,), tolerance=TOLERANCE)
 
 
-def level_plate(seed, *, sweep, size, corner=None):
+def level_plate(seed, *, sweep, size, corner=None, height=1., policy=None):
     """A wall of radius 1.3 and a level plate of half width ``size`` through its middle; ``corner``: a vertex that the
     side of the wall has so far above the end of the joint."""
     turn, origin = frame(seed)
@@ -195,14 +197,14 @@ def level_plate(seed, *, sweep, size, corner=None):
     def rim(start, end, z):
         return model.add_curve(start, end, EllipticArc(place(0, 0, z), *(tuple(1.3 * turn[:, k]) for k in (0, 1)), 0., sweep))
 
-    model = GeometryModel()
+    model = GeometryModel() if policy is None else GeometryModel(tolerance=policy)
     a, b, c, d = (model.add_point(*place(1.3 * math.cos(t), 1.3 * math.sin(t), z))
-                  for t, z in ((0., 0.), (sweep, 0.), (sweep, 1.), (0., 1.)))
+                  for t, z in ((0., 0.), (sweep, 0.), (sweep, height), (0., height)))
     side = [d, a] if corner is None else [d, model.add_point(*place(1.3, 0., .5 + corner)), a]
     wall = model.add_face_from_loop([
-        OrientedEdge(rim(a, b, 0.), True), OrientedEdge(model.add_line(b, c), True), OrientedEdge(rim(d, c, 1.), False),
+        OrientedEdge(rim(a, b, 0.), True), OrientedEdge(model.add_line(b, c), True), OrientedEdge(rim(d, c, height), False),
         *(OrientedEdge(model.add_line(*ends), True) for ends in zip(side, side[1:]))],
-        surface=Cylinder(place(0, 0, 0), turn[:, 2], turn[:, 0], 1.3, 1., 0., sweep))
+        surface=Cylinder(place(0, 0, 0), turn[:, 2], turn[:, 0], 1.3, height, 0., sweep))
     plate = model.add_plate(model.add_points([place(x * size, y * size, .5) for x, y in ((-1, -1), (1, -1), (1, 1), (-1, 1))]))
     return model, wall, plate
 
@@ -212,6 +214,16 @@ def test_a_joint_whose_end_moves_to_a_corner_of_the_wall_is_one_edge():
         for corner in (5e-11, 5e-10):
             model, wall, plate = level_plate(seed, sweep=1e-2, size=9., corner=corner)
             assert joint(model, (wall,), plate) == 1, (seed, corner)
+
+
+@pytest.mark.parametrize("sweep", [1.7, .1, 1e-2])
+def test_an_end_moved_farther_than_a_curve_may_end_from_its_vertex(sweep):
+    """The faces are large enough to move the end of the joint by 15 nm to a corner; a curve must end within 10 nm of its
+    vertices. The arc through the vertices was kept as the joint, and must be."""
+    policy = TolerancePolicy(relative_length=1e-9, surface_residual=1e-6, curve_fit_residual=1e-8)
+    for seed in range(2):
+        model, wall, plate = level_plate(seed, sweep=sweep, size=9., corner=1.5e-8, height=300., policy=policy)
+        assert joint(model, (wall,), plate) >= 1, seed
 
 
 @pytest.mark.parametrize("size", [1e4, 1e5])
@@ -237,3 +249,20 @@ def test_a_joint_that_apply_does_not_share_is_refused(monkeypatch):
     with pytest.raises(GeometryError, match="one edge of both of its faces"):
         apply_intersections(model, plan, policy="connect")
     assert len(model.edges) == edges                       # nothing was changed
+
+
+def test_a_joint_that_leaves_the_rim_of_a_hole_open_is_refused():
+    """A plate touches the rim of a hole. Over 10 micrometres rounding puts the joint inside the hole, within the tolerance of the
+    rim: the plate with the hole keeps the rim there, the other its own edge, and the two are not joined."""
+    turn, origin = frame(2)
+
+    def place(x, y, z):
+        return tuple(map(float, origin + turn @ np.array((x, y, z))))
+
+    model = GeometryModel()
+    holed = model.add_plate(model.add_points([place(x, y, 0.) for x, y in ((-3, -3), (3, -3), (3, 3), (-3, 3))]))
+    punch_hole(model, holed, place(0., 0., 0.), 1.)
+    model.add_plate(model.add_points([place(*p) for p in ((-4., 1., -1.), (4., 1., -1.), (4., 1., 1.), (-4., 1., 1.))]))
+    handles = [model.handle("face", face) for face in sorted(model.faces)]
+    with pytest.raises(GeometryError, match="too small for the tolerances of this face"):
+        plan_intersections(model, handles, policy="connect")
