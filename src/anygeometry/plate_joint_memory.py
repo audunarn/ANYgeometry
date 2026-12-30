@@ -74,10 +74,10 @@ def _key(model, vertex, edge_id):
         return None
 
 
-def proven_joint(model, vertex, edge_id, prove):
-    """The joint at ``vertex`` for the section edge ``edge_id``, from the memory where that is safe.
-
-    ``prove()`` returns the joint and whether it is final."""
+def proven_joint(model, vertex, edge_id, check=None):
+    """The joint at ``vertex`` for the section edge ``edge_id``, from the memory where that is safe, else proven here."""
+    from ._canonical_plate_joint import _source_joint
+    prove = lambda: _source_joint(model, vertex, edge_id, check)                # the joint, and whether it is final
     proven, work = _PROVEN.get(), CURRENT_WORK.get()
     if proven is None or _denied(work):
         return prove()[0]

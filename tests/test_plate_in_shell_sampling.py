@@ -112,11 +112,16 @@ def test_an_error_that_leaves_two_retries_is_counted_with_all_its_work():
         local.max_newton_iterations = 8
 
         def unsure(_result):
-            raise KeyError('not a refusal')
-        with under(_SamplingWork(local)), pytest.raises(KeyError):
+            raise KeyboardInterrupt
+        with under(_SamplingWork(local)), pytest.raises(KeyboardInterrupt):
             action = lambda: attempt(lambda: use(4, True), charged=unsure)
             action() if levels == 1 else attempt(action)
         assert local.extra_boxes == 4 and local.boxes == 0
+    local = Work(5, 32)
+    local.max_newton_iterations = 8
+    with under(_SamplingWork(local)):                                           # the question costs too, from the same budget
+        assert attempt(lambda: use(4, True), charged=lambda _result: use(2, True)) is None
+    assert local.boxes == 0 and local.extra_boxes == 5
     plain = Work(10, 32)
     with under(plain), pytest.raises(KeyError):                                 # outside a station query as before
         attempt(lambda: attempt(broken))
@@ -305,6 +310,38 @@ def test_a_meeting_point_that_rounds_away_from_the_plane_is_refused():
     assert _support_roots(ends.subcurve(1, 0), level, 1e-9, lambda: None) == (pytest.approx(1e-17),)
 
 
+def on_a_plate(corners, line):
+    from anygeometry import GeometryModel
+    from anygeometry.arrangement_geometry import freeze_edge
+    from anygeometry.batch_intersections import MaterialDomain
+    from anygeometry.member_arrangements import _face_hits
+    from anygeometry.material_arrangement import ArrangementPath
+    model = GeometryModel()
+    face = model.faces[model.add_plate(model.add_points(corners))]
+    side = lambda use: freeze_edge(model, use.edge) if use.forward else freeze_edge(model, use.edge).subcurve(1., 0.)
+    hits = _face_hits(line, MaterialDomain(face.id, face.surface, (tuple(ArrangementPath(side(use)) for use in face.loop),)),
+                      1e-9, lambda: None)
+    return hits if hits is None else list(hits)
+
+
+def test_a_retained_line_meets_a_face_where_the_line_between_its_ends_does():
+    plate = (0., 0., 0.), (4., 0., 0.), (4., 3., 0.), (0., 3., 0.)
+    for x, count in ((1., 1), (4., 1), (4.+5e-10, 1), (4.+2e-9, 0), (5., 0)):
+        line = LineRange((x, 1., -1.), (x, 2., 1.), (Q(1, 3), Q(5, 7)))
+        ends = LinePath(*(tuple(float(v) for v in line.exact_point(t)) for t in (0, 1)))
+        found = on_a_plate(plate, line)
+        assert len(found) == count and found == pytest.approx(on_a_plate(plate, ends))
+
+
+def test_a_place_that_is_stored_on_the_other_side_of_the_limit_of_a_face_is_refused():
+    m, u = 2.**22, 2.**-30                                                      # the place is 1.25 u outside, stored at 1 u
+    plate = (m-20, -20., 0.), (m, -20., 0.), (m, 20., 0.), (m-20, 20., 0.)
+    with pytest.raises(GeometryError, match='undecided at the edge of the face'):
+        on_a_plate(plate, LineRange((m, 0., -5.), (m+2*u, 0., 3.)))
+    assert on_a_plate(plate, LineRange((m+8*u, 0., -5.), (m+10*u, 0., 3.))) == []
+    assert len(on_a_plate(plate, LineRange((m-8*u, 0., -5.), (m-6*u, 0., 3.)))) == 1
+
+
 def test_an_end_is_a_contact_by_its_distance_from_the_plane_and_not_by_the_parameter():
     plane = Plane((0., 0., 0.), (1., 0., 1.), (0., 1., 0.))                     # z = x
     for height, expected in ((5e-7, ()), (1.4e-9, (0.,)), (-5e-7, (pytest.approx(5e-10),)), (0., (0.,))):
@@ -473,6 +510,12 @@ def test_a_station_operation_proves_a_joint_once_and_charges_it_once(proofs):
     with prepared_material_boundary_sampling_operation():
         assert source_joint(model, vertex, edge) == first                                   # nothing from the last one
     assert len(proofs) == 3
+
+
+def test_the_memory_takes_no_joint_from_a_caller():
+    from inspect import signature
+    from anygeometry.plate_joint_memory import proven_joint
+    assert list(signature(proven_joint).parameters) == ['model', 'vertex', 'edge_id', 'check']
 
 
 def test_an_operation_inside_another_has_a_memory_of_its_own(proofs):

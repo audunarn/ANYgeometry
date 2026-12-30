@@ -221,13 +221,19 @@ def _support_roots(curve, support, tolerance, check, *, certify_roots=True):
 
 
 def _line_range_roots(curve, plane, tolerance):
-    """Where a retained piece of a straight line meets the plane, from the exact distances of its exact ends.
+    """The parameters of ``_line_range_places``."""
+    places = _line_range_places(curve, plane, tolerance)
+    return None if places is None else tuple(root for root, _stored, _moved in places)
+
+
+def _line_range_places(curve, plane, tolerance):
+    """Where a retained piece of a straight line meets the plane, from the exact distances of its exact ends: the stored
+    parameter and point, and a bound of the point's distance from the exact place.
 
     ``None``: both ends, and so the whole piece, lie within the tolerance of the plane. Otherwise the crossing, or the
     end that comes within the tolerance without crossing. Neither the ends nor the normal may be rounded: far from the
     origin a rounding of either is larger than the tolerance. The place that is published is rounded all the same, so
-    it is refused where that takes it further than the tolerance from the plane or from the exact place, which decides
-    on which face it lies."""
+    it is refused where that takes it further than the tolerance from the plane or from the exact place."""
     chart = ExactPlane.from_plane(plane)
     band2 = Fraction(tolerance)**2*exact_dot(chart.normal, chart.normal)
     away = lambda point: exact_dot(chart.normal, point)-chart.offset()
@@ -243,9 +249,31 @@ def _line_range_roots(curve, plane, tolerance):
     root = float(place)
     stored = [Fraction(float(x)) for x in curve.evaluate(root)]
     moved = [a-b for a, b in zip(stored, curve.exact_point(place))]
-    if away(stored)**2 > band2 or exact_dot(moved, moved) > Fraction(tolerance)**2:
+    moved2 = exact_dot(moved, moved)
+    if away(stored)**2 > band2 or moved2 > Fraction(tolerance)**2:
         raise GeometryError('the meeting point of a straight line and a plane cannot be stored within the tolerance')
-    return (root,)
+    slack = 2*math.sqrt(float(moved2)) if moved2 else 0.                       # twice: far above every rounding of it
+    return ((root, tuple(map(float, stored)), slack),)
+
+
+def _line_range_hits(curve, domain, tolerance):
+    """``_face_hits`` for a retained piece of a straight line and a planar face.
+
+    Whether the exact place is on the face is decided at the stored point, with the tolerance less and more the
+    distance between the two; refused where that makes a difference."""
+    places = _line_range_places(curve, domain.support, tolerance)
+    if places is None:
+        return None
+    hits = []
+    for root, stored, slack in places:
+        point = LinePath(stored, stored)
+        inside = domain.contains(point, 0., tolerance)
+        if slack and not (slack < tolerance and domain.contains(point, 0., tolerance-slack) is inside
+                          and domain.contains(point, 0., tolerance+slack) is inside):
+            raise GeometryError('the meeting point of a straight line and a face is undecided at the edge of the face')
+        if inside:
+            hits.append((root, tuple(curve.evaluate(root))))
+    return hits
 
 
 def _legacy_cylinder_roots(curve, support, tolerance, check):
@@ -330,6 +358,9 @@ def _face_hits(curve, domain, tolerance, check, *, arc_vertices=None):
         if type(curve) is BezierPath:
             from .r4_support_events import bezier_member_face_hits
             return bezier_member_face_hits(curve, domain, tolerance, check)
+    if type(curve) is LineRange and isinstance(domain.support, Plane):
+        check()
+        return _line_range_hits(curve, domain, tolerance)
     roots = _support_roots(curve, domain.support, tolerance, check)
     if roots is None:
         return None

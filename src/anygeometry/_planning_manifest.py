@@ -478,7 +478,7 @@ def _bind_dormant_r4_entry(function, checks, evidence):
     """Bind guarded geometry entries under the captured dormant R3 and R4 contexts."""
     registered = {
         'anygeometry.member_arrangements': (
-            '8ff1e89e625085ee59adfd180d285ce8cab6effe21953a72922902e7b598c38c', ('_authored_member_arc_vertices',),
+            '69e1e638473a03461234daf7e2a8525f0ff6e5dadc136806837bb7d12a3bc16a', ('_authored_member_arc_vertices',),
         ),
         'anygeometry.r4_support_events': (
             'd258828825656d78c679b97e27b68265e802a5b006d64c495b88121527fbb389', ('arc_member_roots','cone_polynomial_member_face_hits'),

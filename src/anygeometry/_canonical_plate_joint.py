@@ -589,7 +589,7 @@ def source_joint(model, vertex, edge_id, check=None):
     isolated more closely; if that does not help, the joint is returned as it is and the cell refuses.
     Within one station operation it is proven once (``plate_joint_memory``)."""
     from .plate_joint_memory import proven_joint
-    return proven_joint(model, vertex, edge_id, lambda: _source_joint(model, vertex, edge_id, check))
+    return proven_joint(model, vertex, edge_id, check)
 
 
 def _source_joint(model, vertex, edge_id, check):

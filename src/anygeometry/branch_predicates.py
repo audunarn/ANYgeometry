@@ -1083,7 +1083,7 @@ def attempt(action, charged=lambda result: True):
             CURRENT_WORK.reset(token)
         failed = result is None or own.denied > 0
         free = failed or not charged(result)
-    except Exception:
+    except BaseException:
         if getattr(work, "counts_errors", False):
             work.max_boxes -= spare - own.max_boxes + min(own.boxes, own.max_boxes)
         raise
