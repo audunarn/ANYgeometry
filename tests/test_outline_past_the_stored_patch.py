@@ -1161,3 +1161,54 @@ def test_a_part_of_a_spline_is_judged_by_the_controls_of_that_part():
         surface=Cone((0., 0., height), (0., 0., 1.), (1., 0., 0.), 1e-8, 1., 1., 0., 1.))
     assert covering(model, model.faces[face]) is None
     assert len(model.face_trim_loops_uv(face)[0]) == 49
+
+
+# ---------------------------------------------------------------- code review, round 8
+@pytest.mark.parametrize("place", [(0., 0., 0.), (2e6, 0., 0.), (0., 2e6, 0.), (2e6, 2e6, 0.), (2e6, -2e6, 2e6), (5e5, 5e5, 5e5)])
+@pytest.mark.parametrize("over", [0., 3.05e-9])
+def test_a_sweep_overrun_that_the_coordinates_show_far_away(place, over):
+    """Point 1: allowed are the tolerance and the last step of the coordinates (2.3e-10 at 2e6), however many are large."""
+    x, y, z = place
+    model = GeometryModel()
+    a, b, c, d = (model.add_point(x + math.cos(t), y + math.sin(t), z + h) for t, h in ((0., 0.), (1. + over, 0.), (1. + over, 1.), (0., 1.)))
+
+    def rim(height):
+        return EllipticArc((x, y, z + height), (1., 0., 0.), (0., 1., 0.), 0., 1. + over)
+    wall = model.add_face_from_loop([
+        OrientedEdge(model.add_curve(a, b, rim(0.)), True), OrientedEdge(model.add_line(b, c), True),
+        OrientedEdge(model.add_curve(d, c, rim(1.)), False), OrientedEdge(model.add_line(a, d), False)],
+        surface=Cylinder(place, (0., 0., 1.), (1., 0., 0.), 1., 1., 0., 1.))
+    try:
+        found = covering(model, model.faces[wall]) is not None
+    except TrimMembershipRefusal as error:
+        found = "outline_past_patch" in str(error)
+    assert found is (over > 0.)
+
+
+@pytest.mark.parametrize("name, ask", [("project_to_face_many", lambda model, wall: model.project_to_face(wall, (0., 0., 2.))),
+                                       ("face_trim_loops_uv", lambda model, wall: model.face_trim_loops_uv(wall)),
+                                       ("face_contains_uv", lambda model, wall: model.face_contains_uv(wall, (.5, 2.))),
+                                       ("face_local_uv", lambda model, wall: model._face_trim_local_uv(wall, (2., 0., 2.)))])
+@pytest.mark.parametrize("inside", [False, True])
+def test_an_edit_while_the_copy_answers_is_noticed(monkeypatch, name, ask, inside):
+    """Point 3: the coordinates of the answer would be those of the wall before the edit."""
+    model, wall = short_wall("cylinder, above")
+    original, face = getattr(GeometryModel, name), model.faces[wall]
+
+    def meanwhile(self, *args, **keywords):
+        if self is not model:
+            model.set_face_surface(wall, replace(face.surface, height=.5 * face.surface.height))
+        return original(self, *args, **keywords)
+
+    def interrupted():
+        monkeypatch.setattr(GeometryModel, name, meanwhile)
+        with pytest.raises(GeometryError, match="changed while"):
+            ask(model, wall)
+        monkeypatch.undo()
+        ask(model, wall)
+    if inside:
+        with model.transaction():
+            model.add_point(9., 9., 9.)
+            interrupted()
+    else:
+        interrupted()

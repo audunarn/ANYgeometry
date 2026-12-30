@@ -154,8 +154,9 @@ class _Outline:
         self.face_id = face.id
         self.frame = np.array((surface.radial_direction, surface.circumferential_direction, surface.axis))
         self.loops = [[(_named(freeze_edge(model, use.edge)), use.forward) for use in loop] for loop in (face.loop, *face.holes)]
-        sizes = np.max([np.abs(np.asarray(end, dtype=float)) for loop in self.loops
-                        for curve, _ in loop for end in curve.bounds(0., 1.)], axis=0) + np.abs(surface.origin)
+        ends = np.array([end for loop in self.loops for curve, _ in loop for end in curve.bounds(0., 1.)], dtype=float)
+        greatest, offset = np.max(np.abs(ends), axis=0), np.max(np.abs(ends - surface.origin), axis=0)
+        sizes = greatest + np.abs(surface.origin)
         world = float(np.max(sizes))
         # Along the axis and across it, of what each coordinate of the frame is made of: that a wall stands far away says
         # nothing about its heights.
@@ -163,7 +164,10 @@ class _Outline:
         self.shares = np.array((math.hypot(shares[0], shares[1]),) * 2 + (shares[2],))
         self.world = world
         self.rounding = _ROUNDING * 3 * world                       # of an enclosure of a piece of a curve
-        self.noise = 2 * float(np.finfo(float).eps) * self.shares   # of the stored coordinates themselves
+        # Of the stored coordinates themselves: the last step of each, and the rounding of what is worked out from them.
+        steps = np.abs(self.frame) @ (np.spacing(np.maximum(greatest, np.abs(surface.origin)))
+                                      + 8 * float(np.finfo(float).eps) * offset)
+        self.noise = np.array((math.hypot(steps[0], steps[1]),) * 2 + (steps[2],))
         self.heights = [self._height(curve) for loop in self.loops for curve, _ in loop]
         low, high = min(row[0] for row in self.heights), max(row[1] for row in self.heights)
         self.tolerance = float(model.tolerance.effective_length(high - low))
