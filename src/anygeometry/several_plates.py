@@ -15,7 +15,9 @@ all plates are found first; then every face is built once.
    a joint can run past their crossing and form a small loop there. The certified area of a walk must be larger than all
    these loops together, or its direction is not known. A hole goes to its piece by the containment tests that the face
    checks use as well (``nurbs_section_faces.contains_chart_curves``, ``plane_section_plate._witness_inside``): they close the
-   boundary at each joint, and a small loop lies in a neighbourhood, so it cannot change the side of a point outside it.
+   boundary at each joint and count these closing pieces. The stored and the exact boundary are the same outside the
+   boxes of the joints, and in a box each can be moved to the other, so the side of a point outside all boxes is the same
+   for both, also when a ray passes through a box. That the point is outside is asked first.
 
 As for one plate, a cut is continued along its section curve to the edge of the NURBS face; what lies outside the plate is
 an auxiliary edge. Refused by name: plates that touch or cross, cuts that meet on the NURBS face, plates that reach past
@@ -43,6 +45,7 @@ class _Plate:
     offset: Q
     frame: object
     loops: tuple
+    slack: Q                                            # how far the stored boundary can be from ``loops``
     section: object
     curves: list
     ledgers: dict = field(default_factory=dict)
@@ -81,6 +84,23 @@ class _Block:
 # ---------------------------------------------------------------------------------------------- the plates
 
 
+def _slack(model, face, frame, loops):
+    """How far the stored edges and vertices of a plate can be from the polygon ``loops``, which joins the start points
+    of the edges in the plate's plane. An edge kept from an earlier cut can end beside the start of the next one."""
+    from .line_ranges import LineRange
+    found = Q(0)
+    for loop, corners in zip((face.loop, *face.holes), loops):
+        placed = [tuple(frame.world(*uv)) for uv in corners]
+        for use, first, last in zip(loop, placed, placed[1:]+placed[:1]):
+            edge = model.edges[use.edge]
+            ends = [_exact(model.vertex_position(vertex)) for vertex in (edge.start, edge.end)]
+            near = list(zip(ends, (first, last) if use.forward else (last, first)))
+            if type(edge.curve) is LineRange:
+                near += [(tuple(edge.curve.exact_point(t)), corner) for t, (_end, corner) in enumerate(near)]
+            found = max(found, *(sum(abs(x-y) for x, y in zip(point, corner)) for point, corner in near))
+    return found
+
+
 def _plate_record(model, face_id, support, qualification, check):
     from .bounded_cut_graph import clip_path, plane_equation, plate_roots
     from .plane_nurbs import plane_nurbs_section
@@ -92,7 +112,7 @@ def _plate_record(model, face_id, support, qualification, check):
         raise GeometryError('bounded section component budget or coincident support refused')
     frame, loops = plate_loops(model, face)
     curves = [PlaneNurbsCurve.from_plane(face.surface, support, i) for i in range(len(section.paths))]
-    plate = _Plate(face_id, *plane_equation(face.surface), frame, loops, section, curves)
+    plate = _Plate(face_id, *plane_equation(face.surface), frame, loops, _slack(model, face, frame, loops), section, curves)
     for i, curve in enumerate(curves):
         ledger = plate_roots(model, face_id, face.surface, frame, curve, i, check, issue_ledger=True)
         plate.ledgers[i] = ledger
@@ -137,14 +157,15 @@ def _world_edges(plate):
 
 
 def require_plates_apart(first, second, tolerance):
-    """Refuse two plates that touch, cross or come within the tolerance of each other. Exact, on the plates' material."""
+    """Refuse two plates that touch, cross or come within the tolerance of each other. Exact, on the plates' material:
+    the distance of the polygons must be larger than the tolerance and what the stored boundaries can be beside them."""
     from .exact_predicates import Outcome
     from .planar_exact import clip_line_to_region, point_in_region
     n, m = first.normal, second.normal
     parallel = all(n[i]*m[j] == n[j]*m[i] for i, j in ((0, 1), (0, 2), (1, 2)))
     if parallel and _dot(n, second.frame.origin) == first.offset:
         raise SeveralPlatesRefused('two plates in one plane are not cut against a NURBS face in one call')
-    limit = Q(tolerance)**2
+    limit = (Q(tolerance)+first.slack+second.slack)**2
     edges = _world_edges(first), _world_edges(second)
     low, high = zip(*((tuple(min(a[k] for a, _b in side) for k in range(3)),
                        tuple(max(a[k] for a, _b in side) for k in range(3))) for side in edges))
@@ -175,6 +196,7 @@ def _plate_clear(plate, lower, upper):
     from .exact_predicates import Outcome
     from .planar_exact import point_in_region
     from .plane_section_plate import _box, _line_box_clear
+    lower, upper = tuple(x-plate.slack for x in lower), tuple(x+plate.slack for x in upper)
     heights = [_dot(plate.normal, corner)-plate.offset for corner in product(*zip(lower, upper))]
     if min(heights) > 0 or max(heights) < 0:
         return True
@@ -621,6 +643,49 @@ def with_joints(area, gaps, loops, origin):
     return low-spread, high+spread
 
 
+def _segments_area(ends):
+    """Exact: what straight stored edges with these end points add to the signed area. (The polygon through their start
+    points is another one where an edge ends beside the start of the next.)"""
+    return sum(a[0]*b[1]-a[1]*b[0] for a, b in ends)/2
+
+
+def chart_area(model, chart, loop, level, known):
+    """An interval that holds what the edges of a loop on the NURBS face add to its signed area in the chart.
+
+    In rational numbers, no rounding. A section curve is taken in pieces, each a graph over one chart direction: the area
+    between a piece and its chord is at most its box, and the end points of the chords are the certified boxes of the
+    exact points of the curve. ``known`` keeps the terms of the curves: two pieces of the face use each.
+    """
+    from .nurbs_metric import mul, sub
+    from .nurbs_section_faces import _piece_rect, _section_pieces
+    from .support_curves import PlaneNurbsCurve
+    low = high = Q(0)
+    for use in loop:
+        curve = model.edges[use.edge].curve
+        if not isinstance(curve, PlaneNurbsCurve):
+            ends = tuple(tuple(curve.pcurve.exact_point(t)) for t in (0, 1))
+            term = _segments_area([ends if use.forward else ends[::-1]])
+            low, high = low+term, high+term
+            continue
+        if (use.edge, level) not in known:
+            spans = _section_pieces(curve, level)
+            points = [chart.rect(*curve.chart_enclosure(t)) for t in (spans[0][0], *(hi for _lo, hi in spans))]
+            least = most = Q(0)
+            for (lo, hi), a, b in zip(spans, points, points[1:]):
+                chord, beside = sub(mul(a[0], b[1]), mul(a[1], b[0])), _size(_piece_rect(curve, chart, lo, hi))
+                least, most = least+chord[0]/2-beside, most+chord[1]/2+beside
+            known[use.edge, level] = least, most
+        least, most = known[use.edge, level]
+        low, high = (low+least, high+most) if use.forward else (low-most, high-least)
+    return low, high
+
+
+def _outside_joints(boxes, point):
+    """The side of a point says the side of its hole only outside the boxes that hold the stored ends at a joint."""
+    if any(all(lo <= p[1] and p[0] <= hi for (lo, hi), p in zip(box, point)) for box in boxes):
+        raise GeometryError('the point that places a hole is not certified clear of a joint')
+
+
 def _build_face(model, face, found, reverse):
     """Replace the face by its pieces."""
     children = []
@@ -643,50 +708,62 @@ def _stored_span(event):
 
 
 def _nurbs_pieces(model, parent, cuts, events, check):
-    from .nurbs_plane_arrangement import _area, _inside
-    from .nurbs_section_faces import _Chart, _center, _ends, _piece_rect
+    from .nurbs_plane_arrangement import _inside
+    from .nurbs_section_faces import _Chart, _center, _corners, _ends, _piece_rect
+    from .support_curves import PlaneNurbsCurve
     face = model.faces[parent]
     chart, loops = _Chart(face.surface), (face.loop, *face.holes)
-    small = {}
+    small, joined, known = {}, {}, {}
     for event in events:
         curve_box = _piece_rect(event.plate.curves[event.path], chart, *_span(*_stored_span(event)))
         extra = [tuple((x, x) for x in event.stored)] if event.trim is not None else []
-        small[event.vertex] = loop_at_joint(curve_box, _hull(curve_box, *extra, *([event.chart] if event.chart else [])))
-
-    def interval(loop):
-        value, error = _area(model, loop, face.surface)
-        return Q(value)-Q(error), Q(value)+Q(error)
+        joined[event.vertex] = _hull(curve_box, *extra, *([event.chart] if event.chart else []))
+        small[event.vertex] = loop_at_joint(curve_box, joined[event.vertex])
 
     def area(walk):
         ends = [_ends(model, use, chart) for use in walk]
         joints = [small[vertex] for use in walk if (vertex := model.oriented_start_vertex(use)) in small
                   and vertex in at_trim]
-        return with_joints(interval(walk), [(ends[i-1][1], ends[i][0]) for i in range(len(ends))], joints, _center(ends[0][0]))
+        for level in (2, 4, 6, 8):
+            found = with_joints(chart_area(model, chart, walk, level, known),
+                                [(ends[i-1][1], ends[i][0]) for i in range(len(ends))], joints, (Q(0), Q(0)))
+            if found[0] > 0 or found[1] < 0:
+                break
+        return found
 
     def contains(outer, walk):
-        point = tuple(map(Q, model.edges[walk[0].edge].curve.chart(.5)))
-        answer = _inside(model, (outer,), point)
+        curve, radius = model.edges[walk[0].edge].curve, Q(0)
+        if isinstance(curve, PlaneNurbsCurve):
+            box = chart.rect(*curve.chart_enclosure(.5))
+            point = _center(box)
+            radius = max(sum(abs(p[i]-point[i]) for i in (0, 1)) for p in _corners(box))
+        else:
+            point = tuple(curve.pcurve.exact_point(Q(1, 2)))
+            box = tuple((x, x) for x in point)
+        _outside_joints(joined.values(), box)
+        answer = _inside(model, (outer,), point, radius)
         if answer is None:
             raise GeometryError('plane arrangement hole owner is not uniquely certified')
         return answer
     # where the plate's edge meets the curve inside the NURBS face, two pieces of ONE curve end at the same parameter
     at_trim = {event.vertex for event in events if event.trim is not None}
-    source = [interval(loop) for loop in loops]
+    source = [chart_area(model, chart, loop, 0, known) for loop in loops]
     total = [sum(row[i] if (sum(row) > 0) == (index == 0) else -row[1-i] for index, row in enumerate(source)) for i in (0, 1)]
     found = pieces(_directed(model, loops, [sum(row) for row in source]), cuts, len(face.holes), total, area, contains, check)
     return _build_face(model, face, found, sum(source[0]) < 0)
 
 
 def _plate_pieces(model, plate, cuts, events, check):
-    from .plane_section_plate import _box, _curve_box, _line_endpoints, _polygon_area, _witness_inside, loop_area
+    from .plane_section_plate import _box, _curve_box, _line_endpoints, _witness_inside, loop_area
     from .support_curves import PlaneNurbsCurve
     face, frame = model.faces[plate.face], plate.frame
-    loops, small = (face.loop, *face.holes), {}
+    loops, small, joined = (face.loop, *face.holes), {}, {}
     for event in events:
         curve = plate.curves[event.path]
         curve_box = _box(frame, curve.bounds(*_span(*_stored_span(event))))
         ends = [tuple((x, x) for x in frame.uv(point)) for point in (event.position, event.stored)]
-        small[event.vertex] = loop_at_joint(curve_box, _hull(curve_box, *ends, _box(frame, (event.lower, event.upper))))
+        joined[event.vertex] = _hull(curve_box, *ends, _box(frame, (event.lower, event.upper)))
+        small[event.vertex] = loop_at_joint(curve_box, joined[event.vertex])
 
     def end_boxes(use):
         if isinstance(model.edges[use.edge].curve, PlaneNurbsCurve):
@@ -697,12 +774,20 @@ def _plate_pieces(model, plate, cuts, events, check):
     def area(walk):
         ends = [end_boxes(use) for use in walk]
         joints = [small[vertex] for use in walk if (vertex := model.oriented_start_vertex(use)) in small]
-        return with_joints(loop_area(model, walk, frame, check), [(ends[i-1][1], ends[i][0]) for i in range(len(ends))],
-                           joints, (Q(0), Q(0)))
+        if any(isinstance(model.edges[use.edge].curve, PlaneNurbsCurve) for use in walk):
+            alone = loop_area(model, walk, frame, check)
+        else:
+            alone = (_segments_area([_line_endpoints(model, use, frame) for use in walk]),)*2
+        return with_joints(alone, [(ends[i-1][1], ends[i][0]) for i in range(len(ends))], joints, (Q(0), Q(0)))
 
     def contains(outer, walk):
-        return _witness_inside(model, outer, _curve_box(model, walk[0].edge, frame, .5, .5), frame, check)
-    areas = [_polygon_area(model, loop, frame)[0] for loop in loops]
+        box = _curve_box(model, walk[0].edge, frame, .5, .5)
+        _outside_joints(joined.values(), box)
+        return _witness_inside(model, outer, box, frame, check)
+    areas = []
+    for loop in loops:
+        ends = [_line_endpoints(model, use, frame) for use in loop]
+        areas.append(_segments_area(ends+[(ends[i-1][1], ends[i][0]) for i in range(len(ends))]))
     total = abs(areas[0])-sum(map(abs, areas[1:]))
     found = pieces(_directed(model, loops, areas), cuts, len(face.holes), (total, total), area, contains, check)
     return _build_face(model, face, found, areas[0] < 0)

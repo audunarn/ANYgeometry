@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import replace
+from itertools import permutations
 import math
 
 import pytest
@@ -177,24 +178,34 @@ def test_every_stored_crossing_is_where_a_bisection_finds_it():
 
 
 def picture(model):
-    """The model by coordinates: which faces, by their corners, use each edge."""
-    def key(point):
-        return tuple(round(value, 7)+0. for value in point)
-    faces = {face: (is_plate(item), frozenset(map(key, corners(model, item.loop))),
-                    frozenset(frozenset(map(key, corners(model, hole))) for hole in item.holes))
-             for face, item in model.faces.items()}
-    return Counter(faces.values()), Counter(
-        (frozenset(key(model.vertex_position(v)) for v in (item.start, item.end)),
-         frozenset(faces[face] for face in model.faces_using_edge(edge))) for edge, item in model.edges.items())
+    """The whole result without its numbers: every face with its walks (points to the last bit, edge curve, direction,
+    faces and joint of each edge), starting anywhere."""
+    def at(vertex):
+        return tuple(map(float, model.vertex_position(vertex)))
+
+    def walk(loop):
+        steps = [(at(model.oriented_start_vertex(use)), at(model.oriented_end_vertex(use)),
+                  tuple(map(float, model.edges[use.edge].curve.evaluate(.5))) if isinstance(
+                      model.edges[use.edge].curve, (PlaneNurbsCurve, CurveOnSurface)) else None,
+                  len(model.faces_using_edge(use.edge))) for use in loop]
+        turn = steps.index(min(steps, key=repr))
+        return tuple(steps[turn:]+steps[:turn])
+    return Counter((repr(face.surface), walk(face.loop), frozenset(map(walk, face.holes))) for face in model.faces.values())
 
 
 def test_the_order_of_the_plates_does_not_matter():
-    results = []
-    for positions in ((.25, 1., 3.), (3., .25, 1.), (1., 3., .25)):
-        model, _shell, _plates = frames(positions, (.5,))
-        cut(model)
-        results.append(picture(model))
-    assert results[0] == results[1] == results[2]
+    pictures = []
+    for order in permutations(((1., 0.), (2., .125), (3.25, -.0625))):
+        model, shell = GeometryModel(), next(iter(frames((), (.5,), sheets='none')[0].faces.values())).surface
+        face = add_face(model, shell)
+        for x, lean in order:
+            add_plate(model, upright(x, (-1., 2.), (.125, .875), lean))
+        for faces in (tuple(model.faces), tuple(reversed(model.faces)))[:1 if pictures else 2]:
+            again = model.clone(preserve_identity=True)
+            cut(again, faces=faces)
+            assert counts(again)[0] == 10 and len(again.resolve_ref(EntityRef('face', face))) == 4
+            pictures.append(picture(again))
+    assert len(pictures) == 7 and all(other == pictures[0] for other in pictures)
 
 
 @pytest.mark.parametrize('sheets', ('each', 'one', 'none'))
@@ -524,3 +535,131 @@ def test_cancellation_a_small_work_limit_and_a_changed_model_leave_everything_as
     with pytest.raises(GeometryError):
         apply_intersections(model, plan, policy=CONNECT)
     assert to_dict(model) == before
+
+
+# ----------------------------------------------------------------------------------- certified on what is really stored
+def kept_edge_plate(gap):
+    """A plate in x = 1 with two edges kept from an earlier cut: the right one ends at y = 3 + gap, the upper one starts at
+    y = 3 (both within the tolerance of their vertex). A second plate in y = 3 + 2/3 gap crosses the right edge near its
+    upper end, but not the polygon through the start points. A third one cuts the shell."""
+    from anygeometry.line_ranges import LineRange
+    model, _shell, _plates = frames((), sheets='none')
+    a, b, c, d = (model.add_point(*point) for point in
+                  ((1., 2., .125), (1., 3., .125), (1., 3.+gap/2, .875), (1., 2., .875)))
+    edges = (model.add_line(a, b), model.add_curve(b, c, LineRange((1., 3., .125), (1., 3.+gap, .875))),
+             model.add_curve(c, d, LineRange((1., 3., .875), (1., 2., .875))), model.add_line(d, a))
+    model.add_face_from_loop(tuple(OrientedEdge(edge, True) for edge in edges),
+                             surface=Plane((1., 2., .125), (0., 1., 0.), (0., 0., .75)))
+    return model
+
+
+def test_plates_are_apart_with_their_edges_as_stored():
+    gap = 1.8e-9
+    for y, taken in ((3.+gap*2/3, False), (3.+1e-7, True)):
+        model = kept_edge_plate(gap)
+        add_plate(model, ((.9, y, .4), (1.1, y, .4), (1.1, y, .8), (.9, y, .8)))
+        add_plate(model, upright(2., (-1., 2.), (.125, .875)))
+        assert model.validate_topology() == ()
+        if taken:
+            cut(model)
+            assert counts(model) == (6, 23, 20, 1)
+        else:
+            refused_unchanged(model, 'touch or cross each other')
+
+
+def test_a_box_beside_the_polygon_is_not_clear_of_an_edge_that_is_kept():
+    from fractions import Fraction as Q
+    from anygeometry import several_plates
+    from anygeometry.bounded_cut_graph import plane_equation
+    from anygeometry.plane_section_plate import plate_loops
+    model = kept_edge_plate(1.8e-9)
+    face = next(face for face in model.faces.values() if is_plate(face))
+    frame, loops = plate_loops(model, face)
+    plate = several_plates._Plate(face.id, *plane_equation(face.surface), frame, loops,
+                                  several_plates._slack(model, face, frame, loops), None, [])
+    beside = tuple(Q(x) for x in (1., 3.+1.2e-9, .625))                       # on the kept edge
+    away = tuple(Q(x) for x in (1., 3.+1e-8, .625))
+    assert not several_plates._plate_clear(plate, beside, beside) and several_plates._plate_clear(plate, away, away)
+
+
+def test_the_area_of_a_thin_piece_of_the_shell_is_in_its_interval():
+    """The shell (3u, 3u/4 + v**2/8, v); between x = 1 and x = 1 + 2**-20 its chart area is 2**-20/3 exactly."""
+    from fractions import Fraction as Q
+    from anygeometry.nurbs_section_faces import _Chart, _center, _ends
+    from anygeometry.several_plates import chart_area
+    model = GeometryModel()
+    surface = NurbsSurface(1, 2, (0., 0., 2., 3., 3.), (0., 0., 0., 1., 1., 1.), tuple(
+        tuple((x, y+x/4, z) for y, z in zip((0., 0., .125), (0., .5, 1.))) for x in (0., 2., 3.)))
+    shell = add_face(model, surface)
+    for x in (1., 1.+2**-20):
+        add_plate(model, upright(x, (-1., 2.), (.125, .875)))
+    cut(model)
+    chart, seen = _Chart(surface), []
+    for ref in model.resolve_ref(EntityRef('face', shell)):
+        loop = model.faces[ref.id].loop
+        ends = []
+        for use in loop:                                                      # by hand: the sections are u = x/3, straight
+            curve = model.edges[use.edge].curve
+            if isinstance(curve, PlaneNurbsCurve):
+                pair = [_center(box) for box in _ends(model, use, chart)]
+                ends.append([(Q(float(curve.plane.origin[0]))/3, v) for _u, v in pair])
+            else:
+                pair = [tuple(curve.pcurve.exact_point(t)) for t in (0, 1)]
+                ends.append(pair if use.forward else pair[::-1])
+        exact = sum(a[0]*b[1]-a[1]*b[0] for a, b in ends)/2
+        for level in (0, 2, 4):
+            low, high = chart_area(model, chart, loop, level, {})
+            assert low <= exact <= high and high-low < 1e-12
+        seen.append(abs(float(exact)))
+    assert min(seen) == pytest.approx(2.**-20/3, rel=1e-6) and sum(seen) == pytest.approx(1.)
+
+
+def test_the_area_of_straight_edges_counts_their_own_ends():
+    from fractions import Fraction as Q
+    from anygeometry.several_plates import _segments_area, with_joints
+    square = [((0, 0), (1, 0)), ((1, 0), (1, 1)), ((Q(1, 2), 1), (0, 1)), ((0, 1), (0, 0))]      # a gap from x = 1 to 1/2
+    boxes = [tuple(tuple((Q(x), Q(x)) for x in point) for point in pair) for pair in square]
+    alone = _segments_area([tuple(tuple(map(Q, point)) for point in pair) for pair in square])
+    gaps = [(boxes[i-1][1], boxes[i][0]) for i in range(4)]
+    assert alone == Q(3, 4) and with_joints((alone, alone), gaps, [], (Q(0), Q(0))) == (1, 1)
+
+
+def test_a_ray_through_a_joint_gives_the_exact_side_and_a_point_in_a_joint_none():
+    """The top of the hole is level with the upper edge of the shell along the first ray, at 2.5e-10 beside the crossing."""
+    from fractions import Fraction as Q
+    from anygeometry.several_plates import _outside_joints
+    shell = next(iter(frames((), sheets='none')[0].faces.values())).surface
+    for offset in (-1e-6, -2.5e-10, 0., 2.5e-10, 1e-6):
+        model, height = GeometryModel(), 1.-377/4000+offset
+        face = add_face(model, shell, holes=(((.24, height), (.26, height), (.26, height-.03), (.24, height-.03)),))
+        for x in (2., 3.):
+            add_plate(model, upright(x, (-1., 2.), (.125, .875)))
+        cut(model)
+        owner, = (model.faces[ref.id] for ref in model.resolve_ref(EntityRef('face', face)) if model.faces[ref.id].holes)
+        assert max(point[0] for point in corners(model, owner.loop)) <= 2.+1e-9          # the piece 0 <= x <= 2
+    box = (Q(0), Q(1)), (Q(0), Q(1))
+    _outside_joints([box], ((Q(2), Q(2)), (Q(0), Q(0))))
+    with pytest.raises(GeometryError, match='not certified clear of a joint'):
+        _outside_joints([box], ((Q(1), Q(2)), (Q(0), Q(0))))
+
+
+@pytest.mark.parametrize('gap', (0., 1.8e-9))
+def test_a_plate_with_edges_from_an_earlier_cut(gap):
+    """It is cut like any other. If a kept edge ends beside the start of the next one, the check of the finished faces refuses
+    the piece, for one plate as for several."""
+    from anygeometry.line_ranges import LineRange
+    for count in (1, 2):
+        model, _shell, _plates = frames((), sheets='none')
+        points = upright(1., (-1., 2.), (.125, .875))
+        a, b, c, d = (model.add_point(*point) for point in (*points[:2], (1., 2.+gap/2, .875), points[3]))
+        edges = (model.add_line(a, b), model.add_curve(b, c, LineRange(points[1], (1., 2.+gap, .875))),
+                 model.add_curve(c, d, LineRange(points[2], points[3])), model.add_line(d, a))
+        model.add_face_from_loop(tuple(OrientedEdge(edge, True) for edge in edges),
+                                 surface=Plane(points[0], (0., 3., 0.), (0., 0., .75)))
+        if count == 2:
+            add_plate(model, upright(2., (-1., 2.), (.125, .875)))
+        if gap:
+            refused_unchanged(model, 'not certified disjoint')
+        else:
+            cut(model)
+            assert counts(model) == (1+3*count, 4+11*count, 4+8*count, count)
