@@ -30,9 +30,7 @@ from .surfaces import Cone, Cylinder
 
 _SAMPLES = 65
 _PIECES = 4000              # of one curve; most need fewer than 10, an extreme between the ends some 100
-_LEAST = 2. ** -44  # a piece on which such a curve goes no way: its enclosure is as wide as the rounding makes it
 PAST_WITH_OTHER_CHART = "the outline goes past the stored surface, and the face has another chart"
-_SHORT = 2. ** -12  # of a piece of a curve: how narrow the enclosure of a point is, is asked of shorter ones only
 _MORE = 64          # halvings after the bounds stop telling anything
 _ROUNDING = 16 * float(np.finfo(float).eps)     # of a coordinate in the frame of the wall, per metre of the world coordinates
 _WHOLE = 2 * math.pi
@@ -82,17 +80,27 @@ def _spread(a, b):
 
 
 class _Course:
-    """Whether the azimuth or the height goes one way along a piece of a curve in which two quadrics meet.
+    """Whether the azimuth or the height goes one way along a piece of a curve in which two surfaces meet.
 
-    The tangent is along the cross product of the two gradients, and these are linear in the point: over a box they are
-    bounded by their value in the middle and their coefficients.
+    The tangent is along the cross product of the two gradients. That of a quadric is linear in the point: over a box it is
+    bounded by its value in the middle and its coefficients. That of an extrusion is the ruling times the tangent of the
+    directrix, a polynomial in the parameter ``t`` of the curve: the hull of its controls on the piece bounds it.
     """
 
     def __init__(self, curve, frame, origin):
         from .exact_curves import _CylinderSupport
         from .quadric_algebra import QuadricSupport, RuledSupport
-        self.gradients, self.plain = [], curve
-        for support in (curve.first, curve.second):
+        self.gradients, self.plain, self.ruling = [], curve, None
+        supports = (curve.first, curve.second)
+        if type(curve).__name__ == "BezierQuadricCurve":
+            supports, first = supports[1:], supports[0]
+            rows = getattr(first, "controls", None)             # none for a plane, whose directrix is a line
+            rows = (first.directrix_vector,) if rows is None else (len(rows) - 1) * np.diff(np.asarray(rows, dtype=float), axis=0)
+            self.ruling = np.asarray(first.ruling if hasattr(first, "ruling") else first.direction, dtype=float)
+            self.tangents = np.asarray(rows, dtype=float)
+            sizes = np.abs(np.asarray(getattr(first, "controls", rows), dtype=float))
+            self.loss = 64 * len(self.tangents) ** 2 * float(np.finfo(float).eps) * np.max(sizes, axis=0)
+        for support in supports:
             if type(support) is _CylinderSupport:
                 support = QuadricSupport("cylinder", support.origin, support.axis, support.radius)
             elif type(support) is RuledSupport:
@@ -109,6 +117,21 @@ class _Course:
                           else curve._reference_copy())
         self.turn, self.shift, self.origin = frame @ image[:3, :3], frame @ (image[:3, 3] - origin), origin
 
+    def _extrusion(self, a, b):
+        """The normal of the extrusion over the piece from ``a`` to ``b``: its middle and how far it goes from it."""
+        ends = np.sort(self.plain._chart(np.array((a, b), dtype=float))[0])     # ``t`` grows or falls along the curve
+        ends = np.clip(ends + np.array((-4e-16, 4e-16)), 0., 1.)
+        rows = self.tangents
+        for t, keep in ((ends[1], 0), (ends[0] / ends[1] if ends[1] else 0., -1)):
+            made = [rows]
+            while len(made[-1]) > 1:
+                made.append((1. - t) * made[-1][:-1] + t * made[-1][1:])
+            rows = np.array([row[keep] for row in (made if keep == 0 else made[::-1])])
+        low, high = np.min(rows, axis=0), np.max(rows, axis=0)
+        middle, half = .5 * (low + high), .5 * (high - low) + self.loss
+        size = np.abs(self.ruling)
+        return np.cross(self.ruling, middle), _spread(size, half) + 1e-14 * _spread(size, np.abs(middle))
+
     def one_way(self, a, b):
         """``(azimuth, height)``: whether each is shown to go one way from parameter ``a`` to ``b``."""
         low, high = map(np.asarray, self.plain.bounds(a, b))
@@ -119,6 +142,8 @@ class _Course:
         for start, first, rows in self.gradients:
             away = middle - start
             known.append((first + away @ rows, half @ np.abs(rows) + 1e-14 * (np.abs(first) + np.abs(away) @ np.abs(rows))))
+        if self.ruling is not None:
+            known.insert(0, self._extrusion(a, b))
         (g, dg), (h, dh) = known
         size = np.abs(self.turn)
         tangent = self.turn @ np.cross(g, h)
@@ -227,29 +252,18 @@ class _Outline:
             return middle - half, middle + half
         return turned
 
-    def outer(self, piece, value, found, limit, slack, rounding, pieces=((0., 1.),), folds=False):
+    def outer(self, piece, value, found, limit, slack, rounding, pieces=((0., 1.),)):
         """``(bound, seen)``: a number no less than the greatest value on the curve, and the greatest value seen on it.
 
         ``piece(a, b)``: no less than the values on that piece; ``value(t)``: the value at a station; ``found``: the greatest
         one seen so far. Pieces are halved until the bound is below ``limit`` or within ``slack`` of the greatest value seen;
         while the limit lies between the two, until they are as close as the ``rounding`` of the enclosures allows, and
         some steps on, so that the greatest value is seen where that rounding is large.
-
-        Near a fold of a curve in which a spline wall meets another surface (``folds``) its own enclosure keeps a width, up to
-        some 1e-7 m for a wall of a metre, however short the piece is. A short piece that is shown to go no more than twice that
-        width past the values seen on it counts with these: the curve is one polynomial there, without a needle.
         """
-        close, more, seen = slack / 16 + 2 * rounding, _MORE, {}
-
-        def at(t):
-            if t not in seen:
-                seen[t] = value(t)
-            return seen[t]
+        close, more = slack / 16 + 2 * rounding, _MORE
         heap = [(-piece(a, b), a, b) for a, b in pieces]
         heapq.heapify(heap)
         for _ in range(_PIECES):
-            if not heap:
-                return found, found
             top, a, b = heap[0]
             if -top <= max(limit, found + (slack if found > limit else min(slack, close))):
                 if -top <= limit or found > limit or not more:
@@ -257,27 +271,16 @@ class _Outline:
                 more -= 1
             heapq.heappop(heap)
             middle = .5 * (a + b)
-            found = max(found, at(middle))
-            if folds and b - a < _SHORT:
-                width = piece(middle, middle + _LEAST) - at(middle)
-                values = [at(a + part * (b - a)) for part in (0., .25, .5, .75, 1.)]
-                found = max(found, *values)
-                if max(values) - min(values) <= width and -top - max(values) <= 2 * width:
-                    continue
+            found = max(found, value(middle))
             for part in ((a, middle), (middle, b)):
                 heapq.heappush(heap, (-piece(*part), *part))
         self.refuse("how far a curve of the outline reaches is not decided")
 
     def course(self, curve):
-        """``one_way`` of a curve in which two quadrics meet, else None."""
-        if type(curve) is CylinderIntersectionCurve or type(curve).__name__ == "QuadricIntersectionCurve":
+        """``one_way`` of a curve in which a quadric meets another one, a plane or the extrusion of a spline, else None."""
+        if type(curve) is CylinderIntersectionCurve or type(curve).__name__ in ("QuadricIntersectionCurve", "BezierQuadricCurve"):
             return _Course(curve, self.frame, self.surface.origin).one_way
         return None
-
-    @staticmethod
-    def folds(curve):
-        """Whether the curve is a root over a polynomial, which folds where the root is zero: its enclosure is wide there."""
-        return type(curve).__name__ == "BezierQuadricCurve"
 
     def controls(self, curve, a, b):
         """Points, in the frame, whose hull holds the piece of a polynomial or rational curve, else None."""
@@ -361,7 +364,7 @@ class _Outline:
             if top > limit and course is not None and course(a, b)[1]:
                 return max(height(a), height(b))
             return top
-        return self.outer(piece, height, found, limit, slack, float(self.spread(curve)[2]), folds=self.folds(curve))
+        return self.outer(piece, height, found, limit, slack, float(self.spread(curve)[2]))
 
     # ------------------------------------------------------------------ azimuth
     def _turns_one_way(self, curve, greatest, least):
@@ -547,7 +550,7 @@ class _Outline:
                     return min(top, max(turns) + rounding)
             return top
         pieces = [(a, b) for a, b, *ends in zip(stations, stations[1:], lifted, lifted[1:]) if None not in ends]
-        return self.outer(piece, value, max(known), limit, slack, rounding, pieces, self.folds(curve))
+        return self.outer(piece, value, max(known), limit, slack, rounding, pieces)
 
     def sweep(self):
         """``(first, last, past)``: the turns of the outline from the start of a partial sweep, whether it leaves it."""
