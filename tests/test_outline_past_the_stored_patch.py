@@ -314,16 +314,18 @@ def test_a_query_of_a_wall_that_no_patch_holds_is_unclassified(contexts):
 def test_the_normal_of_a_spline_extrusion_is_held_over_a_piece(degree):
     """Code review, round 17: the bound of ``_Course`` with several control rows, against exact arithmetic."""
     from fractions import Fraction
-    from types import SimpleNamespace
     from anygeometry._covering_patch import _Course
+    from anygeometry.branch_algebra import BezierRuledSupport
+    from anygeometry.quadric_algebra import QuadricSupport
     numbers = np.random.default_rng(degree)
+    # What the bound reads of such a curve, on a chart that is the parameter of the directrix itself.
+    curve = type("BezierQuadricCurve", (), {"transform": np.eye(4), "_chart": lambda self, tau: (tau,)})()
+    curve.second = QuadricSupport.from_surface(stored(False, 0., 1.))
     for size, far in ((1., 0.), (1., 1e7), (1e4, 1e7), (1e-3, 10.)):
         controls = far * numbers.normal(size=3) + size * numbers.normal(size=(degree + 1, 3))
         ruling = numbers.normal(size=3)
-        course = object.__new__(_Course)
-        course.ruling, course.tangents = ruling, degree * np.diff(controls, axis=0)
-        course.loss = 64 * degree ** 2 * float(np.finfo(float).eps) * np.max(np.abs(controls), axis=0)
-        course.plain = SimpleNamespace(_chart=lambda tau: (tau,))
+        curve.first = BezierRuledSupport(tuple(map(tuple, controls)), tuple(ruling))
+        course = _Course(curve, np.eye(3), np.zeros(3))
         exact = [[Fraction(float(value)) for value in row] for row in controls]
         by, bz, bx = (Fraction(float(ruling[k])) for k in (1, 2, 0))
         for _ in range(12):
