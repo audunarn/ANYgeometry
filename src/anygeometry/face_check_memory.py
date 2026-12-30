@@ -26,13 +26,15 @@ from ._budget_provenance import FACE_CHECKS
 from .curve_parameter_matching import _ACTIVE_WORK
 from .curves import Straight
 from .definition_binding import definition_checksum
+from .line_ranges import LineRange
 from .nurbs import CurveOnSurface, NurbsSurface
 from .plane_nurbs import CURRENT_WORK
 from .section_audit import Work
 from .support_curves import PlaneNurbsCurve
 from .surfaces import Plane
 
-_EDGES = (Straight, CurveOnSurface, PlaneNurbsCurve)
+_EDGES = {NurbsSurface: (Straight, CurveOnSurface, PlaneNurbsCurve),
+          Plane: (Straight, CurveOnSurface, PlaneNurbsCurve, LineRange)}
 
 
 class FaceCheckMemory:
@@ -71,7 +73,7 @@ def _key(model, face_id, work):
         return None                            # a damaged model: the check itself says what is wrong
     edges = [model.edges[name] for name in names]
     curves = {type(edge.curve) for edge in edges}
-    if type(face.surface) not in (NurbsSurface, Plane) or not curves.issubset(_EDGES):
+    if not curves.issubset(_EDGES.get(type(face.surface), ())):
         return None
     if type(face.surface) is Plane and PlaneNurbsCurve not in curves:
         return None

@@ -16,6 +16,7 @@ from anygeometry._budget_provenance import FACE_CHECKS
 from anygeometry.curve_parameter_matching import _ACTIVE_WORK, bounded_section_work
 from anygeometry.entities import Face, Vertex
 from anygeometry.face_check_memory import FaceCheckMemory, caller_says, checking_faces_once
+from anygeometry.line_ranges import LineRange
 from anygeometry.nurbs import CurveOnSurface, NurbsSurface
 from anygeometry.plane_nurbs import CURRENT_WORK
 from anygeometry.section_audit import Work
@@ -50,6 +51,12 @@ def applied_open():
 
 
 @pytest.fixture(scope='module')
+def applied_leaning():
+    """The plate leans, so its cut sides are kept as ranges of their old lines (``LineRange``)."""
+    return ran(cut(quadratic(.1), frame_plate(6.031, .4), .1)[0])
+
+
+@pytest.fixture(scope='module')
 def applied_closed():
     return ran(closed_cut()[0])
 
@@ -71,8 +78,9 @@ def checks(monkeypatch):
 # ---------------------------------------------------------------------- one call
 
 
-@pytest.mark.parametrize('made', (lambda: cut(quadratic(.1), frame_plate(6.031), .1)[0], lambda: closed_cut()[0]),
-                         ids=('ends inside the shell', 'closed section'))
+@pytest.mark.parametrize('made', (lambda: cut(quadratic(.1), frame_plate(6.031), .1)[0], lambda: closed_cut()[0],
+                                  lambda: cut(quadratic(.1), frame_plate(6.031, .4), .1)[0]),
+                         ids=('ends inside the shell', 'closed section', 'leaning plate'))
 def test_a_call_checks_a_face_once(made, checks):
     model = made()
     checks.clear()
@@ -163,6 +171,17 @@ def test_a_changed_input_is_checked_again(applied_open, monkeypatch, change):
         tested.add(type(model.faces[face].surface))
         assert memory.problems(model, face) == [] and asked == [face, face]
     assert tested == {Plane, NurbsSurface}
+
+
+def test_a_changed_range_of_a_line_is_checked_again(applied_leaning):
+    model = applied_leaning.clone(preserve_identity=True)
+    edge = next(edge for edge in model.edges.values() if type(edge.curve) is LineRange)
+    owners = model.faces_using_edge(edge.id)
+    old = {face: memory_module._key(model, face, None) for face in owners}
+    low, high = edge.curve.domain
+    model._edges[edge.id] = replace(edge, curve=replace(edge.curve, domain=(low, high - (high - low)/10**15)))
+    new = {face: memory_module._key(model, face, None) for face in owners}
+    assert old and None not in old.values() and all(new[face] != old[face] for face in owners)
 
 
 def test_changed_work_limits_are_checked_again(applied_open, monkeypatch):
@@ -535,7 +554,7 @@ class Noted(Mapping):
         return len(self.entities)
 
 
-@pytest.mark.parametrize('name', ('applied_open', 'applied_closed'))
+@pytest.mark.parametrize('name', ('applied_open', 'applied_closed', 'applied_leaning'))
 def test_a_check_reads_only_what_the_key_holds(name, request):
     source, notes, used = request.getfixturevalue(name), {}, set()
     stores = {f'{under}{kind}': kind for under in ('', '_') for kind in ('faces', 'edges', 'vertices')}
@@ -550,6 +569,7 @@ def test_a_check_reads_only_what_the_key_holds(name, request):
     model = source.clone(preserve_identity=True)
     remembered = certified(model)
     assert len(remembered) == 4 and {bool(model.faces[f].holes) for f in remembered} == {name == 'applied_closed', False}
+    assert (name == 'applied_leaning') == any(type(edge.curve) is LineRange for edge in model.edges.values())
     model.__class__ = Watched
     for face in remembered:
         notes.clear()

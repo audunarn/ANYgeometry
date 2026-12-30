@@ -84,9 +84,9 @@ def _edge_points(model, oriented, plane=None):
     if type(edge.curve) is LineRange:
         from .planar_exact import ExactPlane
         from .plane_section_plate import _line_world_endpoints
-        faces = model.faces_using_edge(oriented.edge)
-        plane = plane if plane is not None else next((model.faces[f].surface for f in faces
-                      if hasattr(model.faces[f].surface, 'normal')), None)
+        if plane is None:                       # else no other face is read (face_check_memory counts on it)
+            plane = next((model.faces[f].surface for f in model.faces_using_edge(oriented.edge)
+                          if hasattr(model.faces[f].surface, 'normal')), None)
         if plane is None:
             raise GeometryError('retained plane boundary has no incident Plane support')
         return _line_world_endpoints(model, oriented, ExactPlane.from_plane(plane))
