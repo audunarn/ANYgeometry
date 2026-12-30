@@ -9,6 +9,7 @@ All notable user-visible changes to ANYgeometry are documented here.
   that is now part of the key. After a small edit of a pipe with 240 patches and 54 members the plan takes 2.4 s instead of 68 s. The first
   plan takes as long as before. Still calculated each time: two flat plates in one plane, and two rectangular patches of one cylinder that
   meet along a side and are not on one sheet. Bytes stored by an earlier version are refused, as after any change of the package.
+  The cancellation callback is asked less often for a remembered pair, so a plan may be finished before a callback would have cancelled it.
 - **Faster, same results:** `plan_intersections` and `apply_intersections` with a NURBS face. One call looked at every face again
   each time it looked at the model, up to 64 times. A face that was found valid is now not checked again in the same call, as long as
   the face, its edges, their end points, the tolerance and the work limits are the same. One frame in a 12 x 6 m shell takes about
