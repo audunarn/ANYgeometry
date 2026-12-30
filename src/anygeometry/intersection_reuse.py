@@ -42,8 +42,9 @@ Hidden inputs, one by one:
   supports.
 * Cones, extruded supports and Bezier paths: all their attributes are encoded, but for the inversion tables of a Bezier
   directrix, which follow from its control points (:func:`_record_types`).
-* Model content: the pair step sees only the tolerance policy (:class:`_ToleranceOnly`); a pair that asks for more
-  (coplanar faces, patches of one cylinder or cone) is calculated with the model and not stored. The other three
+* Model content: the pair step sees only the tolerance policy and whether the two faces are on one sheet, which is part
+  of its key (:class:`_PairModel`); a pair that asks for more (two flat plates in one plane, two rectangles on one
+  cylinder that touch and are on different sheets) is calculated with the model and not stored. The other three
   steps get no model.
 * The kernel's plan caches (``quadric_algebra._cached_plan`` and ``branch_algebra._cached_poly_plan``, 512 entries of
   the process each): their keys hold the bits of the supports, so a plan has no value of an equal pair met earlier. But
@@ -492,13 +493,15 @@ class _OutsideKey(BaseException):
     """A step read a part of the model that its key does not hold (never leaves this module)."""
 
 
-class _ToleranceOnly:
+class _PairModel:
     """The model as the pair step's key knows it. Reading anything else ends the attempt; ``touched`` tells it even
-    if the exception is lost. The policy is read from the model each time: a callback can replace it."""
-    __slots__ = ("_model", "touched")
+    if the exception is lost. The policy is read from the model each time: a callback can replace it. ``one_sheet``
+    is whether the two faces are on one sheet, as it is in the key."""
+    __slots__ = ("_model", "one_sheet", "touched")
 
-    def __init__(self, model):
+    def __init__(self, model, one_sheet):
         self._model = model
+        self.one_sheet = one_sheet
         self.touched = False
 
     tolerance = property(lambda self: self._model.tolerance)
@@ -942,14 +945,17 @@ class _Session:
 
     def face_pair(self, first, second, model, tolerance, face_tolerances, check, calculate):
         """(curves, points) of two faces; ``calculate(source, points)`` returns the curves and appends the points."""
+        from .batch_intersections import _on_one_sheet
         from .runtime_diagnostics import _planning_transaction, _publish_planning
         (one, own), (two, other) = self._domain(first), self._domain(second)
         key = None
+        one_sheet = _on_one_sheet(model, first, second)
         if one is not None and two is not None:
             shared = sorted((own.places[item], other.places[item]) for item in own.places.keys() & other.places.keys())
             try:
                 key = self._key("face_pair", first=one, second=two, shared=_text(shared), tolerance=_number(tolerance),
-                                face_tolerances=b"".join(map(_number, face_tolerances)))
+                                face_tolerances=b"".join(map(_number, face_tolerances)),
+                                one_sheet=b"1" if one_sheet else b"0")
             except _Unaudited:
                 pass
         audited = [False]
@@ -961,7 +967,7 @@ class _Session:
             points = []
             if key is None:
                 return calculate(model, points), points
-            view = _ToleranceOnly(model)
+            view = _PairModel(model, one_sheet)
             curves = None
             try:
                 with _planning_transaction() as collected:
@@ -972,7 +978,7 @@ class _Session:
                 if not view.touched or not isinstance(error, Exception):
                     _publish_planning(collected)
                     raise
-            if view.touched:                     # e.g. coplanar faces: the model's sheets and vertices decide
+            if view.touched:                     # e.g. two flat plates in one plane: the model's vertices decide
                 points = []
                 return calculate(model, points), points
             _publish_planning(collected)

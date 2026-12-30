@@ -663,18 +663,13 @@ def _filled(name):
 def test_curved_faces_and_spline_beams_are_reused(name):
     first, data, unchanged = _filled(name)
     model, loose = _CURVED[name]()
-    assert all(not calculated for kind, (_, calculated) in unchanged.items() if kind != "face_pair")
-    # What is left are patches of one cone or pipe: their pairs read the sheets of the model.
-    shells = [tuple(face.surface.origin) for face in model.faces.values()
-              if type(face.surface).__name__ in ("Cone", "Cylinder")]
-    neighbours = sum(shells.count(shell)*(shells.count(shell)-1)//2 for shell in set(shells))
-    assert unchanged["face_pair"][1] == neighbours
+    assert all(not calculated for _, calculated in unchanged.values())       # also patches of one cone or pipe
     store = IntersectionReuse.from_bytes(data)
     assert _outcome(model, store=store) == first and _counts(store) == unchanged
     _move(model, _face_vertices(model, loose), (.05, 0., 0.))
     assert _same(model, store) != first
     after = _counts(store)
-    assert after["face_pair"][1] == neighbours + 1 and after["arrangement"][1] == 2
+    assert after["face_pair"][1] == 1 and after["arrangement"][1] == 2
     assert after["axis_face"][1] == after["axis_axis"][1] == 0
 
 
@@ -1014,7 +1009,7 @@ def test_the_objects_two_faces_share_are_in_the_key_of_their_pair():
         store = IntersectionReuse()
         session = reuse._Session(store, TolerancePolicy())
         other = MaterialDomain(2, Plane((0, 0, 0), (1, 0, 0), (0, 1, 0)), (tuple(map(ArrangementPath, curves)),))
-        session.face_pair(one, other, None, 1e-9, (1e-9, 1e-9), lambda: None, lambda model, points: ())
+        session.face_pair(one, other, GeometryModel(), 1e-9, (1e-9, 1e-9), lambda: None, lambda model, points: ())
         keys.update(store._entries)
     assert len(keys) == 3
 
@@ -1071,6 +1066,90 @@ def test_coplanar_neighbours_depend_on_the_model_and_are_not_stored():
     model.add_sheet((first, second))
     _same(model, store)
     assert store.report.face_pair.reused == 0
+
+
+def _shell(kind, *, seam=False):
+    """Six patches side by side on one pipe or cone, on no common sheet, and a beam far from them.
+
+    The surface of a ``pipe`` patch is the whole pipe and more, as importers store it; ``rectangles`` have their own."""
+    from anygeometry.entities import EntityRef
+    from anygeometry.surfaces import Cylinder
+    model = (cone(1., 2., 2., circumferential_segments=6) if kind == "cone" else
+             cylinder(1., 2., circumferential_segments=6))
+    faces = tuple(model.faces)
+    for sheet in list(model.sheets):
+        model.remove_sheet(sheet)
+    if kind == "pipe":
+        for number, face in enumerate(faces):
+            surface = Cylinder((0., 0., -1.), (0., 0., 1.), (1., 0., 0.), 1., 4., (number - 1)*np.pi/3, 2*np.pi)
+            model._put_entity("face", replace(model.faces[face], surface=surface))
+    if seam:
+        shared, = {use.edge for use in model.faces[faces[0]].loop} & {use.edge for use in model.faces[faces[1]].loop}
+        model.tag(EntityRef("edge", shared), "intersection_decomposition_seam")
+    return model, faces, _beam(model, (9, 9, 9), (10, 9, 9))
+
+
+def _counted_pairs(monkeypatch):
+    """The pairs of faces that are calculated from now on, with their curves; attempts that stop are not counted."""
+    from anygeometry import batch_intersections as batch
+    real, calls = batch._pair_paths, []
+
+    def counted(first, second, *args, **options):
+        curves = real(first, second, *args, **options)
+        calls.append((first.face_id, second.face_id, len(curves)))
+        return curves
+    monkeypatch.setattr(batch, "_pair_paths", counted)
+    return calls
+
+
+@pytest.mark.parametrize("kind, on_one_sheet", [("pipe", False), ("pipe", True), ("cone", False), ("cone", True),
+                                                ("rectangles", True)])
+def test_patches_of_one_shell_are_calculated_once(kind, on_one_sheet, monkeypatch):
+    calls = _counted_pairs(monkeypatch)
+    model, faces, beam = _shell(kind)
+    if on_one_sheet:
+        model.add_sheet(faces)
+    store = IntersectionReuse()
+    first = _outcome(model, store=store)
+    assert not isinstance(first[0], type), first
+    pairs = len(calls)
+    assert pairs >= len(faces) and store.report.face_pair == reuse.ReuseCount(0, pairs, pairs)
+    calls.clear()
+    _move(model, _member_vertices(model, beam), (0., 0., 1.))
+    changed = _outcome(model, store=store)
+    assert not calls and store.report.face_pair == reuse.ReuseCount(pairs, 0, 0)
+    assert changed == _outcome(model) != first and len(calls) == pairs
+
+
+@pytest.mark.parametrize("kind", ["pipe", "cone"])
+def test_the_sheet_of_two_patches_is_in_the_key(kind, monkeypatch):
+    """A tagged seam between two patches is a crossing if they are on two sheets, and none within one sheet."""
+    model, faces, _ = _shell(kind, seam=True)
+    calls, store = _counted_pairs(monkeypatch), IntersectionReuse()
+    found = {}
+    for on_one_sheet in (False, True):
+        sheet = model.add_sheet(faces) if on_one_sheet else None
+        fresh = _outcome(model)
+        found[on_one_sheet] = sum(number for *_, number in calls)
+        pairs = len(calls)
+        calls.clear()
+        assert _outcome(model, store=store) == fresh
+        assert len(calls) == pairs                                          # nothing of the other answer is taken
+        calls.clear()
+    assert found[False] == found[True] + 1
+    model.remove_sheet(sheet)
+    _same(model, store)
+    assert store.report.face_pair == reuse.ReuseCount(pairs, 0, 0)
+
+
+def test_an_overlap_on_one_shell_is_refused_every_time():
+    model, faces, _ = _shell("pipe")
+    model._put_entity("face", replace(model.faces[faces[0]], id=max(model.faces) + 1))
+    store = IntersectionReuse()
+    for _ in range(2):
+        kind, message = _same(model, store)
+        assert issubclass(kind, GeometryError) and "overlap" in message
+        assert store.report.face_pair.calculated == store.report.face_pair.stored + 1
 
 
 # ---------------------------------------------------------------------------------------------- the key is complete
@@ -1321,9 +1400,9 @@ def test_curve_provenance_is_in_the_key():
     assert session._curve(backward) != session._curve(bare)
 
 
-def test_the_pair_step_reads_nothing_of_the_model_but_its_tolerance():
-    view = reuse._ToleranceOnly(GeometryModel())
-    assert view.tolerance == TolerancePolicy() and not view.touched
+def test_the_pair_step_reads_nothing_of_the_model_but_its_tolerance_and_the_sheet():
+    view = reuse._PairModel(GeometryModel(), True)
+    assert view.tolerance == TolerancePolicy() and view.one_sheet and not view.touched
     for read in (lambda: view.faces, lambda: getattr(view, "x", None), lambda: hasattr(view, "sheets")):
         view.touched = False
         with pytest.raises(reuse._OutsideKey):
@@ -1680,10 +1759,7 @@ def test_the_store_in_another_process_with_another_hash_seed(tmp_path, build):
         assert done.returncode == 0, done.stderr
         same, digest, counts, marker = json.loads(done.stdout)
         assert same and digest == _sha(expected)
-        calculated = {kind for kind, (_, number) in counts.items() if number}
-        assert calculated <= {"face_pair"}
-        assert (counts["face_pair"][1] > 0) == any(type(face.surface).__name__ in ("Cone", "Cylinder")
-                                                   for face in model.faces.values())   # patches next to each other
+        assert not any(number for _, number in counts.values())
         seeds.add(marker)
     assert len(seeds) == 2
 

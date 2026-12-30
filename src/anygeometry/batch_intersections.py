@@ -1487,10 +1487,17 @@ def _certify_edge_joined_traces(traces, provenance, first, second, strict_tolera
             raise GeometryError(f"ill_conditioned_plane_plane; {CoplanarEdgeJoin.TRACE_OFF_BOUNDARY.value}")
 
 
-def _coplanar_traces(first, second, tolerance, check, model):
+def _on_one_sheet(model, first, second):
+    """Whether two faces are uses of one sheet. A stored pair step knows it (``intersection_reuse._PairModel``)."""
+    from .intersection_reuse import _PairModel
+    if type(model) is _PairModel:
+        return model.one_sheet
     from .intersections import _sheet_ids_for_face
-    same_sheet = bool(set(_sheet_ids_for_face(model, first.face_id)) &
-                      set(_sheet_ids_for_face(model, second.face_id)))
+    return bool(set(_sheet_ids_for_face(model, first.face_id)) & set(_sheet_ids_for_face(model, second.face_id)))
+
+
+def _coplanar_traces(first, second, tolerance, check, model):
+    same_sheet = _on_one_sheet(model, first, second)
     shared_seams = {path.source_edge: path.curve for loop in first.boundaries for path in loop
                     if path.decomposition and path.source_edge is not None} if same_sheet else {}
     shared_seams = {path.source_edge: shared_seams[path.source_edge]
@@ -2143,8 +2150,7 @@ def _coincident_cylinder_rectangles(first, second, model, tolerance):
         return ()
     angle_tolerance = tolerance/a.radius
     paths = []
-    from .intersections import _sheet_ids_for_face
-    same_sheet = bool(set(_sheet_ids_for_face(model, first.face_id)) & set(_sheet_ids_for_face(model, second.face_id)))
+    same_sheet = _on_one_sheet(model, first, second)
     for turn in range(math.ceil((alo-bhi-angle_tolerance)/math.tau),
                       math.floor((ahi-blo+angle_tolerance)/math.tau)+1):
         lower, upper = max(alo, blo+turn*math.tau), min(ahi, bhi+turn*math.tau)
