@@ -8493,10 +8493,19 @@ class GeometryModel:
         if held is not None:
             return held[3]
         from ._covering_patch import covered_model
-        made = covered_model(self, (face_id,))
-        found = None if made is None else (made[0], made[1][face_id])
-        if found is not None and committed and self._transaction_journal is None and self._revision == revision:
-            self._material_domain_cache["past", int(face_id)] = revision, self._tolerance, face, found
+        # As in ``_material_domain``: an edit that began meanwhile clears the token, also when it was rolled back.
+        cache, building, token = self._material_domain_cache, ("building", "past", int(face_id)), object()
+        cache[building] = token
+        committed = committed and self._transaction_journal is None
+        try:
+            made = covered_model(self, (face_id,))
+            found = None if made is None else (made[0], made[1][face_id])
+            if (found is not None and committed and cache.get(building) is token and self._transaction_journal is None
+                    and self._revision == revision and self._faces.get(face_id) is face and _default_r4_ambient()):
+                cache["past", int(face_id)] = revision, self._tolerance, face, found
+        finally:
+            if cache.get(building) is token:
+                cache.pop(building, None)
         return found
 
     def _kept_past_patch(self, face):
@@ -9011,6 +9020,9 @@ class GeometryModel:
             if cached is not None and cached[0] == self._revision and cached[1] is face:
                 return tuple(loop.copy() for loop in cached[2])
         loops = self._compute_face_trim_loops_uv(face_id, face, count)
+        evaluable = face.parameterization if face.parameterization is not None else face.surface
+        if committed and type(evaluable) in (Cylinder, Cone) and self._past_patch(face_id) is not None:
+            committed = False                           # decided in the context of each call, and kept by the model of the cover
         if committed:
             self._trim_loops_cache[key] = (
                 self._revision, face, tuple(loop.copy() for loop in loops)

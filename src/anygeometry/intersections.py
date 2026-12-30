@@ -4861,6 +4861,23 @@ def _require_default_trims() -> None:
         raise GeometryError("outline_past_patch: a face goes on past its stored patch, and the candidate trim decisions do not follow it")
 
 
+def _on_covers(geometry, first, second, ask):
+    """``ask(model)`` of a pair of which a face goes on past its stored patch, with the parameters of the stored surfaces.
+
+    ``None`` when both are ordinary; a refusal is an unclassified result.
+    """
+    try:
+        if first == second or not _reaches_past_patch(geometry, (first, second)):       # a face is itself on any patch
+            return None
+        _require_default_trims()
+        from ._covering_patch import covered_query
+        made, stored = covered_query(geometry, first, second)
+    except GeometryError as error:
+        return _qualified_result(geometry, first, second, IntersectionKind.UNCLASSIFIED,
+                                 diagnostics=("r4_support_precondition", str(error)))
+    return stored(ask(made))
+
+
 def _query_intersection(geometry, first, second, *, qualification=None):
     if not isinstance(geometry, GeometryModel):
         raise TypeError("query_intersection needs a GeometryModel")
@@ -4882,18 +4899,10 @@ def _query_intersection(geometry, first, second, *, qualification=None):
         return undecided
     refusal = _query_admission(geometry, (first_handle, second_handle))
     if refusal is None:
-        try:
-            covered = None
-            if _reaches_past_patch(geometry, (first_handle, second_handle)):
-                _require_default_trims()
-                from ._covering_patch import covered_query
-                covered = covered_query(geometry, first_handle, second_handle)
-        except GeometryError as error:
-            refusal = str(error)
-        else:
-            if covered is not None:
-                made, stored = covered
-                return stored(_query_intersection(made, first_handle, second_handle, qualification=qualified_policy))
+        covered = _on_covers(geometry, first_handle, second_handle, lambda made: _query_intersection(
+            made, first_handle, second_handle, qualification=qualified_policy))
+        if covered is not None:
+            return covered
     if refusal is not None:
         result = _qualified_result(geometry, first_handle, second_handle, IntersectionKind.UNCLASSIFIED,
                                    diagnostics=("r4_support_precondition", refusal))

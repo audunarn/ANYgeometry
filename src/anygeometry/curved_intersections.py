@@ -2054,8 +2054,11 @@ def qualified_curve_face(
 ) -> IntersectionResult:
     """Return complete bounded curve/material point or contained intervals."""
 
-    from .intersections import _undecided_operands
+    from .intersections import _on_covers, _undecided_operands
     undecided = _undecided_operands(model, edge, face)
+    if undecided is None:
+        undecided = _on_covers(model, edge, face, lambda made: qualified_curve_face(
+            made, edge, face, qualification, exact_endpoints=exact_endpoints))
     if undecided is not None:
         return undecided
     policy = qualification or DEFAULT_INTERSECTION_QUALIFICATION_POLICY
@@ -3452,8 +3455,10 @@ def qualified_face_face(
 ) -> IntersectionResult:
     """Qualified fallback for every built-in curved support pair."""
 
-    from .intersections import _undecided_operands
+    from .intersections import _on_covers, _undecided_operands
     undecided = _undecided_operands(model, first, second)
+    if undecided is None:
+        undecided = _on_covers(model, first, second, lambda made: qualified_face_face(made, first, second, qualification))
     if undecided is not None:
         return undecided
     try:

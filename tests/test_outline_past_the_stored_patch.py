@@ -15,11 +15,12 @@ from anygeometry._covering_patch import _Outline, covering
 from anygeometry.arrangement_geometry import freeze_edge
 from anygeometry.batch_intersections import IntersectionBatchPolicy, apply_intersections, plan_intersections
 from anygeometry.closest_normals import closest_point_normals
+from anygeometry.entities import OrientedEdge
 from anygeometry.errors import GeometryError
 from anygeometry.exact_curves import CylinderIntersectionCurve, EllipticArc
 from anygeometry.face_measures import face_area_centroid
 from anygeometry.intersection_survey import survey_intersections
-from anygeometry.intersections import plan_imprint
+from anygeometry.intersections import IntersectionKind, plan_imprint
 from anygeometry.nurbs import NurbsCurve
 from anygeometry.operations import closest_point
 from anygeometry.r4_trim_membership import TrimMembershipRefusal, experimental_trim_membership
@@ -651,3 +652,101 @@ def test_points_within_the_stored_patch_are_decided_on_it(monkeypatch, name):
         patch.setattr(type(model), "_past_patch", lambda self, face_id: None)       # as before this module
         before = model.project_to_face(wall, within)
     assert before[0].tobytes() == one.tobytes() and before[1:] == (uv, distance)
+
+
+# ---------------------------------------------------------------- code review, round 2
+def test_a_small_rim_is_not_taken_for_the_tip():
+    """Point 2: the rounding of large radii is no reason to move a rim by more than the tolerance."""
+    slope = (4e6 - 1.006e-6) / 4e6
+    at = lambda a, z: ((1.006e-6 + slope * z) * math.cos(a), (1.006e-6 + slope * z) * math.sin(a), z)
+    low, high, sweep = -1e-6, .25, 2.5
+    model = GeometryModel()
+    a, b, c, d = (model.add_point(*at(*x)) for x in ((0., low), (sweep, low), (sweep, high), (0., high)))
+
+    def arc(z):
+        r = 1.006e-6 + slope * z
+        return EllipticArc((0., 0., z), (r, 0., 0.), (0., r, 0.), 0., sweep)
+    face = model.add_face_from_loop([
+        OrientedEdge(model.add_curve(a, b, arc(low)), True), OrientedEdge(model.add_line(b, c), True),
+        OrientedEdge(model.add_curve(d, c, arc(high)), False), OrientedEdge(model.add_line(a, d), False)],
+        surface=Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1.006e-6, 4e6, 4e6, 0., sweep))
+    try:
+        made = covering(model, model.faces[face])
+    except GeometryError as error:
+        assert "outline_past_patch" in str(error)
+        return
+    assert made.surface.radius_start == pytest.approx(1.006e-6 + slope * low, abs=2.5e-10)
+
+
+def test_an_answer_made_during_an_edit_that_is_rolled_back_is_not_kept(monkeypatch):
+    """Point 3: the revision is the same again after the rollback."""
+    from anygeometry import _covering_patch
+    model, wall = short_wall("cylinder, above")
+    original = _covering_patch.covered_model
+
+    def meanwhile(*args, **keywords):
+        made = original(*args, **keywords)
+        with pytest.raises(RuntimeError):
+            with model.transaction():
+                raise RuntimeError("rolled back")
+        return made
+    monkeypatch.setattr(_covering_patch, "covered_model", meanwhile)
+    assert model._past_patch(wall) is not None
+    assert not any(isinstance(key, tuple) and "past" in key for key in model._material_domain_cache)
+    monkeypatch.undo()
+    kept = model._past_patch(wall)
+    assert model._past_patch(wall) is kept
+
+
+def test_trim_loops_past_the_patch_are_decided_in_the_context_of_the_call():
+    """Point 4: an answer kept in the default context, or made in another one, does not pass its gate."""
+    from anygeometry import r4_trim_membership as trims
+    model, wall = short_wall("cylinder, above")
+    first = model.face_trim_loops_uv(wall)
+    assert not any(key[0] == wall for key in model._trim_loops_cache)
+    assert [loop.tobytes() for loop in first] == [loop.tobytes() for loop in model.face_trim_loops_uv(wall)]
+    model._material_domain_cache.clear()
+    with experimental_trim_membership():
+        model.face_trim_loops_uv(wall)
+        assert ("past", wall) not in model._material_domain_cache
+    token = trims._persisting.set(True)
+    try:
+        assert model._past_patch(wall) is not None and ("past", wall) not in model._material_domain_cache
+    finally:
+        trims._persisting.reset(token)
+
+
+@pytest.mark.parametrize("name", ["cylinder, full turn, above", "cylinder, above", "cone, above"])
+def test_the_direct_classifiers_see_the_whole_face(name):
+    """Point 7: the exported classifier said that the faces do not meet."""
+    from anygeometry.curved_intersections import qualified_curve_face, qualified_face_face
+    model, wall = short_wall(name)
+    cone = WALLS[name][0]
+    plate = level(model, UPRIGHT, 2.)
+    wall_handle, plate_handle = model.handle("face", wall), model.handle("face", plate)
+    assert query_intersection(model, wall_handle, plate_handle).kind is IntersectionKind.CROSS
+    for pair in ((wall_handle, plate_handle), (plate_handle, wall_handle)):
+        found = qualified_face_face(model, *pair)
+        assert found.kind is IntersectionKind.CROSS or not found.classified
+    a, b = (model.add_point(*on_wall(cone, .2, 2., out)) for out in (-.3, .3))
+    edge = model.handle("edge", model.add_line(a, b))
+    found = qualified_curve_face(model, edge, wall_handle)
+    assert found.kind is not IntersectionKind.DISJOINT
+
+
+def test_a_rim_just_past_the_allowance_is_past():
+    """Point 8: the greatest value seen lay within the allowance, the bound did not."""
+    model = GeometryModel()
+    rim = NurbsCurve(2, (0., 0., 0., 1., 1., 1.),
+                     ((1., 0., .8696343104463364), (1., 1., 1.1696343104463365), (0., 1., .8896343104463365)), (1., math.sqrt(.5), 1.))
+    greatest = max(float(point[2]) for point in rim.evaluate(np.linspace(0., 1., 200001)))
+    assert 1.01e-9 < greatest - 1. <= 1.021e-9                       # truly past the allowance of 1e-9
+    a, b = model.add_point(1., 0., 0.), model.add_point(0., 1., 0.)
+    c, d = (model.add_point(*map(float, rim.evaluate(np.array((t,)))[0])) for t in (0., 1.))
+    face = model.add_face_from_loop([
+        OrientedEdge(model.add_curve(a, b, EllipticArc((0., 0., 0.), (1., 0., 0.), (0., 1., 0.), 0., math.pi / 2)), True),
+        OrientedEdge(model.add_line(b, d), True), OrientedEdge(model.add_curve(c, d, rim), False),
+        OrientedEdge(model.add_line(a, c), False)],
+        surface=Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 1., 0., math.pi / 2))
+    made = covering(model, model.faces[face])
+    assert made is not None and made.surface.height >= greatest

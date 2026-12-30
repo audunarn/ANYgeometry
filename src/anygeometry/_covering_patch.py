@@ -204,13 +204,15 @@ class _Outline:
         """``(bound, seen)``: a number no less than the greatest value on the curve, and the greatest value seen on it.
 
         ``piece(a, b)``: no less than the values on that piece; ``value(t)``: the value at a station; ``found``: the greatest
-        one seen so far. Pieces are halved until the bound is below ``limit`` or within ``slack`` of the greatest value seen.
+        one seen so far. Pieces are halved until the bound is below ``limit`` or within ``slack`` of the greatest value seen;
+        while the limit lies between the two, until they are as close as the rounding of the enclosures allows.
         """
+        close = slack / 16 + 2 * self.rounding
         heap = [(-piece(a, b), a, b) for a, b in pieces]
         heapq.heapify(heap)
         for _ in range(_PIECES):
             top, a, b = heap[0]
-            if -top <= max(limit, found + slack):
+            if -top <= max(limit, found + (slack if found > limit else min(slack, close))):
                 return max(-top, found), found
             heapq.heappop(heap)
             middle = .5 * (a + b)
@@ -255,17 +257,18 @@ class _Outline:
 
     def reach(self, ends):
         """``(least, greatest, past)``: the heights of the outline, bounded from outside where it matters, and whether it
-        goes past ``ends``. That is decided on the heights seen: the bound is within a quarter tolerance of them, and the
-        rounding of the enclosures, which is larger far from the origin, is neither material nor a reason to refuse."""
+        goes past ``ends``. That is decided on the bound, and far from the origin, where the rounding of the enclosures is
+        no longer small against the tolerance, on the heights seen: that rounding is not material."""
         low, high = min(row[0] for row in self.heights), max(row[1] for row in self.heights)
         slack, spare = self.along / 4 + 2 * self.rounding, self.along + self.noise
+        sharp = self.rounding <= self.along / 8         # then a bound past the limit is taken as past it, whatever was seen
         past = low < ends[0] - spare or high > ends[1] + spare
         for least, most, curve in self.heights:
             if curve is not None:
                 top, seen = self._highest(curve, 1., most, max(high, ends[1] + spare), slack)
-                high, past = max(high, top), past or seen > ends[1] + spare
+                high, past = max(high, top), past or (top if sharp else seen) > ends[1] + spare
                 top, seen = self._highest(curve, -1., -least, max(-low, spare - ends[0]), slack)
-                low, past = min(low, -top), past or -seen < ends[0] - spare
+                low, past = min(low, -top), past or -(top if sharp else seen) < ends[0] - spare
         return low, high, past
 
     def _highest(self, curve, way, found, limit, slack):
@@ -462,7 +465,11 @@ class _Outline:
                 (last, most), (first, least) = (self.greatest(row, sign, home[1] + allowed - shift),
                                                 self.greatest(row, -sign, allowed - home[0] + shift))
                 last, first = last + shift, shift - first
-                leaves = shift - least < home[0] - allowed or most + shift > home[1] + allowed      # by what is seen
+                if self.rounding / row[4] > self.tolerance / row[3] / 8:            # as in ``reach``
+                    low_end, high_end = shift - least, most + shift
+                else:
+                    low_end, high_end = first, last
+                leaves = low_end < home[0] - allowed or high_end > home[1] + allowed
                 past = past or leaves
                 if found is not None and leaves:
                     self.refuse("a hole reaches past the outline round the axis")
@@ -612,7 +619,9 @@ def covering(model, face):
         for name, height, stored in (("radius_start", base, 0.), ("radius_end", top, surface.height)):
             if height != stored:
                 radius = float(start + slope * Fraction(float(height)))
-                changes[name] = 0. if radius <= 8 * np.finfo(float).eps * max(surface.radius_start, surface.radius_end) else radius
+                # The tip, to the rounding of the radii; never where the surface would move by more than a quarter tolerance.
+                nothing = min(8 * np.finfo(float).eps * max(surface.radius_start, surface.radius_end), outline.tolerance / 4)
+                changes[name] = 0. if radius <= nothing else radius
     turned = 0.
     if partial:
         radius, whole = max(outline.radius(low), outline.radius(high)), abs(surface.sweep_angle)

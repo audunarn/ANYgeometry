@@ -72,3 +72,12 @@ def test_tip_of_a_very_wide_cone_has_the_coordinate_of_the_tip():
     tip = cone.evaluate(0., 1.)
     for point in (tip, np.nextafter(tip, math.inf)):
         assert np.abs(cone.evaluate(*cone.local_uv(point)) - point).max() <= 1e-14
+
+
+def test_a_point_that_the_radial_screen_resolves_is_not_the_tip():
+    """Code review, round 2: the rule is that of ``MaterialDomain.at_apex``, its radial screen included."""
+    axis = (.5984068542178664, -.7203124372270026, -.46451219843738206)
+    cone = Cone((1000., 0., 0.), axis, (1.0117998284574092, 1.4675265491442175, -.9722234946320952), 1e-5, 0., -2., math.pi, math.tau)
+    tip = cone.origin + cone.height * cone.axis
+    with pytest.raises(AngularWindowRefusal):
+        cone.local_uv(tip + np.array((0., 1e-12, 0.)))

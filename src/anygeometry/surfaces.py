@@ -874,18 +874,23 @@ def _angular_local_uv(support, point) -> tuple[float, float]:
 def _stored_apex(support, point, origin, axis, height) -> float | None:
     """``v`` of the tip of a ``Cone`` (0 or 1) when ``point`` is that tip, to the rounding of its own coordinates.
 
-    The rule of ``MaterialDomain.at_apex``: an end radius of exactly zero, and the point within
-    ``8 eps max(|origin|, |apex|)`` (max norms) of the apex as ``evaluate`` forms it. No other point is.
+    The rule of ``MaterialDomain.at_apex``: an end radius of exactly zero, and the point the apex as ``evaluate``
+    forms it, or within its radial screen and ``8 eps max(|origin|, |apex|)`` (max norms) of it. No other point is.
     """
     if not isinstance(support, Cone):
         return None
-    start, end = _chart_scalar(support.radius_start, "radius_start"), _chart_scalar(support.radius_end, "radius_end")
-    if start != 0.0 and end != 0.0:
+    start, radius_end = _chart_scalar(support.radius_start, "radius_start"), _chart_scalar(support.radius_end, "radius_end")
+    if start != 0.0 and radius_end != 0.0:
         return None
     try:
         apex = origin if start == 0.0 else origin + height * axis
+        gap, offset, end = point - apex, point - origin, 0.0 if start == 0.0 else 1.0
+        if not np.any(gap):
+            return end
+        if not float(np.linalg.norm(offset - float(offset @ axis) * axis)) <= 1e-9 * max(start, radius_end):
+            return None
         rounding = 8.0 * np.finfo(float).eps * max(float(np.abs(origin).max()), float(np.abs(apex).max()))
-        return (0.0 if start == 0.0 else 1.0) if float(np.abs(point - apex).max()) <= rounding else None
+        return end if float(np.abs(gap).max()) <= rounding else None
     except FloatingPointError:
         return None
 
