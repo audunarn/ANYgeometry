@@ -1394,43 +1394,84 @@ def test_an_edit_that_keeps_an_ordinary_wall_ordinary_leaves_its_answer(monkeypa
     assert model.faces[wall].surface is not surface
 
 
-@pytest.mark.parametrize("ask", (
-    lambda model, wall, points: model.project_to_face_many(wall, points),
-    lambda model, wall, points: model.project_to_face(wall, points[0])), ids=("many", "one"))
-@pytest.mark.parametrize("cone", (False, True), ids=("cylinder", "cone"))
-def test_an_edit_of_the_outline_and_the_patch_together_is_noticed(monkeypatch, cone, ask):
-    """Code review, round 12: the outline went past the patch before the edit, and the one after it does not."""
+def narrow_wall(cone, low, high):
+    """``(model, wall, patch, moved)``: a wall between two heights on a patch from 0 to 1, and how to move it."""
     slope = .25 if cone else 0.
 
     def patch(base, height):
         if cone:
             return Cone((0., 0., base), (0., 0., 1.), (1., 0., 0.), 2. + slope * base, 2. + slope * (base + height), height, 0., 1.5)
         return Cylinder((0., 0., base), (0., 0., 1.), (1., 0., 0.), 2., height, 0., 1.5)
-    model = GeometryModel()
 
     def rim(z):
         radius = 2. + slope * z
         return EllipticArc((0., 0., z), (radius, 0., 0.), (0., radius, 0.), 0., 1.5)
-    ends = [[model.add_point(*map(float, point)) for point in rim(z).evaluate(np.array((0., 1.)))] for z in (2., 3.)]
+    model = GeometryModel()
+    ends = [[model.add_point(*map(float, point)) for point in rim(z).evaluate(np.array((0., 1.)))] for z in (low, high)]
     wall = model.add_face_from_loop([
-        OrientedEdge(model.add_curve(*ends[0], rim(2.)), True), OrientedEdge(model.add_line(ends[0][1], ends[1][1]), True),
-        OrientedEdge(model.add_curve(*ends[1], rim(3.)), False), OrientedEdge(model.add_line(ends[0][0], ends[1][0]), False)],
+        OrientedEdge(model.add_curve(*ends[0], rim(low)), True), OrientedEdge(model.add_line(ends[0][1], ends[1][1]), True),
+        OrientedEdge(model.add_curve(*ends[1], rim(high)), False), OrientedEdge(model.add_line(ends[0][0], ends[1][0]), False)],
         surface=patch(0., 1.))
-    asked = [model.faces[wall].surface.evaluate(.5, .25), patch(0., 2.).evaluate(.5, .6)]
+
+    def moved(low, high, height=None):
+        with model.transaction():
+            for use, z in ((model.faces[wall].loop[0], low), (model.faces[wall].loop[2], high)):
+                edge = model.edges[use.edge]
+                for vertex, point in zip((edge.start, edge.end), rim(z).evaluate(np.array((0., 1.)))):
+                    model._put_entity("vertex", replace(model.vertices[vertex], position=point))
+                model._put_entity("edge", replace(edge, curve=rim(z)))
+            if height is not None:
+                model.set_face_surface(wall, patch(0., height))
+    return model, wall, patch, moved
+
+
+MANY_OR_ONE = pytest.mark.parametrize("ask", (
+    lambda model, wall, points: model.project_to_face_many(wall, points),
+    lambda model, wall, points: model.project_to_face(wall, points[0])), ids=("many", "one"))
+
+
+@MANY_OR_ONE
+@pytest.mark.parametrize("when", ("_builtin_projection_uv_many", "_outline_records", "_require_ordinary_trims"))
+@pytest.mark.parametrize("cone", (False, True), ids=("cylinder", "cone"))
+def test_an_edit_of_the_outline_and_the_patch_together_is_noticed(monkeypatch, cone, when, ask):
+    """Code review, rounds 12 and 13: the outline went past the patch before the edit, and the one after it does not."""
+    model, wall, patch, moved = narrow_wall(cone, 2., 3.)
+    asked = [patch(0., 1.).evaluate(.5, .25), patch(0., 2.).evaluate(.5, .6)]
     ask(model, wall, asked)
-    original = GeometryModel._builtin_projection_uv_many
+    original = getattr(GeometryModel, when)
 
     def edited(self, *args):
-        found = original(self, *args)
+        first = original(self, *args) if when != "_outline_records" else None
         monkeypatch.undo()
-        with model.transaction():
-            for edge, z in ((model.faces[wall].loop[0].edge, 0.), (model.faces[wall].loop[2].edge, 1.)):
-                for vertex, point in zip((model.edges[edge].start, model.edges[edge].end), rim(z).evaluate(np.array((0., 1.)))):
-                    model._put_entity("vertex", replace(model.vertices[vertex], position=point))
-                model._put_entity("edge", replace(model.edges[edge], curve=rim(z)))
-            model.set_face_surface(wall, patch(0., 2.))
+        moved(0., 1., 2.)
         assert covering(model, model.faces[wall]) is None
-        return found
-    monkeypatch.setattr(GeometryModel, "_builtin_projection_uv_many", edited)
+        return first if when != "_outline_records" else original(self, *args)
+    monkeypatch.setattr(GeometryModel, when, edited)
+    try:
+        rows = ask(model, wall, asked)
+    except GeometryError as error:
+        if "changed while" not in str(error):           # a refusal of the state after the edit, which stands
+            with pytest.raises(TrimMembershipRefusal, match=str(error)[-40:]):
+                ask(model, wall, asked)
+            assert when == "_outline_records"
+    else:                                               # nothing had been read: all of it is of the state after the edit
+        stable = ask(model, wall, asked)
+        assert all(np.array_equal(a, b) for a, b in zip(rows, stable)) and when == "_outline_records"
+
+
+@pytest.mark.parametrize("cone", (False, True), ids=("cylinder", "cone"))
+def test_an_edit_of_the_outline_alone_between_two_points_is_noticed(monkeypatch, cone):
+    """Code review, round 13: the chart is the same, one point was decided on the outline before the edit and one on that after it."""
+    model, wall, patch, moved = narrow_wall(cone, .5, 3.)
+    asked = [patch(0., 1.).evaluate(.5, .75), patch(0., 1.).evaluate(.5, .25)]
+    original = GeometryModel._closest_face_boundary_point
+
+    def edited(self, *args):
+        if self is model:
+            monkeypatch.undo()
+            moved(2., 4.)
+        return original(self, *args)
+    monkeypatch.setattr(GeometryModel, "_closest_face_boundary_point", edited)
     with pytest.raises(GeometryError, match="changed while"):
-        ask(model, wall, asked)
+        model.project_to_face_many(wall, asked)
+    model.project_to_face_many(wall, asked)

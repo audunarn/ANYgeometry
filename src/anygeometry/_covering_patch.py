@@ -738,6 +738,23 @@ def covering(model, face):
     return Covering(surface, made, turned, base)
 
 
+def goes_past_sides(model, face, plane):
+    """Whether the outline of a flat face goes past a side of the parallelogram of its ``Plane``: as for the height of a wall,
+    with the axis across the side. What is not decided counts as not past, as on the sampled outline."""
+    for side, other in ((plane.u_vector, plane.v_vector), (plane.v_vector, plane.u_vector)):
+        across = np.cross(plane.normal, other) / np.linalg.norm(other)
+        across = across if float(across @ side) > 0. else -across
+        width = float(across @ side)
+        try:
+            outline = _Outline(model, replace(face, surface=Cylinder(plane.origin, across, plane.normal, width, width),
+                                              parameterization=None))
+            if outline.reach((0., width))[2]:
+                return True
+        except GeometryError:
+            continue
+    return False
+
+
 def covered_face(model, face):
     """``(face on its covering surface, Covering)``, or ``None`` for the ordinary face.
 

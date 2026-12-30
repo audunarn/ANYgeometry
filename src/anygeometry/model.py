@@ -374,12 +374,17 @@ def _goes_past_square(surface: Plane, points: np.ndarray, tolerance: float) -> b
     frame = np.column_stack((first, np.cross(surface.normal, first)))
     places = (points - surface.origin) @ frame
     u, v = surface.u_vector @ frame, surface.v_vector @ frame
-    nearest = np.full(len(places), np.inf)
+    nearest, gaps = np.full(len(places), np.inf), np.zeros((len(places), 2))
     for start, along in ((np.zeros(2), u), (np.zeros(2), v), (u, v), (v, u)):
         offset = places - start
         share = np.clip(offset @ along / float(along @ along), 0.0, 1.0)
-        nearest = np.minimum(nearest, np.linalg.norm(offset - share[:, None] * along, axis=1))
-    return bool(np.any(nearest > np.maximum(tolerance, np.linalg.norm(_plane_steps(surface, raw, points), axis=1))))
+        gap = offset - share[:, None] * along
+        length = np.linalg.norm(gap, axis=1)
+        nearer = length < nearest
+        nearest[nearer], gaps[nearer] = length[nearer], gap[nearer]
+    # The last steps count along the overrun only: large numbers along the plate say nothing about its width.
+    steps = np.sum(np.abs(gaps @ frame.T) * _plane_steps(surface, raw, points), axis=1)
+    return bool(np.any((nearest > tolerance) & (nearest * nearest > steps)))
 
 
 def _within_patch(surface, uv) -> np.ndarray:
@@ -8206,16 +8211,17 @@ class GeometryModel:
         face = self._require_face(face_id)
         evaluable = face.parameterization if face.parameterization is not None else face.surface
         if not isinstance(evaluable, Plane):
-            asked = self._asked_outline(face, evaluable)
-            found = self.face_local_uv(face_id, point)
-            if (type(evaluable) in (Cylinder, Cone) and not _trim_candidates_on()
-                    and not _within_patch(evaluable, np.reshape(found, (1, 2)))[0]):
-                with self._undisturbed():
-                    past = self._past_patch(face_id)
-                    if past is not None:
-                        u, v = past[1].to_stored(past[0].face_local_uv(face_id, point))
-                        return float(u), float(v)
-            self._require_chart(face_id, evaluable, asked)
+            asked = self._asked_outline(face_id)
+            evaluable = asked[1]
+            with self._one_state(face_id, asked):
+                found = self.face_local_uv(face_id, point)
+                if (type(evaluable) in (Cylinder, Cone) and not _trim_candidates_on()
+                        and not _within_patch(evaluable, np.reshape(found, (1, 2)))[0]):
+                    with self._undisturbed():
+                        past = self._past_patch(face_id)
+                        if past is not None:
+                            u, v = past[1].to_stored(past[0].face_local_uv(face_id, point))
+                            found = float(u), float(v)
             return found
         self._require_ordinary_trims(face, "a local coordinate")
         point = _vector3(point, "point")
@@ -8242,32 +8248,14 @@ class GeometryModel:
         return float(found[0]), float(found[1])
 
     def _flat_face_goes_past(self, face_id: int, face: Face, surface: Plane) -> bool:
-        """Whether the outline goes past the unit square of the ``Plane``. Not shown for a curved edge: True."""
+        """Whether the outline goes past the parallelogram of the ``Plane``, also between its sampled points."""
 
         if _leaves_unit_square(self.face_trim_loops_uv(face_id)):
             return True
-        hulls = []
-        for loop in (face.loop, *face.holes):
-            for use in loop:
-                edge = self.edges[use.edge]
-                if isinstance(edge.curve, Straight):
-                    continue
-                if isinstance(edge.curve, Spline):
-                    hulls.extend(self._spline_points(edge))
-                elif isinstance(edge.curve, (Arc, EllipticArc)):
-                    frame = self.arc_frame(edge.id) if isinstance(edge.curve, Arc) else None
-                    centre, first, second = ((edge.curve.center, edge.curve.u_vector, edge.curve.v_vector) if frame is None
-                                             else (frame.center, frame.radius * frame.e1, frame.radius * frame.e2))
-                    across, base = np.linalg.pinv(np.column_stack((surface.u_vector, surface.v_vector))), surface.local_uv(centre)
-                    for row, value in zip(across, base):
-                        x, y = float(row @ first), float(row @ second)
-                        size = math.hypot(x, y)
-                        if size:                        # the extremes of this coordinate on the whole ellipse
-                            step = (x * np.asarray(first) + y * np.asarray(second)) / size
-                            hulls += [np.asarray(centre) + step, np.asarray(centre) - step]
-                else:
-                    return True
-        return bool(hulls) and _goes_past_square(surface, np.asarray(hulls, dtype=float), self.tolerance.length)
+        if all(isinstance(self.edges[use.edge].curve, Straight) for loop in (face.loop, *face.holes) for use in loop):
+            return False
+        from ._covering_patch import goes_past_sides
+        return goes_past_sides(self, face, surface)
 
     def _validation_face_local_uv_many(self, face_id, points):
         """Project validation samples without caching uncommitted geometry."""
@@ -8385,7 +8373,8 @@ class GeometryModel:
         target = np.asarray(point, dtype=float)
         if target.shape != (3,) or not np.all(np.isfinite(target)):
             raise GeometryError("projection point must be a finite 3-vector")
-        face = self._require_face(face_id)
+        asked = self._asked_outline(face_id)
+        face = asked[0]
         self._require_ordinary_trims(face, "a nearest point")
         evaluable = (
             face.parameterization
@@ -8409,11 +8398,10 @@ class GeometryModel:
                     return project(certificate, target, self.tolerance.length)
         trim_loops = None if type(evaluable) in (Cylinder, Cone) else self.face_trim_loops_uv(face_id)
         if isinstance(evaluable, (Plane, Cylinder, Cone)):
-            asked = self._asked_outline(face, evaluable)
-            projected, uv, distances = self._project_builtin_face_many(
-                face_id, evaluable, target.reshape(1, 3), trim_loops
-            )
-            self._require_chart(face_id, evaluable, asked)
+            with self._one_state(face_id, asked):
+                projected, uv, distances = self._project_builtin_face_many(
+                    face_id, evaluable, target.reshape(1, 3), trim_loops
+                )
             return projected[0], (float(uv[0, 0]), float(uv[0, 1])), float(distances[0])
         return self._project_to_face_with_trim(face_id, target, trim_loops)
 
@@ -8600,42 +8588,69 @@ class GeometryModel:
         finally:
             store.pop(token, None)
 
-    def _asked_outline(self, face, chart):
-        """The records of the outline of a wall as it is asked about, for ``_require_chart``. They are immutable."""
+    def _asked_outline(self, face_id: int):
+        """``(face, chart, asked)``: the face with its chart, and for a wall the immutable records of its outline, of one state."""
 
-        if type(chart) not in (Cylinder, Cone):
-            return None
+        for _ in range(8):
+            revision, journal = self._revision, self._transaction_journal
+            face = self._require_face(face_id)
+            chart = face.surface if face.parameterization is None else face.parameterization
+            if type(chart) not in (Cylinder, Cone):
+                return face, chart, None
+            asked = self._outline_records(face)
+            if (asked is not None and self._faces.get(face_id) is face and self._revision == revision
+                    and self._transaction_journal is journal):
+                return face, chart, asked
+        raise GeometryError("the model changed while a question about it was answered")
+
+    def _outline_records(self, face):
         edges, vertices, every, points = {}, {}, self._edges, self._vertices
-        for loop in (face.loop, *face.holes):
-            for use in loop:
-                edge = edges[use.edge] = every[use.edge]
-                vertices[edge.start], vertices[edge.end] = points[edge.start], points[edge.end]
-                if type(edge.curve) in (Arc, Spline):
-                    for vertex in getattr(edge.curve, "control_vertices", None) or (edge.curve.via_vertex,):
-                        vertices[vertex] = points[vertex]
-        return face, edges, vertices
+        try:
+            for loop in (face.loop, *face.holes):
+                for use in loop:
+                    edge = edges[use.edge] = every[use.edge]
+                    vertices[edge.start], vertices[edge.end] = points[edge.start], points[edge.end]
+                    if type(edge.curve) in (Arc, Spline):
+                        for vertex in getattr(edge.curve, "control_vertices", None) or (edge.curve.via_vertex,):
+                            vertices[vertex] = points[vertex]
+        except KeyError:                                # an edit is taking the outline away
+            return None
+        return edges, vertices
 
-    def _require_chart(self, face_id: int, chart, asked) -> None:
-        """Raise when a wall got another chart meanwhile, and went past its patch when it was asked about or does so now.
+    @contextmanager
+    def _one_state(self, face_id: int, asked):
+        """Raise when an edit began meanwhile, and the wall goes past its patch as it was asked about or as it is now.
 
-        A face within its patch before and after such an edit keeps its answer.
+        ``asked``: what ``_asked_outline`` gave. What was made may mix two states, also where the chart is the same. A wall
+        within its patch before and after such an edit keeps its answer, and so does a flat face.
         """
 
-        if asked is None:
+        face, chart, records = asked
+        if records is None:
+            yield
             return
-        face = self._require_face(face_id)
-        if (face.surface if face.parameterization is None else face.parameterization) is chart:
-            return
+        store, token, journal, revision = self._material_domain_cache, ("building", object()), self._transaction_journal, self._revision
+        store[token] = token                            # an edit that begins clears the store
+        try:
+            yield
+            now = self._require_face(face_id)
+            if store.get(token) is token and self._transaction_journal is journal and self._revision == revision and now is face:
+                present = self._outline_records(now)
+                if present is not None and all(new.keys() == old.keys() and all(new[key] is old[key] for key in old)
+                                               for new, old in zip(present, records)):
+                    return
+        finally:
+            store.pop(token, None)
         from ._covering_patch import covering
         from .r4_trim_membership import TrimMembershipRefusal
         before = GeometryModel(tolerance=self._tolerance)
-        for kind, records in (("vertex", asked[2]), ("edge", asked[1])):
-            for identifier, record in records.items():
+        for kind, kept in zip(("edge", "vertex"), records):
+            for identifier, record in kept.items():
                 before._set_entity_unjournalled(kind, identifier, record)
         try:
-            past = (covering(self, face) is not None
-                    or covering(before, replace(asked[0], surface=chart, parameterization=None)) is not None)
-        except TrimMembershipRefusal:
+            past = (covering(self, now) is not None
+                    or covering(before, replace(face, surface=chart, parameterization=None)) is not None)
+        except (TrimMembershipRefusal, KeyError):
             past = True
         if past:
             raise GeometryError("the model changed while a question about it was answered")
@@ -8909,7 +8924,8 @@ class GeometryModel:
         """Vectorized projection returning points, UVs, and distances."""
 
         face_id = validate_local_id(face_id, name="face ID")
-        face = self._require_face(face_id)
+        asked = self._asked_outline(face_id)
+        face = asked[0]
         self._require_ordinary_trims(face, "a nearest point")
         points = np.asarray(xyz, dtype=float)
         if points.ndim == 1 and points.size == 0:
@@ -8952,11 +8968,10 @@ class GeometryModel:
             # Exact analytical projection does not need an iterative seed. A
             # supplied seed is still validated above, but cannot alter the
             # deterministic closest result.
-            asked = self._asked_outline(face, evaluable)
-            answer = self._project_builtin_face_many(
-                face_id, evaluable, points, trim_loops
-            )
-            self._require_chart(face_id, evaluable, asked)
+            with self._one_state(face_id, asked):
+                answer = self._project_builtin_face_many(
+                    face_id, evaluable, points, trim_loops
+                )
             return answer
 
         if initials is None and not face.holes and self._batch_topology_supported(face):

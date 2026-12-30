@@ -367,3 +367,59 @@ def test_a_plate_that_fits_its_axes_keeps_its_answers_also_with_axes_at_a_small_
         farther = np.array([*corners[:2], corners[2] + 1e-7 * frame[:, 1], corners[3] + 1e-7 * frame[:, 1]])
         assert not _goes_past_square(surface, np.array(corners), 1e-9) and _goes_past_square(surface, farther, 1e-9)
     assert seen > 20
+
+
+def test_large_numbers_along_a_plate_do_not_hide_that_it_goes_past_its_square_across():
+    """Code review, round 13: the last step at x = 9e6 is 1.9e-9; that at y = 1 is 2e-16."""
+    from anygeometry.intersections import query_intersection
+    model = GeometryModel()
+    corners = [model.add_point(9e6 + x, y, 0.) for x, y in ((0., 0.), (1., 0.), (1., 1.0000000017), (0., 1.0000000017))]
+    surface = Plane((9e6, 0., 0.), (1., 0., 0.), (0., 1., 0.))
+    face = model.add_face([model.add_line(a, b) for a, b in zip(corners, corners[1:] + corners[:1])], surface=surface)
+    point = np.array((9000000.5, 1.0000000014, 0.))
+    assert model.face_contains_uv(face, surface.local_uv(point))
+    projected, _uv, distance = model.project_to_face(face, point)
+    assert np.array_equal(projected, point) and distance == 0.
+    assert closest_point(model, point, [model.faces[face].ref])[2] == 0.
+    for start, end in (((*point[:2], -1.), (*point[:2], 1.)), ((*point[:2], 0.), (point[0], .5, 0.))):
+        member = model.add_member((model.add_line(model.add_point(*start), model.add_point(*end)),))
+        component, = query_intersection(model, model.handle("member", member), model.handle("face", face)).components
+        for uv, witness in zip(component.second_parameter_path, component.witnesses, strict=True):
+            assert np.linalg.norm(surface.evaluate(*uv) - witness) <= 1e-10
+
+
+def fitting_round_plate(kind):
+    """A plate within its square: a curve that turns back at u = .6 or .9, of an ellipse or controls that reach past u = 1."""
+    from anygeometry.exact_curves import EllipticArc
+    from anygeometry.model import OrientedEdge
+    surface = Plane((0., 1e6, 0.), (1., 0., 0.), (1., .001, 0.))
+    model = GeometryModel()
+    place = lambda u, v: tuple(map(float, surface.evaluate(u, v)))
+    if kind == "ellipse":
+        first, last = (model.add_point(*place(.9, v)) for v in (.25, .75))
+        across, along = .3 * surface.u_vector, .25 * surface.v_vector
+        curve = model.add_curve(first, last, EllipticArc(place(.9, .5), tuple(across), tuple(along), -math.pi / 2, -math.pi))
+    else:
+        first, last = (model.add_point(*place(.5, v)) for v in (.25, .75))
+        curve = model.add_spline(first, [model.add_point(*place(1.3, .5))], last)       # reaches u = .9
+    corners = [model.add_point(*place(0., v)) for v in (.75, .25)]
+    loop = [OrientedEdge(curve, True), OrientedEdge(model.add_line(last, corners[0]), True),
+            OrientedEdge(model.add_line(*corners), True), OrientedEdge(model.add_line(corners[1], first), True)]
+    return model, model.add_face_from_loop(loop, surface=surface), surface
+
+
+@pytest.mark.parametrize("kind", ("ellipse", "spline"))
+def test_a_curved_plate_within_its_square_keeps_the_coordinates_within_it(kind):
+    """Code review, round 13: the rest of the ellipse, or a control of the spline, reaches past the square; the rim does not."""
+    from anygeometry.intersections import query_intersection
+    model, face, surface = fitting_round_plate(kind)
+    moved = 0
+    for v in np.linspace(.27, .73, 24):
+        x, y, _z = map(float, surface.evaluate(0., v))
+        uv = model._face_trim_local_uv(face, (x, y, 0.))
+        moved += surface.local_uv((x, y, 0.)) != uv
+        assert uv == model.face_local_uv(face, (x, y, 0.)) and 0. <= uv[0] <= 1.
+        member = model.add_member((model.add_line(model.add_point(x, y, -1.), model.add_point(x, y, 1.)),))
+        for component in query_intersection(model, model.handle("member", member), model.handle("face", face)).components:
+            assert component.second_parameter_path == (model.face_local_uv(face, component.witnesses[0]),)
+    assert moved
