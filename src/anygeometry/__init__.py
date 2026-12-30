@@ -551,7 +551,7 @@ __all__ += ["MappingLimits", "PanelProjection", "PanelProjectionError", "PanelPr
 # Planning code imports these two inside functions, and only modules of the table below load them otherwise.
 from . import bezier_intersections as _bezier_intersections, cylinder_curve_events as _cylinder_curve_events
 
-# Modules that planning intersections never needs are loaded on the first use of one of their names. They were loaded
+# Modules that the planner's own processes never need are loaded on first use of one of their names. They were loaded
 # with the package, and the census that a planning process takes of the loaded modules
 # (``_planning_purity.inventory``) counted them all. ``anygeometry.NAME``, ``from anygeometry import NAME`` and
 # ``anygeometry.MODULE`` work as for the names above. Only a module that no planning process can reach may be listed: a

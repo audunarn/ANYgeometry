@@ -1,4 +1,4 @@
-"""Modules that planning never needs are loaded on first use of one of their names (planner size, 2026-12-30).
+"""Modules that the planner's own processes never need are loaded on first use of one of their names (planner size, 2026-12-30).
 
 ``import anygeometry`` loaded 48 modules that no planning process can reach. The census of a planning process walked
 and counted all of them: 119,844 nodes on main 177d7ac7, about 99,600 without them.
@@ -48,12 +48,32 @@ LOADED = set("""
     solid_regions source_tensor_chart spatial strict_audit structural support_curves surfaces tolerance
     transactions transforms translational_imprint trimmed_charts
 """.split())
+# What it loads on first use instead: ``anygeometry.<module>`` must keep working for all of them.
+FIRST_USE = set("""
+    approximation_scale authored_boundary_correspondence authored_boundary_stations authored_child_coverage
+    authored_constraint_scope authored_curve_stations authored_domain_coverage authored_internal_stations
+    authored_material_stations authored_partition_coverage authored_surface_evaluation chart_fingerprints
+    closest_normals closure_source component_partition coordinates cylinder_open_component cylinder_patch
+    edge_subcurve_preimages editing evaluation face_measures floating_overlap intersection_shares
+    intersection_survey material_cell_coverage native_arc_parameter_maps native_arc_station_incidence
+    native_material_reference_scope overlaps panel_pressure_projection prepared_face_preimages
+    prepared_member_sheet_component prepared_member_sheet_network prepared_mixed_sheet_network prepared_model_scope
+    prepared_partition_relation prepared_planar_member_sheet_network prepared_sheet_declaration
+    prepared_sheet_joint_component prepared_vertex_preimages sketch sketch_cut sketch_entities sketch_references
+    source_station_transport trim_domains wave_surface_clipping
+""".split())
+# The names of the table that are not in ``__all__``. Those that are, are looked up from there.
+NOT_IN_ALL = set("""
+    CylinderOpenComponentError CylinderOpenComponentErrorCode CylinderOpenComponentEvaluation
+    CylinderOpenComponentResult evaluate_cylinder_open_component_occurrences qualify_model_closure_source
+    query_cylinder_open_component validate_cylinder_open_component_binding
+""".split())
 WHAT_TO_DO = """
 `import anygeometry` does not load the modules that this test lists.
   A new public name goes to one of two places in src/anygeometry/__init__.py:
   - its module is on LOADED here, or planning needs it: an ordinary import at the top (add a new module to LOADED);
-  - planning never needs its module (queries, editing, sketches, reports): the table _FIRST_USE and the same import in
-    the `if TYPE_CHECKING:` block below it. test_no_planning_process_can_reach_a_module_of_the_table tells which it is.
+  - no planning process needs its module (queries, editing, sketches, reports): the table _FIRST_USE and the same import
+    in the `if TYPE_CHECKING:` block below it (add a new module to FIRST_USE here). test_no_planning_process_can_reach_a_module_of_the_table tells which it is.
   Afterwards: py -3.14 tools/planning_source_pins.py --repin anygeometry
 """
 
@@ -88,6 +108,12 @@ def test_the_table_and_the_import_block_agree():
     # A name that is also a module would mean one or the other, depending on what was used first.
     assert not set(NAMES) & {path.stem for path in (SRC / 'anygeometry').iterdir()}
     assert not set(TABLE) & LOADED
+
+
+def test_no_module_or_name_is_lost_from_the_table():
+    # A module that a change moves to the ordinary imports goes to LOADED; it may not disappear from both.
+    assert set(TABLE) == FIRST_USE, WHAT_TO_DO
+    assert set(NAMES) - set(anygeometry.__all__) == NOT_IN_ALL, WHAT_TO_DO
 
 
 def test_every_public_name_is_there_and_stays_the_same_object():
