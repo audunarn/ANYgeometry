@@ -42,9 +42,13 @@ Hidden inputs, one by one:
   supports.
 * Cones, extruded supports and Bezier paths: all their attributes are encoded, but for the inversion tables of a Bezier
   directrix, which follow from its control points (:func:`_record_types`).
-* Model content: the pair step sees only the tolerance policy (:class:`_ToleranceOnly`); a pair that asks for more
-  (coplanar faces, patches of one cylinder or cone) is calculated with the model and not stored. The other three
-  steps get no model.
+* Model content: the pair step sees only the tolerance policy and, for two cylinders, two cones or two extrusions,
+  whether the faces are on one sheet, which is then part of the key (:class:`_PairModel`). That is all that patches
+  side by side on one such surface need, so these pairs are stored. A pair that asks for more is calculated with the
+  model and not stored: two flat plates in one plane, and two native rectangles of one cylinder that meet along a side
+  and are not on one sheet (their proof reads the faces and loops of the model). The other three steps get no model.
+  A calculated pair goes by the sheets at the moment it asks for them. It is not stored if that answer is not the one
+  in its key, and a stored pair is not used if the callback asked just before has changed the answer.
 * The kernel's plan caches (``quadric_algebra._cached_plan`` and ``branch_algebra._cached_poly_plan``, 512 entries of
   the process each): their keys hold the bits of the supports, so a plan has no value of an equal pair met earlier. But
   the cuts of one plate with the patches of a pipe or cone hold ONE quadric object from them, and the bytes of a plan
@@ -66,8 +70,13 @@ calculated geometry with another rounding mode or without denormal numbers befor
 the memo tables of the package (quadrature rules, bounds, constants) keep such values, so there a plan depends on that
 history also without a store. A reused step then has the values of the process that calculated it.
 
-Cancellation. The callback is asked once for a reused step, more often for a calculated one. A plan with a store asks
-it less often, so a callback that counts its calls can cancel one of the two and not the other.
+Cancellation. The callback is asked once for a reused step; a calculated one asks it as often as its own work does,
+which can be never or many times. So a store can raise or lower the number of times it is asked, and changes when. A
+callback that cancels or raises at its n-th call, or after some time, can end one of the two calls and not the other:
+a plan that is finished sooner is not cancelled. For the same reason a callback that changes the model and puts it
+back before the call ends can meet other steps with a store than without, and the two plans can differ (a change that
+is not put back is refused in both). What such a call stores is right: later calls get the plan of a call without a
+store.
 
 Bytes. ``from_bytes`` finds damage and foreign installations, not forgery: whoever can write the bytes can write the
 results in them. They are a cache between processes of one user, not a file format. Read only what your own program
@@ -492,14 +501,27 @@ class _OutsideKey(BaseException):
     """A step read a part of the model that its key does not hold (never leaves this module)."""
 
 
-class _ToleranceOnly:
+class _PairModel:
     """The model as the pair step's key knows it. Reading anything else ends the attempt; ``touched`` tells it even
-    if the exception is lost. The policy is read from the model each time: a callback can replace it."""
-    __slots__ = ("_model", "touched")
+    if the exception is lost. The policy is read from the model each time: a callback can replace it. So can the
+    sheets: ``one_sheet`` is the state of the model, and ``changed`` tells that it is not the one of the key.
+    ``read_sheet`` reads it, and is None for a pair whose key does not hold it."""
+    __slots__ = ("_model", "_read_sheet", "_in_key", "changed", "touched")
 
-    def __init__(self, model):
+    def __init__(self, model, read_sheet=None, in_key=None):
         self._model = model
-        self.touched = False
+        self._read_sheet = read_sheet
+        self._in_key = in_key
+        self.changed = self.touched = False
+
+    @property
+    def one_sheet(self):
+        if self._read_sheet is None:
+            self.touched = True
+            raise _OutsideKey("one_sheet")
+        answer = self._read_sheet()
+        self.changed |= answer is not self._in_key
+        return answer
 
     tolerance = property(lambda self: self._model.tolerance)
 
@@ -942,14 +964,21 @@ class _Session:
 
     def face_pair(self, first, second, model, tolerance, face_tolerances, check, calculate):
         """(curves, points) of two faces; ``calculate(source, points)`` returns the curves and appends the points."""
+        from .batch_intersections import _on_one_sheet
         from .runtime_diagnostics import _planning_transaction, _publish_planning
+        from .surfaces import Cone, Cylinder, ExtrudedSurface
         (one, own), (two, other) = self._domain(first), self._domain(second)
         key = None
+        # Only for these pairs: a sheet that is joined leaves the stored steps of all others valid.
+        read_sheet = ((lambda: _on_one_sheet(model, first, second)) if type(first.support) is type(second.support)
+                      and type(first.support) in (Cylinder, Cone, ExtrudedSurface) else None)
+        one_sheet = None if read_sheet is None else read_sheet()
         if one is not None and two is not None:
             shared = sorted((own.places[item], other.places[item]) for item in own.places.keys() & other.places.keys())
             try:
                 key = self._key("face_pair", first=one, second=two, shared=_text(shared), tolerance=_number(tolerance),
-                                face_tolerances=b"".join(map(_number, face_tolerances)))
+                                face_tolerances=b"".join(map(_number, face_tolerances)),
+                                one_sheet=b"" if one_sheet is None else b"01"[one_sheet:one_sheet + 1])
             except _Unaudited:
                 pass
         audited = [False]
@@ -961,7 +990,7 @@ class _Session:
             points = []
             if key is None:
                 return calculate(model, points), points
-            view = _ToleranceOnly(model)
+            view = _PairModel(model, read_sheet, one_sheet)
             curves = None
             try:
                 with _planning_transaction() as collected:
@@ -972,19 +1001,24 @@ class _Session:
                 if not view.touched or not isinstance(error, Exception):
                     _publish_planning(collected)
                     raise
-            if view.touched:                     # e.g. coplanar faces: the model's sheets and vertices decide
+            if view.touched:                     # e.g. two flat plates in one plane: the model's vertices decide
                 points = []
                 return calculate(model, points), points
             _publish_planning(collected)
-            audited[0] = True
+            audited[0] = not view.changed
             return curves, points
+
+        def unpack(packet):
+            if read_sheet is not None and read_sheet() is not one_sheet:
+                raise _Unaudited                 # the callback that was just asked has changed the sheets
+            return _unpack(packet, inputs())
 
         def pack(result):
             curves, points = result
             if not audited[0] or type(curves) is not tuple or type(points) is not list:
                 raise _Unaudited
             return _pack((curves, points), inputs())
-        return self._step("face_pair", key, check, lambda packet: _unpack(packet, inputs()), attempt, pack)
+        return self._step("face_pair", key, check, unpack, attempt, pack)
 
     def axis_face(self, curve, domain, tolerance, check, calculate):
         """``calculate()`` -> (contacts, None) or (None, clipped parts), both tuples, for one axis and one face.

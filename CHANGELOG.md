@@ -4,6 +4,12 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Faster, same results:** `plan_intersections(..., reuse=store)` now also remembers the pairs of neighbouring patches of one cylinder,
+  cone or extruded wall. They were calculated again on every call, because their answer depends on whether the two faces are on one sheet;
+  that is now part of the key. After a small edit of a pipe with 240 patches and 54 members the plan takes 2.4 s instead of 68 s. The first
+  plan takes as long as before. Still calculated each time: two flat plates in one plane, and two rectangular patches of one cylinder that
+  meet along a side and are not on one sheet. Bytes stored by an earlier version are refused, as after any change of the package.
+  A store can change how often and when the cancellation callback is asked.
 - **Fixed (wrong answer, missed contact):** a `Cylinder` or `Cone` face whose outline goes past the stored height or sweep of its surface, as
   the walls of a SAT import do (stored height 1). The stored patch was taken for the face: a plate crossing past it was missed without a message
   or cut partly, `query_intersection` said `DISJOINT`, and `project_to_face` was wrong by the distance to the patch. The planner, the queries,
