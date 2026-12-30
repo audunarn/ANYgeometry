@@ -16,7 +16,7 @@ All notable user-visible changes to ANYgeometry are documented here.
   a contact that would still be left out of a face, which was returned undivided or with a hole beside the joint: `arrangement contains an
   unresolved bridge`, `a cell beside a joint is too small for the tolerances of this face` (joints of a millimetre on a face of kilometres, or in
   a model in millimetres on a face of metres) or `a joint did not become one edge of both of its faces`
-  (also any two faces that would hold different edges with the same ends on one place).
+  (also where a joint stops and goes on, and its two faces hold different edges on the place between).
 - **Faster, same results:** `plan_intersections(..., reuse=store)` now also remembers the pairs of neighbouring patches of one cylinder,
   cone or extruded wall. They were calculated again on every call, because their answer depends on whether the two faces are on one sheet;
   that is now part of the key. After a small edit of a pipe with 240 patches and 54 members the plan takes 2.4 s instead of 68 s. The first

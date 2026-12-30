@@ -5031,6 +5031,10 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
             return identifier
 
         exact_section_edges = {}
+        planned_as = {}
+
+        def planned_faces(edge_id):         # a face that is cut already counts as the face of the plan
+            return {planned_as.get(face_id, face_id) for face_id in model.faces_using_edge(edge_id)}
 
         def edge(path, face_id, path_index):
             check()
@@ -5111,10 +5115,16 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
                 candidates = [edge_id for edge_id in incident if _coincident(curve,edge_curves[edge_id],tolerance)]
             seam = path.decomposition
             if seam and not candidates:
-                # The rim of another face can pass a joint closer than the tolerance: the joint stops at the rim, and
-                # the seam between its two parts lies on the rim. It is that edge, or the faces would be loose there.
-                candidates = [edge_id for edge_id in incident if face_id not in model.faces_using_edge(edge_id)
-                              and _takes_place_of(curve,edge_curves[edge_id],tolerance)]
+                # The rim of another face can pass a joint closer than the tolerance: the joint of the two faces stops
+                # at the rim and goes on behind it, and the seam between lies on the rim. It is that edge, or the faces
+                # would be loose there. No other edge that happens to be near is taken.
+                candidates = [edge_id for edge_id in incident if _takes_place_of(curve,edge_curves[edge_id],tolerance)]
+                if candidates:
+                    joined = set.intersection(*({owner for other in arrangement.paths for t in (0.,1.) if other.owners
+                        and np.linalg.norm(other.curve.evaluate(t)-model.vertex_position(corner)) <= tolerance
+                        for owner in other.owners} for corner in (start,end)))-{face_id}
+                    candidates = [edge_id for edge_id in candidates if joined & planned_faces(edge_id)
+                                  and face_id not in planned_faces(edge_id)]
                 seam = not candidates
             if candidates:
                 edge_id = min(candidates)
@@ -5162,7 +5172,7 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
             else:
                 edge_id = model.add_curve(start, end, curve)
             edge_curves.setdefault(edge_id, freeze_edge(model, edge_id))
-            if path.owners:
+            if path.owners or path.decomposition and not seam:
                 joint_ids.add(edge_id)
             if seam:
                 model.tag(EntityRef("edge", edge_id), "intersection_decomposition_seam")
@@ -5282,6 +5292,7 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
                             if classify_point(certificate,point,tolerance).state!="Boundary":
                                 raise GeometryError("published notched child has an unqualified boundary vertex")
                 children.append(child)
+            planned_as.update(dict.fromkeys(children, face.id))
             if retired_caps:
                 retire_caps(model,retired_caps)
             remap_face_attachments(model, face, children, snapshots,check)
@@ -5292,19 +5303,31 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
                 joint_ids.add(apply_cone_interior_contact(model,cone_contact,children,check))
         if any(owner in tolerances_by_face and owner not in used for owners, used in joint_faces.values() for owner in owners):
             raise GeometryError("a joint did not become one edge of both of its faces")
-        # Whatever the cause: two faces that hold different edges on one place, with the same ends, are loose there.
-        # (One face that holds both has a thin cell between them.)
+        # Whatever the cause: where the joint of two faces stops at one point and goes on from another, and each face has
+        # an edge of its own between them on one place, they are loose there. (A face that uses both edges has a thin cell
+        # between them.) Edges that are only near each other are no joint.
+        joints_at = {}
+        for edge_id, (owners, _) in joint_faces.items():
+            if edge_id in model.edges:
+                for corner in (model.edges[edge_id].start, model.edges[edge_id].end):
+                    joints_at.setdefault(corner, set()).update((a, b) for a in owners for b in owners if a != b)
         spans = {}
         for edge_id in sorted(cell_edges):
             if edge_id in model.edges:
-                spans.setdefault(frozenset((model.edges[edge_id].start, model.edges[edge_id].end)), []).append(edge_id)
-        for same in spans.values():
+                ends = frozenset((model.edges[edge_id].start, model.edges[edge_id].end))
+                if all(corner in joints_at for corner in ends):
+                    spans.setdefault(ends, []).append(edge_id)
+        for ends, same in spans.items():
+            if len(same) < 2:
+                continue
+            both = set.intersection(*(joints_at[corner] for corner in ends))
             for position, first in enumerate(same):
                 for second in same[:position]:
                     check()
-                    faces = set(model.faces_using_edge(first)), set(model.faces_using_edge(second))
-                    if faces[0] and faces[1] and not faces[0] & faces[1] and _on_one_place(
-                            edge_curves[first], edge_curves[second], min(cell_edges[first], cell_edges[second])):
+                    if (any((a, b) in both for a in planned_faces(first) for b in planned_faces(second))
+                            and not set(model.faces_using_edge(first)) & set(model.faces_using_edge(second))
+                            and _on_one_place(edge_curves[first], edge_curves[second],
+                                              min(cell_edges[first], cell_edges[second]))):
                         raise GeometryError("a joint did not become one edge of both of its faces")
         if cone_interiors:
             raise GeometryError("paired cone graph is missing its two-cell arrangement")

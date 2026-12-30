@@ -15,6 +15,7 @@ from anygeometry.arrangement_geometry import LinePath, freeze_edge, point_parame
 from anygeometry.entities import EntityRef, OrientedEdge
 from anygeometry.errors import GeometryError
 from anygeometry.exact_curves import EllipticArc
+from anygeometry.joint_edges import query_joint_edge
 from anygeometry.material_arrangement import (ArrangementCell, ArrangementPath, MaterialArrangement, MaterialDomain,
                                               arrange_material)
 from anygeometry.operations import punch_hole
@@ -370,6 +371,92 @@ def test_the_rim_of_a_hole_is_the_edge_of_a_plate_that_passes_within_the_toleran
             assert "intersection_decomposition_seam" not in model.tags_for(EntityRef("edge", edge))
         joined += bool(shared)
     assert joined
+
+
+def connect(model, faces):
+    return apply_intersections(model, plan_intersections(model, [model.handle("face", f) for f in faces], policy="connect"), policy="connect")
+
+
+def test_a_plate_farther_inside_the_hole_keeps_its_gap():
+    """3e-9 inside the rim the two are apart: two joints, and an edge each between them."""
+    model = plate_across_a_hole(2, 3e-9)
+    result = connect(model, sorted(model.faces))
+    assert not loose_edges(model) and len(result.joint_edges) == 2
+
+
+def test_a_rim_that_closes_a_joint_is_declared_between_its_sheets():
+    """It was one edge of three faces, but not in the answer, and not declared as a joint of the two sheets."""
+    model = plate_across_a_hole(2, 9e-10)
+    faces = sorted(model.faces)
+    for face in faces:
+        model.add_sheet((face,))
+    result = connect(model, faces)
+    rim, = (edge for edge in model.edges if len(model.faces_using_edge(edge)) == 3)
+    assert rim in {handle.id for handle in result.joint_edges} and query_joint_edge(model, rim).declared
+
+
+def test_only_the_rim_of_the_joined_face_closes_a_joint():
+    """The axis of a member that is not in the plan has the same ends and is as near: it is not the edge of the plate."""
+    model = plate_across_a_hole(2, 9e-10)
+    faces = sorted(model.faces)
+    plan = plan_intersections(model, [model.handle("face", f) for f in faces], policy="connect")
+    ends = min((path.curve for path in plan.arrangements[0].paths if path.source_edge is not None),
+               key=lambda curve: np.linalg.norm(curve.evaluate(1.) - curve.evaluate(0.)))
+    middle = (ends.evaluate(0.) + ends.evaluate(1.)) / 2
+    flat = model.faces[faces[0]]
+    rim = next(use.edge for hole in flat.holes for use in hole
+               if point_parameters(freeze_edge(model, use.edge), ends.evaluate(.5), tolerance=TOLERANCE))
+    stations = sorted(point_parameters(freeze_edge(model, rim), ends.evaluate(t), tolerance=TOLERANCE)[0] for t in (0., 1.))
+    first, (_, rest) = model.split_edge(rim, stations[0])
+    second, (short, _) = model.split_edge(rest, (stations[1] - stations[0]) / (1. - stations[0]))
+    a, b = (np.asarray(model.vertex_position(v)) for v in (first, second))
+    centre = np.mean([model.vertex_position(use_end) for hole in model.faces[faces[0]].holes for use in hole
+                      for use_end in (model.edges[use.edge].start,)], axis=0)
+    across = centre - middle - (centre - middle) @ (b - a) / ((b - a) @ (b - a)) * (b - a)
+    across /= np.linalg.norm(across)
+    half, sweep = np.linalg.norm(b - a) / 2, 2.
+    u = 6e-10 / (1. - math.cos(sweep / 2)) * across                                  # 6e-10 to the other side of the chord
+    v = half / math.sin(sweep / 2) * (b - a) / np.linalg.norm(b - a)
+    bowed = EllipticArc(tuple((a + b) / 2 - math.cos(sweep / 2) * u), tuple(u), tuple(v), -sweep / 2, sweep)
+    built = GeometryModel()                                 # the same faces again, where the axis has a lower number than the rim
+    at = {vertex: built.add_point(*model.vertex_position(vertex)) for vertex in model.vertices}
+    axis = built.add_curve(at[first], at[second], bowed)
+    built.add_member([axis])
+    edges = {}
+    for face in (model.faces[f] for f in faces):
+        loops = []
+        for loop in (face.loop, *face.holes):
+            for use in loop:
+                old = model.edges[use.edge]
+                if use.edge not in edges:
+                    curve, corners = freeze_edge(model, use.edge), (at[old.start], at[old.end])
+                    edges[use.edge] = built.add_line(*corners) if type(curve) is LinePath else built.add_curve(*corners, curve)
+            loops.append(tuple(OrientedEdge(edges[use.edge], use.forward) for use in loop))
+        new = built.add_face_from_loop(loops[0], surface=face.surface)
+        built._put_entity("face", replace(built.faces[new], holes=tuple(loops[1:])))
+    connect(built, sorted(built.faces))
+    assert not built.faces_using_edge(axis) and not loose_edges(built)
+    assert len(built.faces_using_edge(edges[short])) == 3
+
+
+def test_near_rims_that_are_no_joint_are_left_alone():
+    """Two plates share two corners; their rims bow 6e-10 into each. A third plate cuts both elsewhere."""
+    model = GeometryModel()
+    a, b = model.add_points([(0., 0., 0.), (1e-3, 0., 0.)])
+    faces = []
+    for direction in ((0., 1., 0.), (0., 0., 1.)):
+        radius = 1e-6 / (8 * 6e-10)
+        half = math.asin(5e-4 / radius)
+        into = np.asarray(direction)
+        centre = np.array((5e-4, 0., 0.)) + (6e-10 - radius) * into
+        rim = model.add_curve(a, b, EllipticArc(tuple(centre), (0., *(radius * into)[1:]), (radius, 0., 0.), -half, 2 * half))
+        c, d = model.add_points([(1e-3, *(2 * into)[1:]), (0., *(2 * into)[1:])])
+        faces.append(model.add_face_from_loop([OrientedEdge(rim, True), OrientedEdge(model.add_line(b, c), True),
+            OrientedEdge(model.add_line(c, d), True), OrientedEdge(model.add_line(d, a), True)],
+            surface=Plane((0., 0., 0.), (1., 0., 0.), direction)))
+    faces.append(model.add_plate(model.add_points([(-1., -.5, 1.5), (1., -.5, 1.5), (1., 1.5, -.5), (-1., 1.5, -.5)])))
+    connect(model, faces)
+    assert sum(len(model.faces_using_edge(edge)) >= 3 for edge in model.edges) == 2
 
 
 @pytest.mark.parametrize("inside", [1e-12, 1e-11, 1e-10, -3e-10])
