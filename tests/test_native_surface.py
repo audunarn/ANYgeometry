@@ -438,6 +438,82 @@ def test_a_derivative_of_plus_minus_2_pow_500_controls_can_reach_2_pow_501_and_s
     assert np.all(out[:, 1, 1:] == 0.0)
 
 
+# ------------------------------------------------------------------------------------- very narrow charts, large controls
+
+NARROW = 2.0 ** -550
+
+
+def narrow_surface_args(order, reverse=False):
+    """Degree (2, 2) Bernstein surface 2**500 * (u**2, u*v, v**2) on the chart [0, 2**-550] of both axes (or reversed)."""
+    big = 2.0 ** 500
+    controls = np.array([[[big * (i == 2), big * i * j / 4.0, big * (j == 2)] for j in range(3)] for i in range(3)])
+    knots = np.array([0.0, 0.0, 0.0, 1.0, 1.0, 1.0])
+    ends = (NARROW, 0.0) if reverse else (0.0, NARROW)
+    ranges = np.array([*ends, *ends])
+    values = (0.0, 0.25 * NARROW, 0.5 * NARROW, NARROW)
+    uv = np.array([(a, b) for a in values for b in values])
+    return [2, 2, knots, knots.copy(), controls, np.empty(0), uv, ranges, order], uv
+
+
+def narrow_expected(uv, ranges, order):
+    """Exact rational values, rounded once to binary64 (``Fraction`` converts without intermediate underflow)."""
+    from fractions import Fraction
+    big = Fraction(2 ** 500)
+    scale_u, scale_v = Fraction(ranges[1]) - Fraction(ranges[0]), Fraction(ranges[3]) - Fraction(ranges[2])
+    rows = []
+    for u, v in (map(Fraction, row) for row in uv):
+        if order == 0:
+            parts = [(u * u, u * v, v * v)]
+        elif order == 1:
+            parts = [(2 * u * scale_u, v * scale_u, 0), (0, u * scale_v, 2 * v * scale_v)]
+        else:
+            parts = [(2 * scale_u * scale_u, 0, 0), (0, scale_u * scale_v, 0), (0, 0, 2 * scale_v * scale_v)]
+        rows.append([[float(big * Fraction(x)) for x in part] for part in parts])
+    return np.array(rows)
+
+
+@pytest.mark.parametrize("kernel", KERNELS)
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("order", [0, 1, 2])
+def test_representable_results_survive_basis_and_scale_underflow(kernel, order, reverse):
+    args, uv = narrow_surface_args(order, reverse)
+    got = run(kernel, args)
+    expected = narrow_expected(uv, args[7], order)
+    for index in range(order + 1):
+        row = np.abs(expected[:, index, :]).max()
+        assert row > 0.0                                      # the case is meaningful: the exact values are representable
+        assert np.max(np.abs(got[:, index, :] - expected[:, index, :])) <= 1024 * EPS * row, (order, index)
+        nonzero = expected[:, index, :] != 0.0
+        assert np.all(got[:, index, :][nonzero] != 0.0)       # none of them is flushed to zero
+
+
+@pytest.mark.parametrize("kernel", KERNELS)
+@pytest.mark.parametrize("order", [0, 1, 2])
+def test_narrow_chart_batch_equals_single_samples_exactly(kernel, order):
+    args, uv = narrow_surface_args(order)
+    batch = run(kernel, args)
+    for index in range(len(uv)):
+        single = list(args)
+        single[6] = uv[index: index + 1].copy()
+        assert run(kernel, single).tobytes() == batch[index: index + 1].tobytes()
+
+
+@needs_core
+@pytest.mark.parametrize("order", [0, 1, 2])
+def test_narrow_chart_compiled_kernel_agrees_with_the_reference(order):
+    args, _ = narrow_surface_args(order)
+    got, expected = run(_COMPILED, args), run(reference.bspline_surface_evaluate, args)
+    for index in range(order + 1):
+        assert np.max(np.abs(got[:, index, :] - expected[:, index, :])) <= 1024 * EPS * np.abs(expected[:, index, :]).max()
+
+
+def test_scaled_product_keeps_the_ordinary_expression_bitwise():
+    from anygeometry.reference import surface
+    for value, a, b in ((3.1, 0.3, 0.7), (-2.5e100, 1e-30, -4.0), (1.0e-5, 12.5, 12.5), (7.0, 2.0 ** -500, 2.0 ** -500)):
+        assert surface._scaled2(value, a, b) == value * (a * b)
+    assert surface._scaled2(2.0 ** 501, -NARROW, NARROW) == -(2.0 ** -599)       # subnormal scale product, signs kept
+
+
 def test_the_wrapper_refuses_bad_degrees_and_orders_before_allocating(monkeypatch):
     def forbidden(*_arguments, **_keywords):
         raise AssertionError("output allocated before the degrees and order were checked")

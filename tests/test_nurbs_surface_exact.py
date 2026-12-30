@@ -86,3 +86,55 @@ def test_tensor_product_matches_exact_de_boor(p, q, weighted, chart_u, chart_v, 
             bound = 1000*F(float_info.epsilon)*c*ratio**(a+b+1)*fu**a*fv**b
             for axis, value in enumerate(values[index]):
                 assert abs(F(value)-expected[a, b, axis]) <= bound, (index, a, b, axis)
+
+
+@pytest.mark.parametrize("width_u,width_v,reverse_u,reverse_v", [
+    (2.**-550, 2.**-550, False, False),  # both squares and the mixed product round to zero
+    (2.**-550, 2.**-550, True, False),
+    (2.**-640, 2.**-455, False, True),   # only one square underflows
+    ((1 + 2.**-18)*2.**-530, 2.**-530, True, True),  # rounded, nonzero subnormal products
+])
+def test_narrow_chart_preserves_representable_values(width_u, width_v, reverse_u, reverse_v):
+    # In knot coordinates this patch is c * (u**2, u*v, v**2).
+    c = 2.**500
+    knots = (0., 0., 0., 1., 1., 1.)
+    net = [[(c*(i == 2), c*i*j/4, c*(j == 2)) for j in range(3)] for i in range(3)]
+    chart_u = (width_u, 0.) if reverse_u else (0., width_u)
+    chart_v = (width_v, 0.) if reverse_v else (0., width_v)
+    surface = NurbsSurface(2, 2, knots, knots, net, u_range=chart_u, v_range=chart_v)
+    uv = np.array([[float(not reverse_u), float(not reverse_v)], [.5, .25], [0., 0.], [1., 1.]])
+    exact = [_exact(surface, point) for point in uv]
+    for samples in (uv[:1], uv):
+        result = (surface.evaluate_many(samples), *surface.derivatives_many(samples),
+                  *surface.second_derivatives_many(samples))
+        for (a, b), values in zip(_ORDERS, result, strict=True):
+            expected = np.array([[float(row[a, b, axis]) for axis in range(3)] for row in exact[:len(samples)]])
+            # A conventional absolute tolerance would accept zero for every component.
+            np.testing.assert_allclose(values, expected, rtol=16*float_info.epsilon, atol=0)
+
+
+def test_narrow_chart_near_upper_knot_preserves_small_left_weight():
+    # The two distances to the upper knots are representable even when
+    # subtracting the rounded right-hand blend coefficient from one gives zero.
+    c, h = 2.**500, 2.**-550
+    knots = (-1., -1., 0., 0.)
+    net = [[(c*(i == 0), c*(j == 0), c*(i == j == 0)) for j in range(2)] for i in range(2)]
+    surface = NurbsSurface(1, 1, knots, knots, net, u_range=(-h, 0.), v_range=(-h, 0.))
+    uv = np.array([[0., 0.], [.5, .5]])
+    expected = [[c*h, c*h, c*h*h], [c*h/2, c*h/2, c*h*h/4]]
+    np.testing.assert_array_equal(surface.evaluate_many(uv), expected)
+    np.testing.assert_array_equal(surface.evaluate(0., 0.), expected[0])
+
+
+def test_small_tensor_product_in_first_derivative_on_full_chart():
+    # x = c*u**2*v. Both basis factors of S_u are normal but their product
+    # vanishes if it is formed before either factor meets the large control.
+    c, u, v = 2.**500, 2.**-400, 2.**-700
+    net = [[(c*(i == 2 and j == 1), 0., 0.) for j in range(2)] for i in range(3)]
+    surface = NurbsSurface(2, 1, (0., 0., 0., 1., 1., 1.), (0., 0., 1., 1.), net)
+    uv = np.array([[u, v], [.5, .5]])
+    for samples in (uv[:1], uv):
+        du, dv = surface.derivatives_many(samples)
+        assert du[0, 0] == 2*c*u*v
+        assert dv[0, 0] == c*u*u
+        assert surface.evaluate_many(samples)[0, 0] == c*u*u*v

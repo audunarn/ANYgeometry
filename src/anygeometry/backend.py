@@ -122,7 +122,9 @@ def bspline_surface(degree_u, degree_v, knots_u, knots_v, controls, weights, uv,
     ``uv`` holds the parameters already mapped onto the knot domains and ``ranges`` is ``(u0, u1, v0, v1)`` of the chart. Inputs
     are copied to aligned storage only when needed and never modified. A batch of ``SURFACE_BATCH_MINIMUM`` or more samples runs
     on the compiled kernel when the backend is native (an old build without it raises ``ImportError``); smaller ones run the
-    Python reference. Raises ``ValueError`` for invalid input and for a result that is not finite, never returns one.
+    Python reference. Invalid inputs and nonfinite results raise ``ValueError``.
+    The accuracy bounds in ``docs/NATIVE_CORE.md`` assume the public coordinate limits, knot span floor and weight
+    ratio up to 1e6. Callers of this raw helper must enforce those limits.
     """
     degree_u, degree_v, order = reference.surface.checked_orders(degree_u, degree_v, order)
     uv = _aligned(uv)

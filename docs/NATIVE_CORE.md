@@ -126,6 +126,26 @@ scales. Subtracting the first active control before differentiation gives
 exact zeros for constant nets and preserves derivatives under translations
 that leave the stored control differences unchanged.
 
+Very narrow charts can have representable second derivatives even when
+the product of two chart scales rounds to zero. On a chart of width
+2^-550, a second derivative of 2^501 in knot coordinates becomes 2^-599.
+If the scale product is subnormal, zero or nonfinite, both kernels combine
+the mantissas and apply the summed exponent separately.
+
+Inside a knot span, all active basis values are positive. A zero or
+subnormal value there, or a product of the smallest positive values in
+the two directions below the normal range, triggers a per-sample fallback.
+For positions, homogeneous de Boor interpolation computes both blend
+weights directly from the distances to the knots. For derivatives,
+row-by-row sums multiply the weighted control differences by one basis
+factor at a time. These sums can still lose a term if an individual basis
+value has already rounded to zero.
+
+The accuracy bounds assume the public coordinate limits, knot span floor
+and weight ratio up to 1e6. The raw kernel does not enforce those limits.
+The ordinary Python path uses `einsum`, whose summation order can vary
+across NumPy versions. The fallback uses elementwise operations.
+
 The numerical loop runs without the GIL. Each sample reuses `find_span`
 and `basis_derivatives` and reads the local controls directly. The kernel
 checks for overlap and stages all results before writing to `out`. A
@@ -190,6 +210,8 @@ references.
   oracle, checks the refusals before writing, and compares warm projection and station questions with the walk.
 - `tests/test_native_surface.py` compares `bspline_surface_evaluate` and its reference with analytic and rational values and with each
   other within the documented bounds, checks the refusals before writing, and checks that the public surface methods reach the kernel.
+  It also checks a degree (2, 2) surface with controls near 2^500 on a chart of width 2^-550, forward and reversed, against exact
+  rational values for all three orders, and that a batch equals its single samples bytewise.
 - `tools/native_wheel_smoke.py --require-native | --expect-python`: run against
   an installed distribution outside the source tree.
 - `.github/workflows/native-wheels.yml` (manual): abi3 wheels on Windows,

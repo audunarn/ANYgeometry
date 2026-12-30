@@ -11,9 +11,14 @@ images of 0 and 1 (signed; the larger end of each is where the inward span appli
 ``out``: ``(m, order + 1, 3)``: order 0 gives ``S``, order 1 ``(S_u, S_v)``, order 2 ``(S_uu, S_uv, S_vv)``, derivatives with
 respect to the chart (multiplied by the signed chart scales). Order 0 uses the right-hand span of every parameter; orders 1
 and 2 use the span to the left at the upper end of the chart.
+
+For very narrow charts, split the chart scales into mantissas and exponents if their product risks underflow.
+Recompute rows at risk of basis product underflow using homogeneous de Boor for points and row sums for derivatives.
+Ordinary rows retain NumPy's einsum summation order.
 """
 from __future__ import annotations
 
+import math
 import operator
 
 import numpy as np
@@ -72,8 +77,132 @@ def _local(array, rows, cols):
     return array[rows[:, :, None], cols[:, None, :]]
 
 
+_TINY = float(np.finfo(float).tiny)
+
+
+def _scaled2(value, a, b):
+    """``value * a * b`` without losing a representable result to the product ``a * b``.
+
+    A normal finite product is used as before (the old expression, bitwise); a subnormal, zero or overflowing one is replaced by
+    mantissas and one power-of-two scaling (sign kept, so reversed axes work). ``ldexp`` rounds again only for a subnormal result.
+    """
+    a, b = float(a), float(b)
+    product = a * b
+    if math.isfinite(product) and abs(product) >= _TINY:
+        return value * product
+    mantissa_a, exponent_a = math.frexp(a)
+    mantissa_b, exponent_b = math.frexp(b)
+    return np.ldexp(value * (mantissa_a * mantissa_b), exponent_a + exponent_b)
+
+
+def _underflow_risk(knots_u, spans_u, u, basis_u, knots_v, spans_v, v, basis_v):
+    """Rows whose basis values or tensor products may have underflowed (the guard of ``native/include/surface.hpp``).
+
+    Strictly inside a knot span every active basis value is positive, so a zero or subnormal one has underflowed; a product of
+    the smallest non-zero values of both directions below the normal range also counts. Ordinary rows are never flagged.
+    """
+    def scan(knots, spans, s, basis):
+        magnitude = np.abs(basis)
+        interior = (knots[spans] < s) & (s < knots[spans + 1])
+        suspect = interior & np.any(magnitude < _TINY, axis=1)
+        return suspect, np.minimum(1.0, np.min(np.where(magnitude > 0.0, magnitude, 1.0), axis=1))
+
+    suspect_u, lowest_u = scan(knots_u, spans_u, u, basis_u)
+    suspect_v, lowest_v = scan(knots_v, spans_v, v, basis_v)
+    return suspect_u | suspect_v | (lowest_u * lowest_v < _TINY)
+
+
+def _deboor_points(p, q, knots_u, knots_v, spans_u, spans_v, u, v, local_homogeneous):
+    """Rare fallback for order 0: local homogeneous de Boor (u, then v) on ``(w * P, w)``, shape ``(k, 3)``.
+
+    ``local_homogeneous`` is ``(k, p + 1, q + 1, 4)``. Each step is a convex combination, so a large control meets the small
+    factors one at a time instead of an underflowed basis product. Both factors are distances to the bounding knots over the same
+    width (not ``1 - alpha``), so a small left factor survives ``alpha`` rounding to one. Elementwise only: a row's result does
+    not depend on the batch.
+    """
+    net = np.array(local_homogeneous, dtype=float)
+    for r in range(1, p + 1):
+        for i in range(p, r - 1, -1):
+            left = spans_u - p + i
+            lo, hi = knots_u[left], knots_u[left + p - r + 1]
+            width = hi - lo
+            beta = ((hi - u) / width)[:, None, None]
+            alpha = ((u - lo) / width)[:, None, None]
+            net[:, i] = beta * net[:, i - 1] + alpha * net[:, i]
+    column = net[:, p]                                                          # (k, q + 1, 4)
+    for r in range(1, q + 1):
+        for j in range(q, r - 1, -1):
+            left = spans_v - q + j
+            lo, hi = knots_v[left], knots_v[left + q - r + 1]
+            width = hi - lo
+            beta = ((hi - v) / width)[:, None]
+            alpha = ((v - lo) / width)[:, None]
+            column[:, j] = beta * column[:, j - 1] + alpha * column[:, j]
+    final = column[:, q]
+    return final[:, :3] / final[:, 3:]
+
+
+def _factored_moment(row_u, row_v, weights, vectors):
+    """``sum_i row_u_i * sum_j row_v_j * (w_ij * vector_ij)`` with explicit elementwise additions (no ``einsum`` order)."""
+    total = 0.0
+    for i in range(row_u.shape[1]):
+        inner = 0.0
+        for j in range(row_v.shape[1]):
+            inner = inner + row_v[:, j, None] * (weights[:, i, j, None] * vectors[:, i, j])
+        total = total + row_u[:, i, None] * inner
+    return total
+
+
+def _derivatives(order, nu, nv, local_points, local_weights, scale_u, scale_v, factored):
+    """Result ``(k, order + 1, 3)`` from the local bases and nets. ``factored`` selects the guarded row-factored sums."""
+    if factored:
+        ones = np.ones(local_weights.shape + (1,))
+
+        def weight(a, b):
+            return _factored_moment(nu[:, a], nv[:, b], local_weights, ones)[:, 0]
+
+        def moment(a, b, vectors):
+            return _factored_moment(nu[:, a], nv[:, b], local_weights, vectors)
+    else:
+        def weight(a, b):
+            return np.einsum("mi,mj,mij->m", nu[:, a], nv[:, b], local_weights)
+
+        def moment(a, b, vectors):
+            return np.einsum("mi,mj,mij,mijd->md", nu[:, a], nv[:, b], local_weights, vectors)
+
+    # Frame anchored at the first active control: offsets are small differences, so a translated surface has the same
+    # derivatives and a constant net gives exact zeros.
+    w = weight(0, 0)
+    anchor = local_points[:, 0, 0, :]
+    delta = local_points - anchor[:, None, None, :]
+    offset = moment(0, 0, delta) / w[:, None]
+    differences = delta - offset[:, None, None, :]
+    s_u = moment(1, 0, differences) / w[:, None]
+    s_v = moment(0, 1, differences) / w[:, None]
+    result = np.empty((len(w), order + 1, 3))
+    if order == 1:
+        s_u *= scale_u
+        s_v *= scale_v
+        result[:, 0, :], result[:, 1, :] = s_u, s_v
+        return result
+    w_u, w_v = weight(1, 0), weight(0, 1)
+    s_uu = (moment(2, 0, differences) - 2 * w_u[:, None] * s_u) / w[:, None]
+    s_uv = (moment(1, 1, differences) - w_u[:, None] * s_v - w_v[:, None] * s_u) / w[:, None]
+    s_vv = (moment(0, 2, differences) - 2 * w_v[:, None] * s_v) / w[:, None]
+    result[:, 0, :] = _scaled2(s_uu, scale_u, scale_u)
+    result[:, 1, :] = _scaled2(s_uv, scale_u, scale_v)
+    result[:, 2, :] = _scaled2(s_vv, scale_v, scale_v)
+    return result
+
+
 def _evaluate(p, q, knots_u, knots_v, points, weights, u, v, ranges, order):
-    """Result array ``(m, order + 1, 3)``; the formulas of the old NurbsSurface paths, moved here unchanged."""
+    """Result array ``(m, order + 1, 3)``: the formulas of the old NurbsSurface paths, plus the guarded underflow paths.
+
+    Raw helper: it assumes the validation of ``bspline_surface_evaluate`` (valid clamped knots, finite controls, positive weights,
+    parameters inside the chart). The ordinary path uses ``einsum``, whose summation order is NumPy's choice, so results are
+    reproducible per NumPy version only; rows flagged by ``_underflow_risk`` are recomputed with elementwise code whose result does
+    not depend on the batch. Ordinary rows are unchanged by the fallback.
+    """
     count_u, count_v = points.shape[:2]
     if weights.size == 0:
         weights = np.full((count_u, count_v), 0.5)       # the weight 1 of a polynomial surface, scaled as the others
@@ -86,8 +215,14 @@ def _evaluate(p, q, knots_u, knots_v, points, weights, u, v, ranges, order):
         homogeneous = np.concatenate((points * weights[..., None], weights[..., None]), axis=-1)
         rows = spans_u[:, None] - p + np.arange(p + 1)[None, :]
         cols = spans_v[:, None] - q + np.arange(q + 1)[None, :]
-        values = np.einsum("mi,mj,mijd->md", basis_u, basis_v, _local(homogeneous, rows, cols))
-        return (values[:, :3] / values[:, 3:])[:, None, :]
+        local_homogeneous = _local(homogeneous, rows, cols)
+        values = np.einsum("mi,mj,mijd->md", basis_u, basis_v, local_homogeneous)
+        result = (values[:, :3] / values[:, 3:])[:, None, :]
+        risky = np.flatnonzero(_underflow_risk(knots_u, spans_u, u, basis_u, knots_v, spans_v, v, basis_v))
+        if risky.size:
+            result[risky, 0, :] = _deboor_points(p, q, knots_u, knots_v, spans_u[risky], spans_v[risky], u[risky], v[risky],
+                                                 local_homogeneous[risky])
+        return result
     spans_u = inward_spans(p, knots_u, count_u, u, max(ranges[0], ranges[1]))
     spans_v = inward_spans(q, knots_v, count_v, v, max(ranges[2], ranges[3]))
     nu = _bspline.basis_derivatives(p, knots_u, spans_u, u, order)
@@ -96,35 +231,11 @@ def _evaluate(p, q, knots_u, knots_v, points, weights, u, v, ranges, order):
     cols = spans_v[:, None] - q + np.arange(q + 1)[None, :]
     local_points = _local(points, rows, cols)                                  # (m, p+1, q+1, 3)
     local_weights = _local(weights, rows, cols)                                # (m, p+1, q+1)
-
-    def weight(a, b):
-        return np.einsum("mi,mj,mij->m", nu[:, a], nv[:, b], local_weights)
-
-    def moment(a, b, vectors):
-        return np.einsum("mi,mj,mij,mijd->md", nu[:, a], nv[:, b], local_weights, vectors)
-
-    # Frame anchored at the first active control: offsets are small differences, so a translated surface has the same
-    # derivatives and a constant net gives exact zeros.
-    w = weight(0, 0)
-    anchor = local_points[:, 0, 0, :]
-    delta = local_points - anchor[:, None, None, :]
-    offset = moment(0, 0, delta) / w[:, None]
-    differences = delta - offset[:, None, None, :]
-    s_u = moment(1, 0, differences) / w[:, None]
-    s_v = moment(0, 1, differences) / w[:, None]
-    result = np.empty((len(u), order + 1, 3))
-    if order == 1:
-        s_u *= scale_u
-        s_v *= scale_v
-        result[:, 0, :], result[:, 1, :] = s_u, s_v
-        return result
-    w_u, w_v = weight(1, 0), weight(0, 1)
-    s_uu = (moment(2, 0, differences) - 2 * w_u[:, None] * s_u) / w[:, None]
-    s_uv = (moment(1, 1, differences) - w_u[:, None] * s_v - w_v[:, None] * s_u) / w[:, None]
-    s_vv = (moment(0, 2, differences) - 2 * w_v[:, None] * s_v) / w[:, None]
-    result[:, 0, :] = s_uu * (scale_u * scale_u)
-    result[:, 1, :] = s_uv * (scale_u * scale_v)
-    result[:, 2, :] = s_vv * (scale_v * scale_v)
+    result = _derivatives(order, nu, nv, local_points, local_weights, scale_u, scale_v, False)
+    risky = np.flatnonzero(_underflow_risk(knots_u, spans_u, u, nu[:, 0, :], knots_v, spans_v, v, nv[:, 0, :]))
+    if risky.size:
+        result[risky] = _derivatives(order, nu[risky], nv[risky], local_points[risky], local_weights[risky],
+                                     scale_u, scale_v, True)
     return result
 
 

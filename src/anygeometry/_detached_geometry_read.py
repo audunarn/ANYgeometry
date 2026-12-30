@@ -97,15 +97,17 @@ def _material_context():
         backend.bspline_surface_evaluate,backend._SURFACE_KERNEL,
         getattr(backend._CORE,'bspline_surface_evaluate',None),
         backend.reference.bspline_surface_evaluate,surface._buffer,surface.checked_orders,surface._check_knots,
-        surface._evaluate,surface._local,surface.inward_spans)
+        surface._evaluate,surface._local,surface.inward_spans,surface._underflow_risk,
+        surface._deboor_points,surface._derivatives,surface._factored_moment,surface._scaled2)
     return ((n.NurbsSurface,s.Plane,n._reference,mr.np,n.np,s.np,
              backend,backend.np,backend._CORE,backend.SURFACE_BATCH_MINIMUM,backend.reference,
-             surface,surface.np,surface._bspline),
+             backend.reference.surface,surface,surface.np,surface._bspline,surface._TINY),
         tuple((f,getattr(f,'__code__',None),definition_checksum(getattr(f,'__defaults__',None)),
                definition_checksum(getattr(f,'__kwdefaults__',None))) for f in functions),
         tuple(getattr(np,name) for name in ('asarray','all','isfinite','repeat','ones',
               'concatenate','arange','einsum','clip','searchsorted','zeros','empty','any','array','max','abs',
-              'column_stack','require','frombuffer','full','frexp','ldexp')))
+              'column_stack','ascontiguousarray','require','frombuffer','full','frexp','ldexp',
+              'diff','unique','shares_memory','where','maximum','minimum','min','flatnonzero')))
 
 _MATERIAL_CONTEXT = _material_context()
 

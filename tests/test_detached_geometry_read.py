@@ -64,7 +64,7 @@ def test_patched_numeric_method_disables_read_context(monkeypatch):
     assert not canonical_material_context()
 
 
-@pytest.mark.parametrize("target", ["chart", "dispatch", "reference", "basis", "kernel"])
+@pytest.mark.parametrize("target", ["chart", "dispatch", "reference", "basis", "risk", "blend", "moment", "kernel"])
 def test_surface_kernel_replacement_disables_material_read(monkeypatch, target):
     from anygeometry import backend
     from anygeometry.nurbs import NurbsSurface
@@ -74,6 +74,9 @@ def test_surface_kernel_replacement_disables_material_read(monkeypatch, target):
         "dispatch": (backend, "bspline_surface"),
         "reference": (surface, "_evaluate"),
         "basis": (surface, "inward_spans"),
+        "risk": (surface, "_underflow_risk"),
+        "blend": (surface, "_deboor_points"),
+        "moment": (surface, "_factored_moment"),
         "kernel": (backend, "bspline_surface_evaluate"),
     }[target]
     assert canonical_material_context()
@@ -81,6 +84,31 @@ def test_surface_kernel_replacement_disables_material_read(monkeypatch, target):
         patch.setattr(owner, name, lambda *args: None)
         assert not canonical_material_context()
     assert canonical_material_context()
+
+
+def test_surface_conversion_replacement_refused_during_material_read(monkeypatch):
+    model, regions, chords, cells = square_cells()
+    reader = MaterialNumericalRead(model, regions, cells[0].face.id, chords)
+    uv = np.array([[.25, .5], [.75, .25]])
+    expected = np.column_stack((uv, np.zeros(2)))
+
+    def unexpected_conversion(*args, **kwargs):
+        pytest.fail("replaced conversion ran before the context check")
+
+    try:
+        np.testing.assert_array_equal(reader.evaluate(uv), expected)
+        with monkeypatch.context() as patch:
+            patch.setattr(np, "ascontiguousarray", unexpected_conversion)
+            assert not canonical_material_context()
+            with pytest.raises(GeometryError, match="context changed"):
+                reader.evaluate(uv)
+            with pytest.raises(GeometryError, match="context changed"):
+                reader.validate()
+        assert canonical_material_context()
+        reader.validate()
+        np.testing.assert_array_equal(reader.evaluate(uv), expected)
+    finally:
+        reader.close()
 
 
 def test_actual_callback_mutation_refused_at_same_frontier():
