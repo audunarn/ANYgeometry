@@ -124,7 +124,7 @@ def _require_clear_of_section(plate, check):
 
 
 def _plate_record(model, face_id, support, qualification, check):
-    from .bounded_cut_graph import clip_path, plane_equation, plate_roots
+    from .bounded_cut_graph import plane_equation, plate_roots
     from .plane_nurbs import plane_nurbs_section
     from .plane_section_plate import plate_loops
     from .support_curves import PlaneNurbsCurve
@@ -142,8 +142,6 @@ def _plate_record(model, face_id, support, qualification, check):
         ledger = plate_roots(model, face_id, face.surface, frame, curve, i, check, issue_ledger=True)
         plate.ledgers[i] = ledger
         plate.roots[i] = [root for root in ledger.rows if root.on_segment]
-        if plate.roots[i]:
-            clip_path(curve, frame, loops, plate.roots[i], section.paths[i].closed, check, ledger=ledger)
     return plate
 
 
@@ -181,12 +179,23 @@ def _world_edges(plate):
     return [(a, b) for loop in loops for a, b in zip(loop, loop[1:]+loop[:1])]
 
 
+def _in_polygon(point, loops, check):
+    """Exact, for a point that is not on the boundary. ``check()`` is asked before each edge."""
+    x, y = point
+    found = False
+    for loop in loops:
+        for (ax, ay), (bx, by) in zip(loop, loop[1:]+loop[:1]):
+            check()
+            if (ay > y) != (by > y) and ((bx-ax)*(y-ay)-(by-ay)*(x-ax) > 0) == (by > ay):
+                found = not found
+    return found
+
+
 def require_plates_apart(first, second, tolerance, check):
     """Refuse two plates that touch, cross or come within the tolerance of each other. Exact, on the plates' material:
     the distance of the polygons must be larger than the tolerance and what the stored boundaries can be beside them.
     ``check()`` is asked before each comparison of an edge with the other plate or with one of its edges."""
-    from .exact_predicates import Outcome
-    from .planar_exact import clip_line_to_region, point_in_region
+    refusal = 'plates that touch or cross each other are not yet cut against a NURBS face in one call'
     n, m = first.normal, second.normal
     parallel = all(n[i]*m[j] == n[j]*m[i] for i, j in ((0, 1), (0, 2), (1, 2)))
     if parallel and _dot(n, second.frame.origin) == first.offset:
@@ -197,33 +206,26 @@ def require_plates_apart(first, second, tolerance, check):
                        tuple(max(a[k] for a, _b in side) for k in range(3))) for side in edges))
     if sum(max(low[0][k]-high[1][k], low[1][k]-high[0][k], Q(0))**2 for k in range(3)) > limit:
         return
+    for one, other in product(*edges):
+        check()
+        if _segments2(*one, *other) <= limit:
+            raise SeveralPlatesRefused(refusal)
+    # the boundaries are apart, so an edge can only pass through the middle of the other plate or lie over it
     for own, other in ((edges[0], second), (edges[1], first)):
         size = _dot(other.normal, other.normal)
 
         def inside(point):
-            return point_in_region(other.frame.uv(point), other.loops) is not Outcome.BELOW
+            return _in_polygon(other.frame.uv(point), other.loops, check)
         for a, b in own:
             check()
             at, to = _dot(other.normal, a)-other.offset, _dot(other.normal, b)-other.offset
-            if at == to == 0:
-                start, stop = other.frame.uv(a), other.frame.uv(b)
-                spans, points = clip_line_to_region(start, _minus(stop, start), other.loops)
-                meet = any(lo <= 1 and hi >= 0 for lo, hi in spans) or any(0 <= s <= 1 for s in points)
-            else:
-                meet = at*to <= 0 and inside(tuple(x+at/(at-to)*(y-x) for x, y in zip(a, b)))
-            if meet or at*at <= limit*size and inside(a):
-                raise SeveralPlatesRefused('plates that touch or cross each other are not yet cut against a NURBS face in '
-                                           'one call')
-    for one, other in product(*edges):
-        check()
-        if _segments2(*one, *other) <= limit:
-            raise SeveralPlatesRefused('plates that touch or cross each other are not yet cut against a NURBS face in one call')
+            if at*to <= 0 and at != to and inside(tuple(x+at/(at-to)*(y-x) for x, y in zip(a, b))) or (
+                    at*at <= limit*size and inside(a)):
+                raise SeveralPlatesRefused(refusal)
 
 
 def _plate_clear(plate, lower, upper, check):
     """Whether the box is certified clear of the plate's material."""
-    from .exact_predicates import Outcome
-    from .planar_exact import point_in_region
     from .plane_section_plate import _box, _line_box_clear
     lower, upper = tuple(x-plate.slack for x in lower), tuple(x+plate.slack for x in upper)
     heights = [_dot(plate.normal, corner)-plate.offset for corner in product(*zip(lower, upper))]
@@ -232,7 +234,7 @@ def _plate_clear(plate, lower, upper, check):
     box = _box(plate.frame, (lower, upper))
     return (not any(check() or not _line_box_clear(a, b, box)
                     for loop in plate.loops for a, b in zip(loop, loop[1:]+loop[:1]))
-            and point_in_region(tuple((lo+hi)/2 for lo, hi in box), plate.loops) is Outcome.BELOW)
+            and not _in_polygon(tuple((lo+hi)/2 for lo, hi in box), plate.loops, check))
 
 
 # ---------------------------------------------------------------------------------------------- the events
@@ -290,6 +292,13 @@ def _plate_events(model, plate, tolerance, check):
                 float(sum(root.isolator)/2), carrier=along, position=position)
 
 
+def _count_edges(loops, check):
+    """Ask once for every edge before a containment test that compares a point with all of them."""
+    for loop in loops:
+        for _use in loop:
+            check()
+
+
 def _stations(plate, path, events):
     """``[(parameter, key, interval)]`` along one section curve: its events and arc joints, certified apart."""
     count = len(plate.section.paths[path].arcs)
@@ -328,6 +337,7 @@ def _material_blocks(model, face, plate, events, check):
             point = tuple(map(Q, curve.chart(witness)))
             rect = chart.rect(*curve.chart_enclosure(witness))
             radius = max(sum(abs(p[i]-point[i]) for i in (0, 1)) for p in _corners(rect))
+            _count_edges(loops, check)
             material = _inside(model, loops, point, radius)
             if material is None:
                 raise GeometryError('section material interval is not certified')
@@ -349,7 +359,8 @@ def _in_plate(plate, blocks, events, check):
         lo = events[block.start].on[1] if block.start in events else block.lo
         hi = events[block.end].on[0] if block.end in events else block.hi
         # the interval of a crossing with the NURBS face's edge holds no crossing with the plate's edges
-        if _gap_inside(plate.ledgers[block.path], plate.curves[block.path], plate.frame, plate.loops, lo, hi, check):
+        if _gap_inside(plate.ledgers[block.path], plate.curves[block.path], plate.frame, plate.loops, lo, hi, check,
+                       each=check):
             inside.append(block)
         for key in (block.start, block.end):
             ends.setdefault(key, []).append(block in inside)
@@ -505,7 +516,7 @@ def _certify_neighbourhoods(model, parent, trims, cut, plates, events, tolerance
     for plate in cut:
         # against the plate's own edges and curves and the edges of the NURBS face, as for one plate
         clearance_gate(model, plate.face, plate.frame, plate.curves, plate.roots, tolerance, check,
-                       closed=[path.closed for path in plate.section.paths], parent=parent)
+                       closed=[path.closed for path in plate.section.paths], parent=parent, each=check)
     for key, event in events.items():
         check()
         lower, upper = boxes[key]
@@ -775,6 +786,7 @@ def _nurbs_pieces(model, parent, cuts, events, check):
             point = tuple(curve.pcurve.exact_point(Q(1, 2)))
             box = tuple((x, x) for x in point)
         _outside_joints(joined.values(), box)
+        _count_edges((outer,), check)
         answer = _inside(model, (outer,), point, radius)
         if answer is None:
             raise GeometryError('plane arrangement hole owner is not uniquely certified')

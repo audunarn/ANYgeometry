@@ -112,8 +112,8 @@ def _ledger_gaps(ledger, curve, frame, loops):
     return tuple(result)
 
 
-def _gap_inside(ledger, curve, frame, loops, lo, hi, check):
-    """Classify a verified subset of one complete-ledger contact-free gap."""
+def _gap_inside(ledger, curve, frame, loops, lo, hi, check, each=lambda: None):
+    """Classify a verified subset of one complete-ledger contact-free gap. ``each()``: before each comparison with an edge."""
     from .nurbs import _float_down, _float_up
     from .plane_nurbs import charge_box
     from .planar_exact import point_in_region
@@ -134,7 +134,9 @@ def _gap_inside(ledger, curve, frame, loops, lo, hi, check):
                 if lo < Q(low) < Q(high) < hi:
                     charge_box()
                     box = _box(frame, bounds(curve, low, high))
-                    if all(_line_box_clear(a, b, box) for a, b in segments):
+                    if not any(each() or not _line_box_clear(a, b, box) for a, b in segments):
+                        for _segment in segments:
+                            each()
                         outcome = point_in_region(tuple((a+b)/2 for a, b in box), loops)
                         if outcome is not Outcome.EQUAL:
                             _ledger_gaps(ledger, curve, frame, loops)
@@ -349,14 +351,14 @@ def _curve_clear(curve, lower, upper, check, bounds=plain_bounds, depth=0, lo=Q(
             and _curve_clear(curve, lower, upper, check, bounds, depth + 1, middle, hi))
 
 
-def clearance_gate(model, plate, frame, curves, on_roots, tolerance, check, closed=None, parent=None):
+def clearance_gate(model, plate, frame, curves, on_roots, tolerance, check, closed=None, parent=None, each=lambda: None):
     """Isolation of each canonical joint: its root enclosure expanded by the existing length tolerance must stay
     clear of every NON-incident plate edge (holes included), of every other on-segment root's expanded
     enclosure and of every OTHER section path, and the SAME path must pass ``local_certificate`` (all contacts
     with the neighbourhood accounted, one regular transverse inside component holding exactly the intended
     plate-line event over its whole local envelope, every other piece strictly outside) and the PARENT's own
     source trims (outer, holes, prior section trims) must be strictly clear of it (existing conservative world
-    enclosures, bounded subdivision). Failure refuses (typed)."""
+    enclosures, bounded subdivision). Failure refuses (typed). ``each()``: before each comparison with one edge or box."""
     from ._canonical_plate_joint import _fine_world_bounds, local_certificate
     from .plane_section_plate import _box, _line_box_clear, _line_endpoints
     from .nurbs_intersection_faces import require_not_curve_trimmed
@@ -377,9 +379,11 @@ def clearance_gate(model, plate, frame, curves, on_roots, tolerance, check, clos
         upper = tuple(x + tol for x in root.upper)
         box = _box(frame, (lower, upper))
         for edge_id, a, b in segments:
+            each()
             if edge_id != root.plate_edge and not _line_box_clear(a, b, box):
                 raise PlateContactRefused('a joint neighbourhood is not clear of a non-incident plate edge')
         for j, other in flat:
+            each()
             if other is not root and all(max(l1, l2) <= min(u1, u2) for l1, u1, l2, u2 in
                                          zip(lower, upper, (x - tol for x in other.lower),
                                              (x + tol for x in other.upper))):

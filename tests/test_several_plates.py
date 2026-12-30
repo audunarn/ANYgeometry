@@ -714,3 +714,67 @@ def test_every_comparison_of_two_plate_edges_is_counted_and_can_be_cancelled(mon
     else:
         refused_unchanged(model, 'cancelled', replace(CONNECT, cancellation_check=cancelled))
         assert done[0] == asked[0] == 100
+
+
+@pytest.mark.parametrize('sides', (4, 5))
+def test_every_question_about_one_edge_of_a_plate_is_asked_for(monkeypatch, sides):
+    """No scan along the edges of a plate does two exact comparisons without a question in between: neither where an edge
+    lies in the plane of the other plate, nor at the plate's own crossings, nor when a stretch is found inside or outside."""
+    from anygeometry import several_plates
+    from anygeometry import bounded_cut_graph, plane_section_plate
+    model, _shell, _plates = frames((), sheets='none')
+    for x in (1., 2.):
+        ring = [(x, -1.+3*i/sides, .125) for i in range(sides+1)]+[(x, 1.-2.5*i/sides, .875) for i in range(sides+1)]
+        vertices = [model.add_point(*point) for point in ring]
+        model.add_face_from_loop(tuple(OrientedEdge(model.add_line(a, b), True) for a, b in zip(
+            vertices, vertices[1:]+vertices[:1])), surface=Plane((x, 0., 0.), (0., 1., 0.), (0., 0., 1.)))
+    # its first edge lies in the plane x = 1, beyond the slanted side of the plate there but inside its box
+    add_plate(model, ((1., 1.75, .75), (1.5, 1.75, .75), (1.5, 1.75, .875), (1., 1.75, .875)))
+    since, most = [0], Counter()
+
+    def asked():
+        since[0] = 0
+        return False
+    clear, apart, polygon = plane_section_plate._line_box_clear, several_plates._segments2, several_plates._in_polygon
+
+    def counted(name, function):
+        def call(*given):
+            since[0] += 1
+            most[name] = max(most[name], since[0])
+            return function(*given)
+        return call
+    for module in (plane_section_plate, bounded_cut_graph):
+        monkeypatch.setattr(module, '_line_box_clear', counted('box', clear))
+    monkeypatch.setattr(several_plates, '_segments2', counted('edges', apart))
+    stage = several_plates.stage_several
+
+    def staged(model, plates, parents, qualification, check, *drafts):
+        def noted():
+            asked()
+            return check()
+        return stage(model, plates, parents, qualification, noted, *drafts)
+    monkeypatch.setattr(several_plates, 'stage_several', staged)
+    cut(model)
+    assert most == {'box': 1, 'edges': 1}
+    questions = [0]
+
+    def ask():
+        questions[0] += 1
+    square = ((0, 0), (4, 0), (4, 4), (0, 4)), ((1, 1), (2, 1), (2, 2), (1, 2))
+    assert [polygon(point, square, ask) for point in ((3, 3), (1.5, 1.5), (5, 1), (.5, 1), (3, 1), (-1, 1), (2, 5))] == [
+        True, False, False, True, True, False, False]
+    assert questions[0] == 7*8
+
+
+def test_an_edge_in_the_plane_of_the_other_plate():
+    """Beside the plate it is apart from it; inside it or through its boundary the plates touch."""
+    for y, refused in (((2.5, 3.), False), ((.5, 1.), True), ((1.5, 2.5), True), ((-2., 3.), True)):
+        model, _shell, _plates = frames((), sheets='none')
+        add_plate(model, upright(1., (-1., 2.), (.125, .875)))
+        add_plate(model, ((1., y[0], .5), (1., y[1], .5), (1.5, y[1], .8125), (1.5, y[0], .8125)))
+        add_plate(model, upright(3., (-1., 2.), (.125, .875)))
+        if refused:
+            refused_unchanged(model, 'touch or cross each other')
+        else:
+            cut(model)
+            assert counts(model)[0] == 1+3*2+1
