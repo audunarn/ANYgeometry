@@ -54,10 +54,13 @@ What the fields mean, for strength or for a mesh, is for the caller to say. Cont
   ``axial_length``, ``arc_width`` (radius times angle), ``angle`` and ``axis``; ``length`` and ``width`` are of flat rectangles only.
 
   - A line is judged by its height along the axis and its angle round it, not by the kind of its curve. It is along the axis when the
-    ends of a straight line are at one angle, and an arc when it is certain to stay, within the tolerance of its plate, between the
-    heights of its ends, and these are one height. As for a flat rectangle, that is to ``DIRECTION_TOLERANCE`` (1e-7 radians): 1e-7
+    ends of a straight line are at one angle, and an arc when it is certain to go one way between the
+    heights of its ends, and these are one height. A bow or a way back within the tolerance of its plate does not count, as with a straight
+    line. As for a flat rectangle, directions and right angles are equal to ``DIRECTION_TOLERANCE`` (1e-7 radians): 1e-7
     of the length of the line, .4 micrometres on 4 m. Opposite sides differ by at most 1e-4 of the shorter one, in metres
     and in angle; the mean of the two is given.
+  - An arc can be stored as any curve. Not decided, and so no arc, are splines with weights that differ by more than ten times, and
+    curves that are given in the parameters of a surface.
   - Lines that go on in one of these ways are one side, however an arc is divided. ``sides`` has them as before: each curved line is a
     side there, and its ``length`` is that of a polyline, .04 % too short for a quarter of a circle.
   - All plates of the field are on one axis, two by two: their radii within the smallest tolerance of them, the directions of their
@@ -71,7 +74,7 @@ What the fields mean, for strength or for a mesh, is for the caller to say. Cont
     stiffener along it, which is then ``inside``.
   - A field with a doubt is none, unlike a flat rectangle; nor is one with an opening, a slanted end or a part of a cone. All these are
     ``curved``, without numbers. What ends inside or meets it in a point is listed and changes nothing, as on a flat field.
-  - The radius has no sign. :meth:`PlateDivision.normal` points away from the axis on every cylinder, so the hollow side is the one
+  - The radius has no sign. Where a field has one, :meth:`PlateDivision.normal` points away from the axis, so the hollow side is the one
     against it. The normal of the plate itself can point either way; compare the two for a pressure on one side of a plate.
 * **Surfaces.** A cone of one radius is a cylinder, and so is an extruded ellipse that is a circle seen along the extrusion. Other
   extruded, ruled and free surfaces have no radius, and it is not known whether they continue each other, also if they happen to be flat.
@@ -431,6 +434,10 @@ def _straight(curve, points, tolerance):
     """Whether a curve is nowhere further than the tolerance from the line between its ends; None when that is not decided."""
     if len(points) == 2:
         return True
+    chord, middle = _step(points[0], points[-1]), _step(points[0], points[len(points) // 2])
+    far = 8 * _ROUNDING * max(abs(value) for point in (points[0], points[-1], middle) for value in point)
+    if math.hypot(*_cross(chord, middle)) > (2 * tolerance + far) * math.hypot(*chord) > 0.:
+        return False                                # as most curves are, and as what follows would find
     points = np.array(points)
     steps, rounding = points - points[0], _ROUNDING / 4 * np.max(np.abs(points), axis=0)
     long = math.hypot(*steps[-1])
@@ -1263,19 +1270,23 @@ def _rolled(loop, cells, plates, surfaces, curves, size):
     axes = aside, _cross(along, aside), along
     steps = [[_dot(step, axis) for axis in axes] for step in (_step(middle, point) for point in ends)]      # the last is the height
     turn = lambda one, two: math.atan2(one[0] * two[1] - one[1] * two[0], one[0] * two[0] + one[1] * two[1])
-    circles, sides = True, []                       # per side whether it is an arc, which way it goes, its angle, its first and last end
+    slack = lambda lean, size: math.copysign(max(0., abs(lean) - rounding / size), lean)       # an angle without what rounding can make
+    circles, leans = True, ([0.], [0.])             # of the lines along the axis, and of the arcs, from their exact directions
+    sides = []                                      # per side whether it is an arc, which way it goes, its angle, its first and last end
     for line, one, two in zip(loop, steps[::2], steps[1::2]):
         across, rise = math.hypot(two[0] - one[0], two[1] - one[1]), two[2] - one[2]
         if len(line.points) == 2 and across <= DIRECTION_TOLERANCE * abs(rise) + rounding:
             arc, way, angle = False, rise > 0, 0.
+            leans[0].append(slack((one[0] * two[1] - one[1] * two[0]) / first.radius / rise, abs(rise)))
         else:
             angle = turn(one, two)
             if len(line.points) > 2:
-                angle, circle = _around(line, curves, axes, middle, first.radius, rounding + plates[line.face].tolerance)
+                angle, circle = _around(line, curves, axes, middle, plates[line.face], first.radius, rounding)
                 circles &= circle
             if not angle or abs(rise) > DIRECTION_TOLERANCE * first.radius * abs(angle) + rounding:
                 return ()
             arc, way = True, angle > 0
+            leans[1].append(slack(rise / first.radius / angle, first.radius * abs(angle)))
         if sides and sides[-1][:2] == [arc, way]:
             sides[-1][2:] = sides[-1][2] + angle, sides[-1][3], two
         else:
@@ -1284,6 +1295,9 @@ def _rolled(loop, cells, plates, surfaces, curves, size):
         _arc, _way, angle, one, _two = sides.pop()
         sides[0][2:4] = sides[0][2] + angle, one
     if len(sides) != 4 or any(sides[i][0] == sides[i - 1][0] or sides[i][1] == sides[i - 2][1] for i in range(4)):
+        return ()
+    rulings, arcs = leans                           # a corner differs from a right angle by the sum of the two
+    if max(max(rulings) + max(arcs), -min(rulings) - min(arcs)) > DIRECTION_TOLERANCE:
         return ()
     lengths, angles = [], []
     for arc, _way, angle, one, two in sides:
@@ -1302,14 +1316,13 @@ def _rolled(loop, cells, plates, surfaces, curves, size):
     return length, first.radius * angle, angle, (middle, along)
 
 
-def _around(line, curves, axes, middle, radius, tolerance):
-    """``(angle, whether it is a circle round the axis)`` of a curved line on a cylinder.
+def _around(line, curves, axes, middle, plate, radius, rounding):
+    """``(angle, whether it is certain to be on the cylinder)`` of a curved line of a plate on a cylinder.
 
-    The angle is None when the line is not certain to stay between the heights of its ends, or how it turns.
-    ``axes``: two across the axis and the axis, with ``middle`` on it. Each part of the curve is in a box. Where the boxes lie on one
-    side of the axis, the ends of the parts give the angle, however the curve runs between them.
+    The angle is None when the line is not certain to stay between the heights of its ends and to go one way, both within the tolerance.
+    ``axes``: two across the axis and the axis, with ``middle`` on it.
     """
-    curve, start = curves[line.face][line.number], line.points[0]
+    curve, start, tolerance = curves[line.face][line.number], line.points[0], plate.tolerance + rounding
     if type(curve) is EllipticArc:                  # a circle round the axis: the angle that it says itself
         u, v, away = ([_dot(vector, axis) for axis in axes] for vector in (curve.u_vector, curve.v_vector, _step(middle, curve.center)))
         if (max(math.hypot(*away[:2]), 2 * math.hypot(u[2], v[2]), abs(math.hypot(*u[:2]) - radius), abs(math.hypot(*v[:2]) - radius),
@@ -1318,30 +1331,51 @@ def _around(line, curves, axes, middle, radius, tolerance):
             one, two = (tuple(a + math.cos(at) * b + math.sin(at) * c for a, b, c in zip(curve.center, curve.u_vector, curve.v_vector))
                         for at in (curve.start_angle, curve.start_angle + curve.sweep_angle))
             return (angle if math.dist(start, one) <= math.dist(start, two) else -angle), True
+    if isinstance(curve, CurveOnSurface):
+        return None, False
+    # A spline is so many polynomials over a common one, for which the weights stand. Four points for each degree between two knots say
+    # what these do between the points, if the weights are not so uneven that the common one hides it.
+    spline, points = isinstance(curve, NurbsCurve), line.points
+    if spline:
+        if curve.weights is not None and max(curve.weights) > 10 * min(curve.weights):
+            return None, False
+        points = np.concatenate(_traced(line, curves, max(4, (4 * curve.degree - 1).bit_length())))
     axes, middle = np.array(axes), np.array(middle)
+    steps = (np.asarray(points, dtype=float) - middle) @ axes.T
+    turns = np.arctan2(steps[:-1, 0] * steps[1:, 1] - steps[:-1, 1] * steps[1:, 0], np.einsum("ij,ij->i", steps[:-1, :2], steps[1:, :2]))
+    total, (low, high) = float(turns.sum()), sorted((steps[0, 2], steps[-1, 2]))
+    low, high = low - tolerance, high + tolerance
+    if np.abs(turns).max() > 1. or np.abs(turns).sum() - abs(total) > 2 * tolerance / radius or not np.all(
+            (steps[:, 2] >= low) & (steps[:, 2] <= high)):
+        return None, False
+    if spline:
+        surface = plate._facts                      # its own, from which that of the field may part a little
+        out = np.asarray(points, dtype=float) - surface.origin
+        out -= np.outer(out @ surface.axis, surface.axis)
+        return (total if np.abs(np.sqrt(np.einsum("ij,ij->i", out, out)) - surface.radius).max() <= tolerance else None), False
+    return (total if _level(curve, axes, middle, low, high) else None), False
+
+
+def _level(curve, axes, middle, low, high):
+    """Whether a curve is certain to stay between two heights, and nowhere to go round the axis between the points where it is seen."""
     seen = _seen(curve, axes)
     if seen is None:
-        return None, False
-    centre, end = axes @ (middle - np.asarray(curve.evaluate(0.), dtype=float)), np.asarray(seen.evaluate(1.), dtype=float).reshape(3)
-    least, most = min(0., end[2]) - tolerance, max(0., end[2]) + tolerance
-    left, total, count = deque([(0., 1.)]), 0., 0
-    while left:
+        return False
+    centre, left, count = axes @ (middle - np.asarray(curve.evaluate(0.), dtype=float)), deque([(0., 1.)]), 0
+    while left:                                     # each part is in a box, which is to be on one side of the axis
         lower, upper = left.popleft()
         one, two = np.asarray(seen.evaluate(np.array((lower, upper))), dtype=float) - centre
-        if not all(least <= point[2] + centre[2] <= most for point in (one, two)):
-            return None, False
-        low, high = (np.asarray(bound, dtype=float) - centre for bound in seen.bounds(lower, upper))
+        if not all(low <= point[2] <= high for point in (one, two)):
+            return False
+        least, most = (np.asarray(bound, dtype=float) - centre for bound in seen.bounds(lower, upper))
         ahead = one[:2] + two[:2]
-        if (low[2] + centre[2] >= least and high[2] + centre[2] <= most
-                and np.minimum(ahead * low[:2], ahead * high[:2]).sum() > 0.):
-            total += math.atan2(one[0] * two[1] - one[1] * two[0], one[0] * two[0] + one[1] * two[1])
+        if least[2] >= low and most[2] <= high and np.minimum(ahead * least[:2], ahead * most[:2]).sum() > 0.:
             continue
         half, count = (lower + upper) / 2, count + 1
         if count > 200:
-            return None, False
+            return False
         left += [(lower, half), (half, upper)]
-    one, two = (np.asarray(curve.evaluate(at), dtype=float).reshape(3) for at in (0., 1.))
-    return (total if math.dist(start, one) <= math.dist(start, two) else -total), False         # in the loop it may run the other way
+    return True
 
 
 def _one_cylinder(cells, plates, surfaces, middle, length, near, rounding):

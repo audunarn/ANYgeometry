@@ -58,8 +58,8 @@ A field on one cylinder with two straight sides along the axis and two arcs acro
 - `length` and `width` stay `None`: they are of flat rectangles. `sides` is as before, with one side for each curved line, so that an arc
   in three pieces gives six sides. The `length` of such a side is that of 17 points; use `arc_width`. Which of the four sides a
   line is on follows from the axis: it is an arc if its two ends are at one height.
-- **Which side is hollow.** `radius` has no sign. `PlateDivision.normal(point)` points away from the axis on every cylinder, however it is
-  stored, so the hollow side is the one against it. The normal of the plate itself (`model.face_normal`) can point either way.
+- **Which side is hollow.** `radius` has no sign. `PlateDivision.normal(point)` points away from the axis in every field with a
+  `radius`, however its cylinder is stored, so the hollow side is the one against it. The normal of the plate itself (`model.face_normal`) can point either way.
 
   ```python
   point, along = map(np.array, field.axis)
@@ -68,6 +68,7 @@ A field on one cylinder with two straight sides along the axis and two arcs acro
   ```
 - **Tolerances** are those of flat rectangles: right angles within 1e-7 radians, that is 1e-7 of the length of each line; opposite sides within
   1e-4 of the shorter one, in metres and in radians. Arcs of any kind of curve count, in any number of pieces.
+  A bow within the place tolerance does not count, as on a flat plate. A spline whose weights differ by more than ten times is not decided.
 - **Nearly flat.** The surface decides: a plate on a cylinder is curved however shallow it is, and a plate on a plane never is.
 - **Not a curved rectangle:** cones, slanted ends, steps, openings, bands all round the axis, and fields with a doubt. They are `curved`, and
   the four numbers are `None`.

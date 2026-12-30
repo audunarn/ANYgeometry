@@ -9,7 +9,7 @@ import anygeometry as ag
 from anygeometry import GeometryModel, plan_intersections, survey_intersections, to_dict
 from anygeometry.extrusions import EllipseDirectrix
 from anygeometry.nurbs import NurbsCurve
-from anygeometry.plate_fields import DIRECTION_TOLERANCE, FieldLine, PlateField, _around, plate_fields
+from anygeometry.plate_fields import DIRECTION_TOLERANCE, FieldLine, PlateDivision, PlateField, _around, plate_fields
 from test_intersection_survey import POLICY, beam, operands, plate
 from test_plate_fields import codes, fields, placed
 
@@ -135,12 +135,47 @@ def test_an_arc_in_pieces_is_one_side(below, above, place):
     assert len(field.sides) == 4 + len(below) + len(above)          # as before: each curved line is a side
 
 
-def test_an_arc_may_be_a_spline():
-    shell = Shell(); a, b = shell.point(0., 0.), shell.point(PITCH, 0.); half = PITCH / 2
-    middle = shell.at(half, 0.) / math.cos(half); weight = math.cos(half)
-    shell.edges[frozenset((a, b))] = shell.model.add_curve(a, b, NurbsCurve(
-        2, (0, 0, 0, 1, 1, 1), [tuple(map(float, point)) for point in (shell.at(0., 0.), middle, shell.at(PITCH, 0.))], (1., weight, 1.)))
-    shell.panel(); field, = fields(shell.model).fields; assert_rectangle(field, shell)
+def spline(shell, stops, height=0., out=(), turns=None):
+    """An exact arc through these angles with one quadratic span between two of them; ``out``: how far the middles of the spans leave it."""
+    knots, controls, weights = [0., 0., 0.], [], []
+    turns = turns or [k / (len(stops) - 1) for k in range(len(stops))]; heights = height if isinstance(height, tuple) else (height,) * len(stops)
+    for k, (low, high) in enumerate(zip(stops, stops[1:])):
+        half = (high - low) / 2; more = dict(out).get(k, 0.) * 2 / math.cos(half)
+        middle = shell.origin + (heights[k] + heights[k + 1]) / 2 * shell.axis
+        controls += [shell.at(low, heights[k]), middle + (shell.at((low + high) / 2, 0., 0.) - shell.origin) * (1 / math.cos(half) + more / shell.radius)]
+        weights += [1., math.cos(half)]; knots += [turns[k + 1]] * (2 if k < len(stops) - 2 else 3)
+    controls.append(shell.at(stops[-1], heights[-1])); weights.append(1.)
+    return NurbsCurve(2, tuple(knots), [tuple(map(float, point)) for point in controls], tuple(weights))
+
+
+def with_top(shell, curve):
+    """A panel with this curve as its upper end."""
+    ends = shell.point(0., HIGH), shell.point(PITCH, HIGH); shell.edges[frozenset(ends)] = shell.model.add_curve(*ends, curve)
+    shell.panel(); field, = fields(shell.model).fields; return field
+
+
+@pytest.mark.parametrize("stops", [(0., PITCH), (0., .05, PITCH), (0., .001, .1, PITCH)])
+@pytest.mark.parametrize("place", [HERE, FAR])
+def test_an_arc_may_be_a_spline(stops, place):
+    shell = Shell(place); assert_rectangle(with_top(shell, spline(shell, stops, HIGH)), shell)
+
+
+@pytest.mark.parametrize("out", [2e-2, 1e-5, -1e-3])
+def test_a_spline_that_leaves_the_cylinder_between_its_points_is_no_arc(out):
+    """The middle one of three spans lies between two of the 17 points of a line."""
+    shell = Shell(); turns = [0., .03125, .034375, 1.]; stops = [turn * PITCH for turn in turns]
+    assert_none(with_top(shell, spline(shell, stops, HIGH, ((1, out),), turns)))
+
+
+@pytest.mark.parametrize("past", [PITCH + .05, PITCH + 1e-3])
+def test_an_arc_that_goes_too_far_and_comes_back_is_none(past):
+    shell = Shell(model=placed(1e-3)); assert_none(with_top(shell, spline(shell, (0., past, PITCH), (HIGH, HIGH + 3e-4, HIGH))))
+
+
+def test_a_spline_with_very_uneven_weights_is_not_decided():
+    """What it does between points is not known then."""
+    shell = Shell(); curve = spline(shell, (0., PITCH), HIGH); one, two, three = curve.weights
+    uneven = NurbsCurve(2, curve.knots, curve.controls, (one, two * 30, three * 900)); assert_none(with_top(shell, uneven))
 
 
 class Drawn(ag.EllipticArc):
@@ -154,7 +189,8 @@ def test_the_angle_of_a_curve_is_that_of_the_way_it_goes(sweep, back):
     def angle(kind, rise=0.):
         curve = kind((1., 2., 3.5), (R, 0., 0.), (0., R, rise), .3, sweep)
         points = tuple(map(tuple, curve.evaluate(np.linspace(0., 1., 17)).tolist()))
-        return _around(FieldLine(0, 0, "joint", points[::-1] if back else points, (0, 1)), {0: [curve]}, axes, middle, R, 1e-8)
+        plate_ = PlateDivision(0, None, 1e-8, (), (), None, ())
+        return _around(FieldLine(0, 0, "joint", points[::-1] if back else points, (0, 1)), {0: [curve]}, axes, middle, plate_, R, 0.)
     want = -sweep if back else sweep
     assert angle(ag.EllipticArc) == (want, True)
     found, circle = angle(Drawn); assert found == pytest.approx(want, abs=1e-12) and not circle
@@ -263,14 +299,40 @@ def test_a_slanted_end_is_no_arc_across_the_axis(tilt, one):
     (assert_none if not one else lambda field: assert_rectangle(field, shell, near=1e-7))(field)
 
 
-def test_an_end_that_bows_between_level_corners_is_no_arc_across_the_axis():
-    shell = Shell(); corner = [(0., 0.), (PITCH, 0.), (PITCH, HIGH), (0., HIGH)]; ends = shell.point(*corner[2]), shell.point(*corner[3])
-    middle, half, rise = PITCH / 2, PITCH / 2, 1e-3             # an oblique section, highest in the middle
+@pytest.mark.parametrize("arc, ruling, one", [(9e-8, 0., True), (0., 9e-8, True), (4e-8, 4e-8, True), (6e-8, 6e-8, False), (6e-8, -6e-8, True)])
+def test_a_corner_is_a_right_angle_between_its_two_lines(arc, ruling, one):
+    """Each of them is within 1e-7 of its direction here, but that is not enough."""
+    shell = Shell(); rise, lean = arc * R * PITCH, ruling * HIGH / R
+    shell.edges = {}; corner = [(0., 0.), (PITCH, rise), (PITCH + lean, HIGH + rise), (lean, HIGH)]
+    for a, b in ((1, 2), (3, 0)):
+        ends = shell.point(*corner[a]), shell.point(*corner[b]); shell.edges[frozenset(ends)] = shell.model.add_line(*ends)
+    shell.add(corner); field, = fields(shell.model).fields
+    assert field.shape == ("curved rectangle" if one else "curved")
+
+
+@pytest.mark.parametrize("bow, one", [(3e-4, True), (3e-3, False)])
+def test_a_bow_within_a_place_counts_as_little_as_on_a_flat_plate(bow, one):
+    """A place is 1 mm here."""
+    model = placed(1e-3); a, b, c, d = model.add_points([(0, 0, 0), (4, 0, 0), (4, 1, 0), (0, 1, 0)])
+    model.add_face([model.add_line(a, b), model.add_line(b, c), model.add_arc(c, model.add_point(2, 1 + bow, 0), d), model.add_line(d, a)],
+                   surface=ag.Plane((0, 0, 0), (1, 0, 0), (0, 1, 0)))
+    field, = fields(model).fields; assert field.shape == ("rectangle" if one else "curved outline")
+    shell = Shell(model=placed(1e-3)); assert (bowed(shell, bow).shape == "curved rectangle") == one
+
+
+def bowed(shell, rise):
+    """A panel whose upper end is an oblique section, level at the corners and highest in the middle."""
+    corner = [(0., 0.), (PITCH, 0.), (PITCH, HIGH), (0., HIGH)]; ends = shell.point(*corner[2]), shell.point(*corner[3])
+    middle = half = PITCH / 2
     u = shell.radius * (math.cos(middle) * shell.side + math.sin(middle) * shell.over) + rise / (1 - math.cos(half)) * shell.axis
     v = shell.radius * (math.cos(middle) * shell.over - math.sin(middle) * shell.side)
     shell.edges[frozenset(ends)] = shell.model.add_curve(*ends, ag.EllipticArc(
         (HIGH - rise / (1 - math.cos(half)) * math.cos(half)) * shell.axis, u, v, half, -2 * half))
-    shell.add(corner); field, = fields(shell.model).fields; assert_none(field)
+    shell.add(corner); field, = fields(shell.model).fields; return field
+
+
+def test_an_end_that_bows_between_level_corners_is_no_arc_across_the_axis():
+    assert_none(bowed(Shell(), 1e-3)); assert_none(bowed(Shell(), 1e-6))
 
 
 @pytest.mark.parametrize("corners", [
