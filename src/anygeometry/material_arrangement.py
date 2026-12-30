@@ -2142,6 +2142,12 @@ class MaterialArrangement:
     certified: bool = False             # cells decided on a closed planar embedding (T-b/D8 E2/E3)
 
 
+class StoredPatchOf(int):
+    """A face id that asks ``MaterialDomain.from_model`` for the stored patch, also of a face that goes on past it."""
+
+    __slots__ = ()
+
+
 @dataclass(frozen=True, slots=True)
 class MaterialDomain:
     face_id: int
@@ -2451,13 +2457,14 @@ class MaterialDomain:
         return point+normal*(16*tolerance/np.linalg.norm(self.world_delta(normal, float(point[1]), float(point[0]))))
 
     @classmethod
-    def from_model(cls, model, face_id, *, stored=False):
-        """The face's material; ``stored`` keeps a cylinder or cone on its stored patch, for places within it."""
+    def from_model(cls, model, face_id):
+        """The face's material; a ``StoredPatchOf`` id keeps a cylinder or cone on its stored patch, for places within it."""
         from .intersections import _qualified_face_plane
         from .entities import EntityRef
         face = model.faces[face_id]
         from .nurbs_intersection_faces import require_not_curve_trimmed
         require_not_curve_trimmed(model, face, "a material region")
+        stored, face_id = type(face_id) is StoredPatchOf, int(face_id) if type(face_id) is StoredPatchOf else face_id
         if type(face.surface) in (Cylinder, Cone) and not stored:
             # The outline bounds the material, not the stored patch: past it the face is taken on a patch that holds it.
             # The candidate trim route decides on the outline itself and refuses what the stored patch does not reach.

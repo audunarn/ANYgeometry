@@ -1315,3 +1315,27 @@ def far_cone(origin, radii, height):
 def test_an_ordinary_cone_with_spline_rims_far_away_is_not_refused(origin, radii, height):
     """The controls of the rims end with the patch to their last step, which is more than the tolerance along the slope."""
     assert covering(*far_cone(origin, radii, height)) is None
+
+
+@pytest.mark.parametrize("height", (.5, 1.5, 9.))
+@pytest.mark.parametrize("many", (True, False))
+def test_an_edit_between_the_first_feet_and_the_copy_is_noticed(monkeypatch, many, height):
+    """Code review, round 10: one foot was on the chart from before the edit, and the other on the one after it."""
+    model, wall = short_wall("cylinder, above")
+    original, surface = GeometryModel._builtin_projection_uv_many, model.faces[wall].surface
+    points = [surface.evaluate(.5, .75), surface.evaluate(.5, 1.2)]
+    before = model.project_to_face_many(wall, points)
+    assert np.allclose(before[2], 0., atol=1e-12)
+
+    def meanwhile(self, *args):
+        found = original(self, *args)
+        if self is model:
+            monkeypatch.undo()
+            model.set_face_surface(wall, replace(surface, height=height * surface.height))
+        return found
+    monkeypatch.setattr(GeometryModel, "_builtin_projection_uv_many", meanwhile)
+    with pytest.raises(GeometryError, match="changed while"):
+        model.project_to_face_many(wall, points) if many else model.project_to_face(wall, points[1])
+    after = model.project_to_face_many(wall, points)
+    assert np.allclose(after[2], 0., atol=1e-12)
+    assert np.allclose(after[1][:, 1] * height, before[1][:, 1], rtol=0., atol=1e-12)

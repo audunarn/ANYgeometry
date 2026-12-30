@@ -98,3 +98,34 @@ def test_the_far_end_of_a_cone_says_nothing_about_a_tip_at_its_origin():
     with pytest.raises(AngularWindowRefusal):
         cone.local_uv(cone.evaluate(.125, 1e-16))
     assert cone.local_uv(cone.evaluate(.125, 0.))[1] == 0.
+
+
+def test_the_steps_of_a_far_origin_do_not_hide_a_point_beside_a_tip_at_zero():
+    """Code review, round 10: the tip is exactly at zero, and the point 8.5e-8 m from it, across the axis and along it."""
+    size = 2.**30
+    frame = Cone((0., 0., 0.), (1., 2., 3.), (1., 1., -1.), size, 0., size, 0., math.tau)
+    cone = Cone(tuple(-size * frame.axis), tuple(frame.axis), tuple(frame.radial_direction), size, 0., size, 0., math.tau)
+    assert not np.any(cone.evaluate(0., 1.))
+    with pytest.raises(AngularWindowRefusal):
+        cone.local_uv(6e-8 * (cone.radial_direction - cone.axis))
+    assert cone.local_uv((0., 0., 0.))[1] == 1.
+
+
+@pytest.mark.parametrize("tip_first", (False, True))
+def test_a_point_taken_as_the_tip_is_the_tip_to_the_tolerance_or_to_its_own_last_steps(tip_first):
+    rng, taken, refused = np.random.default_rng(11), 0, 0
+    for _ in range(3000):
+        axis, height = unit(rng.normal(size=3)), 10.**rng.uniform(0., 10.)
+        tip = rng.choice((0., 1.), 3) * rng.normal(size=3) * 10.**rng.uniform(-1., 9.)
+        cone = Cone(tuple(tip if tip_first else tip - height * axis), tuple(axis), tuple(np.cross(axis, unit(rng.normal(size=3)))),
+                    *((0., height) if tip_first else (height, 0.)), height, 0., math.tau)
+        point = cone.evaluate(0., 0. if tip_first else 1.) + rng.normal(size=3) * 10.**rng.uniform(-18., -5.)
+        try:
+            uv = cone.local_uv(point)
+        except AngularWindowRefusal:
+            refused += 1
+            continue
+        if uv[1] == (0. if tip_first else 1.):
+            taken += 1
+            assert np.linalg.norm(cone.evaluate(*uv) - point) <= max(1e-9, np.linalg.norm(4. * np.spacing(np.abs(point))))
+    assert taken > 100 and (tip_first or refused > 100)         # beside a tip that is the origin every azimuth is certified

@@ -235,3 +235,49 @@ def test_one_axis_says_nothing_about_an_overhang_along_the_other(size):
         face = model.add_face([model.add_line(a, b) for a, b in zip(corners, corners[1:] + corners[:1])], surface=plane)
         answers.append(model.face_contains_uv(face, (.85, (1. + 2e-9) / reach)))
     assert answers == [True, True]
+
+
+MEMBERS = {
+    "through": ((2., 1.5, -1.), (2., 1.5, 1.)), "oblique": ((1.7, 1.2, -1.), (3.1, 2.4, 1.)), "ends on it": ((3., 2., 0.), (3., 2., 1.)),
+    "within the unit square": ((.25, .5, -1.), (.25, .5, 1.)), "in the plate": ((1.5, 1.5, 0.), (3.5, 1.5, 0.)),
+    "past the edge of it": ((.5, 1.5, 0.), (5., 1.5, 0.)), "at a corner": ((4., 3., -1.), (4., 3., 1.)),
+}
+
+
+@pytest.mark.parametrize("target", ("face", "sheet"))
+@pytest.mark.parametrize("line", MEMBERS)
+@pytest.mark.parametrize("frame", FRAMES)
+def test_member_contacts_have_the_coordinates_of_their_points(frame, line, target):
+    """Code review, round 10: they were those of the nearest point of the unit square."""
+    from anygeometry.intersections import query_intersection
+    origin, across, up = FRAMES[frame]
+    model = GeometryModel()
+    corners = model.add_points([place(point, TURN) for point in RECTANGLE])
+    face = model.add_face([model.add_line(a, b) for a, b in zip(corners, corners[1:] + corners[:1])],
+                          surface=Plane(place(origin, TURN), TURN @ np.array((*across, 0.)), TURN @ np.array((*up, 0.))))
+    sheet = model.add_sheet((face,))
+    edge = model.add_line(*(model.add_point(*(TURN @ np.array(point))) for point in MEMBERS[line]))
+    member = model.add_member((edge,))
+    other = model.handle(target, face if target == "face" else sheet)
+    made = query_intersection(model, model.handle("member", member), other)
+    alone = query_intersection(model, model.handle("edge", edge), model.handle("face", face))
+    assert made.kind is alone.kind and len(made.components) == len(alone.components) == 1
+    (found,), (expected,) = made.components, alone.components
+    assert np.allclose(found.second_parameter_path, expected.second_parameter_path, rtol=0., atol=1e-12)
+    for uv, witness in zip(found.second_parameter_path, found.witnesses, strict=True):
+        assert np.allclose(model.faces[face].surface.evaluate(*uv), witness, rtol=0., atol=1e-12)
+
+
+def test_the_station_of_a_member_past_the_unit_square_is_refused_by_its_own_error():
+    """A record holds 0..1: the coordinates past it must not reach it as a plain range error, nor clipped without a word."""
+    from anygeometry import AttachmentStationMismatch, ConnectionIntent, apply_imprint, plan_imprint
+    for start, end, stored in (((2., 1.5, -1.), (2., 1.5, 1.), (1., 1.)), ((.5, .5, 0.), (3., .5, 0.), (1., .5))):
+        model = GeometryModel()
+        corners = model.add_points([(*point, 0.) for point in RECTANGLE])
+        face = model.add_face([model.add_line(a, b) for a, b in zip(corners, corners[1:] + corners[:1])],
+                              surface=Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.)))
+        member = model.add_member((model.add_line(model.add_point(*start), model.add_point(*end)),))
+        plan = plan_imprint(model, model.handle("member", member), model.handle("face", face), policy=ConnectionIntent.CONTACT_ONLY)
+        with pytest.raises(AttachmentStationMismatch) as caught:
+            apply_imprint(model, plan, policy=ConnectionIntent.CONTACT_ONLY)
+        assert caught.value.stored_point == pytest.approx((*stored, 0.)) and not model.attachments

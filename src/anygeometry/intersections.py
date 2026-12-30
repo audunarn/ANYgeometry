@@ -31,7 +31,7 @@ from .identity import (
     validate_entity_kind,
     validate_local_id,
 )
-from .model import GeometryModel
+from .model import GeometryModel, _leaves_unit_square
 from .policies import MutationPolicy
 from .predicates import (
     DEFAULT_INTERSECTION_QUALIFICATION_POLICY,
@@ -4348,10 +4348,7 @@ def _query_member_material(
                         refused.append((edge.id, face_id))
                         continue
                     uv_path = tuple(
-                        tuple(
-                            float(item)
-                            for item in geometry.face_local_uv(face_id, point)
-                        )
+                        _member_contact_uv(geometry, face_id, point)
                         for point in witnesses
                     )
                     components.append(
@@ -4391,10 +4388,7 @@ def _query_member_material(
                     unsupported.append(f"face_{face_id}_missing_support")
                     refused.append((edge.id, face_id))
                     continue
-                uv = tuple(
-                    float(item)
-                    for item in geometry.face_local_uv(face_id, witness)
-                )
+                uv = _member_contact_uv(geometry, face_id, witness)
                 components.append(
                     IntersectionComponent(
                         (tuple(float(item) for item in witness),),
@@ -4568,6 +4562,33 @@ def _query_edge_edge(
             else geometry.tolerance.effective_length(scale)
         ),
     )
+
+
+def _member_contact_uv(geometry: GeometryModel, face_id: int, point) -> tuple[float, ...]:
+    """The face's own coordinates of a point of a member, those of ``face_trim_loops_uv``.
+
+    A flat face past the unit square of its ``Plane`` keeps them past it; ``face_local_uv`` stays within.
+    """
+
+    found = tuple(float(item) for item in geometry.face_local_uv(face_id, point))
+    face = geometry.faces[face_id]
+    chart = face.surface if face.parameterization is None else face.parameterization
+    if isinstance(chart, Plane) and (0.0 in found or 1.0 in found) and _leaves_unit_square(geometry.face_trim_loops_uv(face_id)):
+        return geometry._face_trim_local_uv(face_id, point)  # noqa: SLF001
+    return found
+
+
+def _stations_within_chart(geometry: GeometryModel, edge_handle, face_id: int, path):
+    """The coordinates of ``_member_contact_uv`` as a record holds them, within 0..1 as those of ``face_local_uv``.
+
+    ``require_route_station`` refuses a station that this moves.
+    """
+
+    face = geometry.faces[face_id]
+    chart = face.surface if face.parameterization is None else face.parameterization
+    if edge_handle is None or not isinstance(chart, Plane) or not isinstance(geometry.edges[edge_handle.id].curve, Straight):
+        return path
+    return tuple(tuple(min(1.0, max(0.0, float(item))) for item in uv) for uv in path)
 
 
 def _edge_contact_uv(geometry: GeometryModel, face_id: int, point) -> tuple[float, ...]:
@@ -6262,6 +6283,8 @@ def _member_sheet_application(
             if point is None:
                 raise GeometryError("member-sheet component lacks face parameters")
             parameter_path = (point,)
+        parameter_path = _stations_within_chart(
+            geometry, component.first_subparent if member_is_first else component.second_subparent, face_handle.id, parameter_path)
         u_values = tuple(float(item[0]) for item in parameter_path)
         v_values = tuple(float(item[1]) for item in parameter_path)
         target_parameters = (

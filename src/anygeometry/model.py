@@ -8558,7 +8558,7 @@ class GeometryModel:
 
         from . import material_arrangement as ma
         if self._transaction_journal is not None or not _default_r4_ambient():
-            return ma.MaterialDomain.from_model(self, face_id, stored=True)
+            return ma.MaterialDomain.from_model(self, ma.StoredPatchOf(face_id))
         face = self._require_face(face_id)
         from .entities import EntityRef
         def current_key():
@@ -8587,7 +8587,7 @@ class GeometryModel:
         committed = self._transaction_journal is None
         before = current_key()
         try:
-            domain = ma.MaterialDomain.from_model(self, face_id, stored=True)
+            domain = ma.MaterialDomain.from_model(self, ma.StoredPatchOf(face_id))
             after = current_key()
         finally:
             undisturbed = cache.pop(building, None) is token
@@ -8643,6 +8643,10 @@ class GeometryModel:
             within = _within_patch(surface, uv)
             if not np.all(within):
                 with self._undisturbed():
+                    face = self._require_face(face_id)
+                    if (face.surface if face.parameterization is None else face.parameterization) is not surface:
+                        # The feet are on the chart from before an edit, and what follows would be on that after it.
+                        raise GeometryError("the model changed while a question about it was answered")
                     past = self._past_patch(face_id)
                     if past is not None:
                         return self._project_past_patch(face_id, surface, targets, within, past)

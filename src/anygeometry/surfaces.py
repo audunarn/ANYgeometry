@@ -876,7 +876,8 @@ def _stored_apex(support, point, origin, axis, height) -> float | None:
 
     An end radius of exactly zero, and the point the apex as ``evaluate`` forms it, or within the radial screen of
     ``MaterialDomain.at_apex`` and two last steps of the numbers that make up the coordinate of it, in each by itself:
-    a large one says nothing about the others, and the far end nothing about a tip at the origin. No other point is.
+    a large one says nothing about the others, and the far end nothing about a tip at the origin. Nor does it hide a
+    point that lies more than the length tolerance (1e-9) beside the tip by coordinates that can tell. No other point is.
     """
     if not isinstance(support, Cone):
         return None
@@ -892,7 +893,8 @@ def _stored_apex(support, point, origin, axis, height) -> float | None:
             return None
         parts = (origin,) if start == 0.0 else (origin, height * axis, apex)
         rounding = 2.0 * np.spacing(np.max(np.abs(parts), axis=0))
-        return end if bool(np.all(np.abs(gap) <= rounding)) else None
+        beside = max(1e-9, float(np.linalg.norm(2.0 * np.spacing(np.abs(apex)))))
+        return end if bool(np.all(np.abs(gap) <= rounding)) and float(np.linalg.norm(gap)) <= beside else None
     except FloatingPointError:
         return None
 
