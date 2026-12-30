@@ -3,7 +3,7 @@ from collections import Counter
 from collections.abc import Mapping
 from contextlib import nullcontext
 from contextvars import copy_context
-from dataclasses import replace
+from dataclasses import fields, replace
 from enum import Enum
 
 import pytest
@@ -16,7 +16,7 @@ from anygeometry._budget_provenance import FACE_CHECKS
 from anygeometry.curve_parameter_matching import _ACTIVE_WORK, bounded_section_work
 from anygeometry.entities import Face, Vertex
 from anygeometry.face_check_memory import FaceCheckMemory, caller_says, checking_faces_once
-from anygeometry.nurbs import NurbsSurface
+from anygeometry.nurbs import CurveOnSurface, NurbsSurface
 from anygeometry.plane_nurbs import CURRENT_WORK
 from anygeometry.section_audit import Work
 from anygeometry.serialization import to_dict
@@ -358,6 +358,39 @@ def test_metadata_is_no_part_of_the_key(label):
     assert memory_module._key(model, wall, None) is not None
     with pytest.raises(GeometryError, match='bounded intersection planning cancelled'):
         plan_intersections(model, faces(model), policy=replace(POLICY, cancellation_check=lambda: True))
+
+
+def spied(record, seen):
+    """The same record, of a class of the caller: every read of a field is code of the caller."""
+    class Spied(type(record)):
+        def __getattribute__(self, name):
+            seen.append(FACE_CHECKS.get())
+            return super().__getattribute__(name)
+    made = object.__new__(Spied)
+    for field in fields(record):
+        object.__setattr__(made, field.name, getattr(record, field.name))
+    return made
+
+
+@pytest.mark.parametrize('kind', ('policy', 'tolerance', 'plane', 'curve'))
+def test_a_record_of_a_class_of_the_caller_opens_no_memory(kind):
+    seen, model, policy = [], closed_cut()[0], POLICY
+    if kind == 'policy':
+        policy = spied(policy, seen)
+    elif kind == 'tolerance':
+        model._tolerance = spied(model.tolerance, seen)
+    elif kind == 'plane':
+        face = next(face for face in model.faces.values() if type(face.surface) is Plane)
+        model._faces[face.id] = replace(face, surface=spied(face.surface, seen))
+    else:
+        edge = next(edge for edge in model.edges.values() if type(edge.curve) is CurveOnSurface)
+        model._edges[edge.id] = replace(edge, curve=spied(edge.curve, seen))
+    seen.clear()
+    try:                                                        # planned or refused, as without the memory
+        apply_intersections(model, plan_intersections(model, faces(model), policy=policy), policy=policy)
+    except GeometryError:
+        pass
+    assert seen and set(seen) == {None}
 
 
 def test_a_call_inside_a_work_context_of_the_caller_has_no_memory():

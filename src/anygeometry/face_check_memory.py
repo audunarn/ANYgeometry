@@ -6,7 +6,8 @@ with section curves is a certificate in exact arithmetic and takes from a tenth 
 * **Scope.** ``checking_faces_once`` opens the memory for one call. It is held by a context variable only, so it ends
   with the call. It is hidden while code of the caller runs: ``caller_says`` for cancellation, and the change hooks.
   A call with two NURBS faces (``nurbs_pair_imprint``) has none: the faces it makes are not among those below. Nor has a
-  call inside a work context of the caller (``bounded_section_work``), which runs their checkpoint while a face is checked.
+  call inside a work context of the caller (``bounded_section_work``), which runs their checkpoint while a face is checked,
+  nor one whose policy, tolerance, surfaces or curves are of a class of the caller.
 * **Key.** Everything the check reads: the loops and the surface of the face, its edges, their end vertices, the tolerance
   policy and the work limits, by content and never by identity or revision. A changed vertex, neighbour, tolerance or limit
   is another key. Metadata is not read, and is the caller's, so it is no part of the key.
@@ -85,12 +86,19 @@ def _key(model, face_id, work):
         return None
 
 
+def _of_the_library(model, policy):
+    """Whether the records that the call reads have no code of the caller, such as a subclass with properties."""
+    kinds = {type(policy), type(model.tolerance), *(type(edge.curve) for edge in model.edges.values())}
+    kinds.update(type(shape) for face in model.faces.values() for shape in (face.surface, face.parameterization))
+    return all(kind is type(None) or kind.__module__.partition('.')[0] == __package__ for kind in kinds)
+
+
 @contextmanager
-def checking_faces_once(model, handles):
+def checking_faces_once(model, handles, policy=None):
     """One memory for the call in progress, if it cuts a plane face and a NURBS face, outside any other work context."""
     surfaces = [model.faces[handle.id].surface for handle in handles if handle.kind == "face" and handle.id in model.faces]
     if not any(isinstance(surface, NurbsSurface) for surface in surfaces) or not any(
-            type(surface) is Plane for surface in surfaces) or CURRENT_WORK.get() is not None or _ACTIVE_WORK.get() is not None:
+            type(surface) is Plane for surface in surfaces) or CURRENT_WORK.get() is not None or _ACTIVE_WORK.get() is not None or not _of_the_library(model, policy):
         yield
         return
     memory = FaceCheckMemory()

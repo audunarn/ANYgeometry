@@ -166,7 +166,7 @@ def plan_bounded(model, handles, policy, qualification=None, *, stored_policy=No
     # (``face_check_memory``), so a call can pass that would use up its work limit by checking it many times.
     if check_faces_once:
         from .face_check_memory import checking_faces_once
-        with checking_faces_once(model, handles):
+        with checking_faces_once(model, handles, policy):
             return plan_bounded(model, handles, policy, qualification, stored_policy=stored_policy)
     from .batch_intersections import IntersectionPlan, _plan_content, _policy
     from .intersections import _require_ordinary_operands
@@ -205,7 +205,7 @@ def apply_bounded(model, plan, policy, *, planning_mode=None):
         raise GeometryError('bounded intersection plan was copied, changed or belongs to another model')
     _validate_policy(plan, policy, planning_mode=planning_mode)
     from .face_check_memory import checking_faces_once
-    with checking_faces_once(model, plan.operands):
+    with checking_faces_once(model, plan.operands, policy):
         return _apply_checked(model, plan, policy, row)
 
 

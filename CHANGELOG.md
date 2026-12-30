@@ -8,7 +8,7 @@ All notable user-visible changes to ANYgeometry are documented here.
   each time it looked at the model, up to 64 times. A face that was found valid is now not checked again in the same call, as long as
   the face, its edges, their end points, the tolerance and the work limits are the same. One frame in a 12 x 6 m shell takes about
   half of the time. A call that was refused only because these repeated checks used up its work limit can now pass. `plan_imprint`,
-  queries and calls without a NURBS face are unchanged.
+  queries, calls with two NURBS faces and calls without a NURBS face are unchanged.
 - **Faster, same results:** `project_to_face` and `project_to_face_many` on trimmed `Cylinder` and `Cone` faces whose
   edges are cut by a cylinder, a cone or a plane. Each point was decided by an exact walk along the whole boundary, 17 to
   190 ms per call. The pieces of the boundary that the walk halves are now kept with the face, with outward-rounded bounds,
