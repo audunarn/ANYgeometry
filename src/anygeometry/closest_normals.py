@@ -44,7 +44,8 @@ def closest_point_normals(model, face_id, points):
     surface = face.surface if face.parameterization is None else face.parameterization
     finite = np.isfinite(rows).all(axis=1)
     if (not finite.any() or type(surface) not in (Plane, Cylinder)
-            or (face.surface is not surface and isinstance(face.surface, (Cylinder, Cone)))):
+            or (face.surface is not surface and isinstance(face.surface, (Cylinder, Cone)))
+            or type(surface) is Cylinder and model._past_patch(face_id) is not None):
         return normals, known
     points = rows[finite].astype(float)
     chart, material = (_plane_chart, _plane_material) if type(surface) is Plane else (

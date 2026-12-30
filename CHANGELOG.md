@@ -4,6 +4,14 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Fixed (wrong answer, missed contact):** a `Cylinder` or `Cone` face whose outline goes past the stored height or sweep of its surface, as
+  the walls of a SAT import do (stored height 1). The stored patch was taken for the face: a plate crossing past it was missed without a message
+  or cut partly, `query_intersection` said `DISJOINT`, and `project_to_face` was wrong by the distance to the patch. The planner, the queries,
+  the projections, containment, the sampled trim, the survey, the volume cut, the plate fields and the trimmed charts now decide such a face over what its outline
+  encloses. The stored face is not changed by a question; faces cut by the planner get a fitting patch as before. **Changed result:** parameters of
+  such a face past its patch lie outside 0..1 (`face_support_point` of them is the point), and `support` of its trimmed chart is the surface that reaches round
+  the outline. **Refused** (`outline_past_patch`): an outline past the tip of the cone or more than once round a partial sweep, a face with another chart than its
+  surface, a saved contact inside the face, and outlines whose reach cannot be decided. Faces within their stored patch are decided as before, to the last bit.
 - **Fixed (refused):** `Cone.local_uv` and `project_to_face` at the tip of a cone whose axis is tilted. The tip lies off the axis by the
   rounding of its coordinates, and the direction of that rounding could not be certified: `the reported turn of the azimuth is not
   certified`. Every azimuth names the tip, so none is asked for there. Points beside the tip are decided as before. **Not changed:** a

@@ -2457,6 +2457,13 @@ class MaterialDomain:
         face = model.faces[face_id]
         from .nurbs_intersection_faces import require_not_curve_trimmed
         require_not_curve_trimmed(model, face, "a material region")
+        if type(face.surface) in (Cylinder, Cone):
+            # The outline bounds the material, not the stored patch: past it the face is taken on a patch that holds it.
+            from ._covering_patch import covering_view
+            covered = covering_view(model, face_id)
+            if covered is not None:
+                model = covered
+                face = model.faces[face_id]
         from .nurbs_sweep_chart import has_sweep_chart, chart_model
         if has_sweep_chart(face):
             model = chart_model(model, face_id)

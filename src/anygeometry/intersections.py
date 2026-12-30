@@ -1730,7 +1730,8 @@ def _axial_plane_cylinder_segment(
     cylinder_face: int,
 ) -> tuple[np.ndarray, np.ndarray]:
     plane = geometry.faces[plane_face].surface
-    cylinder = geometry.faces[cylinder_face].surface
+    past = geometry._past_patch(cylinder_face)
+    cylinder = geometry.faces[cylinder_face].surface if past is None else past[1].surface
     assert isinstance(plane, Plane) and isinstance(cylinder, Cylinder)
     if abs(float(plane.normal @ cylinder.axis)) > geometry.tolerance.angular:
         raise GeometryError(
@@ -4839,6 +4840,20 @@ def _require_ordinary_operands(geometry, handles) -> None:
             require_not_curve_trimmed(geometry, geometry.faces[face_id], "an intersection")
 
 
+def _reaches_past_patch(geometry, handles) -> bool:
+    """Whether a face of the operands goes on past the stored patch of its cylinder or cone."""
+    for handle in handles:
+        if handle.kind == "face":
+            face_ids = (handle.id,)
+        elif handle.kind == "sheet":
+            face_ids = [geometry.face_uses[use].face_id for use in geometry.sheets[handle.id].face_use_ids]
+        else:
+            continue
+        if any(geometry._past_patch(face_id) is not None for face_id in face_ids):
+            return True
+    return False
+
+
 def _query_intersection(geometry, first, second, *, qualification=None):
     if not isinstance(geometry, GeometryModel):
         raise TypeError("query_intersection needs a GeometryModel")
@@ -4859,6 +4874,18 @@ def _query_intersection(geometry, first, second, *, qualification=None):
     if undecided is not None:
         return undecided
     refusal = _query_admission(geometry, (first_handle, second_handle))
+    if refusal is None:
+        try:
+            covered = None
+            if _reaches_past_patch(geometry, (first_handle, second_handle)):
+                from ._covering_patch import covered_query
+                covered = covered_query(geometry, first_handle, second_handle)
+        except GeometryError as error:
+            refusal = str(error)
+        else:
+            if covered is not None:
+                made, stored = covered
+                return stored(_query_intersection(made, first_handle, second_handle, qualification=qualified_policy))
     if refusal is not None:
         result = _qualified_result(geometry, first_handle, second_handle, IntersectionKind.UNCLASSIFIED,
                                    diagnostics=("r4_support_precondition", refusal))
@@ -5187,6 +5214,12 @@ def plan_imprint(
             resolution = geometry.resolve_handle(parent)
             if resolution.status is not ResolutionStatus.ACTIVE:
                 raise GeometryError("imprint plan parents must still be active")
+        if _reaches_past_patch(geometry, (first_parent, second_parent)):
+            # An answer for the stored patch alone (of an earlier release, or made by hand) is not one for the face.
+            fresh = query_intersection(geometry, first_parent, second_parent, qualification=qualified_policy)
+            if (fresh.kind, fresh.dimension, len(fresh.components)) != (result.kind, result.dimension, len(result.components)):
+                raise GeometryError("the given result is not that of a face that goes on past its stored patch")
+            result = fresh
     else:
         if second is None:
             raise GeometryError("plan_imprint needs two operands or a qualified result")

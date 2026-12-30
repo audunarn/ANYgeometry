@@ -14,7 +14,8 @@ route's tolerance: no member sampling, no residual widening. Nothing is repaired
 inverse lies in the unit square are not evaluated at all, so ordinary records are written exactly as
 before.
 
-Only ordinary faces are checked: a ``Plane`` support and no separate parameterization. Out of scope
+Only ordinary faces are checked: a ``Plane`` support and no separate parameterization, and a cylinder
+or cone face whose outline goes past the stored height or sweep. Out of scope
 (documented gaps and follow-ups, see ``docs/ATTACHMENT_STATION_REFUSAL.md``): parameterized faces and
 other supports, hand-declared records (``add_attachment``), ``restore_topology``, ``from_dict``, and
 attachment remaps.
@@ -66,6 +67,8 @@ def require_route_station(model, face_id, point, stored_uv, tolerance, *, member
     """Refuse ``stored_uv`` when it is a clipped inverse of ``point`` naming another point of the support."""
     chart = _chart(model, face_id)
     if chart is None:
+        if model._past_patch(face_id) is not None:
+            _require_station_on_patch(model, face_id, point, stored_uv, tolerance, member_id)
         return
     local = tuple(float(value) for value in chart.local_uv(point))
     if all(0.0 <= value <= 1.0 for value in local) or not all(np.isfinite(local)):
@@ -192,3 +195,17 @@ def has_qualified_vertex_attachment(model, vertex, face, params, residual, toler
                 and residual<=attachment.max_residual<=min(tolerance,attachment.tolerance_used)):
             return True
     return False
+
+
+def _require_station_on_patch(model, face_id, point, stored_uv, tolerance, member_id):
+    """The same check on a cylinder or cone face that goes on past its stored patch."""
+    surface = model.faces[face_id].surface
+    point = np.asarray(point, dtype=float)
+    local = tuple(float(value) for value in model.face_support_local_uv(face_id, point))
+    if all(0.0 <= value <= 1.0 for value in local):
+        return
+    stored_point = np.asarray(surface.evaluate(*(float(value) for value in stored_uv)), dtype=float)
+    # The point of the surface at the coordinates of the witness: its distance off the surface is not counted.
+    distance = float(np.linalg.norm(stored_point - np.asarray(surface.evaluate(*local), dtype=float)))
+    if not distance <= tolerance:
+        raise AttachmentStationMismatch(face_id, point, stored_point, distance, tolerance, member_id)

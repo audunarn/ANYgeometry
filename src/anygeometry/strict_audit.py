@@ -3462,11 +3462,15 @@ class _StrictAuditState:
                 first_face.surface, second_face.surface
             )
         ):
+            try:                                            # their bands: up to the outline, not to the stored patch
+                bands = [face.surface if past is None else past[1].surface
+                         for face in (first_face, second_face) for past in (self.model._past_patch(face.id),)]
+            except GeometryError as error:
+                return self.unclassified(first_key, second_key, f"same_cylinder_bands_refused:{error}")
             return self._classify_same_cylinder_faces(
                 first_key,
                 second_key,
-                first_face.surface,
-                second_face.surface,
+                *bands,
                 frozenset(shared_edges),
                 frozenset(shared_vertices),
             )

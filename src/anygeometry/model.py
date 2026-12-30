@@ -1219,6 +1219,11 @@ class GeometryModel:
                 for parameter in parameters
                 for v in (0.0, 1.0)
             )
+            if type(support) is Cone and abs(sweep) >= period and len(bounds) == len(edge_bounds) + 1:
+                from ._covering_patch import tip_inside
+                tip = tip_inside(self, face)
+                if tip is not None:
+                    add_points((tip,))
         elif isinstance(support, ExtrudedSurface):
             lower, upper = support.bounds()
             add_box(lower, upper)
@@ -8248,7 +8253,8 @@ class GeometryModel:
     ) -> Tuple[np.ndarray, Tuple[float, float], float]:
         """Project a point to a face and return point, UV and distance.
 
-        ``face_point`` of the UV is the point. On a ``Plane`` whose unit square
+        ``face_point`` of the UV is the point. Where the unit square of a
+        ``Plane``, or the stored height or sweep of a ``Cylinder`` or ``Cone``,
         does not reach round the face, a UV can lie outside ``0..1``.
         """
 
@@ -8265,6 +8271,11 @@ class GeometryModel:
         )
         from .r4_angular_patch import require_trim_decision_frame
         require_trim_decision_frame(evaluable, face_id)
+        past = self._past_patch(face_id) if type(evaluable) in (Cylinder, Cone) else None
+        if past is not None:
+            projected, uv, distance = past[0].project_to_face(face_id, target)
+            u, v = past[1].to_stored(uv)
+            return projected, (float(u), float(v)), distance
         if isinstance(evaluable, Cone) or isinstance(face.surface, Cylinder) or type(face.surface) is Cone:
             from .r4_trim_membership import trim_membership_enabled
             if trim_membership_enabled():
@@ -8456,6 +8467,29 @@ class GeometryModel:
             (delta / surface.sweep_angle, axial / surface.height)
         )
 
+    def _past_patch(self, face_id: int):
+        """``(model, Covering)`` of a cylinder or cone face whose outline goes past its stored patch, else ``None``.
+
+        The model holds only that face, on a surface whose patch ends with the outline (``_covering_patch``); its
+        coordinates are those of the ``Covering``. Kept while the committed document is unchanged.
+        """
+
+        face = self._require_face(face_id)
+        if type(face.surface) not in (Cylinder, Cone):
+            return None
+        key, revision = ("patch", int(face_id)), self._revision
+        committed = self._transaction_journal is None
+        if committed:
+            held = self._material_domain_cache.get(key)
+            if held is not None and held[0] == revision and held[1] is self._tolerance and held[2] is face:
+                return held[3]
+        from ._covering_patch import covered_model
+        made = covered_model(self, (face_id,))
+        found = None if made is None else (made[0], made[1][face_id])
+        if committed and self._transaction_journal is None and self._revision == revision:
+            self._material_domain_cache[key] = revision, self._tolerance, face, found
+        return found
+
     def _material_domain(self, face_id: int):
         """``MaterialDomain.from_model``, reused for default users while nothing it reads changed.
 
@@ -8468,6 +8502,7 @@ class GeometryModel:
         """
 
         from . import material_arrangement as ma
+        self._past_patch(face_id)                       # kept for the builds below
         if self._transaction_journal is not None or not _default_r4_ambient():
             return ma.MaterialDomain.from_model(self, face_id)
         face = self._require_face(face_id)
@@ -8687,6 +8722,10 @@ class GeometryModel:
         )
         from .r4_angular_patch import require_trim_decision_frame
         require_trim_decision_frame(evaluable, face_id)
+        past = self._past_patch(face_id) if type(evaluable) in (Cylinder, Cone) else None
+        if past is not None:
+            projected, uv, distances = past[0].project_to_face_many(face_id, points)
+            return projected, past[1].to_stored(uv), distances
         if isinstance(evaluable, Cone) or isinstance(face.surface, Cylinder) or type(face.surface) is Cone:
             from .r4_trim_membership import trim_membership_enabled
             if trim_membership_enabled():
@@ -8761,6 +8800,9 @@ class GeometryModel:
         from .r4_angular_patch import require_trim_decision_frame
         evaluable = face.parameterization if face.parameterization is not None else face.surface
         require_trim_decision_frame(evaluable, face_id)
+        past = self._past_patch(face_id) if type(evaluable) in (Cylinder, Cone) else None
+        if past is not None:
+            return past[0].face_contains_uv(face_id, past[1].to_cover(candidate))
         if isinstance(evaluable, Cone) or isinstance(face.surface, Cylinder) or type(face.surface) is Cone:
             from .r4_trim_membership import (
                 ConeTrim, CylinderTrim, TrimMembershipRefusal, certificate_for, trim_membership_enabled,
@@ -8910,7 +8952,9 @@ class GeometryModel:
         hit testing, and planar export. Curves are sampled deterministically;
         straight segments contribute only their start vertex. On a ``Plane``
         whose unit square does not reach round the face the coordinates go
-        below 0 and above 1 (``origin + u*u_vector + v*v_vector`` has no end).
+        below 0 and above 1 (``origin + u*u_vector + v*v_vector`` has no end),
+        and so they do on a ``Cylinder`` or ``Cone`` whose stored height or
+        sweep does not reach round it.
         """
 
         face = self._require_face(face_id)
@@ -8964,6 +9008,10 @@ class GeometryModel:
             )
 
         evaluable = face.parameterization if face.parameterization is not None else face.surface
+        past = self._past_patch(face_id) if type(evaluable) in (Cylinder, Cone) else None
+        if past is not None:
+            return tuple(past[1].to_stored(loop) if len(loop) else loop
+                         for loop in past[0].face_trim_loops_uv(face_id, curve_samples=count))
 
         def polygon(loop: Sequence[OrientedEdge]) -> np.ndarray:
             points: List[np.ndarray] = []
