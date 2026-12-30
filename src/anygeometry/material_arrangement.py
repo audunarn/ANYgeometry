@@ -6324,8 +6324,9 @@ def _walk_cycles(edges, endpoints_by_edge, outgoing, check, visit):
                 raise GeometryError("arrangement half-edge cycle is inconsistent")
             if len(chain) < 2 or len({edge_id for edge_id, _ in chain}) != len(chain):
                 # Bridges indicate an unresolved interior endpoint; returning
-                # an accepted face with a retraced boundary is prohibited.
-                if len(chain) > 2:
+                # an accepted face with a retraced boundary is prohibited,
+                # and so is a face without a trace that joins nothing.
+                if len(chain) > 1:
                     raise GeometryError(_UNRESOLVED_BRIDGE)
                 continue
             visit(tuple(chain))

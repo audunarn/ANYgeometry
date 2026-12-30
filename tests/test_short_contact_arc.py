@@ -1,0 +1,129 @@
+"""A plate that dips a little past the end of a wall touches it along a short arc: both are joined along it, or the plan refuses.
+
+The parameter error of a point on an arc grows as 1/sweep. The end of a short arc was found twice, as the end and as a
+station beside it, so the free end of the arc in the plate was taken for a crossing and got no seams; the plate then
+stayed whole, without a message, while the wall was cut along the arc.
+"""
+import math
+
+import numpy as np
+import pytest
+
+from anygeometry import GeometryModel, apply_intersections, plan_intersections
+from anygeometry.arrangement_geometry import LinePath, point_parameters
+from anygeometry.entities import OrientedEdge
+from anygeometry.errors import GeometryError
+from anygeometry.exact_curves import EllipticArc
+from anygeometry.material_arrangement import ArrangementPath, MaterialDomain, arrange_material
+from anygeometry.surfaces import Cone, Cylinder, Plane
+
+TOLERANCE = 1e-9
+SLOPE = .2
+
+
+def frame(seed):
+    """A turned and shifted frame: the fault needs the rounding of ordinary coordinates."""
+    rng = np.random.default_rng(seed)
+    turn = np.linalg.qr(rng.normal(size=(3, 3)))[0]
+    turn[:, 2] *= np.sign(np.linalg.det(turn))
+    return turn, rng.normal(size=3)
+
+
+def wall_and_plate(seed, *, cone=False, top=False, backwards=False, short=0., dip=1e-7, two=False):
+    """A wall (or two that share a ruling inside the contact) and a plate that dips ``dip`` past its end."""
+    turn, origin = frame(seed)
+    radius, height, sweep = 1.3, 1.1, 1.7
+    other = radius + (.35 if cone else 0.)
+    at = .45 * sweep
+    end = other if top else radius
+    half = math.sqrt(2 * dip / (SLOPE * end))              # half the angle of the contact
+    cuts = (0., at + .4 * half, sweep) if two else (0., sweep)
+
+    def place(x, y, z):
+        return tuple(map(float, origin + turn @ np.array((x, y, z))))
+
+    def size(z):
+        return radius + (other - radius) * z / height
+
+    model = GeometryModel()
+    points = {(i, z): model.add_point(*place(size(z) * math.cos(a), size(z) * math.sin(a), z))
+              for i, a in enumerate(cuts) for z in (0., height)}
+    rulings = [model.add_line(points[i, 0.], points[i, height]) for i in range(len(cuts))]
+    walls = []
+    for i, (first, last) in enumerate(zip(cuts, cuts[1:])):
+        def arc(z):
+            u, v = (tuple(map(float, turn[:, k] * size(z))) for k in (0, 1))
+            if backwards:
+                return model.add_curve(points[i + 1, z], points[i, z],
+                                       EllipticArc(place(0, 0, z), u, v, last, first - last))
+            return model.add_curve(points[i, z], points[i + 1, z],
+                                   EllipticArc(place(0, 0, z), u, v, first, last - first))
+        low, high = (0., height - short) if top else (short, height)
+        chart = (place(0, 0, low), turn[:, 2], turn[:, 0])
+        angles = (high - low, first, last - first)
+        surface = Cone(*chart, size(low), size(high), *angles) if cone else Cylinder(*chart, radius, *angles)
+        walls.append(model.add_face_from_loop([
+            OrientedEdge(arc(0.), not backwards), OrientedEdge(rulings[i + 1], True),
+            OrientedEdge(arc(height), backwards), OrientedEdge(rulings[i], False)], surface=surface))
+
+    def corner(x, y):
+        rise = dip + SLOPE * (x * math.cos(at) + y * math.sin(at) - end)
+        return place(x, y, height - rise if top else rise)
+
+    plate = model.add_plate(model.add_points([corner(x, y) for x, y in ((-9, -9), (9, -9), (9, 9), (-9, 9))]))
+    return model, walls, plate
+
+
+def joint(model, walls, plate):
+    """The number of edges that a flat and a curved face share after the plan is applied."""
+    handles = [model.handle("face", face) for face in (*walls, plate)]
+    apply_intersections(model, plan_intersections(model, handles, policy="connect"), policy="connect")
+    uses = {}
+    for face in model.faces.values():
+        for loop in (face.loop, *face.holes):
+            for use in loop:
+                uses.setdefault(use.edge, set()).add(type(face.surface) is Plane)
+    return sum(len(kinds) == 2 for kinds in uses.values())
+
+
+@pytest.mark.parametrize("sweep", [3e-2, 1e-3, 1e-5, 1e-7])
+def test_the_end_of_a_short_arc_is_one_parameter(sweep):
+    for seed in range(40):
+        turn, origin = frame(seed)
+        arc = EllipticArc(tuple(origin), tuple(1.3 * turn[:, 0]), tuple(1.3 * turn[:, 1]), .3 + .1 * seed, sweep)
+        for end in (0., 1.):
+            assert point_parameters(arc, arc.evaluate(end), tolerance=TOLERANCE) == (end,)
+            assert point_parameters(arc.subcurve(1., 0.), arc.evaluate(end), tolerance=TOLERANCE) == (1. - end,)
+
+
+def test_a_station_farther_than_the_tolerance_from_the_end_is_kept():
+    arc = EllipticArc((0., 0., 0.), (1., 0., 0.), (0., 1., 0.), 0., 1e-3)
+    for step in (2e-9, 1e-7):                              # lengths along the arc
+        parameter = step / 1e-3
+        found = point_parameters(arc, arc.evaluate(parameter), tolerance=TOLERANCE)
+        assert len(found) == 1 and abs(found[0] - parameter) < 1e-9
+    circle = EllipticArc((0., 0., 0.), (1., 0., 0.), (0., 1., 0.))
+    assert point_parameters(circle, (1., 0., 0.), tolerance=TOLERANCE) == (0., 1.)   # the closed curve lies between
+
+
+@pytest.mark.parametrize("options", [
+    dict(), dict(backwards=True), dict(top=True), dict(short=1e-3), dict(cone=True), dict(cone=True, top=True),
+    dict(cone=True, backwards=True, short=1e-3), dict(two=True), dict(two=True, cone=True, top=True),
+], ids=lambda options: "-".join(options) or "fitting")
+def test_a_short_contact_joins_wall_and_plate(options):
+    for seed in range(2):
+        for dip in (3e-8, 1e-7):
+            model, walls, plate = wall_and_plate(seed, dip=dip, **options)
+            assert joint(model, walls, plate) >= len(walls), (seed, dip)
+
+
+def test_an_edge_that_joins_nothing_is_refused(monkeypatch):
+    """Whatever leaves a trace without seams, the face is not returned as if there were no trace."""
+    from anygeometry import material_arrangement
+    monkeypatch.setattr(material_arrangement, "_add_exact_planar_seams", lambda *arguments, **options: 0)
+    corners = ((0., 0., 0.), (4., 0., 0.), (4., 4., 0.), (0., 4., 0.))
+    outline = tuple(ArrangementPath(LinePath(a, b)) for a, b in zip(corners, (*corners[1:], corners[0])))
+    domain = MaterialDomain(1, Plane((0., 0., 0.), (4., 0., 0.), (0., 4., 0.)), (outline,))
+    trace = ArrangementPath(EllipticArc((2., 2., 0.), (1., 0., 0.), (0., 1., 0.), 0., .5), owners=(1, 2))
+    with pytest.raises(GeometryError, match="unresolved bridge"):
+        arrange_material(domain, (trace,), tolerance=TOLERANCE)
