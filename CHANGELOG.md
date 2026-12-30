@@ -10,10 +10,13 @@ All notable user-visible changes to ANYgeometry are documented here.
   walls of about a metre). Three causes: the end of a short arc was found twice, as the end and as a station beside it, and was taken for a
   crossing; a short circular joint was compared through the circle of three rounded points, which is another circle, and was stored twice; the same
   for a short piece of a divided rim. **Changed result:** these contacts are joined, also many that were refused with `arrangement contains an
-  unresolved bridge`. A new joint so short that three points do not give its circle is stored as an `EllipticArc` instead of an `Arc`. **Refused:**
+  unresolved bridge`. A new joint so short that three points do not give its circle is stored as an `EllipticArc` instead of an `Arc`. The same for a plate that
+  passes inside the rim of a hole closer than the tolerance: between the two points where its joint meets the rim it now uses the edge of the
+  rim (it had an edge of its own there, 3 to 90 micrometres long). **Refused:**
   a contact that would still be left out of a face, which was returned undivided or with a hole beside the joint: `arrangement contains an
   unresolved bridge`, `a cell beside a joint is too small for the tolerances of this face` (joints of a millimetre on a face of kilometres, or in
-  a model in millimetres on a face of metres) or `a joint did not become one edge of both of its faces`.
+  a model in millimetres on a face of metres) or `a joint did not become one edge of both of its faces`
+  (also any two faces that would hold different edges with the same ends on one place).
 - **Faster, same results:** `plan_intersections(..., reuse=store)` now also remembers the pairs of neighbouring patches of one cylinder,
   cone or extruded wall. They were calculated again on every call, because their answer depends on whether the two faces are on one sheet;
   that is now part of the key. After a small edit of a pipe with 240 patches and 54 members the plan takes 2.4 s instead of 68 s. The first

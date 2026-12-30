@@ -12,11 +12,12 @@ import pytest
 
 from anygeometry import GeometryModel, apply_intersections, plan_intersections
 from anygeometry.arrangement_geometry import LinePath, freeze_edge, point_parameters
-from anygeometry.entities import OrientedEdge
+from anygeometry.entities import EntityRef, OrientedEdge
 from anygeometry.errors import GeometryError
 from anygeometry.exact_curves import EllipticArc
 from anygeometry.material_arrangement import (ArrangementCell, ArrangementPath, MaterialArrangement, MaterialDomain,
                                               arrange_material)
+from anygeometry.operations import punch_hole
 from anygeometry.surfaces import Cone, Cylinder, Plane
 from anygeometry.tolerance import TolerancePolicy
 
@@ -313,5 +314,77 @@ def test_only_a_piece_with_a_proven_distance_takes_the_place_of_another():
     assert not _takes_place_of(arc, arc, TOLERANCE)                                  # two arcs: no bound
     flat = EllipticArc((0., 0., 0.), (1., 0., 0.), (0., 1e-10, 0.), -.1, 2.1)        # its middle is not over the middle of its chord
     assert not _takes_place_of(flat, LinePath(tuple(flat.evaluate(0.)), tuple(flat.evaluate(1.))), TOLERANCE)
+    for height, taken in ((9e-10, True), (1.1e-9, False)):                          # up to the tolerance, not beyond
+        bow = EllipticArc((0., 0., 0.), (1., 0., 0.), (0., 1., 0.), 0., math.sqrt(8 * height))
+        assert _takes_place_of(bow, LinePath(tuple(bow.evaluate(0.)), tuple(bow.evaluate(1.))), TOLERANCE) == taken
     turn = EllipticArc((0., 0., 0.), (1e-10, 0., 0.), (0., 1e-10, 0.), 0., 6.)
     assert not _takes_place_of(turn, LinePath(tuple(turn.evaluate(0.)), tuple(turn.evaluate(1.))), TOLERANCE)
+
+
+def loose_edges(model):
+    """Pairs of edges on one place, with the same ends, that no face uses both of."""
+    users, spans = {}, {}
+    for face in model.faces.values():
+        for loop in (face.loop, *face.holes):
+            for use in loop:
+                users.setdefault(use.edge, set()).add(face.id)
+    for edge in users:
+        spans.setdefault(frozenset((model.edges[edge].start, model.edges[edge].end)), []).append(edge)
+    return [(a, b) for same in spans.values() for i, a in enumerate(same) for b in same[:i] if not users[a] & users[b]
+            and np.linalg.norm(freeze_edge(model, a).evaluate(.5) - freeze_edge(model, b).evaluate(.5)) <= TOLERANCE]
+
+
+def plate_across_a_hole(seed, inside, *, start=-4., second_hole=False):
+    """A plate whose joint runs ``inside`` within the rim of a hole of radius 1: the rim is nearer than the tolerance there."""
+    turn, origin = frame(seed)
+
+    def place(x, y, z):
+        return tuple(map(float, origin + turn @ np.array((x, y, z))))
+
+    model = GeometryModel()
+    flat = model.add_plate(model.add_points([place(x, y, 0.) for x, y in ((-3, -3), (3, -3), (3, 3), (-3, 3))]))
+    punch_hole(model, flat, place(0., 0., 0.), 1.)
+    y = 1. - inside
+    if second_hole:
+        other = model.add_plate(model.add_points([place(x, y, z) for x, z in ((-3, -3), (3, -3), (3, 3), (-3, 3))]))
+        punch_hole(model, other, place(0., y, 1.), y)
+    else:
+        model.add_plate(model.add_points([place(x, y, z) for x, z in ((start, -1), (4, -1), (4, 1), (start, 1))]))
+    return model
+
+
+@pytest.mark.parametrize("inside, options", [(1e-11, {}), (6e-10, {}), (9e-10, {}), (1e-10, {"start": -.5}), (9e-10, {"start": -.5})])
+def test_the_rim_of_a_hole_is_the_edge_of_a_plate_that_passes_within_the_tolerance(inside, options):
+    """The joint stops where it meets the rim. Between these points (9 to 85 micrometre) the plate had a seam of its own."""
+    joined = 0
+    for seed in range(3):
+        model = plate_across_a_hole(seed, inside, **options)
+        try:
+            apply_intersections(model, plan_intersections(model, [model.handle("face", f) for f in sorted(model.faces)], policy="connect"),
+                                policy="connect")
+        except GeometryError:
+            continue
+        assert not loose_edges(model)
+        shared = [edge for edge in model.edges if len(model.faces_using_edge(edge)) == 3]
+        for edge in shared:                       # it is a rim and a joint, not a seam that a mesher may take away
+            assert "intersection_decomposition_seam" not in model.tags_for(EntityRef("edge", edge))
+        joined += bool(shared)
+    assert joined
+
+
+@pytest.mark.parametrize("inside", [1e-12, 1e-11, 1e-10, -3e-10])
+def test_two_rims_that_pass_within_the_tolerance_are_never_loose(inside):
+    """Two arcs in two planes: no bound is proven, so the call is refused where they do not become one edge."""
+    refused = 0
+    for seed in range(3):
+        model = plate_across_a_hole(seed, inside, second_hole=True)
+        before = model.revision
+        try:
+            apply_intersections(model, plan_intersections(model, [model.handle("face", f) for f in sorted(model.faces)], policy="connect"),
+                                policy="connect")
+        except GeometryError as error:
+            refused += "did not become one edge" in str(error)
+            assert model.revision == before
+            continue
+        assert not loose_edges(model)
+    assert refused

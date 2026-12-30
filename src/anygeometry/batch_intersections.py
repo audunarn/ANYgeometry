@@ -908,15 +908,24 @@ def _takes_place_of(first, second, tolerance):
     """Whether a straight piece and an arc (or another straight piece) have the same ends and lie within the tolerance.
 
     An arc of less than half a turn is C + cos(h) M + sin(h) N, h from -H to H: no point is farther from its chord
-    than its middle is from the middle of the chord, (1 - cos H) |M|. Other pairs of curves have no such bound here
-    and are not decided."""
+    than its middle is from the middle of the chord, (1 - cos H) |M|. With ends e and middles m apart the curves are
+    then within m + 2e of each other. Other pairs of curves have no such bound here and are not decided."""
     line, other = (first, second) if type(first) is LinePath else (second, first)
     if type(line) is not LinePath or not (
             type(other) is LinePath or type(other) is EllipticArc and abs(other.sweep_angle) <= 3.):
         return False
     one, two = (curve.evaluate(np.asarray((0., 1., .5))) for curve in (line, other))
-    return bool(np.linalg.norm(one[2]-two[2]) <= .25*tolerance and any(
-        np.linalg.norm(one[:2]-ends, axis=1).max() <= .25*tolerance for ends in (two[:2], two[1::-1])))
+    return bool(np.linalg.norm(one[2]-two[2])+2*min(
+        np.linalg.norm(one[:2]-ends, axis=1).max() for ends in (two[:2], two[1::-1])) <= tolerance)
+
+
+def _on_one_place(first, second, tolerance):
+    """Whether two pieces with the same ends seem to lie within the tolerance of each other; only used to refuse."""
+    stations = np.asarray((.25, .5, .75))
+    one, two = first.evaluate(stations), second.evaluate(stations)
+    return bool(min(np.linalg.norm(one-other, axis=1).max() for other in (two, two[::-1])) <= tolerance
+                or any(all(point_parameters(curve, point, tolerance=tolerance) for point in points)
+                       for curve, points in ((first, two), (second, one))))
 
 
 def _normalise_cells(arrangement):
@@ -5100,6 +5109,13 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
                     raise GeometryError("oblique cap path lacks its original rational edge or split descendant")
             else:
                 candidates = [edge_id for edge_id in incident if _coincident(curve,edge_curves[edge_id],tolerance)]
+            seam = path.decomposition
+            if seam and not candidates:
+                # The rim of another face can pass a joint closer than the tolerance: the joint stops at the rim, and
+                # the seam between its two parts lies on the rim. It is that edge, or the faces would be loose there.
+                candidates = [edge_id for edge_id in incident if face_id not in model.faces_using_edge(edge_id)
+                              and _takes_place_of(curve,edge_curves[edge_id],tolerance)]
+                seam = not candidates
             if candidates:
                 edge_id = min(candidates)
                 if _edge_preimage_draft is not None and len(candidates) > 1:
@@ -5148,7 +5164,7 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
             edge_curves.setdefault(edge_id, freeze_edge(model, edge_id))
             if path.owners:
                 joint_ids.add(edge_id)
-            if path.decomposition:
+            if seam:
                 model.tag(EntityRef("edge", edge_id), "intersection_decomposition_seam")
             return OrientedEdge(edge_id, model.edges[edge_id].start == start)
 
@@ -5156,6 +5172,7 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
         exact_contacts = {}
         certified_cells = []
         joint_faces = {}
+        cell_edges = {}
         for arrangement in plan.arrangements:
             check()
             tolerance = arrangement.world_tolerance
@@ -5168,6 +5185,8 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
             else:
                 mapping = {index: edge(path, arrangement.face_id,index) for index, path in enumerate(arrangement.paths)}
             held = {mapping[index].edge for cell in arrangement.cells for loop in (cell.outer, *cell.holes) for index, _ in loop}
+            for edge_id in held:
+                cell_edges[edge_id] = min(tolerance, cell_edges.get(edge_id, tolerance))
             for index, path in enumerate(arrangement.paths):
                 if path.owners:
                     joint_faces.setdefault(mapping[index].edge, (path.owners, set()))[1].add(arrangement.face_id)
@@ -5273,6 +5292,20 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
                 joint_ids.add(apply_cone_interior_contact(model,cone_contact,children,check))
         if any(owner in tolerances_by_face and owner not in used for owners, used in joint_faces.values() for owner in owners):
             raise GeometryError("a joint did not become one edge of both of its faces")
+        # Whatever the cause: two faces that hold different edges on one place, with the same ends, are loose there.
+        # (One face that holds both has a thin cell between them.)
+        spans = {}
+        for edge_id in sorted(cell_edges):
+            if edge_id in model.edges:
+                spans.setdefault(frozenset((model.edges[edge_id].start, model.edges[edge_id].end)), []).append(edge_id)
+        for same in spans.values():
+            for position, first in enumerate(same):
+                for second in same[:position]:
+                    check()
+                    faces = set(model.faces_using_edge(first)), set(model.faces_using_edge(second))
+                    if faces[0] and faces[1] and not faces[0] & faces[1] and _on_one_place(
+                            edge_curves[first], edge_curves[second], min(cell_edges[first], cell_edges[second])):
+                        raise GeometryError("a joint did not become one edge of both of its faces")
         if cone_interiors:
             raise GeometryError("paired cone graph is missing its two-cell arrangement")
         if any(set(owners)!={pair[0],pair[1]} for pair,owners in notched_caps.items()):
