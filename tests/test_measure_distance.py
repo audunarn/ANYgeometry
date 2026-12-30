@@ -13,7 +13,7 @@ import warnings
 import numpy as np
 import pytest
 
-from anygeometry import EntityRef, GeometryError, GeometryModel, Plane, measure
+from anygeometry import EntityRef, GeometryError, GeometryModel, Plane, TolerancePolicy, measure
 from anygeometry.entities import OrientedEdge
 from anygeometry.exact_curves import EllipticArc
 from anygeometry.extrusions import BezierDirectrix
@@ -118,7 +118,40 @@ class _Built:
             assert made.value == pytest.approx(expected, rel=0., abs=slack * self.tol)
             p, q = (np.asarray(w) for w in made.witnesses)
             assert float(np.linalg.norm(p - q)) == pytest.approx(made.value, rel=0., abs=slack * self.tol)
+            for reference, point in ((first, p), (second, q)):
+                _assert_on(self.model, reference, point, slack * self.tol)
         return made
+
+
+def _assert_on(model, reference, point, tol):
+    """A witness is on its entity; on a face only that it is on the plane or the cylinder, not that it is in the trim."""
+
+    if reference.kind == "vertex":
+        away = np.linalg.norm(point - model.vertex_position(reference.id))
+    elif reference.kind == "edge":
+        line = np.asarray(model.sample_edge(reference.id, np.linspace(0., 1., 2001)))
+        start, step = line[:-1], np.diff(line, axis=0)
+        t = np.clip(np.sum((point - start) * step, axis=1) / np.sum(step * step, axis=1), 0., 1.)
+        away = np.linalg.norm(start + t[:, None] * step - point, axis=1).min()
+        # Half the sagitta of one of the 2000 chords, and nothing for a straight line.
+        tol = tol + np.linalg.norm(line[1000] - .5 * (line[999] + line[1001])) * 2.
+    else:
+        face = model.faces[reference.id]
+        if isinstance(face.surface, (Cylinder, Cone)):
+            return
+        ring = np.array([model.vertex_position(v) for use in face.loop
+                         for v in (model.edges[use.edge].start, model.edges[use.edge].end)])
+        ring = np.vstack([ring, *(model.sample_edge(use.edge, np.array((.3, .6))) for use in face.loop)])
+        away = abs(np.linalg.svd(ring - ring.mean(axis=0), full_matrices=False)[2][2] @ (point - ring.mean(axis=0)))
+    assert away <= tol
+
+
+def test_the_check_of_the_witnesses_sees_one_that_is_off_its_entity():
+    build = _Built()
+    for reference in (build.vertex((0, 0, 0)), build.line((0, 0, 0), (1, 0, 0)), build.plate(RECTANGLE)):
+        _assert_on(build.model, reference, np.zeros(3), 1e-9)
+        with pytest.raises(AssertionError):
+            _assert_on(build.model, reference, np.array((0., 0., 1e-6)), 1e-9)
 
 
 def _approximate(model, a, b, expected, slack=1e-6):
@@ -930,6 +963,41 @@ def test_the_order_of_two_nearly_coaxial_arcs_does_not_matter():
     one, other = measure(model, edges), measure(model, edges[::-1])
     assert one.accuracy == other.accuracy == "exact" and one.value == other.value
     assert abs(one.value - math.hypot(.5, 2.)) <= 1e-9 and one.witnesses == other.witnesses[::-1]
+
+
+def test_very_small_numbers_are_not_lost():
+    """0 for two vertices 1e-200 apart, and 1e-82 for two lines that cross: the squares underflow."""
+
+    model = GeometryModel(tolerance=TolerancePolicy(length=1e-220))
+    made = measure(model, [EntityRef("vertex", model.add_point(x, 0, 0)) for x in (0., 1e-200)])
+    assert (made.accuracy, made.value) == ("exact", 1e-200)
+    model = GeometryModel(tolerance=TolerancePolicy(length=1e-96))
+    s = 1e-82
+    made = measure(model, [EntityRef("edge", model.add_line(model.add_point(-x, -y, 0), model.add_point(x, y, 0)))
+                           for x, y in ((s, 0), (0, s))])
+    assert made.accuracy == "approximate"
+
+
+@pytest.mark.parametrize("round_hole", [True, False])
+def test_a_small_hole_in_a_large_sampled_plate(round_hole):
+    """0 for a point in the hole: near the short sides of its polygon a point counted as on the plate."""
+
+    size = 100.
+    build = _Built()
+    c = np.array((size * 12.5 / 24, size * 12.5 / 24, 0.))
+    if round_hole:
+        hole, expected = build.ring(c, .002), .002
+    else:
+        a, b = np.array((1., 1., 0.)) / math.sqrt(2.), np.array((-1., 1., 0.)) / math.sqrt(2.)
+        hole = build.loop([c + s * a + t * b for s, t in ((-.066, -.0004), (.062, -.0004), (.062, .0004), (-.066, .0004))])
+        expected = .0004
+    corners = [(0, 0, 0), (size, 0, 0), (size, size, 0), (0, size, 0)]
+    ids = [build.point(p) for p in corners]
+    first = build.model.add_curve(*ids[:2], NurbsCurve(1, (0, 0, 1, 1), corners[:2]))
+    face = build.model.add_face([first] + [build.model.add_line(ids[k], ids[(k + 1) % 4]) for k in (1, 2, 3)],
+                                surface=Plane((0, 0, 0), (size, 0, 0), (0, size, 0)))
+    trim_face(build.model, face, [[OrientedEdge(e, True) for e in hole]])
+    _approximate(build.model, build.vertex(c), EntityRef("face", face), expected, slack=1e-9)
 
 
 # ------------------------------------------------------------------ against an independent truth

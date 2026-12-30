@@ -1225,7 +1225,7 @@ def _distance(geometry: GeometryModel, first: EntityRef, second: EntityRef) -> M
         f"the distance between {first.kind} {first.id} and {second.kind} {second.id}")
     with np.errstate(all="ignore"):
         value = float(np.linalg.norm((np.asarray(a) - np.asarray(b))[None, None, :], axis=2)[0, 0])
-    if not np.isfinite(value):              # the square of a large difference, or the difference itself
+    if not 1e-150 < value < np.inf:         # the square of a very large or a very small difference is lost
         value = math.dist(a, b)
     if not np.isfinite(value):
         raise GeometryError(f"cannot measure the distance between {first.kind} {first.id} and "

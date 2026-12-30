@@ -119,7 +119,10 @@ class _Inside:
         return np.asarray(self.geometry.evaluate_face_many(self.face_id, uv), dtype=float).reshape(-1, 3)
 
     def _kept(self, uv):
-        return uv[self.geometry._points_in_face_trim(uv, tuple(self.loops))]  # noqa: SLF001
+        inside = _within(uv, self.loops[0])
+        for hole in self.loops[1:]:
+            inside &= ~_within(uv, hole)
+        return uv[inside]
 
     def grid(self):
         for count in (_GRID, 5 * _GRID):            # the finer one for a trim that is narrow in its own box
@@ -169,7 +172,11 @@ class _Inside:
         try:
             shown = self.geometry.face_normal(self.face_id, u, v)
         except GeometryError:           # far off, the differences it is read by are lost
+            shown = np.zeros(3)
+        if not abs(float(np.linalg.norm(shown)) - 1.0) <= 1e-9:
             shown = self.geometry.face_normal_many(self.face_id, ((u, v),))[0]
+        if not abs(float(np.linalg.norm(shown)) - 1.0) <= 1e-9:
+            raise GeometryError(f"the numbers of face {self.face_id} are too large or too small to compute a normal with")
         if self.surface is None:
             return shown
         self.confirm(at)
@@ -199,10 +206,7 @@ class _Inside:
 
 
 class _InPlane(_Inside):
-    """The inside of a flat face, along two directions of its plane and in parts of its size.
-
-    The polygon test counts what is within 1e-10 of a side as inside.
-    """
+    """The inside of a flat face, along two directions of its plane and in parts of its size."""
 
     def __init__(self, geometry, face_id, origin, axes, size, loops):
         self.geometry, self.face_id, self.origin, self.axes, self.size = geometry, face_id, origin, axes, size
@@ -273,6 +277,24 @@ def _off_surface(surface, points, limit) -> float:
     else:
         return np.inf
     return float(np.max(np.abs(away)))
+
+
+def _within(points, polygon):
+    """Which points are inside a polygon, by parity.
+
+    The model's own test also takes what is near a side, and nearer the shorter the side is: millimetres into a
+    small hole of a large plate. The edges are sampled themselves, so nothing is needed on them.
+    """
+
+    a, b = polygon, np.roll(polygon, -1, axis=0)
+    rise = b[:, 1] - a[:, 1]
+    slope = (b[:, 0] - a[:, 0]) / np.where(rise != 0.0, rise, 1.0)
+    inside = []
+    for part in np.array_split(points, 1 + len(points) * len(polygon) // 200_000):
+        x, y = part[:, :1], part[:, 1:]
+        crosses = ((a[:, 1] > y) != (b[:, 1] > y)) & (x < a[:, 0] + (y - a[:, 1]) * slope)
+        inside.append(np.count_nonzero(crosses, axis=1) % 2 == 1)
+    return np.concatenate(inside)
 
 
 def _off_lines(points, lines):

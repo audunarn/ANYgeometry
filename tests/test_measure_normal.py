@@ -295,7 +295,7 @@ def test_a_crease_of_the_map_leaves_no_exact_normal():
 
     model = GeometryModel()
     face = EntityRef("face", _unit_square(model))
-    for xs, zs in (((0, .5 - 1e-6, .5 + 1e-6, 1), (0, 0, 1e-10, 0)), ((0, .3, .6, 1), (0, 0, 1e-10, 0))):
+    for xs, zs in (((0, .5 - 1e-6, .5 + 1e-6, 1), (0, 0, 1e-10, 0)), ((0, .5 - 1e-10, .5 + 1e-10, 1), (0, 0, 1e-15, 0)), ((0, .3, .6, 1), (0, 0, 1e-10, 0))):
         model.set_face_parameterization(face.id, NurbsSurface(
             1, 2, (0, 0, .49, .51, 1, 1), (0, 0, 0, 1, 1, 1),
             tuple(((x, 0, 0), (x, .5, z), (x, 1, 0)) for x, z in zip(xs, zs))))
@@ -304,6 +304,40 @@ def test_a_crease_of_the_map_leaves_no_exact_normal():
             continue
         with pytest.raises(GeometryError, match="cannot measure the normal"):
             measure(model, face, quantity="normal")
+
+
+def test_nearly_parallel_directions_leave_no_exact_normal():
+    """1.7e-5 off: the cross product of the two directions of the plane cancels."""
+
+    model = GeometryModel()
+    u = np.array((.9, 1.1, 1.3))
+    v = -u + 1e-12 * np.array((1, 2, 4))
+    normal = np.cross(u, u + v)
+    normal /= np.linalg.norm(normal)
+    a = u / np.linalg.norm(u)
+    b = np.cross(normal, a)
+    ids = [model.add_point(*(4e-7 * (x * a + y * b))) for x, y in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+    face = model.add_face([model.add_line(p, q) for p, q in zip(ids, ids[1:] + ids[:1])],
+                          surface=Plane(tuple(-(u + v) / 2), tuple(u), tuple(v)))
+    made = measure(model, EntityRef("face", face), quantity="normal")
+    assert made.accuracy == "approximate" and "nearly parallel" in made.note
+
+
+@pytest.mark.parametrize("size", [1e90, 1e150])
+def test_a_normal_is_a_unit_vector_or_refused(size):
+    """(0, 0, 0): the length of the cross product overflows."""
+
+    model = GeometryModel()
+    p = ((0, 0, 0), (size, 0, 0), (size, size, size / 4), (0, size, 0))
+    ids = [model.add_point(*x) for x in p]
+    face = model.add_face([model.add_line(a, b) for a, b in zip(ids, ids[1:] + ids[:1])],
+                          surface=RuledSurface(p[:2], p[3:1:-1]))
+    try:
+        made = measure(model, EntityRef("face", face), quantity="normal")
+    except GeometryError as error:
+        assert "cannot measure the normal of face" in str(error)
+    else:
+        np.testing.assert_allclose(made.value, np.array((-1, -1, 8)) / math.sqrt(66), atol=1e-6)
 
 
 def test_a_sampled_normal_is_that_of_the_stored_plane():
