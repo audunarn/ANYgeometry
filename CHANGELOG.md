@@ -4,6 +4,8 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Changed limit, same results:** the planner may record up to 120,000 objects of its own code instead of 100,000 before it runs without worker
+  processes (owner decision 333, 2026-12-30). It records 98,615 now. A test fails at 108,000.
 - **Faster, same results:** `plan_intersections(..., reuse=store)` now also remembers the pairs of neighbouring patches of one cylinder,
   cone or extruded wall. They were calculated again on every call, because their answer depends on whether the two faces are on one sheet;
   that is now part of the key. After a small edit of a pipe with 240 patches and 54 members the plan takes 2.4 s instead of 68 s. The first
