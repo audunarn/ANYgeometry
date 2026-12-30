@@ -520,19 +520,19 @@ def _discard_equivalent_unpublished_owners(working,original,discarded,roles,*,
             working.remove_part(part.id)
 
 
-def _transfer_regenerated_structural_owners(working,original,retired,roles,directions):
+def _transfer_regenerated_structural_owners(working,original,retired,roles,directions,moved=()):
     """Keep structural identity across unambiguous changed output roles.
 
     Generator replay creates unpublished structural duplicates. Exact closure
     roles identify those duplicates independently of coordinates; the retained
-    owners then acquire the changed geometry. Normal attachment/removal guards
+    owners then acquire the changed geometry; ``moved`` references have it already. Normal attachment/removal guards
     continue to refuse any relation lacking a qualified parameter remap.
     """
     from dataclasses import replace
     from .structural import Orientation
     retired=set(retired)
     reverse={}
-    for old in retired:
+    for old in retired.difference(moved):
         selected=roles.get(old,())
         if len(selected)==1 and selected[0].kind==old.kind:
             made=selected[0]
@@ -1862,7 +1862,7 @@ class FeatureHistory:
         return kind in _INCREMENTAL_ADDITIVE_FEATURES or kind.startswith("generator.")
 
     def _incremental_start(
-        self, dirty_index: int, registry: FeatureRegistry
+        self, dirty_index: int, registry: FeatureRegistry, geometry: "GeometryModel"
     ) -> tuple[int, bool] | None:
         """Return a safe replay start and whether the suffix needs fresh closure."""
 
@@ -1871,6 +1871,7 @@ class FeatureHistory:
         positions = {
             record.feature_id: index for index, record in enumerate(self._records)
         }
+        from ._cut_lineage import crosses
         while True:
             earlier = start
             for record in self._records[start:]:
@@ -1901,6 +1902,15 @@ class FeatureHistory:
                             # A materialized modifier with a raw topology input
                             # has no exact pre-feature checkpoint to replay.
                             return None
+                if crosses((record,), geometry):
+                    # It divided the plate's edges as well: they are made again too.
+                    for reference in record.inputs["target"]:
+                        for references in self._records[positions[reference.feature_id]].inputs.values():
+                            for edge in references:
+                                if edge.kind == "edge":
+                                    if not isinstance(edge, FeatureOutputRef):
+                                        return None
+                                    earlier = min(earlier, positions[edge.feature_id])
             if earlier == start:
                 return start, force_new
             start = earlier
@@ -2072,7 +2082,9 @@ class FeatureHistory:
         edge_directions: Dict[EntityRef, bool] = {}
         new_by_id = {record.feature_id: record for record in replayed}
         working_history = working.replacement_history()
+        from ._cut_lineage import cut_lineage, drop_loose_tags, move_owners
         try:
+            leads, _, divided = cut_lineage(self._records, new_by_id, geometry, working)
             for (feature_id, key), old_items in previous_outputs.items():
                 new_binding = new_by_id[feature_id].outputs.get(key)
                 descendants = (
@@ -2080,6 +2092,8 @@ class FeatureHistory:
                 )
                 if len(old_items) == len(descendants):
                     for old, new in zip(old_items, descendants):
+                        if old in leads:
+                            continue
                         exact_replacement = working_history.get(old)
                         if exact_replacement == (new,):
                             transition_by_old[old] = exact_replacement
@@ -2095,6 +2109,8 @@ class FeatureHistory:
                         )
                 else:
                     for old in old_items:
+                        if old in leads:
+                            continue
                         same_kind = tuple(
                             item for item in descendants if item.kind == old.kind
                         )
@@ -2106,6 +2122,7 @@ class FeatureHistory:
                 tuple(results),
                 diagnostic=f"cannot preserve feature lineage: {error}",
             )
+        transition_by_old.update(leads)
         transitions = tuple(transition_by_old.items())
 
         kept = _entity_closure_refs(
@@ -2196,11 +2213,15 @@ class FeatureHistory:
             with working.transaction():
                 _discard_equivalent_unpublished_owners(
                     working,geometry,discard_new,discarded_roles)
+                if leads:
+                    move_owners(geometry, working, leads, divided)
                 _transfer_regenerated_structural_owners(
-                    working,geometry,retire_old,transition_by_old,edge_directions)
+                    working,geometry,retire_old,transition_by_old,edge_directions,leads)
                 remove_exact(discard_new)
                 remove_exact(retire_old)
                 working.record_replacements_atomic((*discarded_roles.items(),*pending_transitions))
+                if leads:
+                    drop_loose_tags(working)
         except GeometryError as error:
             return RegenerationReport(
                 False,
@@ -2307,7 +2328,7 @@ class FeatureHistory:
         incremental = (
             None
             if force_full_replay
-            else self._incremental_start(dirty_index, registry)
+            else self._incremental_start(dirty_index, registry, geometry)
         )
         if incremental is not None:
             start, force_new = incremental
@@ -2514,7 +2535,12 @@ class FeatureHistory:
         # to the same old terminal entity.  Iterate in history order and let
         # the latest producer own that transition; otherwise an upstream
         # aggregate output could conflict with the child's more precise slot.
+        from ._cut_lineage import cut_lineage
         try:
+            leads, superseded, _ = cut_lineage(
+                self._records, new_by_id, geometry, working,
+                [EntityRef(kind, int(item["id"])) for kind, name in (("edge", "edges"), ("face", "faces"))
+                 for item in baseline.get(name, ())])
             for (feature_id, key), old_items in previous_outputs.items():
                 new_binding = new_by_id[feature_id].outputs.get(key)
                 descendants = (
@@ -2522,6 +2548,8 @@ class FeatureHistory:
                 )
                 if len(old_items) == len(descendants):
                     for old, new in zip(old_items, descendants):
+                        if old in leads:
+                            continue
                         exact_replacement = working_history.get(old)
                         if exact_replacement == (new,):
                             transition_by_old[old] = exact_replacement
@@ -2537,6 +2565,8 @@ class FeatureHistory:
                         )
                 else:
                     for old in old_items:
+                        if old in leads:
+                            continue
                         same_kind = tuple(
                             item for item in descendants if item.kind == old.kind
                         )
@@ -2548,9 +2578,10 @@ class FeatureHistory:
                 tuple(results),
                 diagnostic=f"cannot preserve feature lineage: {error}",
             )
+        transition_by_old.update(leads)
         transitions = list(transition_by_old.items())
 
-        historical = list(previous_history.items())
+        historical = [item for item in previous_history.items() if item[0] not in superseded]
         try:
             working.record_replacements_atomic((*historical, *transitions))
         except GeometryError as error:

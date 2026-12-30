@@ -572,6 +572,9 @@ def _trim_face_impl(
             if geometry.oriented_end_vertex(current) != geometry.oriented_start_vertex(following):
                 raise GeometryError("inner trim loop is not continuous")
         loops.append(loop)
+    from ._opening_over_edge import require_holes_on_plate
+
+    require_holes_on_plate(geometry, face, loops)
     geometry._put_entity(  # noqa: SLF001
         "face", replace(face, holes=tuple(loops))
     )
