@@ -57,10 +57,11 @@ What the fields mean, for strength or for a mesh, is for the caller to say. Cont
     ends of a straight line are at one angle, and an arc when it is certain to go one way between the
     heights of its ends, and these are one height. A bow or a way back within the tolerance of its plate does not count, as with a straight
     line. As for a flat rectangle, directions and right angles are equal to ``DIRECTION_TOLERANCE`` (1e-7 radians): 1e-7
-    of the length of the line, .4 micrometres on 4 m. Opposite sides differ by at most 1e-4 of the shorter one, in metres
+    of the length of the line, .4 micrometres on 4 m. The lines of a side agree so two by two, from end to end of each of them. Opposite sides differ by at most 1e-4 of the shorter one, in metres
     and in angle; the mean of the two is given.
-  - An arc can be stored as any curve. Not decided, and so no arc, are splines with weights that differ by more than ten times, and
-    curves that are given in the parameters of a surface.
+  - An arc can be stored as a circle, an ellipse, a spline or an exact intersection curve. A spline is judged by its control points, which
+    hold it between them; if these do not decide it, it is no arc. Nor is a curve that is given in the parameters of a surface. A
+    straight line is an arc only where the arc between its ends is as good as straight.
   - Lines that go on in one of these ways are one side, however an arc is divided. ``sides`` has them as before: each curved line is a
     side there, and its ``length`` is that of a polyline, .04 % too short for a quarter of a circle.
   - All plates of the field are on one axis, two by two: their radii within the smallest tolerance of them, the directions of their
@@ -108,21 +109,23 @@ from __future__ import annotations
 import math
 from collections import defaultdict, deque
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from itertools import count
 
 import numpy as np
 
-from .arrangement_geometry import LinePath
+from .arrangement_geometry import BezierPath, LinePath
 from .batch_intersections import IntersectionPlan, _face_arrangement_tolerance
 from .branch_curves import BezierQuadricCurve
 from .errors import GeometryError
-from .exact_curves import EllipticArc
+from .exact_curves import CylinderIntersectionCurve, EllipticArc
 from .extrusions import EllipseDirectrix
 from .intersection_survey import IntersectionSurvey
 from .line_ranges import LineRange
 from .material_arrangement import MaterialDomain
 from .nurbs import CurveOnSurface, NurbsCurve, NurbsSurface
 from .plane_ruled import PlaneRuledSupport
+from .quadric_curves import QuadricIntersectionCurve
 from .serialization import to_dict
 from .surfaces import Cone, Cylinder, ExtrudedSurface, Plane
 
@@ -233,7 +236,8 @@ class PlateDivision:
     def normal(self, point):
         """The unit normal of the surface at a point of it; None when the surface is no plane, cylinder or cone.
 
-        On a cylinder or cone it points away from the axis, whichever way the surface is stored: the hollow side is the other one.
+        On a cylinder or cone it points away from the axis, whichever way the surface is stored: the hollow side is the other one. A point on
+        the axis, as the tip of a cone, has none.
         The normal of the plate itself (:func:`~anygeometry.face_normal`) can point to either side.
         """
         return self._facts.normal(point)
@@ -1283,6 +1287,8 @@ def _rolled(loop, cells, plates, surfaces, curves, size):
             if len(line.points) > 2:
                 angle, circle = _around(line, curves, axes, middle, plates[line.face], first.radius, rounding)
                 circles &= circle
+            elif first.radius * (1. - math.cos(angle / 2)) > plates[line.face].tolerance + rounding:
+                return ()                           # a chord, not an arc
             if not angle or abs(rise) > DIRECTION_TOLERANCE * first.radius * abs(angle) + rounding:
                 return ()
             arc, way = True, angle > 0
@@ -1297,7 +1303,8 @@ def _rolled(loop, cells, plates, surfaces, curves, size):
     if len(sides) != 4 or any(sides[i][0] == sides[i - 1][0] or sides[i][1] == sides[i - 2][1] for i in range(4)):
         return ()
     rulings, arcs = leans                           # a corner differs from a right angle by the sum of the two
-    if max(max(rulings) + max(arcs), -min(rulings) - min(arcs)) > DIRECTION_TOLERANCE:
+    if (max(max(rulings) + max(arcs), -min(rulings) - min(arcs), max(rulings) - min(rulings), max(arcs) - min(arcs))
+            > DIRECTION_TOLERANCE):                 # nor may the lines of a side differ by more
         return ()
     lengths, angles = [], []
     for arc, _way, angle, one, two in sides:
@@ -1331,29 +1338,88 @@ def _around(line, curves, axes, middle, plate, radius, rounding):
             one, two = (tuple(a + math.cos(at) * b + math.sin(at) * c for a, b, c in zip(curve.center, curve.u_vector, curve.v_vector))
                         for at in (curve.start_angle, curve.start_angle + curve.sweep_angle))
             return (angle if math.dist(start, one) <= math.dist(start, two) else -angle), True
-    if isinstance(curve, CurveOnSurface):
-        return None, False
-    # A spline is so many polynomials over a common one, for which the weights stand. Four points for each degree between two knots say
-    # what these do between the points, if the weights are not so uneven that the common one hides it.
-    spline, points = isinstance(curve, NurbsCurve), line.points
-    if spline:
-        if curve.weights is not None and max(curve.weights) > 10 * min(curve.weights):
-            return None, False
-        points = np.concatenate(_traced(line, curves, max(4, (4 * curve.degree - 1).bit_length())))
     axes, middle = np.array(axes), np.array(middle)
-    steps = (np.asarray(points, dtype=float) - middle) @ axes.T
+    if isinstance(curve, (NurbsCurve, BezierPath)):
+        centre = middle - plate._facts._radial(middle.tolist())         # on the axis of its own plate, from which that of the field may part a little
+        return _spline_around(curve, axes, centre, plate._facts.radius, tolerance, start), True
+    if not isinstance(curve, (EllipticArc, CylinderIntersectionCurve, BezierQuadricCurve, QuadricIntersectionCurve)):
+        return None, False
+    # These run evenly, and are on the surfaces that they are the intersection of: the points say which way one goes.
+    steps = (np.array(line.points) - middle) @ axes.T
     turns = np.arctan2(steps[:-1, 0] * steps[1:, 1] - steps[:-1, 1] * steps[1:, 0], np.einsum("ij,ij->i", steps[:-1, :2], steps[1:, :2]))
     total, (low, high) = float(turns.sum()), sorted((steps[0, 2], steps[-1, 2]))
-    low, high = low - tolerance, high + tolerance
-    if np.abs(turns).max() > 1. or np.abs(turns).sum() - abs(total) > 2 * tolerance / radius or not np.all(
-            (steps[:, 2] >= low) & (steps[:, 2] <= high)):
-        return None, False
-    if spline:
-        surface = plate._facts                      # its own, from which that of the field may part a little
-        out = np.asarray(points, dtype=float) - surface.origin
-        out -= np.outer(out @ surface.axis, surface.axis)
-        return (total if np.abs(np.sqrt(np.einsum("ij,ij->i", out, out)) - surface.radius).max() <= tolerance else None), False
-    return (total if _level(curve, axes, middle, low, high) else None), False
+    known = np.abs(turns).sum() - abs(total) <= 2 * tolerance / radius and _level(curve, axes, middle, low - tolerance, high + tolerance)
+    return (total if known else None), False
+
+
+def _spline_around(curve, axes, centre, radius, tolerance, start):
+    """The angle of a spline round the axis through ``centre``, the last of ``axes``, from its end at ``start`` on.
+
+    None when it is not certain to stay on the cylinder, between the heights of its ends and to go one way, within the tolerance. A part of a
+    spline between two knots is as many polynomials as it has coordinates, over a common one, and each of them lies between its control values.
+    """
+    if isinstance(curve, BezierPath):
+        degree, knots, weights, domain = len(curve.controls) - 1, None, None, (0., 1.)
+    else:
+        degree, knots, weights, domain = curve.degree, curve.knots, curve.weights, curve.domain
+    controls = np.ones((len(curve.controls), 4))
+    controls[:, :3] = (np.array(curve.controls, dtype=float) - centre) @ axes.T
+    if weights is not None:
+        controls *= np.array(weights, dtype=float)[:, None]
+    knots = knots or (0.,) * (degree + 1) + (1.,) * (degree + 1)
+
+    def part(low, high, span):
+        """The control values between two parameters of one span."""
+        if low == knots[span - degree + 1] == knots[span] and high == knots[span + 1] == knots[span + degree]:
+            return controls[span - degree:span + 1]
+        found = []
+        for ahead in range(degree + 1):
+            work = controls[span - degree:span + 1].copy()
+            for level in range(degree):
+                at, first = high if level < ahead else low, np.array(knots[span - degree + level + 1:span + 1])
+                share = ((at - first) / (np.array(knots[span + 1:span + degree - level + 1]) - first))[:, None]
+                work = work[:-1] + share * (work[1:] - work[:-1])
+            found.append(work[0])
+        return np.array(found)
+
+    low, high = sorted(domain)
+    stops = [low, *sorted({knot for knot in knots if low < knot < high}), high]
+    left = [(one, two, max(index for index, knot in enumerate(knots[:len(controls)]) if knot <= one), 0) for one, two in zip(stops, stops[1:])]
+    ends = part(*left[0][:3])[0], part(*left[-1][:3])[-1]
+    least, most = sorted(end[2] / end[3] for end in ends)
+    squares, turnings = _product(degree, degree), _product(degree, degree - 1)
+    total, way = 0., 0.
+    while left:
+        one, two, span, halved = left.pop()
+        values = part(one, two, span).tolist()
+        first, last = values[0], values[-1]
+        if abs(math.hypot(first[0], first[1]) / first[3] - radius) > tolerance or not least - tolerance <= first[2] / first[3] <= most + tolerance:
+            return None
+        small, away, turning = tolerance * radius * min(value[3] for value in values) ** 2, [0.] * (2 * degree + 1), [0.] * (2 * degree)
+        for a, b, share in squares:
+            p, q = values[a], values[b]
+            away[a + b] += share * (p[0] * q[0] + p[1] * q[1] - radius * radius * p[3] * q[3])
+        for a, b, share in turnings:
+            p, q, r = values[a], values[b], values[b + 1]
+            turning[a + b] += share * degree * (p[0] * (r[1] - q[1]) - p[1] * (r[0] - q[0]))
+        way = way or math.copysign(1., sum(turning))
+        ahead = [first[axis] / first[3] + last[axis] / last[3] for axis in (0, 1)]
+        if (max(map(abs, away)) <= small and min(way * value for value in turning) >= -small
+                and all(least - tolerance <= value[2] / value[3] <= most + tolerance for value in values)
+                and all(value[0] * ahead[0] + value[1] * ahead[1] > 0. for value in values)):       # on one side of the axis
+            total += math.atan2(first[0] * last[1] - first[1] * last[0], first[0] * last[0] + first[1] * last[1])
+        elif halved == 8:
+            return None
+        else:
+            left += [(one, (one + two) / 2, span, halved + 1), ((one + two) / 2, two, span, halved + 1)]
+    one, two = (math.dist((axes @ (np.array(start) - centre)).tolist(), (end[:3] / end[3]).tolist()) for end in ends)
+    return total if one <= two else -total
+
+
+@lru_cache(maxsize=32)
+def _product(one, two):
+    """How the control values of two polynomials of these degrees make those of their product: ``(a, b, share)``, for the value ``a + b``."""
+    return tuple((a, b, math.comb(one, a) * math.comb(two, b) / math.comb(one + two, a + b)) for a in range(one + 1) for b in range(two + 1))
 
 
 def _level(curve, axes, middle, low, high):

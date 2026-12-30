@@ -9,7 +9,7 @@ import anygeometry as ag
 from anygeometry import GeometryModel, plan_intersections, survey_intersections, to_dict
 from anygeometry.extrusions import EllipseDirectrix
 from anygeometry.nurbs import NurbsCurve
-from anygeometry.plate_fields import DIRECTION_TOLERANCE, FieldLine, PlateDivision, PlateField, _around, plate_fields
+from anygeometry.plate_fields import DIRECTION_TOLERANCE, FieldLine, PlateDivision, PlateField, _around, _spline_around, plate_fields
 from test_intersection_survey import POLICY, beam, operands, plate
 from test_plate_fields import codes, fields, placed
 
@@ -172,10 +172,60 @@ def test_an_arc_that_goes_too_far_and_comes_back_is_none(past):
     shell = Shell(model=placed(1e-3)); assert_none(with_top(shell, spline(shell, (0., past, PITCH), (HIGH, HIGH + 3e-4, HIGH))))
 
 
-def test_a_spline_with_very_uneven_weights_is_not_decided():
-    """What it does between points is not known then."""
+def test_a_spline_with_very_uneven_weights_is_followed_too():
     shell = Shell(); curve = spline(shell, (0., PITCH), HIGH); one, two, three = curve.weights
-    uneven = NurbsCurve(2, curve.knots, curve.controls, (one, two * 30, three * 900)); assert_none(with_top(shell, uneven))
+    uneven = NurbsCurve(2, curve.knots, curve.controls, (one, two * 30, three * 900)); assert_rectangle(with_top(shell, uneven), shell)
+
+
+def test_a_spline_that_goes_past_its_end_within_its_last_piece_is_none():
+    """Review: an exact arc with another parameter, which turns back between the last two of 17 points, .2 mm past the corner."""
+    from numpy.polynomial import polynomial as poly
+    shell = Shell(); half = PITCH / 2; way = [0., 1.97 / .97, -1 / .97]             # s(t) = t (1.97 - t) / .97
+    ends = shell.at(0., 0.), shell.at(half, 0.) / math.cos(half), shell.at(PITCH, 0.); weights = 1., math.cos(half), 1.
+    bases = [poly.polypow([1., -way[1], -way[2]], 2), 2 * poly.polymul(way, [1., -way[1], -way[2]]), poly.polypow(way, 2)]
+    pad = lambda item: np.pad(item, (0, 6 - len(item)))
+    rows = [pad(sum(w * point[axis] * np.pad(base, (0, 5 - len(base))) for w, point, base in zip(weights, ends, bases))) for axis in (0, 1)]
+    over = sum(w * np.pad(base, (0, 5 - len(base))) for w, base in zip(weights, bases))
+    rows += [pad(poly.polymul(over, [HIGH + 4e-8, -4e-8])[:6]), pad(over)]
+    control = np.array([[sum(math.comb(k, i) / math.comb(5, i) * row[i] for i in range(k + 1)) for row in rows] for k in range(6)])
+    curve = NurbsCurve(5, (0,) * 6 + (1,) * 6, [tuple((item[:3] / item[3]).tolist()) for item in control], tuple(control[:, 3].tolist()))
+    assert np.allclose(curve.evaluate(1.), shell.at(PITCH, HIGH), atol=1e-12)
+    start = 0., HIGH + 4e-8; ends = shell.point(*start), shell.point(PITCH, HIGH); shell.edges[frozenset(ends)] = shell.model.add_curve(*ends, curve)
+    shell.add([(0., 0.), (PITCH, 0.), (PITCH, HIGH), start]); field, = fields(shell.model).fields; assert_none(field)
+
+
+@pytest.mark.parametrize("over, one", [(1.000533, False), (.9999, True)])
+def test_the_highest_point_of_a_spline_counts_and_not_that_of_its_points(over, one):
+    """Review: a place is 1 mm; the bow is over, or under it, at a place between two of the 17 points."""
+    shell = Shell(model=placed(1e-3)); curve = spline(shell, (0., PITCH / 2, PITCH), HIGH); p = 31 / 32
+    a, w = over / 1.000533 * .0010005 / p ** 2, math.cos(math.pi / 96); rises = 0., a * p / w, a * (2 * p - 1), a * (2 * p - 1) / 2, 0.
+    bent = NurbsCurve(2, curve.knots, [(*point[:2], point[2] + rise) for point, rise in zip(curve.controls, rises)], curve.weights)
+    assert (with_top(shell, bent).shape == "curved rectangle") == one
+
+
+@pytest.mark.parametrize("bend, one", [(3e-7, True), (5e-7, False)])
+def test_the_pieces_of_a_side_agree_two_by_two(bend, one):
+    """As those of a flat side do: up and down again by 5e-8, or by 8e-8, radians."""
+    shell = Shell(); shell.add([(0., 0.), (2., 0.), (2., HIGH), (1., HIGH + bend), (0., HIGH)])
+    field, = fields(shell.model).fields; assert (field.shape == "curved rectangle") == one
+
+
+@pytest.mark.parametrize("high, one", [(PITCH, False), (1e-3, False), (1e-4, True)])
+def test_a_chord_is_an_arc_only_where_nobody_sees_the_difference(high, one):
+    """Review: with a coarse surface residual a model takes the chords for its ends: 13 mm, .7 micrometres and 7 nm off the cylinder."""
+    shell = Shell(model=GeometryModel(tolerance=ag.TolerancePolicy(length=1e-9, surface_residual=.02)))
+    for z in (0., HIGH):
+        ends = shell.point(0., z), shell.point(high, z); shell.edges[frozenset(ends)] = shell.model.add_line(*ends)
+    shell.panel(high=high); field, = fields(shell.model).fields
+    assert_rectangle(field, shell, high) if one else assert_none(field)
+
+
+@pytest.mark.parametrize("domain", [(0., 1.), (.1, .7), (.7, .1), (.2, .3), (1., 0.)])
+@pytest.mark.parametrize("stops", [(0., .5), (0., 1., 2., 3., 4.), (.3, .4, 2.5), (0., -1.2, -2.)])
+def test_the_angle_of_a_spline_is_that_of_the_way_it_goes(stops, domain):
+    shell = Shell(); curve = ag.nurbs.NurbsCurve(*(getattr(spline(shell, stops, 1.), name) for name in ("degree", "knots", "controls", "weights")), domain)
+    many = curve.evaluate(np.linspace(0., 1., 2001)); want = np.unwrap(np.arctan2(many[:, 1], many[:, 0]))
+    assert _spline_around(curve, np.eye(3), np.zeros(3), R, 1e-8, tuple(many[0])) == pytest.approx(want[-1] - want[0], abs=1e-12)
 
 
 class Drawn(ag.EllipticArc):
