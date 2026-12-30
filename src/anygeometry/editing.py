@@ -17,7 +17,7 @@ from .entities import EntityRef, OrientedEdge
 from .errors import GeometryError
 from .face_measures import face_area_centroid
 from .measure_exact import NotExact, exact_distance, exact_normal
-from .measure_sampled import sampled_distance, sampled_normal
+from .measure_sampled import sampled_distance, sampled_normal, sampled_note
 from .identity import EntityHandle, EntityKey, validate_local_id
 from .model import GeometryModel
 from .operations import transform
@@ -83,9 +83,9 @@ class Measurement:
     value: float | tuple[float, ...]
     unit: str
     witnesses: tuple[tuple[float, float, float], ...] = ()
-    # "exact" or "approximate" for a distance and a normal; None: not stated.
+    # "exact" or "approximate" for a distance and a normal. None means "not stated": never read it as exact.
     accuracy: str | None = None
-    note: str = ""              # why it is only approximate
+    note: str = ""              # why it is only approximate, and what is known of the number
 
 
 Selection = EntityRef | EntityHandle | EntityKey
@@ -1221,7 +1221,7 @@ def _distance(geometry: GeometryModel, first: EntityRef, second: EntityRef) -> M
         return replace(made, witnesses=made.witnesses[::-1])
     (a, b), accuracy, note = _exact_or_sampled(
         lambda: exact_distance(geometry, first, second), lambda: sampled_distance(geometry, first, second),
-        "this is the distance between the nearest sampled points, the real one can be smaller",
+        sampled_note(geometry, first, second),
         f"the distance between {first.kind} {first.id} and {second.kind} {second.id}")
     with np.errstate(all="ignore"):
         value = float(np.linalg.norm((np.asarray(a) - np.asarray(b))[None, None, :], axis=2)[0, 0])
@@ -1237,7 +1237,7 @@ def _distance(geometry: GeometryModel, first: EntityRef, second: EntityRef) -> M
 def _normal(geometry: GeometryModel, face_id: int) -> Measurement:
     (value, point), accuracy, note = _exact_or_sampled(
         lambda: exact_normal(geometry, face_id), lambda: sampled_normal(geometry, face_id),
-        "the point it is taken at is inside the trim as sampled", f"the normal of face {face_id}")
+        "the point it is taken at is inside the trim only as far as the trim was sampled", f"the normal of face {face_id}")
     return Measurement("normal", tuple(float(item) for item in value), "1",
                        (tuple(float(item) for item in point),), accuracy, note)
 
@@ -1265,14 +1265,16 @@ def measure(
       about its axis and straight generators
       (:mod:`anygeometry.measure_exact`).
     * ``"approximate"``: the distance between the two nearest points sampled on
-      the entities, faces as trimmed as far as the trim is sampled. The real
-      distance can be smaller (:mod:`anygeometry.measure_sampled`).
-      :attr:`Measurement.note` says why.
+      the entities, faces as trimmed as far as the trim is sampled
+      (:mod:`anygeometry.measure_sampled`). The real distance can be smaller
+      and, where a face or an intersection curve takes part, also larger.
+      :attr:`Measurement.note` says why it is approximate and which of the two.
 
     The witnesses of a distance are the two nearest points, and the witness of
     a normal is the point of the face it is taken at. The normal is ``du x dv``
     at the ``(u, v)`` middle or, where that is off the face, at another point.
-    Other quantities do not state an accuracy.
+    For all other quantities the accuracy is ``None``, which means "not
+    stated". It does not mean exact.
     """
 
     refs = (references,) if isinstance(references, EntityRef) else tuple(references)

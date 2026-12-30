@@ -5,7 +5,10 @@ approximate. Every point used lies on the entity as the model evaluates it; on
 a face it is on a boundary edge, or inside the trim *as sampled*: polygons in
 the plane of a flat face, and those of :meth:`GeometryModel.face_trim_loops_uv`
 on any other. The distance is that between two
-such points. It is therefore normally too large, and a part of a trim that is
+such points. The real one can always be smaller. Between vertices and edges whose
+curve is what defines them it is normally too large, as both points are on them;
+a point on a face is inside its trim only as far as that was sampled, so there the
+real distance can also be larger (:func:`sampled_note`). A part of a trim that is
 narrower than the samples can be missed. What lies between a curved edge and
 the side of the polygon that stands for it is left out: nothing cut away is
 taken for the face there, and a point of the face there is measured to the edge.
@@ -25,7 +28,9 @@ from __future__ import annotations
 
 import numpy as np
 
+from .curves import Arc, LineRange, Spline, Straight
 from .errors import GeometryError
+from .exact_curves import EllipticArc
 from .measure_exact import NotExact, _shape_points, flat_shape
 from .surfaces import Cone, CoonsSurface, Cylinder, Plane, RuledSurface
 
@@ -42,6 +47,7 @@ _TRIM_SAMPLES = 33  # per curved edge, of the coarser of two polygons,
 _FLAT_SAMPLES = 65  # and in the plane of a flat face
 _FLAT = 1e-6        # of a face's size: edges as near a plane as this can be sampled in it
 _CLOSE = 1e-5       # the model's own normal is kept where it is as near as this to the surface's
+_DEFINED = (Straight, LineRange, Arc, Spline, EllipticArc)       # curves that are what they evaluate to
 _TRUE = 1e-6        # of an entity's size: how near its own surfaces a sample must be
 
 
@@ -472,6 +478,21 @@ def sampled_distance(geometry, first, second):
     return best.p, best.q
 
 
+def sampled_note(geometry, first, second):
+    """What is known of the number, and no more: whether the two points are on the entities, never how far off it is."""
+
+    doubts = []
+    for reference in dict.fromkeys((first, second)):
+        if reference.kind == "face":
+            doubts.append(f"the point on face {reference.id} is inside its trim only as far as the trim was sampled")
+        elif reference.kind == "edge" and not isinstance(geometry.edges[reference.id].curve, _DEFINED):
+            doubts.append(f"the point on edge {reference.id} is on it only as well as its curve can be evaluated")
+    known = "this is the distance between the nearest sampled points"
+    if doubts:
+        return "; ".join((known, *doubts, "the real distance can be smaller or larger"))
+    return f"{known}; both are on the entities, the real distance can be smaller"
+
+
 class _Pair:
     """Two samples, brought nearer to each other round by round."""
 
@@ -516,4 +537,4 @@ def _deepest(inside):
     return uv[int(np.argmax(np.linalg.norm(offset - t[..., None] * step, axis=2).min(axis=1)))]
 
 
-__all__ = ["sampled_distance", "sampled_normal"]
+__all__ = ["sampled_distance", "sampled_normal", "sampled_note"]

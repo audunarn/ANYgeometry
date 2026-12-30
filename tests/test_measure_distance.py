@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 
 from anygeometry import EntityRef, GeometryError, GeometryModel, Plane, TolerancePolicy, measure
+from anygeometry.curves import Arc, LineRange, Spline, Straight
 from anygeometry.entities import OrientedEdge
 from anygeometry.exact_curves import EllipticArc
 from anygeometry.extrusions import BezierDirectrix
@@ -206,7 +207,10 @@ def _approximate(model, a, b, expected, slack=1e-6):
 
     for first, second in ((a, b), (b, a)):
         made = measure(model, (first, second))
-        assert made.accuracy == "approximate" and "the real one can be smaller" in made.note
+        sure = all(ref.kind == "vertex" or ref.kind == "edge" and isinstance(model.edges[ref.id].curve, (Straight, LineRange, Arc, Spline, EllipticArc))
+                   for ref in (a, b))
+        assert made.accuracy == "approximate"
+        assert made.note.endswith("the real distance can be smaller" if sure else "the real distance can be smaller or larger")
         assert made.value == pytest.approx(expected, rel=0., abs=slack)
         p, q = (np.asarray(w) for w in made.witnesses)
         assert float(np.linalg.norm(p - q)) == pytest.approx(made.value, rel=0., abs=1e-9)
@@ -745,6 +749,25 @@ def test_circular_edges_that_do_not_quite_meet_are_not_exact():
         assert made.accuracy == accuracy and made.value <= 1e-6
 
 
+def test_the_note_claims_no_more_than_is_known_of_the_two_points():
+    """A sample on an edge is on it, one on a face only inside the trim as sampled: there the number can be too small."""
+
+    model = GeometryModel()
+    a, b, c, d = model.add_points(((0, 0, 0), (2, 1, 0), (4, 0, 0), (0, 3, 0)))
+    bow = EntityRef("edge", model.add_spline(a, [b], c))
+    corners = model.add_points(((0, 0, 5), (4, 0, 5), (4, 3, 6), (0, 3, 5)))
+    warped = EntityRef("face", model.add_face([model.add_line(p, q) for p, q in zip(corners, corners[1:] + corners[:1])]))
+    point = EntityRef("vertex", d)
+
+    sure = measure(model, (point, bow)).note
+    assert "both are on the entities, the real distance can be smaller" in sure and "larger" not in sure
+    unsure = measure(model, (bow, warped)).note
+    assert f"the point on face {warped.id} is inside its trim only as far as the trim was sampled" in unsure
+    assert unsure.endswith("the real distance can be smaller or larger") and "both are on" not in unsure
+    assert "only as far as the trim was sampled" in measure(model, warped, quantity="normal").note
+    assert measure(model, bow, quantity="length").accuracy is None         # not stated, which is not "exact"
+
+
 def test_an_intersection_curve_is_not_exact():
     """Finding 2: a raw curve point over 100 m off its own surfaces was taken as proof of a distance of 0.
 
@@ -770,6 +793,8 @@ def test_an_intersection_curve_is_not_exact():
                 else:
                     made = measure(model, (vertex, edge))
                     assert made.accuracy == "approximate" and "QuadricIntersectionCurve" in made.note
+                    assert "only as well as its curve can be evaluated" in made.note
+                    assert made.note.endswith("the real distance can be smaller or larger")
                     assert made.value <= 1e-9
     assert refused == 2
 
