@@ -32,6 +32,11 @@ All notable user-visible changes to ANYgeometry are documented here.
   there `face_normal` turns over although the plate does not. `flat_face_normal` tells whether a face is flat and gives its one normal.
   Both raise `GeometryError` for some faces and places. What they answer, when they refuse and what they do not look for is in the text
   of the module. `face_normal` is unchanged.
+- **Added:** `IntersectionSurvey.approximate_lines` and `.approximate_contacts` say which lines in `loose` and which `contacts` were
+  calculated for display only (warped and NURBS plates): `(face_id, path_index)` for the path `dict(survey.loose)[face_id][path_index]`, and
+  indices into `contacts`. They are also there for a pair that was given up
+  later and is in `refused` alone. A line or contact that is not named is exact. Everything else in a survey is as before, and plans
+  are not touched.
 - **Added:** `anygeometry.plate_fields`: the fields of the plates between the lines where other plates and members meet them, from an
   intersection plan or survey. Each field has its cells, outline, openings, sides, shape and size, what ends inside it, and codes for
   what is not known. Helper cuts and seams within one surface are removed. The module is imported by its own name;
