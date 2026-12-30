@@ -3,9 +3,12 @@
 A replay of the feature history cuts the plate again. The number of pieces, and of parts of a plate edge, can then differ, so
 the roles that ``features`` compares one to one do not apply. The rules here are:
 
-* a piece leads to the piece with its number (``face/1`` to ``face/1``), and it keeps the number as long as it lies beside the
-  same lines of the opening; the one piece of a plate leads to all new ones; all lead to the one piece that is left, if they
-  are alike. A piece whose number is gone leads to the pieces that hold a part of it, if any;
+* a piece keeps its number (``face/1``) when it is the only one that has a part of the plate's own outline in common with the old
+  piece of that number, or more of it than with other old pieces.  A piece that an edit divides leads to all its parts, which
+  get new numbers.  The one piece of a plate leads to all new ones; all lead to the one piece that is left, if they are alike;
+* where no part of the outline is in common, as when a strip moves by more than its width or the plate itself has moved, the
+  lines of the opening beside a piece tell which it is.  A piece that is known in neither way gets a new number, and a number
+  that is gone leads to the pieces that hold a part of what it named, if any;
 * a part of a plate edge leads to the part in its place when the edge has the same parts as before, else to the parts that
   it overlaps, and the points between the old parts lead nowhere;
 * an edge of the plate on a line of the opening leads to the edges of the plate on that line now;
@@ -16,9 +19,11 @@ Openings inside the plate never come here.
 """
 from __future__ import annotations
 
-from dataclasses import fields, replace
+from dataclasses import dataclass, fields, replace
 
-from .arrangement_geometry import freeze_edge, point_parameters
+import numpy as np
+
+from .arrangement_geometry import curve_junctions, freeze_edge, point_parameters
 from .entities import EntityRef
 from .errors import GeometryError
 from .material_arrangement import MaterialDomain
@@ -28,21 +33,37 @@ CUT = "geometry.sketch.cut"
 PIECES = "pieces"
 
 
+@dataclass(frozen=True)
+class PlateSides:
+    """The corners of the plate, and what of its own outline is beside each piece (see ``_known``)."""
+
+    corners: list
+    edges: dict
+    outline: dict
+
+
 def _known(record):
     """What a cut that has divided its plate remembers in its parameters, for later edits and for a saved file.
 
     ``lines``: for each piece, by its output key, the lines of the opening beside it and where on the line that begins.
+    ``outline``: the parts of the plate's own outline beside each piece, each by its start, middle and end.
+    ``edges``: the edges of the plate beside each piece, as places in the loops of the plate, which have their corners at ``plate``.
     ``renamed``: for each key that is not in use any more, the keys of the pieces that hold a part of what it named.
     """
     known = record.parameters.get(PIECES) or {}
     return ({key: {(owner, name): at for owner, name, at in lines} for key, lines in known.get("lines", {}).items()},
-            {key: list(names) for key, names in known.get("renamed", {}).items()})
+            {key: list(names) for key, names in known.get("renamed", {}).items()},
+            PlateSides(known.get("plate", []), {key: {tuple(place) for place in places} for key, places in known.get("edges", {}).items()},
+                       known.get("outline", {})))
 
 
-def _remember(record, lines, renamed):
+def _remember(record, lines, renamed, plate):
     record.parameters[PIECES] = {
         "lines": {key: [[owner, name, float(at)] for (owner, name), at in sorted(beside.items(), key=repr)]
                   for key, beside in sorted(lines.items())},
+        "plate": [[list(corner) for corner in loop] for loop in plate.corners],
+        "edges": {key: [list(place) for place in sorted(places)] for key, places in sorted(plate.edges.items())},
+        "outline": {key: [[list(point) for point in part] for part in parts] for key, parts in sorted(plate.outline.items())},
         "renamed": {key: list(names) for key, names in sorted(renamed.items())}}
 
 
@@ -50,11 +71,11 @@ def cut_as_before(geometry, face_id, wire_edges, record):
     """The outputs of the cut feature ``record``; its pieces keep the keys that they had before an edit."""
     from .sketch_cut import _cut_and_name
     names = [(ref.feature_id, ref.output_key) if hasattr(ref, "feature_id") else (None, ref.id) for ref in record.inputs["profile"]]
-    lines, renamed = _known(record)
-    outputs, sides = _cut_and_name(geometry, face_id, wire_edges, {
-        key: {names.index(line): at for line, at in beside.items() if line in names} for key, beside in lines.items()}, renamed)
+    lines, renamed, plate = _known(record)
+    outputs, sides, plate, divided = _cut_and_name(geometry, face_id, wire_edges, {
+        key: {names.index(line): at for line, at in beside.items() if line in names} for key, beside in lines.items()}, renamed, plate)
     if len(outputs) > 1 or PIECES in record.parameters:
-        _remember(record, {key: {names[i]: at for i, at in beside.items()} for key, beside in sides.items()}, renamed)
+        _remember(record, {key: {names[i]: at for i, at in beside.items()} for key, beside in sides.items()}, renamed | divided, plate)
     return outputs
 
 
@@ -87,34 +108,95 @@ def _notch_edges(record, model, features):
     return made
 
 
-def name_pieces(sides, previous, renamed=()):
-    """The output keys of the pieces of a cut.
+def _common_length(first, second, tolerance):
+    """The length that two parts of an outline, each given by its start, middle and end, have in common."""
+    (a, m, b), (c, n, d) = (np.asarray(part, dtype=float) for part in (first, second))
 
-    A piece is known by the lines of the opening beside it, which stay when the opening moves: a new piece takes the name of the
-    old one that has most lines in common with it.  Otherwise the pieces are counted along the plate's outline.  When there are more or
-    fewer pieces than before and the lines do not tell which is which, a piece gets a number that was not used, so what named an
-    old piece finds none and is refused rather than moved to another piece.
+    def circle(p, q, r):
+        u, v = q-p, r-p
+        across = np.cross(u, v)
+        square = float(across @ across)
+        if np.sqrt(square) <= tolerance*float(np.linalg.norm(v)):
+            return None
+        centre = p+(np.cross(across, u)*float(v @ v)+np.cross(v, across)*float(u @ u))/(2*square)
+        return centre, across/np.sqrt(square), float(np.linalg.norm(p-centre))
+    one, two = circle(a, m, b), circle(c, n, d)
+    if (one is None) != (two is None):
+        return 0.
+    near = 100*tolerance
+    if one is None:
+        length = float(np.linalg.norm(b-a))
+        along = (b-a)/length
+        if any(float(np.linalg.norm(p-a-along*float((p-a) @ along))) > near for p in (c, d)):
+            return 0.
+        low, high = sorted((float((c-a) @ along), float((d-a) @ along)))
+        return max(0., min(high, length)-max(low, 0.))
+    (centre, axis, radius), (other, other_axis, other_radius) = one, two
+    if (float(np.linalg.norm(centre-other)) > near or abs(radius-other_radius) > near
+            or float(np.linalg.norm(np.cross(axis, other_axis)))*radius > near):
+        return 0.
+    across, up = (a-centre)/radius, np.cross(axis, (a-centre)/radius)
+
+    def turn(p):
+        return float(np.arctan2((p-centre) @ up, (p-centre) @ across)) % (2*np.pi)
+    end = turn(b)
+    start, stop = (turn(c), turn(d)) if float(axis @ other_axis) > 0 else (turn(d), turn(c))
+    spans = [(start, stop)] if start < stop else [(start, 2*np.pi), (0., stop)]
+    return radius*sum(max(0., min(high, end)-max(low, 0.)) for low, high in spans)
+
+
+def _beside_the_same_plate(now, before, tolerance):
+    """A test whether a new and an old piece, with no part of the outline in common, are beside the same edges of the plate."""
+    same = [len(loop) for loop in now.corners] == [len(loop) for loop in before.corners]
+    unchanged = same and all(max(abs(a-b) for a, b in zip(p, q)) <= tolerance
+                             for new, old in zip(now.corners, before.corners) for p, q in zip(new, old))
+
+    def at(loops, places):
+        return [loops[loop][(place+step) % len(loops[loop])] for loop, place in places for step in (0, 1)]
+
+    def test(i, key):
+        places, others = now.edges[i], before.edges.get(key, set())
+        if same and places & others or not places and not others:
+            return True
+        return not unchanged and any(max(abs(a-b) for a, b in zip(p, q)) <= tolerance
+                                     for p in at(now.corners, places) for q in at(before.corners, others))
+    return test
+
+
+def name_pieces(sides, plate, previous, renamed, before, tolerance):
+    """``(keys, divided)``: the output keys of the pieces of a cut, and the new keys of the parts of each old piece that is divided.
+
+    ``sides`` and ``plate`` know the new pieces by their number, ``previous`` and ``before`` the old ones by their key.
+    A key is not used again for another piece, so what named an old piece that is gone finds none and is refused.
     """
     if len(sides) == 1:
-        return ["face"]
+        return ["face"], {}
+    olds = {key: lines for key, lines in previous.items() if key != "face"}                # that is the whole plate
+    parent = {}
+    for i in range(len(sides)):
+        common = {key: sum(_common_length(p, q, tolerance) for p in plate.outline[i] for q in before.outline.get(key, ())) for key in olds}
+        best = max(common, key=lambda key: (common[key], key), default=None)
+        if best is not None and common[best] > 100*tolerance:
+            parent[i] = best
 
     def ranked(items):
         return sorted(items, key=lambda key: min(items[key].items(), default=(1 << 30, 0.)))
-    new = {index: lines for index, lines in enumerate(sides)}
-    order, before = ranked(new), ranked(previous)
-    used = {int(key.partition("/")[2]) for key in (*previous, *renamed) if key != "face"}
-    free = (number for number in range(len(new)+len(used)+max(used, default=0)+1) if number not in used)
-    pairs = sorted((-len(set(new[i]) & set(previous[key])), abs(order.index(i)-before.index(key)), order.index(i), i, key)
-                   for i in new for key in before if set(new[i]) & set(previous[key]))
-    names = {}
+    new = {i: lines for i, lines in enumerate(sides)}
+    order, old_order, beside = ranked(new), ranked(olds), _beside_the_same_plate(plate, before, tolerance)
+    left, open_keys = [i for i in new if i not in parent], [key for key in olds if key not in parent.values()]
+    pairs = sorted((-len(set(new[i]) & set(olds[key])), abs(order.index(i)-old_order.index(key)), order.index(i), i, key)
+                   for i in left for key in open_keys if set(new[i]) & set(olds[key]) and beside(i, key))
     for shared, _apart, _rank, i, key in pairs:
-        if i in names or key in names.values():
+        if i in parent or key in parent.values():
             continue
-        if len(new) != len(before) and any(
-                other[0] == shared and (other[3] == i) != (other[4] == key) for other in pairs):
+        if len(new) != len(olds) and any(other[0] == shared and (other[3] == i) != (other[4] == key) for other in pairs):
             continue
-        names[i] = key
-    return [names[i] if i in names else f"face/{next(free)}" for i in new]
+        parent[i] = key
+    used = {int(key.partition("/")[2]) for key in (*olds, *renamed) if key != "face"}
+    free = (number for number in range(len(new)+len(used)+max(used, default=0)+1) if number not in used)
+    children = {key: [i for i in parent if parent[i] == key] for key in olds}
+    names = [parent[i] if i in parent and len(children[parent[i]]) == 1 else f"face/{next(free)}" for i in new]
+    return names, {key: [names[i] for i in mine] for key, mine in children.items() if len(mine) > 1}
 
 
 def renamed_pieces(record, key):
@@ -249,10 +331,11 @@ def cut_lineage(records, replayed, geometry, working, baseline=()):
         if record.kind != CUT:
             continue
         new = replayed[record.feature_id]
-        joined, names = {}, {}
+        joined, names, divided_now = {}, {}, _known(new)[1]
         for key, ref in record.outputs.items():
             olds = geometry.resolve_ref(ref)
             names[key] = ([key] if key in new.outputs else list(new.outputs) if key == "face" else
+                          divided_now[key] if key in divided_now else
                           [name for name, value in new.outputs.items() if _covering(geometry, olds, working, value)])
             if len(olds) != 1:                                      # a later feature took this piece apart
                 continue
@@ -264,11 +347,12 @@ def cut_lineage(records, replayed, geometry, working, baseline=()):
         for pieces in joined.values():
             _require_alike(geometry, pieces)
         if new.outputs:
-            lines, renamed = _known(new)
-            renamed = {key: sorted({now for name in stands for now in names.get(name, ())}) for key, stands in renamed.items()}
+            lines, renamed, plate = _known(new)
+            renamed = {key: sorted({now for name in stands for now in names.get(name, ())})
+                       for key, stands in renamed.items() if key not in record.outputs}
             renamed |= {key: sorted(now) for key, now in names.items() if key != "face" and key not in new.outputs}
             if renamed:
-                _remember(new, lines, renamed)
+                _remember(new, lines, renamed, plate)
         if not baseline and new.outputs == record.outputs:          # nothing was made again
             continue
         after = _notch_edges(new, working, replayed)
@@ -281,23 +365,50 @@ def cut_lineage(records, replayed, geometry, working, baseline=()):
 
 
 def _covering(old_model, olds, new_model, output):
-    """Whether the new piece ``output`` holds a part of the old faces ``olds``: the outline of one goes through the other."""
+    """Whether the new piece ``output`` holds a part of the old faces ``olds``.
+
+    What two faces have in common is bounded by parts of their outlines.  So beside the middle of a part of an outline, between two
+    places where it meets the other outline, there is a point that is in both faces.
+    """
+    tolerance = new_model.tolerance.length
+
     def region(model, face):
         domain = MaterialDomain.from_model(model, face)
         outer, *holes = domain.boundaries
 
         def holds(point):
             at = domain.support.local_uv(point)
-            return (domain.contains_loop(outer, at, model.tolerance.length, boundary=False)
-                    and not any(domain.contains_loop(hole, at, model.tolerance.length, boundary=True) for hole in holes))
-        return holds, [path.curve.evaluate((i+.5)/16) for loop in domain.boundaries for path in loop for i in range(16)]
-    for new in new_model.resolve_ref(output):
-        new_holds, new_points = region(new_model, new.id)
-        for old in olds:
-            old_holds, old_points = region(old_model, old.id)
-            if any(map(new_holds, old_points)) or any(map(old_holds, new_points)):
-                return True
-    return False
+            return (domain.contains_loop(outer, at, tolerance, boundary=False)
+                    and not any(domain.contains_loop(hole, at, tolerance, boundary=True) for hole in holes))
+        return holds, [path.curve for loop in domain.boundaries for path in loop], np.asarray(domain.support.normal)
+
+    def common(first, second):
+        for holds, curves, normal, others in ((*first, second[1]), (*second, first[1])):
+            for curve in curves:
+                at = sorted({0., 1., *(float(t) for other in others for t, _s in curve_junctions(curve, other, tolerance=tolerance))})
+                for a, b in zip(at, at[1:]):
+                    middle, along = curve.evaluate((a+b)/2), np.subtract(curve.evaluate(b), curve.evaluate(a))
+                    length = float(np.linalg.norm(along))
+                    if length > 100*tolerance:
+                        step = np.cross(normal, along)*(10*tolerance/length)
+                        if any(first[0](point) and second[0](point) for point in (middle+step, middle-step)):
+                            return True
+        return False
+    return any(common(region(old_model, old.id), region(new_model, new.id))
+               for new in new_model.resolve_ref(output) for old in olds)
+
+
+def current_inputs(records, inputs):
+    """``inputs`` with the key that a piece of a cut has now, where one names it by a key that is not in use any more."""
+    cuts = {record.feature_id: record for record in records if record.kind == CUT}
+
+    def current(ref):
+        cut = cuts.get(getattr(ref, "feature_id", None))
+        if cut is None or not cut.outputs or ref.kind != "face" or ref.output_key in cut.outputs:
+            return ref
+        names = [name for name, output in cut.outputs.items() if output in renamed_pieces(cut, ref.output_key)]
+        return replace(ref, output_key=names[0]) if len(names) == 1 else ref
+    return {port: tuple(map(current, references)) for port, references in inputs.items()}
 
 
 def _require_alike(model, pieces):

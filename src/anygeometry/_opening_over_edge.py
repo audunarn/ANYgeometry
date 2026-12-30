@@ -269,8 +269,10 @@ def lines_beside(curves, lines, tolerance):
 def cut_over_edge(model, face_id, outlines, plane, _require_clear_loops):
     """Cut closed outlines that meet an edge of the plate, in the caller's transaction.
 
-    The pieces that are left, each with the lines of the outlines beside it (``lines_beside``, by edge).
+    The pieces that are left, for each the lines of the outlines beside it (``lines_beside``, by edge), and the plate's own
+    outline beside them (``PlateSides``, by the number of the piece).
     """
+    from ._cut_lineage import PlateSides
     from .attachment_remapping import capture_face_attachments, remap_face_attachments
     from .batch_intersections import _child_support, _face_arrangement_tolerance
     face = model.faces[face_id]
@@ -281,6 +283,7 @@ def cut_over_edge(model, face_id, outlines, plane, _require_clear_loops):
         raise GeometryError("the opening meets an edge of a plate with lines of a connection inside")
     tolerance = _face_arrangement_tolerance(model, MaterialDomain.from_model(model, face_id))
     cells = _Cells(model, face_id, outlines, plane, tolerance)
+    plate_corners = [[tuple(map(float, model.vertex_position(model.oriented_start_vertex(use)))) for use in loop] for loop in stored]
     whole = _face_area(cells.domain, tolerance)
     left = whole-sum(cells.area(cell) for items in cells.cut.values() for cell in items)
     uses = {use.edge: (number, position, oriented_path(model, use).curve)
@@ -331,7 +334,12 @@ def cut_over_edge(model, face_id, outlines, plane, _require_clear_loops):
     def beside(loops):
         return lines_beside([cells.paths[index].curve for loop in loops for index, _forward in loop], lines, tolerance)
     # Its own outline tells a piece apart; the openings within it may be moved to another piece.
-    return tuple(children), tuple(beside([cell.outer]) or beside(cell.holes) for cell in cells.kept)
+    sides = tuple(beside([cell.outer]) or beside(cell.holes) for cell in cells.kept)
+    of_plate = [[cells.paths[index] for loop in (cell.outer, *cell.holes) for index, _forward in loop
+                 if cells.paths[index].source_edge in uses] for cell in cells.kept]
+    return tuple(children), sides, PlateSides(
+        plate_corners, {i: {uses[path.source_edge][:2] for path in paths} for i, paths in enumerate(of_plate)},
+        {i: [[tuple(map(float, path.curve.evaluate(t))) for t in (0., .5, 1.)] for path in paths] for i, paths in enumerate(of_plate)})
 
 
 def _parts_of_sheet(model, sheet):
@@ -455,8 +463,8 @@ def require_holes_on_plate(model, face, holes):
     """Refuse a hole that reaches over the outline of a flat plate by more than the length tolerance.
 
     Every edge of the hole is taken apart where it meets the outline. A part whose middle is on the plate is on it wholly; along
-    any other part the farthest point out, sought from 33 points, may lie within the tolerance of its outline. Only flat faces with lines and circular
-    arcs are decided here; for others the sampled test of ``validate_topology`` stays the only one.
+    any other part the farthest point out, sought from 33 points down to rounding, may lie within the tolerance of its outline.
+    Only flat faces with lines and circular arcs are decided here; for others the sampled test of ``validate_topology`` stays the only one.
     """
     if not _lines_and_arcs(model, (face.loop, *holes)):
         return
@@ -476,7 +484,7 @@ def require_holes_on_plate(model, face, holes):
         return 0. if within(point) else min(_distance(path.curve, point) for path in outline)
 
     def refuse_outside(number, use, point):
-        if not (within(point) or any(_on(path.curve, point, tolerance) for path in outline)):
+        if distance_out(point) > tolerance:
             raise GeometryError(
                 f"hole {number} is not strictly inside face {face.id}: its edge {use.edge} crosses the edge of the face or is outside it")
 
@@ -492,12 +500,13 @@ def require_holes_on_plate(model, face, holes):
                     continue
                 # Along the outline, or over it: a round line goes farthest out somewhere between, at a corner not in the middle.
                 out = [distance_out(curve.evaluate(a+(b-a)*step/32)) for step in range(33)]
-                worst = out.index(max(out))
-                low, high = (a+(b-a)*step/32 for step in (max(worst-1, 0), min(worst+1, 32)))
-                while high-low > 1e-12:                             # one top between the neighbours of the farthest point
-                    third = (high-low)/3
-                    first, second = low+third, high-third
-                    low, high = (first, high) if (distance_out(curve.evaluate(first)) < distance_out(curve.evaluate(second))
-                                                  ) else (low, second)
-                for t in (a+(b-a)*worst/32, (low+high)/2):
-                    refuse_outside(number, use, curve.evaluate(t))
+                tops = sorted((step for step in range(33) if out[step] >= max(out[max(step-1, 0):step+2])), key=lambda step: -out[step])
+                for step in tops[:3]:                               # one top between the neighbours of each
+                    refuse_outside(number, use, curve.evaluate(a+(b-a)*step/32))
+                    low, high = (a+(b-a)*near/32 for near in (max(step-1, 0), min(step+1, 32)))
+                    for _ in range(80):
+                        third = (high-low)/3
+                        first, second = low+third, high-third
+                        low, high = (first, high) if (distance_out(curve.evaluate(first)) < distance_out(curve.evaluate(second))
+                                                      ) else (low, second)
+                    refuse_outside(number, use, curve.evaluate((low+high)/2))

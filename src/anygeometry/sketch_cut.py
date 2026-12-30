@@ -200,11 +200,13 @@ def apply_sketch_cut(geometry,face_id,wire_edges):
     return _cut_and_name(geometry,face_id,wire_edges)[0]
 
 
-def _cut_and_name(geometry,face_id,wire_edges,previous=None,renamed=()):
-    """``apply_sketch_cut``, and ``{key: {place in the outlines: place on the line}}`` of the lines beside each piece.
+def _cut_and_name(geometry,face_id,wire_edges,previous=None,renamed=(),before=None):
+    """``apply_sketch_cut``, and what each piece is known by: ``{key: {place in the outlines: place on the line}}`` of the lines
+    beside it, and the ``PlateSides``; and the new keys of the parts of each old piece that is divided.
 
-    Pieces that ``previous`` knows in the same way keep their keys, and those in ``renamed`` are not used again.
+    Pieces that ``previous`` and ``before`` know in the same way keep their keys, and those in ``renamed`` are not used again.
     """
+    from ._cut_lineage import PlateSides
     wire_edges=tuple(tuple(edges) for edges in wire_edges)
     with geometry.transaction():
         try:
@@ -214,15 +216,17 @@ def _cut_and_name(geometry,face_id,wire_edges,previous=None,renamed=()):
             from ._opening_over_edge import cut_over_edge
             outlines=tuple(_order_sketch_contour(geometry,edges) for edges in wire_edges)
             from ._cut_lineage import name_pieces
-            pieces,sides=cut_over_edge(geometry,face_id,outlines,face_sketch_plane(geometry,face_id),_require_clear_loops)
+            pieces,sides,plate=cut_over_edge(geometry,face_id,outlines,face_sketch_plane(geometry,face_id),_require_clear_loops)
             place={edge:i for i,edge in enumerate(edge for edges in wire_edges for edge in edges)}
             sides=[{place[edge]:at for edge,at in lines.items()} for lines in sides]
-            names=name_pieces(sides,previous or {},renamed)
-            return dict(sorted((name,EntityRef('face',piece)) for name,piece in zip(names,pieces))),dict(zip(names,sides))
+            names,divided=name_pieces(sides,plate,previous or {},renamed,before or PlateSides([],{},{}),geometry.tolerance.length)
+            return (dict(sorted((name,EntityRef('face',piece)) for name,piece in zip(names,pieces))),
+                    dict(zip(names,sides)),PlateSides(plate.corners,*({names[i]:of[i] for i in of} for of in (plate.edges,plate.outline))),
+                    divided)
         # Face mutation currently requires three edges per trim loop. Split a
         # private boundary copy, leaving the driving sketch and its output
         # identities untouched.
         added=tuple(_with_three_edges(geometry,loop) if len(loop)==2 else loop for loop in added)
         face=geometry.faces[face_id]
         geometry._put_entity('face',replace(face,holes=face.holes+added))
-    return {'face':EntityRef('face',face_id)},{}
+    return {'face':EntityRef('face',face_id)},{},PlateSides([],{},{}),{}

@@ -740,12 +740,102 @@ def test_the_keys_of_pieces_that_were_joined_stand_for_what_holds_them():
         assert [set(model.features.resolve(key, model)) for key in keys] == [made]*3
 
 
+def test_the_whole_plate_leads_to_all_pieces_each_time_it_is_divided():
+    """The legs of the opening end just inside the plate, and then over its edge: three pieces, one of them beside most lines."""
+    def fork(y):
+        return ((2, y), (3, y), (3, y+9), (6, y+9), (6, y), (7, y), (7, y+11), (2, y+11))
+    model, *_rest, sketch, cut = authored(fork(-.1))
+    whole = FeatureOutputRef(cut.feature_id, "face", "face")
+    for step in range(2):
+        assert redraw(model, sketch, fork(.1)).success
+        model.add_to_group(f"whole {step}", model.features.resolve(whole, model))
+        assert redraw(model, sketch, fork(-.1)).success
+        pieces = set(model.features.get(cut.feature_id).outputs.values())
+        assert "face" not in model.features.get(cut.feature_id).outputs and len(pieces) == 3
+        assert set(model.features.resolve(whole, model)) == set(model.group(f"whole {step}")) == pieces
+
+
 def test_an_opening_through_another_does_not_hide_which_piece_is_which():
     model, *_rest, sketch, cut = authored(ACROSS)
     second_cut(model, FeatureOutputRef(cut.feature_id, "face/0", "face"), ((3, -1), (5, -1), (5, 11), (3, 11)))
     report = redraw(model, sketch, moved(ACROSS, .3))
     assert report.success, report.diagnostic
-    assert sum(area(model, now(model, cut, key)[0]) for key in ("face/0", "face/1")) == pytest.approx(30+37)
+    left, right = (area(model, now(model, cut, key)[0]) for key in ("face/0", "face/1"))
+    assert (left, right) == (pytest.approx(30), pytest.approx(37))
+
+
+ARMS = ((0, 0), (6, 0), (6, 8), (4, 8), (4, 2), (2, 2), (2, 4), (0, 4))
+
+
+@pytest.mark.parametrize("corner", [((4, 2), (2, 2)), ((3, 2),)], ids=["flat bottom", "v bottom"])
+def test_the_name_of_an_arm_does_not_go_to_another_arm_beside_the_same_line(corner):
+    """The cut takes the tip of the left arm; made higher, it takes that arm wholly and the tip of the right arm is loose."""
+    model, face = plate(ARMS[:4]+corner+ARMS[6:])
+    model.features.capture_baseline(model)
+    sketch, cut = second_cut(model, EntityRef("face", face), ((-1, 2.5), (3, 2.5), (3, 3), (-1, 3)))
+    tip = FeatureOutputRef(cut.feature_id, "face/1", "face")
+    named, = now(model, cut, "face/1")
+    model.add_to_group("left tip", [EntityRef("face", named)])
+    assert redraw(model, sketch, ((-1, 2.5), (7, 2.5), (7, 4.5), (-1, 4.5))).success
+    for state in (model, reload(model)):
+        assert state.features.resolve(tip, state) == () == state.group("left tip")
+        assert len(state.features.get(cut.feature_id).outputs) == 2
+
+
+def leg(left, y):
+    """Right across from ``left`` to x = 6, with a leg to the right at height ``y``."""
+    return ((left, -1), (6, -1), (6, y), (11, y), (11, y+1), (6, y+1), (6, 15), (left, 15))
+
+
+@pytest.mark.parametrize("make", [features, authored])
+def test_what_is_on_a_piece_goes_to_both_its_parts_and_not_to_the_piece_beside_it(make):
+    """A leg of the opening comes in and divides the right piece, and its other side moves into the left one."""
+    made = make(leg(4, 12))
+    model, sketch, cut = made[0], made[-2], made[-1]
+    assert model.regenerate_features().success
+    keys = [FeatureOutputRef(cut.feature_id, key, "face") for key in ("face/0", "face/1")]
+    if make is authored:
+        for key, name in zip(keys, ("left", "right")):
+            model.add_to_group(name, model.features.resolve(key, model))
+    assert redraw(model, sketch, leg(3.5, 5)).success
+    for state in (model, reload(model)):
+        left, right = ([area(state, ref.id) for ref in state.features.resolve(key, state)] for key in keys)
+        assert left == pytest.approx([35]) and sorted(right) == pytest.approx([16, 20])
+        assert set(state.features.get(cut.feature_id).outputs) == {"face/0", "face/2", "face/3"}
+        if make is authored:
+            assert [set(state.group(name)) for name in ("left", "right")] == [set(state.features.resolve(key, state)) for key in keys]
+    assert redraw(model, sketch, leg(4, 12)).success
+    assert [area(model, model.features.resolve(key, model)[0].id) for key in keys] == pytest.approx([40, 40])
+
+
+def test_a_second_cut_on_a_piece_that_the_first_one_divides_is_refused():
+    model, *_rest, sketch, cut = authored(leg(4, 12))
+    second_cut(model, FeatureOutputRef(cut.feature_id, "face/1", "face"), ((7, 1), (8, 1), (8, 2), (7, 2)))
+    before = content(model)
+    report = redraw(model, sketch, leg(4, 5))
+    assert not report.success and "is on a piece of the plate that the edited cut" in str(report.diagnostic)
+    assert content(model)["faces"] == before["faces"]
+
+
+def test_a_piece_that_the_edit_does_not_touch_keeps_everything():
+    """Only the small piece on the right is taken; the left one is the same face as before."""
+    model, *_rest, sketch, cut = authored(moved(ACROSS, 3.9))
+    left = FeatureOutputRef(cut.feature_id, "face/0", "face")
+    model.add_to_group("left", model.features.resolve(left, model))
+    model.add_sheet([now(model, cut, "face/0")[0]], name="left")
+    sheets = sorted(sheet.name for sheet in model.sheets.values())
+    assert redraw(model, sketch, ((7.9, -1), (10.1, -1), (10.1, 11), (7.9, 11))).success
+    for state in (model, reload(model)):
+        assert state.features.resolve(left, state) == state.group("left") and len(state.group("left")) == 1
+        assert "left" in {sheet.name for sheet in state.sheets.values()} <= set(sheets)
+
+
+def test_a_feature_can_be_put_on_a_piece_by_its_former_name():
+    model, *_rest, sketch, cut = authored(ACROSS)
+    assert redraw(model, sketch, EDGE).success
+    _sketch, second = second_cut(model, FeatureOutputRef(cut.feature_id, "face/0", "face"), ((1, 2), (2, 2), (2, 3), (1, 3)))
+    assert second.inputs["target"][0].output_key == "face"
+    assert redraw(model, sketch, moved(EDGE, .1)).success
 
 
 @pytest.mark.parametrize("make", [features, authored])

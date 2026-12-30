@@ -1245,15 +1245,16 @@ class FeatureHistory:
                 parameters["ownership_policy"] = OverlapOwnershipPolicy(parameters["ownership_policy"]).value
             except (ValueError, TypeError) as error:
                 raise GeometryError("unknown overlap ownership policy") from error
+        from ._cut_lineage import current_inputs
         record = FeatureRecord(
             feature_id=self._next_id,
             kind=str(kind),
             name=name or str(kind),
             parameters={} if parameters is None else dict(parameters),
-            inputs={
+            inputs=current_inputs(self._records, {
                 str(port): tuple(items)
                 for port, items in ({} if inputs is None else inputs).items()
-            },
+            }),
             suppressed=bool(suppressed),
             kind_version=kind_version,
             dependencies=tuple(dependencies),
@@ -1346,10 +1347,11 @@ class FeatureHistory:
                 kept = {PIECES: record.parameters[PIECES]} if record.kind == CUT and PIECES in record.parameters else {}
                 record.parameters = deepcopy(kept | dict(parameters))
             if inputs is not None:
-                record.inputs = {
+                from ._cut_lineage import current_inputs
+                record.inputs = current_inputs(self._records, {
                     str(port): tuple(references)
                     for port, references in inputs.items()
-                }
+                })
             if dependencies is not None:
                 record.dependencies = tuple(int(item) for item in dependencies)
             after = (
