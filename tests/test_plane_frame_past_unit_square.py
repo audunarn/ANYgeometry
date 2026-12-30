@@ -221,3 +221,17 @@ def test_an_overhang_that_the_coordinates_resolve_is_kept_far_from_the_origin():
     assert model.face_contains_uv(face, (1. + 4 * step, .5))
     assert model.project_to_face(face, place)[2] == model.project_to_face_many(face, [place])[2][0] == 0.
     assert closest_point(model, place, [model.faces[face].ref])[2] == 0.
+
+
+@pytest.mark.parametrize("size", [1., 1e6])
+def test_one_axis_says_nothing_about_an_overhang_along_the_other(size):
+    """Code review, round 9: 3.2e-9 m past the second axis, at the end of the first one."""
+    half = math.sqrt(.5)
+    answers = []
+    for reach in (1., 2.):
+        plane = Plane((0., 0., 0.), (size, size, 0.), (-half * reach, half * reach, 0.))
+        model = GeometryModel()
+        corners = [model.add_point(*map(float, plane.evaluate(u, v / reach))) for u, v in ((0., 0.), (1., 0.), (1., 1. + 3.2e-9), (0., 1.))]
+        face = model.add_face([model.add_line(a, b) for a, b in zip(corners, corners[1:] + corners[:1])], surface=plane)
+        answers.append(model.face_contains_uv(face, (.85, (1. + 2e-9) / reach)))
+    assert answers == [True, True]

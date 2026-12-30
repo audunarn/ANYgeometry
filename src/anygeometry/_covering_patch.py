@@ -154,23 +154,11 @@ class _Outline:
         self.face_id = face.id
         self.frame = np.array((surface.radial_direction, surface.circumferential_direction, surface.axis))
         self.loops = [[(_named(freeze_edge(model, use.edge)), use.forward) for use in loop] for loop in (face.loop, *face.holes)]
-        ends = np.array([end for loop in self.loops for curve, _ in loop for end in curve.bounds(0., 1.)], dtype=float)
-        greatest, offset = np.max(np.abs(ends), axis=0), np.max(np.abs(ends - surface.origin), axis=0)
-        sizes = greatest + np.abs(surface.origin)
-        world = float(np.max(sizes))
-        # Along the axis and across it, of what each coordinate of the frame is made of: that a wall stands far away says
-        # nothing about its heights.
-        shares = np.abs(self.frame) @ sizes
-        self.shares = np.array((math.hypot(shares[0], shares[1]),) * 2 + (shares[2],))
-        self.world = world
-        self.rounding = _ROUNDING * 3 * world                       # of an enclosure of a piece of a curve
-        # Of the stored coordinates themselves: the last step of each, and the rounding of what is worked out from them.
-        steps = np.abs(self.frame) @ (np.spacing(np.maximum(greatest, np.abs(surface.origin)))
-                                      + 8 * float(np.finfo(float).eps) * offset)
-        self.noise = np.array((math.hypot(steps[0], steps[1]),) * 2 + (steps[2],))
+        self._made = {}
+        world = max(self.made_of(curve)[2] for loop in self.loops for curve, _ in loop)
+        self.world, self.rounding = world, _ROUNDING * 3 * world    # of an enclosure of a piece of a curve
         self.heights = [self._height(curve) for loop in self.loops for curve, _ in loop]
-        low, high = min(row[0] for row in self.heights), max(row[1] for row in self.heights)
-        self.tolerance = float(model.tolerance.effective_length(high - low))
+        self.tolerance = float(model.tolerance.length)              # not more for a taller wall
         # Along the axis: a step there is longer on the slope of a cone.
         slope = 0. if type(surface) is Cylinder else (surface.radius_end - surface.radius_start) / surface.height
         self.along = self.tolerance / math.hypot(1., slope)
@@ -189,11 +177,31 @@ class _Outline:
             return surface.radius
         return surface.radius_start + (surface.radius_end - surface.radius_start) * (height / surface.height)
 
+    def made_of(self, curve):
+        """``(sizes, steps, greatest)``: how large the numbers are that make up a coordinate of the curve along the frame, how
+        well the stored ones tell it, and the greatest of them all.
+
+        Along the axis and across it by themselves, and for each curve: that a wall stands far away says nothing about its
+        heights, and its far end nothing about the near one. The steps are the last one of each stored coordinate and the
+        rounding of the differences.
+        """
+        found = self._made.get(id(curve))
+        if found is None:
+            origin = self.surface.origin
+            ends = np.asarray(curve.bounds(0., 1.), dtype=float)
+            greatest, offset = np.max(np.abs(ends), axis=0), np.max(np.abs(ends - origin), axis=0)
+            sizes = greatest + np.abs(origin)
+            steps = np.spacing(np.maximum(greatest, np.abs(origin))) + 2 * float(np.finfo(float).eps) * offset
+            across = [np.abs(self.frame) @ row for row in (sizes, steps)]
+            found = self._made[id(curve)] = (*(np.array((math.hypot(x, y),) * 2 + (z,)) for x, y, z in across), float(np.max(sizes)))
+        return found
+
     def spread(self, curve):
         """The rounding of an enclosure of a piece of the curve, of what is worked out of it, for each coordinate of the frame."""
+        sizes, _steps, greatest = self.made_of(curve)
         if type(curve) is BezierPath or type(curve).__name__ == "NurbsCurve":
-            return _ROUNDING * 3 * self.shares                      # a mean of controls, each coordinate by itself
-        return np.full(3, self.rounding)
+            return _ROUNDING * 3 * sizes                            # a mean of controls, each coordinate by itself
+        return np.full(3, _ROUNDING * 3 * greatest)
 
     def boxes(self, curve):
         """``(lower, upper)`` of a piece ``(a, b)`` of the curve, in the frame: the curve's own proved enclosure,
@@ -256,10 +264,10 @@ class _Outline:
 
     # ------------------------------------------------------------------ height
     def _height(self, curve):
-        """``(least, greatest, curve or None)``: exact for lines and arcs, else sampled, to be bounded by ``reach``."""
+        """``(least, greatest, curve, whether they are exact)``: for lines and arcs; else sampled, to be bounded by ``reach``."""
         if type(curve) in (LinePath, LineRange):
             ends = self.local(curve.evaluate(np.array((0., 1.))))[:, 2]
-            return float(min(ends)), float(max(ends)), None
+            return float(min(ends)), float(max(ends)), curve, True
         if type(curve) is EllipticArc:
             axis = self.frame[2]
             middle = float((np.asarray(curve.center, dtype=float) - self.surface.origin) @ axis)
@@ -270,18 +278,24 @@ class _Outline:
                               math.floor((max(first, last) - top) / math.pi) + 1):
                 angles.append(top + turn * math.pi)
             found = [middle + a * math.cos(angle) + b * math.sin(angle) for angle in angles]
-            return min(found), max(found), None
+            return min(found), max(found), curve, True
         row = self.local(curve.evaluate(np.linspace(0., 1., _SAMPLES)))[:, 2]
-        return float(np.min(row)), float(np.max(row)), curve
+        return float(np.min(row)), float(np.max(row)), curve, False
 
     def reach(self, ends):
         """``(least, greatest, past)``: the heights of the outline, bounded from outside where it matters, and whether it
         goes past ``ends`` (``_past``)."""
         low, high = min(row[0] for row in self.heights), max(row[1] for row in self.heights)
-        spare = self.along + self.noise[2]
-        past = low < ends[0] - spare or high > ends[1] + spare
-        for least, most, curve in self.heights:
-            if curve is not None:
+        past = False
+        for least, most, curve, exact in self.heights:
+            spare = self.along + float(self.made_of(curve)[1][2])
+            past = past or least < ends[0] - spare or most > ends[1] + spare
+            if not exact:
+                hull = self.controls(curve, 0., 1.)
+                if hull is not None and ends[0] - spare <= np.min(hull[:, 2]) and np.max(hull[:, 2]) <= ends[1] + spare:
+                    # It ends with the patch, to the last step of its own numbers.
+                    low, high = min(low, float(np.min(hull[:, 2]))), max(high, float(np.max(hull[:, 2])))
+                    continue
                 rounding = float(self.spread(curve)[2])
                 slack = self.along / 4 + 2 * rounding
                 top, seen = self._highest(curve, 1., most, max(high, ends[1] + spare), slack)
@@ -377,7 +391,7 @@ class _Outline:
                 length = float(step @ step)
                 near = begin + (min(max(-float(begin @ step) / length, 0.), 1.) * step if length else 0.)
                 near, far = math.hypot(*near), max(math.hypot(*begin), math.hypot(*end))
-                if near <= 4 * _ROUNDING * 3 * self.shares[0]:
+                if near <= 4 * float(self.made_of(curve)[1][0]):
                     self.refuse("an edge crosses the axis")
                 if 4 * near < far:
                     half = .5 * (begin + end)
@@ -462,6 +476,13 @@ class _Outline:
         known = [way * value for value in lifted if value is not None]
         if self._turns_one_way(curve, radius, least):
             return max(known), max(known)
+        hull = self.controls(curve, stations[0], stations[-1])
+        if hull is not None:
+            # Its controls within the limit, to the last step of their own numbers, and in less than half a turn.
+            centre = .5 * (min(known) + max(known))
+            turns = [centre + _wrapped(way * math.atan2(y, x) - centre) for x, y, _z in hull.tolist()]
+            if max(turns) <= limit and max(turns) - min(turns) < 3.:
+                return max(*turns, *known), max(known)
         box, course = self.boxes(curve), self.course(curve)
         if not least > 0.:
             self.refuse("a curve of the outline comes too close to the axis")
@@ -518,7 +539,7 @@ class _Outline:
             lift = _WHOLE * round((sum(home) - min(known) - max(known)) / (2 * _WHOLE))
             low, high = math.inf, -math.inf
             for row in rows:
-                allowed = self.tolerance / row[3] + self.noise[0] / row[4]
+                allowed = self.tolerance / row[3] + float(self.made_of(row[0])[1][0]) / row[4]
                 shift = lift - sign * surface.start_angle
                 (last, most), (first, least) = (self.greatest(row, sign, home[1] + allowed - shift),
                                                 self.greatest(row, -sign, allowed - home[0] + shift))
@@ -669,7 +690,7 @@ def covering(model, face):
         outline.refuse("its edges go round the axis once in all, past the stored patch, and do not say on which side of them the face is")
     from .r4_trim_membership import require_supported_input
     require_supported_input(model, face.id, face)                   # what is refused as stored stays refused
-    lines = all(row[2] is None for row in outline.heights)         # lines and arcs, known to the last bits
+    lines = all(row[3] for row in outline.heights)         # lines and arcs, known to the last bits
     if (2 * float(np.finfo(float).eps) * outline.world if lines else outline.rounding) > along / 4:
         outline.refuse("the coordinates are too large to place the ends of the patch within the tolerance")
     if any(face.id in record.face_ids for record in getattr(model, "interior_edges", {}).values()):

@@ -339,6 +339,19 @@ def _material_domain_inputs(model, face: Face) -> Any:
     return tuple(parts)
 
 
+def _leaves_unit_square(loops) -> bool:
+    """Whether a trim loop has a coordinate outside 0..1. Short loops as plain numbers, which is quicker."""
+    for loop in loops:
+        if loop.size > 64:
+            if loop.min() < 0.0 or loop.max() > 1.0:
+                return True
+        elif loop.size:
+            values = loop.ravel().tolist()
+            if min(values) < 0.0 or max(values) > 1.0:
+                return True
+    return False
+
+
 def _within_patch(surface, uv) -> np.ndarray:
     """Which rows lie strictly within the stored patch of a cylinder or cone (all round, for a full turn)."""
 
@@ -8144,7 +8157,7 @@ class GeometryModel:
             with np.errstate(all="ignore"):
                 rows = np.abs(np.linalg.pinv(axes / sizes))
                 rounding = (np.spacing(np.maximum(np.abs(values), np.abs(surface.origin)))
-                            + 8.0 * np.finfo(float).eps * np.abs(values - surface.origin)) @ rows.T
+                            + 2.0 * np.finfo(float).eps * np.abs(values - surface.origin)) @ rows.T
                 beyond = ~(past * sizes <= self.tolerance.length + rounding)
             made[beyond] = raw[beyond]
         return made
@@ -8161,11 +8174,11 @@ class GeometryModel:
             found = self.face_local_uv(face_id, point)
             if (type(evaluable) in (Cylinder, Cone) and not _trim_candidates_on()
                     and not _within_patch(evaluable, np.reshape(found, (1, 2)))[0]):
-                past = self._past_patch(face_id)
-                if past is not None:
-                    with self._undisturbed():
+                with self._undisturbed():
+                    past = self._past_patch(face_id)
+                    if past is not None:
                         u, v = past[1].to_stored(past[0].face_local_uv(face_id, point))
-                    return float(u), float(v)
+                        return float(u), float(v)
             return found
         self._require_ordinary_trims(face, "a local coordinate")
         u, v = self._plane_trim_uv(evaluable, _vector3(point, "point"))[0]
@@ -8628,10 +8641,11 @@ class GeometryModel:
         if type(surface) in (Cylinder, Cone) and not _trim_candidates_on():
             # A foot at an end of the stored patch may have been clipped to it, and the face may go on there.
             within = _within_patch(surface, uv)
-            past = None if np.all(within) else self._past_patch(face_id)
-            if past is not None:
+            if not np.all(within):
                 with self._undisturbed():
-                    return self._project_past_patch(face_id, surface, targets, within, past)
+                    past = self._past_patch(face_id)
+                    if past is not None:
+                        return self._project_past_patch(face_id, surface, targets, within, past)
         projected = _evaluate_surface_many(surface, uv).reshape((-1, 3))
         cover = pieces = None
         known = [None]*len(uv)
@@ -8682,7 +8696,7 @@ class GeometryModel:
                 if pieces is not None:
                     pieces.walked(domain)
         else:
-            if isinstance(surface, Plane) and any(np.any((loop < 0.0) | (loop > 1.0)) for loop in trim_loops):
+            if isinstance(surface, Plane) and _leaves_unit_square(trim_loops):
                 # The face goes on past the unit square of its frame: only its trim bounds it.
                 uv = self._builtin_local_uv_many(surface, targets)
                 projected = _evaluate_surface_many(surface, uv).reshape((-1, 3))
@@ -8862,11 +8876,12 @@ class GeometryModel:
         from .r4_angular_patch import require_trim_decision_frame
         evaluable = face.parameterization if face.parameterization is not None else face.surface
         require_trim_decision_frame(evaluable, face_id)
-        past = (self._past_patch(face_id) if type(evaluable) in (Cylinder, Cone) and not _trim_candidates_on()
-                and not _within_patch(evaluable, candidate.reshape(1, 2))[0] else None)
-        if past is not None:
+        if (type(evaluable) in (Cylinder, Cone) and not _trim_candidates_on()
+                and not _within_patch(evaluable, candidate.reshape(1, 2))[0]):
             with self._undisturbed():
-                return past[0].face_contains_uv(face_id, past[1].to_cover(candidate))
+                past = self._past_patch(face_id)
+                if past is not None:
+                    return past[0].face_contains_uv(face_id, past[1].to_cover(candidate))
         if isinstance(evaluable, Cone) or isinstance(face.surface, Cylinder) or type(face.surface) is Cone:
             from .r4_trim_membership import (
                 ConeTrim, CylinderTrim, TrimMembershipRefusal, certificate_for, trim_membership_enabled,
@@ -8907,7 +8922,7 @@ class GeometryModel:
             tolerance = self.tolerance.length
             return domain.contains_uv(candidate, tolerance)
         loops = self.face_trim_loops_uv(face_id)
-        if type(evaluable) is Plane and any(np.any((loop < 0.0) | (loop > 1.0)) for loop in loops):
+        if type(evaluable) is Plane and _leaves_unit_square(loops):
             if not np.all(np.isfinite(candidate)):
                 return False
             if self._points_round_trim(candidate.reshape(1, 2), loops)[0]:
@@ -9111,11 +9126,12 @@ class GeometryModel:
             )
 
         evaluable = face.parameterization if face.parameterization is not None else face.surface
-        past = self._past_patch(face_id) if type(evaluable) in (Cylinder, Cone) else None
-        if past is not None:
+        if type(evaluable) in (Cylinder, Cone):
             with self._undisturbed():
-                return tuple(past[1].to_stored(loop) if len(loop) else loop
-                             for loop in past[0].face_trim_loops_uv(face_id, curve_samples=count))
+                past = self._past_patch(face_id)
+                if past is not None:
+                    return tuple(past[1].to_stored(loop) if len(loop) else loop
+                                 for loop in past[0].face_trim_loops_uv(face_id, curve_samples=count))
 
         def polygon(loop: Sequence[OrientedEdge]) -> np.ndarray:
             points: List[np.ndarray] = []

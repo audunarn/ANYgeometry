@@ -90,3 +90,11 @@ def test_a_large_coordinate_does_not_hide_a_point_beside_the_tip(origin, short):
     with pytest.raises(AngularWindowRefusal):
         cone.local_uv(cone.evaluate(.125, 1. - short))
     assert cone.local_uv(cone.evaluate(.125, 1.))[1] == 1.
+
+
+def test_the_far_end_of_a_cone_says_nothing_about_a_tip_at_its_origin():
+    """Code review, round 9: 1e-7 m from a tip that is the stored origin itself."""
+    cone = Cone((0., 0., 0.), (1., 2., 3.), (1., 1., -1.), 0., .01, 1e9, 0., math.tau)
+    with pytest.raises(AngularWindowRefusal):
+        cone.local_uv(cone.evaluate(.125, 1e-16))
+    assert cone.local_uv(cone.evaluate(.125, 0.))[1] == 0.

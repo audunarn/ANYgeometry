@@ -431,7 +431,7 @@ def test_a_turn_between_the_stations_is_not_lost():
     circle = NurbsCurve(2, knots, points, (1., 1., *([1., r] * 4), 1., 1., 1.))
     outline = object.__new__(_Outline)
     outline.surface, outline.face_id = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 1., 0., 1.), 1
-    outline.frame, outline.rounding, outline.tolerance, outline.shares = np.eye(3), 1e-15, 1e-9, np.ones(3)
+    outline.frame, outline.tolerance, outline._made = np.eye(3), 1e-9, {}
     _stations, lifted, _reach = outline.lift(circle)
     assert lifted[-1] - lifted[0] == pytest.approx(TAU, abs=1e-9)
 
@@ -578,7 +578,7 @@ def test_azimuth_of_a_branch_seen_from_a_nearly_parallel_axis():
     outline = object.__new__(_Outline)
     outline.surface, outline.face_id = second, 1
     outline.frame = np.array((second.radial_direction, second.circumferential_direction, second.axis))
-    outline.rounding, outline.noise, outline.tolerance = 1e-24, 1e-24, 1e-9
+    outline.tolerance, outline.spread = 1e-9, lambda curve: np.full(3, 1e-24)
     stations, lifted, reach = outline.lift(branch)
     greatest, least = max(far for far, _near in reach), min(near for _far, near in reach)
     points = outline.local(branch.evaluate(np.linspace(0., 1., 2001)))
@@ -1212,3 +1212,106 @@ def test_an_edit_while_the_copy_answers_is_noticed(monkeypatch, name, ask, insid
             interrupted()
     else:
         interrupted()
+
+
+# ---------------------------------------------------------------- code review, round 9
+def framed(surface, up=0., turn=0., bottom=0., relative=None):
+    """A wall between two rims and two generators on ``surface``, drawn ``up`` higher and ``turn`` rad further than it is stored."""
+    model = GeometryModel() if relative is None else GeometryModel(tolerance=replace(GeometryModel().tolerance, relative_length=relative))
+    r, across, along = surface.radius, surface.circumferential_direction, surface.axis
+    sweep = surface.sweep_angle + turn
+
+    def place(angle, z):
+        return tuple(map(float, surface.origin + z * along + r * (math.cos(angle) * surface.radial_direction + math.sin(angle) * across)))
+
+    def rim(z):
+        return EllipticArc(tuple(map(float, surface.origin + z * along)), tuple(map(float, r * surface.radial_direction)), tuple(map(float, r * across)), 0., sweep)
+    top = surface.height + up
+    a, b, c, d = (model.add_point(*place(*row)) for row in ((0., bottom), (sweep, bottom), (sweep, top), (0., top)))
+    return model, model.add_face_from_loop([
+        OrientedEdge(model.add_curve(a, b, rim(bottom)), True), OrientedEdge(model.add_line(b, c), True),
+        OrientedEdge(model.add_curve(d, c, rim(top)), False), OrientedEdge(model.add_line(a, d), False)], surface=surface)
+
+
+def told(model, face):
+    """Whether the wall is taken past its stored patch, or refused for it."""
+    try:
+        return covering(model, model.faces[face]) is not None
+    except TrimMembershipRefusal as error:
+        return "outline_past_patch" in str(error)
+
+
+@pytest.mark.parametrize("up, turn", [(0., 0.), (5e-7, 0.), (0., 5e-7), (3e-9, 0.), (0., 3e-9)])
+def test_a_tall_wall_allows_no_more_than_a_low_one(up, turn):
+    """Point 3: at a height of 1000 km the tolerance grew to 1e-6 m with it."""
+    model, face = framed(Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 1e6, 0., 1.), up, turn)
+    assert told(model, face) is bool(up or turn)
+
+
+@pytest.mark.parametrize("turn", [0., 2.7e-9])
+def test_the_far_end_of_a_wall_says_nothing_about_the_near_one(turn):
+    """Point 4: the last step of the far corners was allowed at the near ones."""
+    model, face = framed(Cylinder((0., 0., 0.), (1., 0., 1.), (1., 0., -1.), 1., 1e6, 0., 1.), 0., turn, relative=1e-16)
+    assert told(model, face) is bool(turn)
+
+
+@pytest.mark.parametrize("name, ask", [("_project_past_patch", lambda model, wall: model.project_to_face(wall, (0., 0., 2.))),
+                                       ("many", lambda model, wall: model.project_to_face_many(wall, [(0., 0., 2.)])),
+                                       ("contains", lambda model, wall: model.face_contains_uv(wall, (.5, 2.))),
+                                       ("place", lambda model, wall: model._face_trim_local_uv(wall, (2., 0., 2.))),
+                                       ("loops", lambda model, wall: model.face_trim_loops_uv(wall))])
+def test_an_edit_between_the_copy_and_its_answer_is_noticed(monkeypatch, name, ask):
+    """Point 2: the guard began after the copy was looked up."""
+    model, wall = short_wall("cylinder, above")
+    original, face = GeometryModel._past_patch, model.faces[wall]
+
+    def meanwhile(self, *args, **keywords):
+        found = original(self, *args, **keywords)
+        if self is model:
+            model.set_face_surface(wall, replace(face.surface, height=.5 * face.surface.height))
+        return found
+    with model.transaction():
+        model.add_point(9., 9., 9.)
+        monkeypatch.setattr(GeometryModel, "_past_patch", meanwhile)
+        with pytest.raises(GeometryError, match="changed while"):
+            ask(model, wall)
+        monkeypatch.undo()
+        ask(model, wall)
+
+
+def test_every_edge_is_bounded_once_one_is_past_the_patch():
+    """The lower rim goes past the stored patch, and the upper one is a spline whose peak lies between the sampled stations."""
+    rim = NurbsCurve(2, (0., 0., 0., 1., 1., 1.), ((1., 0., .9), (1., 1., 1.37), (0., 1., 1.02)), (1., math.sqrt(.5), 1.))
+    model, face = quarter((0., 0., 0.), rim=rim)
+    peak = float(np.max(rim.evaluate(np.linspace(0., 1., 200001))[:, 2]))
+    for base, height in ((.5, .3), (.5, 1.5), (-1., 2.)):
+        surface = replace(model.faces[face].surface, origin=np.array((0., 0., base)), height=height)
+        made = covering(model, replace(model.faces[face], surface=surface))
+        assert made.surface.origin[2] <= 0. and made.surface.origin[2] + made.surface.height >= peak
+
+
+def far_cone(origin, radii, height):
+    """A cone with spline rims, tilted."""
+    turned = np.linalg.qr(np.random.default_rng(3).normal(size=(3, 3)))[0]
+    cone = Cone(origin, turned[2], turned[0], *radii, height, 0., 1.2)
+    model, half = GeometryModel(), .6
+
+    def rim(v):
+        r, centre = cone.radius_start + v * (cone.radius_end - cone.radius_start), cone.origin + v * cone.height * cone.axis
+        return NurbsCurve(2, (0., 0., 0., 1., 1., 1.), tuple(tuple(map(float, centre + r * k * (
+            math.cos(t) * cone.radial_direction + math.sin(t) * cone.circumferential_direction)))
+            for t, k in ((0., 1.), (half, 1. / math.cos(half)), (2 * half, 1.))), (1., math.cos(half), 1.))
+    a, b, c, d = (model.add_point(*map(float, cone.evaluate(u, v))) for u, v in ((0., 0.), (1., 0.), (1., 1.), (0., 1.)))
+    face = model.add_face_from_loop([
+        OrientedEdge(model.add_curve(a, b, rim(0.)), True), OrientedEdge(model.add_line(b, c), True),
+        OrientedEdge(model.add_curve(d, c, rim(1.)), False), OrientedEdge(model.add_line(a, d), False)], surface=cone)
+    return model, model.faces[face]
+
+
+@pytest.mark.parametrize("origin, radii, height", [
+    ((1236416., 891427., -1147491.), (7., 32.), .8), ((1926531., 86177., 1812522.), (43., 69.), 1.4),
+    ((567061., -1948424., 567023.), (37., 53.), .7), ((520102., 2835608., -2946322.), (32., 63.), 1.3),
+    ((-976610., 1084206., 30715.), (1., 50.), 1.)])
+def test_an_ordinary_cone_with_spline_rims_far_away_is_not_refused(origin, radii, height):
+    """The controls of the rims end with the patch to their last step, which is more than the tolerance along the slope."""
+    assert covering(*far_cone(origin, radii, height)) is None
