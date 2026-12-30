@@ -2451,16 +2451,19 @@ class MaterialDomain:
         return point+normal*(16*tolerance/np.linalg.norm(self.world_delta(normal, float(point[1]), float(point[0]))))
 
     @classmethod
-    def from_model(cls, model, face_id):
+    def from_model(cls, model, face_id, *, stored=False):
+        """The face's material; ``stored`` keeps a cylinder or cone on its stored patch, for places within it."""
         from .intersections import _qualified_face_plane
         from .entities import EntityRef
         face = model.faces[face_id]
         from .nurbs_intersection_faces import require_not_curve_trimmed
         require_not_curve_trimmed(model, face, "a material region")
-        if type(face.surface) in (Cylinder, Cone):
+        if type(face.surface) in (Cylinder, Cone) and not stored:
             # The outline bounds the material, not the stored patch: past it the face is taken on a patch that holds it.
+            # The candidate trim route decides on the outline itself and refuses what the stored patch does not reach.
             from ._covering_patch import covering_view
-            covered = covering_view(model, face_id)
+            from .r4_trim_membership import trim_membership_enabled
+            covered = None if trim_membership_enabled() else covering_view(model, face_id)
             if covered is not None:
                 model = covered
                 face = model.faces[face_id]

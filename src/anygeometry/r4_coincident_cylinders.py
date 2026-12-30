@@ -82,6 +82,9 @@ def _bound_certificate(domain, model, bind_missing=False):
     prior = domain._r4_trim_certificate()
     if domain.face_id not in model.faces:                    # decision 102: a domain of another model has no binding
         raise TrimMembershipRefusal(domain.face_id, "coincident_rectangle", "missing live authored rectangle binding")
+    if domain.support is not model.faces[domain.face_id].surface:
+        from ._covering_patch import owner_of
+        model = owner_of(model, domain)
     face = model.faces[domain.face_id]
     if prior is None and bind_missing:
         # Default-route domains are built without the experimental contexts and carry no binding; the source

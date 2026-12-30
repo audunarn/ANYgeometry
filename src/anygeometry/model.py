@@ -338,6 +338,20 @@ def _material_domain_inputs(model, face: Face) -> Any:
     return tuple(parts)
 
 
+def _within_patch(surface, uv) -> np.ndarray:
+    """Which rows lie strictly within the stored patch of a cylinder or cone (all round, for a full turn)."""
+
+    u, v = uv[:, 0], uv[:, 1]
+    return (0.0 < v) & (v < 1.0) & ((0.0 < u) & (u < 1.0) | (abs(surface.sweep_angle) >= math.tau) & (0.0 <= u) & (u <= 1.0))
+
+
+def _trim_candidates_on() -> bool:
+    """Whether the candidate trim decisions are asked for, which refuse material past the stored patch themselves."""
+
+    from .r4_trim_membership import trim_membership_enabled
+    return trim_membership_enabled()
+
+
 def _default_r4_ambient() -> bool:
     """Whether every R4/R3 context and recorder is at its default (what a material domain is reused under)."""
 
@@ -531,6 +545,8 @@ class GeometryModel:
         # id), holds (revision, tolerance, Face, proof slot) of the last angular setup proof, so its entry is a
         # 4-tuple, not a 3-tuple.
         self._material_domain_cache: Dict[int, Tuple[Any, ...]] = {}
+        # face ID -> (revision, tolerance, Face, answer); see ``_past_patch``.
+        self._past_patch_cache: Dict[int, Tuple[Any, ...]] = {}
         # Exact edge-length tuple -> (lengths, total, cumulative) arrays.
         self._chain_arrays: Dict[
             Tuple[float, ...], Tuple[np.ndarray, float, np.ndarray]
@@ -1009,6 +1025,7 @@ class GeometryModel:
             # A material domain still being built may read this edit's
             # intermediate state; see ``_material_domain``.
             self._material_domain_cache.clear()
+            self._past_patch_cache.clear()
         journal.depth += 1
 
     def _exit_transaction(self, error: BaseException | None) -> None:
@@ -1219,11 +1236,6 @@ class GeometryModel:
                 for parameter in parameters
                 for v in (0.0, 1.0)
             )
-            if type(support) is Cone and abs(sweep) >= period and len(bounds) == len(edge_bounds) + 1:
-                from ._covering_patch import tip_inside
-                tip = tip_inside(self, face)
-                if tip is not None:
-                    add_points((tip,))
         elif isinstance(support, ExtrudedSurface):
             lower, upper = support.bounds()
             add_box(lower, upper)
@@ -2952,6 +2964,7 @@ class GeometryModel:
         made._trim_loops_cache.clear()
         made._topology_corner_cache.clear()
         made._material_domain_cache.clear()
+        made._past_patch_cache.clear()
         made._entity_versions = dict(self._entity_versions)
         made._units = self._units
         made._local_origin = np.array(self._local_origin, dtype=float, copy=True)
@@ -8140,6 +8153,11 @@ class GeometryModel:
 
         face = self._require_face(face_id)
         evaluable = face.parameterization if face.parameterization is not None else face.surface
+        if type(evaluable) in (Cylinder, Cone) and not _trim_candidates_on():
+            past = self._past_patch(face_id)
+            if past is not None:
+                u, v = past[1].to_stored(past[0].face_local_uv(face_id, point))
+                return float(u), float(v)
         if not isinstance(evaluable, Plane):
             return self.face_local_uv(face_id, point)
         self._require_ordinary_trims(face, "a local coordinate")
@@ -8271,11 +8289,10 @@ class GeometryModel:
         )
         from .r4_angular_patch import require_trim_decision_frame
         require_trim_decision_frame(evaluable, face_id)
-        past = self._past_patch(face_id) if type(evaluable) in (Cylinder, Cone) else None
+        past = self._past_patch(face_id) if type(evaluable) in (Cylinder, Cone) and not _trim_candidates_on() else None
         if past is not None:
-            projected, uv, distance = past[0].project_to_face(face_id, target)
-            u, v = past[1].to_stored(uv)
-            return projected, (float(u), float(v)), distance
+            projected, uv, distances = self._project_past_patch(face_id, evaluable, target.reshape(1, 3), past)
+            return projected[0], (float(uv[0, 0]), float(uv[0, 1])), float(distances[0])
         if isinstance(evaluable, Cone) or isinstance(face.surface, Cylinder) or type(face.surface) is Cone:
             from .r4_trim_membership import trim_membership_enabled
             if trim_membership_enabled():
@@ -8477,17 +8494,18 @@ class GeometryModel:
         face = self._require_face(face_id)
         if type(face.surface) not in (Cylinder, Cone):
             return None
-        key, revision = ("patch", int(face_id)), self._revision
+        key, revision = int(face_id), self._revision
         committed = self._transaction_journal is None
         if committed:
-            held = self._material_domain_cache.get(key)
-            if held is not None and held[0] == revision and held[1] is self._tolerance and held[2] is face:
-                return held[3]
+            held = self._past_patch_cache.get(key)
+            if (held is not None and held[0] == revision and held[1] is self._tolerance and held[2] is face
+                    and (held[3] is None or _default_r4_ambient())):
+                return held[3]                          # in another context the stored face may not be supported input
         from ._covering_patch import covered_model
         made = covered_model(self, (face_id,))
         found = None if made is None else (made[0], made[1][face_id])
         if committed and self._transaction_journal is None and self._revision == revision:
-            self._material_domain_cache[key] = revision, self._tolerance, face, found
+            self._past_patch_cache[key] = revision, self._tolerance, face, found
         return found
 
     def _material_domain(self, face_id: int):
@@ -8502,9 +8520,8 @@ class GeometryModel:
         """
 
         from . import material_arrangement as ma
-        self._past_patch(face_id)                       # kept for the builds below
         if self._transaction_journal is not None or not _default_r4_ambient():
-            return ma.MaterialDomain.from_model(self, face_id)
+            return ma.MaterialDomain.from_model(self, face_id, stored=True)
         face = self._require_face(face_id)
         from .entities import EntityRef
         def current_key():
@@ -8533,7 +8550,7 @@ class GeometryModel:
         committed = self._transaction_journal is None
         before = current_key()
         try:
-            domain = ma.MaterialDomain.from_model(self, face_id)
+            domain = ma.MaterialDomain.from_model(self, face_id, stored=True)
             after = current_key()
         finally:
             undisturbed = cache.pop(building, None) is token
@@ -8557,6 +8574,23 @@ class GeometryModel:
                 cache[-1] = (self._revision, self._tolerance, face, slot)
             object.__setattr__(domain, "_angular_setup_proof", slot)
         return domain
+
+    def _project_past_patch(self, face_id, surface, targets, past):
+        """Nearest points of a face that goes on past its stored patch.
+
+        A foot within the stored patch is the foot on the whole surface, and is decided there as for any other face.
+        The others were clipped to the patch and are found on the surface that reaches round the face.
+        """
+
+        projected, uv, distances = np.empty((len(targets), 3)), np.empty((len(targets), 2)), np.empty(len(targets))
+        within = _within_patch(surface, self._builtin_projection_uv_many(surface, targets)[0])
+        if np.any(within):
+            projected[within], uv[within], distances[within] = self._project_builtin_face_many(
+                face_id, surface, targets[within], None)
+        if not np.all(within):
+            made, rows, lengths = past[0].project_to_face_many(face_id, targets[~within])
+            projected[~within], uv[~within], distances[~within] = made, past[1].to_stored(rows), lengths
+        return projected, uv, distances
 
     def _project_builtin_face_many(
         self,
@@ -8722,10 +8756,9 @@ class GeometryModel:
         )
         from .r4_angular_patch import require_trim_decision_frame
         require_trim_decision_frame(evaluable, face_id)
-        past = self._past_patch(face_id) if type(evaluable) in (Cylinder, Cone) else None
+        past = self._past_patch(face_id) if type(evaluable) in (Cylinder, Cone) and not _trim_candidates_on() else None
         if past is not None:
-            projected, uv, distances = past[0].project_to_face_many(face_id, points)
-            return projected, past[1].to_stored(uv), distances
+            return self._project_past_patch(face_id, evaluable, points, past)
         if isinstance(evaluable, Cone) or isinstance(face.surface, Cylinder) or type(face.surface) is Cone:
             from .r4_trim_membership import trim_membership_enabled
             if trim_membership_enabled():
@@ -8800,8 +8833,8 @@ class GeometryModel:
         from .r4_angular_patch import require_trim_decision_frame
         evaluable = face.parameterization if face.parameterization is not None else face.surface
         require_trim_decision_frame(evaluable, face_id)
-        past = self._past_patch(face_id) if type(evaluable) in (Cylinder, Cone) else None
-        if past is not None:
+        past = self._past_patch(face_id) if type(evaluable) in (Cylinder, Cone) and not _trim_candidates_on() else None
+        if past is not None and not _within_patch(evaluable, candidate.reshape(1, 2))[0]:
             return past[0].face_contains_uv(face_id, past[1].to_cover(candidate))
         if isinstance(evaluable, Cone) or isinstance(face.surface, Cylinder) or type(face.surface) is Cone:
             from .r4_trim_membership import (
@@ -9204,13 +9237,18 @@ class GeometryModel:
             if exact is not None:
                 return exact
         point = self.face_point(face_id, u0, v0)
-        # Past 1, where the face goes on beyond the unit square of its surface, the forward step is an ordinary one.
-        du = self.face_point(face_id, u0 + step if u0 > 1.0 else min(1.0, u0 + step), v0) - point
-        dv = self.face_point(face_id, u0, v0 + step if v0 > 1.0 else min(1.0, v0 + step)) - point
+        # A plane, a cylinder and a cone go on past 0..1, and a face with them: the step is an ordinary one there. Any
+        # other surface stays at its end.
+        goes_on = False
+        if not (0.0 <= u0 <= 1.0 and 0.0 <= v0 <= 1.0):
+            face = self._faces[face_id]
+            goes_on = type(face.parameterization if face.parameterization is not None else face.surface) in (Plane, Cylinder, Cone)
+        du = self.face_point(face_id, u0 + step if goes_on and u0 > 1.0 else min(1.0, u0 + step), v0) - point
+        dv = self.face_point(face_id, u0, v0 + step if goes_on and v0 > 1.0 else min(1.0, v0 + step)) - point
         if last < u0 < 1.0 or float(np.linalg.norm(du)) <= 0.0:
-            du = point - self.face_point(face_id, u0 - step if u0 < 0.0 else max(0.0, u0 - step), v0)
+            du = point - self.face_point(face_id, u0 - step if goes_on and u0 < 0.0 else max(0.0, u0 - step), v0)
         if last < v0 < 1.0 or float(np.linalg.norm(dv)) <= 0.0:
-            dv = point - self.face_point(face_id, u0, v0 - step if v0 < 0.0 else max(0.0, v0 - step))
+            dv = point - self.face_point(face_id, u0, v0 - step if goes_on and v0 < 0.0 else max(0.0, v0 - step))
         normal = np.cross(du, dv)
         length = float(np.linalg.norm(normal))
         if length <= 0.0:

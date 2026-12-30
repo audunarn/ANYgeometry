@@ -63,3 +63,12 @@ def test_only_the_stored_tip_is_let_through():
         except AngularWindowRefusal:
             refused += 1
     assert refused > 0
+
+
+def test_tip_of_a_very_wide_cone_has_the_coordinate_of_the_tip():
+    """A ``v`` rounded by its last bit is 2e-8 m off the axis on a cone with a radius of 1e8."""
+    cone = Cone((10., -10., 20.), (.5984068542178664, -.7203124372270026, -.46451219843738206),
+                (1.0117998284574092, 1.4675265491442175, -.9722234946320952), 1e8, 0., -2., math.pi, math.tau)
+    tip = cone.evaluate(0., 1.)
+    for point in (tip, np.nextafter(tip, math.inf)):
+        assert np.abs(cone.evaluate(*cone.local_uv(point)) - point).max() <= 1e-14

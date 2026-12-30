@@ -4854,6 +4854,13 @@ def _reaches_past_patch(geometry, handles) -> bool:
     return False
 
 
+def _require_default_trims() -> None:
+    """The candidate trim decisions take a face that goes on past its stored patch on the patch alone, or refuse it."""
+    from .r4_trim_membership import trim_membership_enabled
+    if trim_membership_enabled():
+        raise GeometryError("outline_past_patch: a face goes on past its stored patch, and the candidate trim decisions do not follow it")
+
+
 def _query_intersection(geometry, first, second, *, qualification=None):
     if not isinstance(geometry, GeometryModel):
         raise TypeError("query_intersection needs a GeometryModel")
@@ -4878,6 +4885,7 @@ def _query_intersection(geometry, first, second, *, qualification=None):
         try:
             covered = None
             if _reaches_past_patch(geometry, (first_handle, second_handle)):
+                _require_default_trims()
                 from ._covering_patch import covered_query
                 covered = covered_query(geometry, first_handle, second_handle)
         except GeometryError as error:
@@ -5215,9 +5223,12 @@ def plan_imprint(
             if resolution.status is not ResolutionStatus.ACTIVE:
                 raise GeometryError("imprint plan parents must still be active")
         if _reaches_past_patch(geometry, (first_parent, second_parent)):
-            # An answer for the stored patch alone (of an earlier release, or made by hand) is not one for the face.
+            # An answer for the stored patch alone (of an earlier release, or made by hand) is not one for the face,
+            # nor is one given before either operand was changed.
+            def contacts(answer):
+                return (answer.kind, answer.dimension, [np.asarray(item.witnesses, dtype=float).tolist() for item in answer.components])
             fresh = query_intersection(geometry, first_parent, second_parent, qualification=qualified_policy)
-            if (fresh.kind, fresh.dimension, len(fresh.components)) != (result.kind, result.dimension, len(result.components)):
+            if contacts(fresh) != contacts(result):
                 raise GeometryError("the given result is not that of a face that goes on past its stored patch")
             result = fresh
     else:

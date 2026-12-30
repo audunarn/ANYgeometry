@@ -16,17 +16,18 @@ from anygeometry.arrangement_geometry import freeze_edge
 from anygeometry.batch_intersections import IntersectionBatchPolicy, apply_intersections, plan_intersections
 from anygeometry.closest_normals import closest_point_normals
 from anygeometry.errors import GeometryError
-from anygeometry.exact_curves import EllipticArc
+from anygeometry.exact_curves import CylinderIntersectionCurve, EllipticArc
 from anygeometry.face_measures import face_area_centroid
 from anygeometry.intersection_survey import survey_intersections
 from anygeometry.intersections import plan_imprint
 from anygeometry.nurbs import NurbsCurve
 from anygeometry.operations import closest_point
-from anygeometry.r4_trim_membership import TrimMembershipRefusal
+from anygeometry.r4_trim_membership import TrimMembershipRefusal, experimental_trim_membership
+from anygeometry.runtime_diagnostics import collect_runtime_diagnostics
 from anygeometry.serialization import from_dict, to_dict
 from anygeometry.strict_audit import strict_audit
 from anygeometry.structural import ConnectionIntent
-from anygeometry.surfaces import Cone, Cylinder
+from anygeometry.surfaces import Cone, Cylinder, Plane
 from anygeometry.volume_cut import BoxVolume, plan_volume_cut
 
 FIRST, LAST, TAU = -.6, 1., 2. * math.pi
@@ -126,9 +127,21 @@ def cut(model, *faces):
     return [edge for edge in model.edges if edge not in before]
 
 
-def shape(model):
-    return (len(model.faces), len(model.edges), len(model.vertices),
-            pytest.approx(sum(model.edge_length(edge) for edge in model.edges), abs=1e-6))
+def assert_same_joint(first, second):
+    """As many of everything, and every corner and every edge, by its middle, at the same place."""
+    def places(model):
+        middles = [freeze_edge(model, edge).evaluate(np.array((.5,)))[0] for edge in model.edges]
+        return np.array([model.vertex_position(vertex) for vertex in model.vertices]), np.array(middles)
+    assert [len(first.faces), len(first.edges), len(first.vertices)] == [len(second.faces), len(second.edges), len(second.vertices)]
+    for a, b in zip(places(first), places(second), strict=True):
+        away = np.linalg.norm(a[:, None] - b[None], axis=2)
+        assert max(away.min(axis=0).max(), away.min(axis=1).max()) < 1e-6
+    assert [area for _centre, area in measures(first)] == pytest.approx([area for _centre, area in measures(second)], abs=1e-6)
+
+
+def measures(model):
+    found = [face_area_centroid(model, face) for face in model.faces]
+    return sorted(((tuple(np.asarray(row[1]).tolist()), float(row[0])) for row in found), key=lambda row: row[1])
 
 
 @pytest.mark.parametrize("frame", [UPRIGHT, TURNED], ids=["upright", "turned"])
@@ -181,8 +194,9 @@ def test_same_joint_as_the_wall_with_a_fitted_patch(name, partner):
         model = GeometryModel()
         faces = [add_wall(model, frame, surface, cone, bottom, top), *PARTNERS[partner](model, frame)]
         cut(model, *faces)
-        made.append(shape(model))
-    assert made[1] == made[0] and made[2] == made[0]
+        made.append(model)
+    assert_same_joint(made[0], made[1])
+    assert_same_joint(made[0], made[2])
 
 
 @pytest.mark.parametrize("name", WALLS)
@@ -310,6 +324,36 @@ def test_reach_of_curves_that_turn_between_their_stations(pipe_cut):
     assert turns[0] <= math.asin(-.1) + 1e-12 and turns[1] >= math.asin(.3) - 1e-12
 
 
+def public_answers(model, wall, other):
+    """The bytes of what is asked of an ordinary wall and its joint."""
+    points = [model.vertex_position(vertex) + (.1, -.05, .2) for vertex in list(model.vertices)[:4]]
+    made = [part.tobytes() for part in map(np.asarray, model.project_to_face_many(wall, points))]
+    made += [np.asarray(loop).tobytes() for loop in model.face_trim_loops_uv(wall)]
+    made += [np.asarray(model.conservative_face_bounds(wall)).tobytes(), model.face_contains_uv(wall, (.3, .7))]
+    handles = model.handle("face", wall), model.handle("face", other)
+    result = query_intersection(model, *handles)
+    made += [result.kind, [(item.witnesses, item.first_parameter_path, item.second_parameter_path) for item in result.components]]
+    plan = plan_intersections(model, handles, policy=CONNECT)
+    apply_intersections(model, plan, policy=CONNECT)
+    return repr([made, plan.content_checksum, to_dict(model)])
+
+
+@pytest.mark.parametrize("name", WALLS)
+def test_ordinary_walls_answer_as_without_the_covering_surface(name, monkeypatch):
+    """Bit for bit: with everything of ``_covering_patch`` switched off, a wall within its patch gives the same."""
+    from anygeometry import _covering_patch
+    answers = []
+    for off in (False, True):
+        if off:
+            monkeypatch.setattr(GeometryModel, "_past_patch", lambda self, face: None)
+            for used in ("covering", "covering_view"):
+                monkeypatch.setattr(_covering_patch, used, lambda *args: None)
+        cone, fitted, _short, bottom, top = WALLS[name]
+        model = GeometryModel(model_id="12345678-1234-4234-8234-123456789abc")
+        answers.append(public_answers(model, add_wall(model, TURNED, fitted, cone, bottom, top), level(model, TURNED, 2.)))
+    assert answers[0] == answers[1]
+
+
 def test_ordinary_faces_stay_on_their_own_surface(pipe_cut):
     for face in pipe_cut.faces.values():
         assert covering(pipe_cut, face) is None
@@ -338,15 +382,19 @@ def test_coordinates_of_the_covering_patch_name_the_same_points():
 
 
 def test_threads_plan_the_same(monkeypatch):
+    """With threads that are shown to have run; the worker processes are in test_planning_outline_past_patch_process.py."""
     from anygeometry._planning_threads import THREADS_ENVIRONMENT
-    plans = []
+    plans, ran = [], []
     for threads in (None, "4"):
         model = GeometryModel(model_id="12345678-1234-4234-8234-123456789abc")
         faces = add_wall(model, UPRIGHT, WALLS["cylinder, above"][2], False, 0., 3.), level(model, UPRIGHT, 2.)
         if threads:
             monkeypatch.setenv(THREADS_ENVIRONMENT, threads)
-        plans.append(plan_intersections(model, tuple(model.handle("face", face) for face in faces), policy=CONNECT))
+        with collect_runtime_diagnostics() as counters:
+            plans.append(plan_intersections(model, tuple(model.handle("face", face) for face in faces), policy=CONNECT))
+        ran.append([key for key in counters if key.startswith("intersection_thread_") and key.endswith("_stage_time_ns")])
     assert plans[0].content_checksum == plans[1].content_checksum
+    assert ran[1] and not ran[0]
 
 
 def test_kept_answer_follows_the_document():
@@ -383,21 +431,29 @@ def test_a_turn_between_the_stations_is_not_lost():
     outline = object.__new__(_Outline)
     outline.surface, outline.face_id = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 1., 0., 1.), 1
     outline.frame, outline.rounding, outline.tolerance = np.eye(3), 1e-15, 1e-9
-    _stations, lifted, _radius = outline.lift(circle)
+    _stations, lifted, _greatest, _least = outline.lift(circle)
     assert lifted[-1] - lifted[0] == pytest.approx(TAU, abs=1e-9)
 
 
-def test_face_of_one_rim_holds_the_tip_of_its_cone():
-    """The box of the search index has the tip, though neither the rim nor the stored patch reaches it."""
+def rim(model, surface, height):
+    """A face whose only edges go once round the axis at one height."""
+    r = surface.radius_start + (surface.radius_end - surface.radius_start) * (height - surface.origin[2]) / surface.height
+    vertices = [model.add_point(r * math.cos(a), r * math.sin(a), height) for a in (0., 2., 4.)]
+    return model.add_face([model.add_curve(a, b, EllipticArc((0., 0., height), (r, 0., 0.), (0., r, 0.), start, sweep)) for a, b, start, sweep in
+                           zip(vertices, vertices[1:] + vertices[:1], (0., 2., 4.), (2., 2., TAU - 4.))], surface=surface)
+
+
+@pytest.mark.parametrize("sweep", [TAU, 1.])
+def test_a_single_rim(sweep):
+    """The face goes from a rim to an end of the stored patch: as before within the patch, refused past it."""
     model = GeometryModel()
-    cone = Cone((0., 0., 1.), (0., 0., 1.), (1., 0., 0.), 1., 3., 2.)               # the tip is the origin
-    vertices = [model.add_point(2. * math.cos(a), 2. * math.sin(a), 2.) for a in (0., 2., 4.)]
-    rim = [model.add_curve(a, b, EllipticArc((0., 0., 2.), (2., 0., 0.), (0., 2., 0.), start, sweep)) for a, b, start, sweep in
-           zip(vertices, vertices[1:] + vertices[:1], (0., 2., 4.), (2., 2., TAU - 4.))]
-    face = model.add_face(rim, surface=cone)
-    assert model.conservative_face_bounds(face)[2] <= 0.
-    found = covering(model, model.faces[face])
-    assert found.surface.evaluate(0., 0.) == pytest.approx((0., 0., 0.), abs=1e-12)
+    cone = Cone((0., 0., 1.), (0., 0., 1.), (1., 0., 0.), 1., 3., 2., 0., sweep)
+    for height in (1., 2., 3.):
+        if sweep == TAU:
+            assert covering(model, model.faces[rim(model, cone, height)]) is None
+    for height in (.5, 3.5):
+        face = rim(model, cone, height)
+        refused("go round the axis once|round the axis, on a partial sweep", lambda: covering(model, model.faces[face]))
 
 
 def test_input_that_is_refused_as_stored_stays_refused():
@@ -423,6 +479,10 @@ def test_a_result_for_the_stored_patch_alone_is_not_used():
     assert plan_imprint(model, right, policy=ConnectionIntent.CONNECT).operation.name == "FACE_IMPRINT"
     with pytest.raises(GeometryError, match="past its stored patch"):
         plan_imprint(model, wrong, policy=ConnectionIntent.CONNECT)
+    for vertex in list(model.vertices)[4:]:                         # the plate goes up: as many contacts, elsewhere
+        model.move_point(vertex, *(model.vertex_position(vertex) + (0., 0., .25)))
+    with pytest.raises(GeometryError, match="past its stored patch"):
+        plan_imprint(model, right, policy=ConnectionIntent.CONNECT)
 
 
 def test_refused_wall_is_reported_by_the_survey():
@@ -448,6 +508,7 @@ def test_audit_compares_the_bands_of_the_outlines():
 
 @pytest.mark.parametrize("box, reaches", [(((1.7, -.2, 1.5), (2.3, .2, 2.5)), True), (((2.4, -.2, 1.5), (2.9, .2, 2.5)), False)])
 def test_volume_that_reaches_the_wall_away_from_its_edges(box, reaches):
+    """Not a fault before: the reach of a volume cut already followed the outline. It has to stay so."""
     answers = []
     for name_or_fit in (0, 1):
         cone, fitted, short, bottom, top = WALLS["cylinder, above"]
@@ -460,3 +521,133 @@ def test_volume_that_reaches_the_wall_away_from_its_edges(box, reaches):
             answers.append(str(error))
     assert answers[0] == answers[1]
     assert ("VOLUME_EMPTY" not in str(answers[1])) is reaches
+
+
+def test_a_chart_of_its_own_decides_as_it_did():
+    """The nearest point of a face with another chart is that of the chart, whatever patch its surface stores."""
+    answers = []
+    for surface in WALLS["cylinder, above"][1:3]:
+        model = GeometryModel()
+        wall = add_wall(model, UPRIGHT, surface, False, 0., 3.)
+        with model.transaction():
+            chord = np.array(on_wall(False, LAST, 0.)) - on_wall(False, FIRST, 0.)
+            model.set_face_parameterization(wall, Plane(on_wall(False, FIRST, 0.), chord, (0., 0., 3.)))
+        answers.append([np.asarray(part).tolist() for part in model.project_to_face_many(wall, [on_wall(False, .2, .5), on_wall(False, .2, 2.)])])
+    assert answers[0] == answers[1]
+
+
+def test_coordinates_that_cannot_name_the_points_are_refused():
+    """Stored patch 1e-8 high, outline to 1: ``evaluate`` at v = 1e8 loses 2e-6 of the radius of 1000."""
+    model = GeometryModel()
+    cone = Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1000., 1000. + 1e-12, 1e-8, 0., .5)
+    slope = (cone.radius_end - cone.radius_start) / cone.height
+    corners = [model.add_point((1000. + slope * z) * math.cos(a), (1000. + slope * z) * math.sin(a), z)
+               for a, z in ((0., 0.), (.5, 0.), (.5, 1.), (0., 1.))]
+
+    def arc(a, b, z, first, sweep):
+        r = 1000. + slope * z
+        return model.add_curve(a, b, EllipticArc((0., 0., z), (r, 0., 0.), (0., r, 0.), first, sweep))
+    wall = model.add_face([arc(*corners[:2], 0., 0., .5), model.add_line(*corners[1:3]), arc(*corners[2:], 1., .5, -.5),
+                           model.add_line(corners[3], corners[0])], surface=cone)
+    refused("too small", lambda: model.project_to_face(wall, (1000., 100., .5)))
+
+
+def test_rim_past_the_patch_far_from_the_origin():
+    """18e-9 past the stored height at 1000 km: 18 tolerances, and more than the stored coordinates are rounded."""
+    model = GeometryModel()
+    top = 1. + 18e-9
+    corners = [model.add_point(1e6 + 2. * math.cos(a), 2. * math.sin(a), z) for a, z in ((0., 0.), (1., 0.), (1., top), (0., top))]
+
+    def arc(a, b, z, first, sweep):
+        return model.add_curve(a, b, EllipticArc((1e6, 0., z), (2., 0., 0.), (0., 2., 0.), first, sweep))
+    for stored_height, past in ((1., True), (top, False)):
+        wall = model.add_face([arc(*corners[:2], 0., 0., 1.), model.add_line(*corners[1:3]), arc(*corners[2:], top, 1., -1.),
+                               model.add_line(corners[3], corners[0])],
+                              surface=Cylinder((1e6, 0., 0.), (0., 0., 1.), (1., 0., 0.), 2., stored_height, 0., 1.))
+        if past:
+            refused("too large", lambda: model.project_to_face(wall, (1e6 + 2., 0., 1. + 9e-9)))
+        else:
+            assert model._past_patch(wall) is None
+
+
+def test_azimuth_of_a_branch_seen_from_a_nearly_parallel_axis():
+    """The axes meet at the origin; 2e4 m from there they lie further apart than the radii, and the azimuth turns back."""
+    first, second = (Cylinder((0., 0., 0.), axis, (1., 0., 0.), r, 1.) for axis, r in (((0., 0., 1.), 1e-8), ((1e-12, 0., 1.), 1.1e-8)))
+    branch = CylinderIntersectionCurve(first, second, math.pi / 2 - .8, 1.3, -1)
+    outline = object.__new__(_Outline)
+    outline.surface, outline.face_id = second, 1
+    outline.frame = np.array((second.radial_direction, second.circumferential_direction, second.axis))
+    outline.rounding, outline.noise, outline.tolerance = 1e-24, 1e-24, 1e-9
+    stations, lifted, greatest, least = outline.lift(branch)
+    points = outline.local(branch.evaluate(np.linspace(0., 1., 2001)))
+    turns = np.unwrap(np.arctan2(points[:, 1], points[:, 0]))
+    bound, seen = outline.greatest((branch, stations, lifted, greatest, least), 1., -math.inf)
+    assert turns.max() - max(turns[0], turns[-1]) > .1
+    assert turns.max() <= bound <= turns.max() + 1e-9 / least and seen <= bound
+
+
+def test_candidate_trim_decisions_refuse_past_the_patch():
+    """They have refusals of their own there, which stay; the planner and the queries do not take the patch for the face."""
+    model, wall = short_wall("cylinder, above")
+    handles = model.handle("face", wall), model.handle("face", level(model, UPRIGHT, 2.))
+    query_intersection(model, *handles)
+    with experimental_trim_membership():
+        for ask in (lambda: model.project_to_face(wall, on_wall(False, .2, 2.)), lambda: model.face_contains_uv(wall, (.5, 2.))):
+            with pytest.raises(TrimMembershipRefusal, match="native_extent"):
+                ask()
+        assert not query_intersection(model, *handles).classified
+        with pytest.raises(GeometryError, match="outline_past_patch"):
+            plan_intersections(model, handles, policy=CONNECT)
+        assert model.face_trim_loops_uv(wall)[0][:, 1].max() == pytest.approx(3.)
+
+
+def test_input_check_is_made_again_in_a_stricter_context():
+    """The kept answer is that of the default context: with candidate trim decisions a start angle of 1e-22 is refused."""
+    model = GeometryModel()
+    wall = add_wall(model, UPRIGHT, stored(False, 0., 1., 0., 1.), False, 0., 3., 1e-22, 1.)
+    for warm in (False, True):
+        if warm:
+            assert model.project_to_face(wall, on_wall(False, .2, 2.))[2] == pytest.approx(0., abs=1e-9)
+        with experimental_trim_membership():
+            try:
+                answer = model.face_trim_loops_uv(wall)[0][:, 1].max()
+            except GeometryError as error:
+                answer = str(error)
+        cold = answer if not warm else cold
+    assert answer == cold
+
+
+@pytest.mark.parametrize("second", [(1.0, 1.7), (1.3, 1.9)], ids=["side by side", "apart"])
+def test_two_walls_on_one_cylinder_past_their_patches(second):
+    answers = []
+    for tall in (3., 1.):
+        model = GeometryModel()
+        walls = [add_wall(model, UPRIGHT, stored(False, 0., tall, a, b - a), False, 0., 3., a, b) for a, b in ((-.6, 1.), second)]
+        try:
+            cut(model, *walls)
+            answers.append(model)
+        except GeometryError as error:
+            answers.append(str(error))
+    assert type(answers[0]) is type(answers[1])
+    if isinstance(answers[0], str):
+        assert answers[0] == answers[1]
+    else:
+        assert_same_joint(*answers)
+
+
+@pytest.mark.parametrize("name", ["cylinder, full turn, above", "cylinder, above", "cone, above"])
+def test_points_within_the_stored_patch_are_decided_on_it(monkeypatch, name):
+    """Only a foot at or past an end of the stored patch is looked for on the covering surface."""
+    model, wall = short_wall(name)
+    cone = WALLS[name][0]
+    within, past = on_wall(cone, .2, .5, .1), on_wall(cone, .2, 2., .1)
+    assert model._material_domain(wall).support is model.faces[wall].surface
+    (one, uv, distance), other = model.project_to_face(wall, within), model.project_to_face(wall, past)
+    assert model.face_contains_uv(wall, uv) and 0. < uv[1] < 1. < other[1][1]
+    made = model.project_to_face_many(wall, [past, within])
+    assert made[0][1].tobytes() == one.tobytes() and tuple(made[1][1]) == uv and made[2][1] == distance
+    assert made[0][0].tobytes() == other[0].tobytes() and tuple(made[1][0]) == other[1]
+    with monkeypatch.context() as patch:
+        patch.setattr(type(model), "_past_patch", lambda self, face_id: None)       # as before this module
+        before = model.project_to_face(wall, within)
+    assert before[0].tobytes() == one.tobytes() and before[1:] == (uv, distance)
