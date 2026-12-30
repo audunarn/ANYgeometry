@@ -4,13 +4,14 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
-- **Fixed (wrong answer, missed joint):** a plate that dips a little past the end of a cylinder or cone wall, or whose side pokes a little through
-  it, touches it along a short arc. `plan_intersections` could cut the one face along the arc and leave the other whole, with no shared edge and
-  no message (arcs of 2 to 142 mm were seen on walls of about a metre). The end of a short arc was found twice, as the end and as a station
-  beside it, and was then taken for a crossing. A station is now the end of its curve when the whole piece between them fits in the tolerance,
-  as for straight lines. Both faces are joined. **Changed result:** many of the same short contacts that were refused with `arrangement contains
-  an unresolved bridge` are joined too. **Refused:** a contact that would still be left out of a face (`arrangement contains an unresolved
-  bridge`); such a face was returned undivided.
+- **Fixed (wrong answer, missed joint):** short joints along an arc. A plate that dips a little past the end of a cylinder or cone wall, or whose
+  side pokes a little through it, touches it along a short arc, and a member or a seam can end close to another cut. `apply_intersections` could
+  leave wall and plate without a common edge there, or the wall loose from its neighbour on the rim, without a message (seen from 0.1 to 142 mm on
+  walls of about a metre). Three causes: the end of a short arc was found twice, as the end and as a station beside it, and was taken for a
+  crossing; a short circular joint was compared through the circle of three rounded points, which is another circle, and was stored twice; the same
+  for a short piece of a divided rim. **Changed result:** these contacts are joined, also many that were refused with `arrangement contains an
+  unresolved bridge`. A new joint so short that three points do not give its circle is stored as an `EllipticArc` instead of an `Arc`. **Refused:**
+  a contact that would still be left out of a face (`arrangement contains an unresolved bridge`); such a face was returned undivided.
 - **Faster, same results:** `plan_intersections(..., reuse=store)` now also remembers the pairs of neighbouring patches of one cylinder,
   cone or extruded wall. They were calculated again on every call, because their answer depends on whether the two faces are on one sheet;
   that is now part of the key. After a small edit of a pipe with 240 patches and 54 members the plan takes 2.4 s instead of 68 s. The first

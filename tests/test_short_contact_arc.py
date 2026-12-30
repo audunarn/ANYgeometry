@@ -140,6 +140,38 @@ def test_a_short_circular_joint_is_one_edge(cone):
             assert abs(math.hypot(middle[0], middle[1]) - reach) < 1e-8 and abs(middle[2] - level) < 1e-8
 
 
+def test_the_rim_stays_shared_with_the_wall_below():
+    """A rim stored through three points is divided at the short contact; its short piece stays one edge of both walls."""
+    for seed in range(6):
+        turn, origin = frame(seed)
+
+        def place(angle, z):
+            return tuple(map(float, origin + turn @ np.array((1.3 * math.cos(angle), 1.3 * math.sin(angle), z))))
+
+        model = GeometryModel()
+        points = {(a, z): model.add_point(*place(a, z)) for a in (0., 1.7) for z in (-1., 0., 1.)}
+        arcs = {z: model.add_arc(points[0., z], model.add_point(*place(.85, z)), points[1.7, z]) for z in (-1., 0., 1.)}
+        lower, wall = (model.add_face_from_loop([
+            OrientedEdge(arcs[z], True), OrientedEdge(model.add_line(points[1.7, z], points[1.7, z + 1.]), True),
+            OrientedEdge(arcs[z + 1.], False), OrientedEdge(model.add_line(points[0., z], points[0., z + 1.]), False)],
+            surface=Cylinder(place_axis(turn, origin, z), turn[:, 2], turn[:, 0], 1.3, 1., 0., 1.7)) for z in (-1., 0.))
+        dip = 1e-7
+
+        def corner(x, y):
+            return tuple(map(float, origin + turn @ np.array((x, y, dip + SLOPE * (x * math.cos(.8) + y * math.sin(.8) - 1.3)))))
+
+        plate = model.add_plate(model.add_points([corner(x, y) for x, y in ((-9, -9), (9, -9), (9, 9), (-9, 9))]))
+        assert joint(model, (wall,), plate) >= 1, seed
+        rim = [use.edge for use in model.faces[lower].loop
+               if all(abs((np.array(model.vertex_position(v)) - origin) @ turn[:, 2]) < 1e-8
+                      for v in (model.edges[use.edge].start, model.edges[use.edge].end))]
+        assert len(rim) >= 3 and all(len(model.faces_using_edge(edge)) == 2 for edge in rim), seed
+
+
+def place_axis(turn, origin, z):
+    return tuple(map(float, origin + z * turn[:, 2]))
+
+
 def test_an_edge_that_joins_nothing_is_refused(monkeypatch):
     """Whatever leaves a trace without seams, the face is not returned as if there were no trace."""
     from anygeometry import material_arrangement

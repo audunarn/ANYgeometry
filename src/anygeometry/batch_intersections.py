@@ -51,7 +51,7 @@ from .analytic_supports import plane_cylinder_support, cylinder_cylinder_support
 from .arrangement_geometry import (LinePath, BezierPath, freeze_edge,
                                    point_parameters, curve_junctions, _junction_bounds_policy)
 from .entities import EntityRef, OrientedEdge
-from .curves import DegenerateArcError, Straight, arc_frame
+from .curves import Arc, DegenerateArcError, Straight, arc_frame
 from .errors import GeometryError
 from .exact_curves import EllipticArc, CylinderIntersectionCurve
 from .extruded_supports import extruded_support
@@ -4765,12 +4765,14 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
                     bound = interior.parameter(arrangement.face_id,path_index,int(parameter)) if interior is not None else None
                     fractions.setdefault(edge_id, set()).update(
                         (bound,) if bound is not None else point_parameters(original, point, tolerance=tolerance))
+        split_arcs = {}
         for edge_id, values in sorted(fractions.items()):
             tolerance = min((tolerances_by_face[face_id] for face_id in model.faces_using_edge(edge_id)
                              if face_id in tolerances_by_face),
                             default=next((axis.world_tolerance for axis in plan.axes
                                           if axis.edge_id == edge_id), model.tolerance.length))
             current, previous = edge_id, 0.
+            through_points = isinstance(model.edges[edge_id].curve, Arc)
             exact_stations = exact_splits[edge_id][1] if edge_id in exact_splits else {}
             original = originals[edge_id]
             unique = []
@@ -4847,11 +4849,14 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
                         # its primary record instead of lingering unsealed.
                         _drop_edge_subcurve_records(_edge_preimage_draft,
                             (current, left, right))
+                if through_points:      # the circle through three rounded points of a short piece is another one
+                    split_arcs[left] = original.subcurve(float(previous), float(fraction))
+                    split_arcs[right] = original.subcurve(float(fraction), 1.)
                 current, previous = right, fraction
             if exact_stations:
                 section_descendants[edge_id].add(current)
 
-        edge_curves = {edge_id: freeze_edge(model, edge_id) for edge_id in model.edges}
+        edge_curves = {edge_id: split_arcs.get(edge_id) or freeze_edge(model, edge_id) for edge_id in model.edges}
         used_vertices = {vertex for edge in model.edges.values() for vertex in (edge.start, edge.end)}
         vertex_sources = {identifier: {
             *[("face", face_id) for edge_id in model.edges_using_vertex(identifier)
