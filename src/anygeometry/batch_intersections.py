@@ -920,8 +920,10 @@ def _normalise_cells(arrangement):
                     first = second
                 split.add(first)
     # A cell too small for the area tolerance of its face is left out. Beside a joint the face then has a hole, or
-    # no joint at all, without a message: every path inside a face has a cell on both sides, or nothing is planned.
-    if any(count != 2 and arrangement.paths[index].source_edge is None for index, count in sides.items()):
+    # no joint at all, without a message: every joint, member line and seam inside a face has a cell on both sides,
+    # or nothing is planned. (A boundary has one; a rebuilt cap names no source edge.)
+    if any(count != 2 and path.source_edge is None and (path.owners or path.member_ids or path.decomposition)
+           for path, count in zip(arrangement.paths, sides.values(), strict=True)):
         raise GeometryError(f"intersection material arrangement face:{arrangement.face_id}: "
                             "a cell beside a joint is too small for the tolerances of this face")
     if not split:
