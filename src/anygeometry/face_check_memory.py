@@ -73,7 +73,7 @@ def _key(model, face_id, work):
         return None                            # a damaged model: the check itself says what is wrong
     edges = [model.edges[name] for name in names]
     curves = {type(edge.curve) for edge in edges}
-    if not curves.issubset(_EDGES.get(type(face.surface), ())):
+    if type(face.surface) not in _EDGES or not curves.issubset(_EDGES[type(face.surface)]):
         return None
     if type(face.surface) is Plane and PlaneNurbsCurve not in curves:
         return None

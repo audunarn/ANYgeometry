@@ -21,7 +21,7 @@ from anygeometry.nurbs import CurveOnSurface, NurbsSurface
 from anygeometry.plane_nurbs import CURRENT_WORK
 from anygeometry.section_audit import Work
 from anygeometry.serialization import to_dict
-from anygeometry.surfaces import Plane
+from anygeometry.surfaces import CoonsSurface, Plane
 from test_bounded_nurbs import fixture as closed_cut          # a bowl; the section is one closed curve inside the plate
 from test_nurbs_pair_public import model_pair
 from test_plate_section_size import fixture as cut, frame_plate, quadratic
@@ -171,6 +171,15 @@ def test_a_changed_input_is_checked_again(applied_open, monkeypatch, change):
         tested.add(type(model.faces[face].surface))
         assert memory.problems(model, face) == [] and asked == [face, face]
     assert tested == {Plane, NurbsSurface}
+
+
+def test_only_plane_and_nurbs_faces_have_a_key(applied_open):
+    model = applied_open.clone(preserve_identity=True)
+    face = model.faces[certified(model)[0]]
+    for surface in (None, CoonsSurface()):
+        for loop in (face.loop, ()):
+            model._faces[face.id] = replace(face, surface=surface, loop=loop, holes=())
+            assert memory_module._key(model, face.id, None) is None
 
 
 def test_a_changed_range_of_a_line_is_checked_again(applied_leaning):
