@@ -21,10 +21,14 @@ It is no plan: another type, without checksums, that nothing can apply. Contract
   ``loose`` under the warped or NURBS face, with both faces as ``owners``; the arrangement of the flat plate does not
   know them. Only a side of a warped plate that lies on the flat plate, within the tolerance, is in that arrangement
   instead: it is the one of the plan, and nothing below about lines is said of it. The contacts of beams are in ``contacts``.
-  They are for display, without a proof: each such pair is named in ``approximate``, with or without a line. The rule for
+  They are for display, without a proof: each such pair is named in ``approximate``, with or without a line, or in
+  ``refused`` if its calculation failed, with what was found until then. The rule for
   what is shown is its distance: every place of a line, and every contact, is within 1e-4 of the size of the warped or
   NURBS face (and two tolerances) of both parts. So a line can cross a slot that is narrower than that, or go on where two
-  parts pass each other that close; and that nothing is missing is not claimed. No plan reads these lines. A line in
+  parts pass each other that close; and that nothing is missing is not claimed. No plan reads these lines.
+  ``approximate_lines`` and ``approximate_contacts`` say which lines and contacts these are, also of a pair that was given
+  up later and is in ``refused``. Tell them by that alone: the names of a pair do not, as an exact line can be there of a
+  pair that is refused for another place. A line in
   ``loose`` was looked at in nine points: they are on both surfaces and inside both outlines, within 1e-6 of the size of
   the two and two tolerances (and 1e-14 of the largest coordinate, for its rounding); a curved side of a NURBS face is one of
   chords there. Between them the rule of the distance is
@@ -70,8 +74,10 @@ class RefusedIntersection:
 @dataclass(frozen=True, slots=True)
 class IntersectionSurvey:
     """The crossings that were found. ``loose`` holds ``(face_id, paths)`` of faces without an arrangement, and the lines
-    of warped and NURBS faces with flat plates. ``approximate`` names the pairs whose lines and contacts are for display only:
-    calculated without a proof that they are all."""
+    of warped and NURBS faces with flat plates. ``approximate`` names the pairs that were calculated for display only,
+    without a proof that everything was found. Which lines and contacts are so: ``approximate_lines`` holds ``(face_id, position)``,
+    the place in the paths of that face in ``loose``, and ``approximate_contacts`` places in ``contacts``. All others are
+    exact, as are all in ``arrangements`` and ``face_contacts``."""
     model_id: object
     revision: int
     arrangements: tuple
@@ -80,6 +86,8 @@ class IntersectionSurvey:
     face_contacts: tuple
     refused: tuple[RefusedIntersection, ...]
     approximate: tuple[RefusedIntersection, ...] = ()
+    approximate_lines: tuple[tuple[int, int], ...] = ()
+    approximate_contacts: tuple[int, ...] = ()
 
     @property
     def undecided(self):
@@ -365,8 +373,8 @@ def _survey(model, faces, members, policy, seam_policy, session):
                 except _REFUSALS as error:
                     refuse(error, ("face", first), ("face", second))
 
-    contacts = _member_contacts(model, axes, domains, corners, outlines, boxes, lengths, beside, elsewhere, traces, points, session,
-                                listing, check, refuse, approximated)
+    contacts, near_contacts = _member_contacts(model, axes, domains, corners, outlines, boxes, lengths, beside, elsewhere, traces,
+                                               points, session, listing, check, refuse, approximated)
 
     if not listing:
         from ._whole_face_reach import refusal, unproved_contacts
@@ -381,7 +389,7 @@ def _survey(model, faces, members, policy, seam_policy, session):
                 if item[::-1] not in refused:            # a step above can have refused the pair, in the other order
                     refuse(refusal(*unproved, len(faces) + len(members) > 2), *item)
 
-    arrangements, loose = [], []
+    arrangements, loose, near_lines = [], [], []
     options = {} if seam_policy == "baseline" else {"seam_policy": seam_policy}
 
     def arranged(face, domain, tolerance, area_tolerance):
@@ -402,9 +410,13 @@ def _survey(model, faces, members, policy, seam_policy, session):
                 arrangements.append(_normalise_cells(arrangement))
         except _REFUSALS as error:
             refuse(error, ("face", face))
-            own = tuple(path for path in traces[face] if not _on_boundary(domain, path, tolerance))
-            loose.append((face, own + tuple(extra.pop(face, ()))))
-    loose.extend((face, tuple(paths)) for face, paths in extra.items() if paths)
+            own, near = tuple(path for path in traces[face] if not _on_boundary(domain, path, tolerance)), tuple(extra.pop(face, ()))
+            loose.append((face, own + near))
+            near_lines.extend((face, len(own) + place) for place in range(len(near)))
+    for face, paths in extra.items():            # ``extra`` has the lines of ``surveyed`` only
+        if paths:
+            loose.append((face, tuple(paths)))
+            near_lines.extend((face, place) for place in range(len(paths)))
     try:
         arrangements = _synchronize_boundary_events(arrangements, check, ())
     except _REFUSALS:
@@ -412,7 +424,8 @@ def _survey(model, faces, members, policy, seam_policy, session):
     if model.revision != revision or to_dict(model)["checksum"]["value"] != checksum:
         raise GeometryError("geometry changed during intersection planning")
     return IntersectionSurvey(model.model_id, revision, tuple(arrangements), tuple(loose), tuple(contacts),
-                              tuple(face_contacts), tuple(refused.values()), tuple(approximate.values()))
+                              tuple(face_contacts), tuple(refused.values()), tuple(approximate.values()),
+                              tuple(near_lines), near_contacts)
 
 
 def _outline(model, face, domain):
@@ -456,7 +469,7 @@ def _axes(model, members, refuse):
 def _member_contacts(model, axes, domains, corners, outlines, boxes, lengths, beside, elsewhere, traces, points, session,
                      listing, check, refuse, approximated):
     """The contacts of the beams at faces: the loop of ``plan_member_arrangements``, with its refusals taken one axis
-    and one face at a time."""
+    and one face at a time. Then the places of those at warped plates, which are approximate."""
     from .arrangement_geometry import LinePath
     from .curved_intersections import edge_clear_of_face
     from .material_arrangement import ArrangementPath, ArrangementPoint
@@ -465,7 +478,7 @@ def _member_contacts(model, axes, domains, corners, outlines, boxes, lengths, be
     from .survey_crossings import ROUNDING, boxes_apart, leaves_its_side, pair_margin, warped_plate_hits
     from .tolerance import TolerancePolicy
 
-    length, contacts = model.tolerance.effective_length, []
+    length, contacts, near_contacts = model.tolerance.effective_length, [], []
     boxes = {**boxes, **{face: box for face, box in elsewhere.items() if face in corners}}
     order = [*domains, *corners]
     lows, highs = (np.array([boxes[face][side] for face in order]).reshape(-1, 3) for side in (0, 1))
@@ -490,6 +503,7 @@ def _member_contacts(model, axes, domains, corners, outlines, boxes, lengths, be
             unsure = beside.get(face, 0.) + ROUNDING * float(np.max(np.abs((*boxes[face], *curve.bounds()))))
             for at, position in warped_plate_hits(corners[face], curve, margin, tolerance, unsure):
                 contacts.append(MemberPointContact(face, position, _member_parameters(model, edge, at, owners), (edge,), tolerance))
+                near_contacts.append(len(contacts) - 1)
             for member in owners:
                 approximated(("member", member), ("face", face))
             return
@@ -537,7 +551,7 @@ def _member_contacts(model, axes, domains, corners, outlines, boxes, lengths, be
             except _REFUSALS as error:
                 for member in owners:
                     refuse(error, ("member", member), ("face", face))
-    return tuple(contacts)
+    return tuple(contacts), tuple(near_contacts)
 
 
 def _on_boundary(domain, path, tolerance):
