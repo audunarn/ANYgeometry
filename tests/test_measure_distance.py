@@ -124,7 +124,7 @@ class _Built:
 
 
 def _assert_on(model, reference, point, tol):
-    """A witness is on its entity; on a face only that it is on the plane or the cylinder, not that it is in the trim."""
+    """A witness is on its entity, and in the trim of a face: read as polygons round the axis or in the plane."""
 
     if reference.kind == "vertex":
         away = np.linalg.norm(point - model.vertex_position(reference.id))
@@ -137,12 +137,41 @@ def _assert_on(model, reference, point, tol):
         tol = tol + np.linalg.norm(line[1000] - .5 * (line[999] + line[1001])) * 2.
     else:
         face = model.faces[reference.id]
-        if isinstance(face.surface, (Cylinder, Cone)):
-            return
-        ring = np.array([model.vertex_position(v) for use in face.loop
-                         for v in (model.edges[use.edge].start, model.edges[use.edge].end)])
-        ring = np.vstack([ring, *(model.sample_edge(use.edge, np.array((.3, .6))) for use in face.loop)])
-        away = abs(np.linalg.svd(ring - ring.mean(axis=0), full_matrices=False)[2][2] @ (point - ring.mean(axis=0)))
+        support = face.surface if isinstance(face.surface, (Cylinder, Cone)) else None
+        loops = [np.vstack([model.sample_edge(use.edge, np.linspace(0., 1., 257))[::1 if use.forward else -1][:-1]
+                            for use in loop]) for loop in (face.loop, *face.holes)]
+        if support is None:
+            middle = loops[0].mean(axis=0)
+            axes = np.linalg.svd(loops[0] - middle, full_matrices=False)[2]
+            away, chart = abs(axes[2] @ (point - middle)), lambda x: (x - middle) @ axes[:2].T
+        else:
+            r0 = getattr(support, "radius", None) or support.radius_start
+            slope = (getattr(support, "radius_end", r0) - r0) / support.height
+            offset = point - support.origin
+            z = offset @ support.axis
+            around = lambda x: np.arctan2(x @ support.circumferential_direction, x @ support.radial_direction)  # noqa: E731
+            away = abs(np.linalg.norm(offset - z * support.axis) - (r0 + slope * z))
+            zero = around(offset)
+
+            def chart(x):               # the azimuth from the point's own, and the height; a loop is unwrapped
+                x = np.atleast_2d(x) - support.origin
+                turn = np.unwrap(np.mod(around(x) - zero + math.pi, math.tau) - math.pi)
+                return np.column_stack((r0 * turn, x @ support.axis))
+        turns = 0.
+        near = math.inf
+        for loop in loops:
+            ring = chart(loop) - chart(point)
+            if support is not None and abs(ring[0, 0] - ring[-1, 0]) > 3. * r0:
+                turns = None            # a ring round the whole surface: not read here
+                break
+            following = np.roll(ring, -1, axis=0)
+            turns += round(np.sum(np.arctan2(ring[:, 0] * following[:, 1] - ring[:, 1] * following[:, 0],
+                                             np.sum(ring * following, axis=1))) / math.tau) % 2
+            step = following - ring
+            t = np.clip(-np.sum(ring * step, axis=1) / np.sum(step * step, axis=1), 0., 1.)
+            near = min(near, np.linalg.norm(ring + t[:, None] * step, axis=1).min())
+        size = np.linalg.norm(np.ptp(loops[0], axis=0))
+        assert turns is None or turns == 1 or near <= tol + 1e-4 * size       # the polygons' own error
     assert away <= tol
 
 
@@ -152,6 +181,15 @@ def test_the_check_of_the_witnesses_sees_one_that_is_off_its_entity():
         _assert_on(build.model, reference, np.zeros(3), 1e-9)
         with pytest.raises(AssertionError):
             _assert_on(build.model, reference, np.array((0., 0., 1e-6)), 1e-9)
+    plate = build.plate(RECTANGLE, [SQUARE_HOLE])
+    model, patch = _quarter()
+    _assert_on(build.model, plate, np.array((.5, .5, 0)), 1e-9)
+    _assert_on(model, patch, np.array((math.sqrt(2.), math.sqrt(2.), .5)), 1e-9)
+    for where, face, points in ((build.model, plate, ((1.5, 1.5, 0), (5, 1, 0))),
+                                (model, patch, ((0, 0, 1), (-math.sqrt(2.), math.sqrt(2.), .5), (2, 0, 9)))):
+        for point in points:
+            with pytest.raises(AssertionError):
+                _assert_on(where, face, np.array(point, dtype=float), 1e-9)
 
 
 def _approximate(model, a, b, expected, slack=1e-6):
@@ -950,8 +988,19 @@ def test_a_display_map_that_leaves_the_surface_between_the_samples_is_refused():
     assert abs(measure(model, (vertex, face)).value - .05) <= 1e-7
     model.set_face_parameterization(face.id, RuledSurface(
         *(tuple((i / 384, y, .05 if i == 196 else 0.) for i in range(385)) for y in (0., 1.))))
+    assert abs(measure(model, (vertex, face)).value - .05) <= 1e-7         # in the plane of the face, without the map
+    model = GeometryModel()
+    face = _quarter_shell(model)
+    at, count = 612, 1200               # between the samples, which are at odd multiples of 25
+    vertex = EntityRef("vertex", model.add_point(1.05 * math.cos(Q * at / count), 1.05 * math.sin(Q * at / count), .5))
+    model.add_line(vertex.id, model.add_point(2, 2, .5))
+    edge = EntityRef("edge", max(model.edges))
+    assert abs(measure(model, (edge, face)).value - .05) <= 1e-7
+    radii = [1.05 if i == at else 1. for i in range(count + 1)]
+    model.set_face_parameterization(face.id, RuledSurface(
+        *(tuple((r * math.cos(Q * i / count), r * math.sin(Q * i / count), z) for i, r in enumerate(radii)) for z in (0., 1.))))
     with pytest.raises(GeometryError, match="display map of face"):
-        measure(model, (vertex, face))
+        measure(model, (edge, face))
 
 
 def test_the_order_of_two_nearly_coaxial_arcs_does_not_matter():
@@ -998,6 +1047,24 @@ def test_a_small_hole_in_a_large_sampled_plate(round_hole):
                                 surface=Plane((0, 0, 0), (size, 0, 0), (0, size, 0)))
     trim_face(build.model, face, [[OrientedEdge(e, True) for e in hole]])
     _approximate(build.model, build.vertex(c), EntityRef("face", face), expected, slack=1e-9)
+
+
+def test_nothing_between_a_round_hole_and_its_polygon_is_taken_for_the_plate():
+    """0 instead of 0.002: the hole was as large as the polygon inside it."""
+
+    build = _Built()
+    size = 40.
+    corners = [(0, 0, 0), (size, 0, 0), (size, size, 0), (0, size, 0)]
+    ids = [build.point(p) for p in corners]
+    first = build.model.add_curve(*ids[:2], NurbsCurve(1, (0, 0, 1, 1), corners[:2]))
+    face = build.model.add_face([first] + [build.model.add_line(ids[k], ids[(k + 1) % 4]) for k in (1, 2, 3)],
+                                surface=Plane((0, 0, 0), (size, 0, 0), (0, size, 0)))
+    at = np.array((size * 12.5 / 24, size * 12.5 / 24, 0.))
+    angle = math.pi / 128
+    punch_hole(build.model, face, at - 9.998 * np.array((math.cos(angle), math.sin(angle), 0.)), 10.)
+    for turn in np.linspace(0., math.pi / 2, 23):
+        point = at - 9.998 * np.array((math.cos(angle) - math.cos(turn), math.sin(angle) - math.sin(turn), 0.))
+        _approximate(build.model, build.vertex(point), EntityRef("face", max(build.model.faces)), .002, slack=1e-9)
 
 
 # ------------------------------------------------------------------ against an independent truth

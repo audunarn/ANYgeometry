@@ -6,7 +6,9 @@ a face it is on a boundary edge, or inside the trim *as sampled*: polygons in
 the plane of a flat face, and those of :meth:`GeometryModel.face_trim_loops_uv`
 on any other. The distance is that between two
 such points. It is therefore normally too large, and a part of a trim that is
-narrower than the samples can be missed.
+narrower than the samples can be missed. What lies between a curved edge and
+the side of the polygon that stands for it is left out: nothing cut away is
+taken for the face there, and a point of the face there is measured to the edge.
 
 Several of the nearest samples are refined by samples around them, ever closer, so that a
 gap between smooth entities comes out far better than the first grid. The
@@ -24,7 +26,7 @@ from __future__ import annotations
 import numpy as np
 
 from .errors import GeometryError
-from .measure_exact import flat_shape
+from .measure_exact import NotExact, _shape_points, flat_shape
 from .surfaces import Cone, CoonsSurface, Cylinder, Plane, RuledSurface
 
 _GRID = 24          # samples each way over a face
@@ -36,7 +38,8 @@ _LAST = 3           # the best ones
 _EACH = 3           # starts for one pair of parts
 _APART = 4.0        # steps between two of them
 _STENCIL = np.linspace(-1.0, 1.0, 5)
-_TRIM_SAMPLES = 33  # per curved edge
+_TRIM_SAMPLES = 33  # per curved edge, of the coarser of two polygons,
+_FLAT_SAMPLES = 65  # and in the plane of a flat face
 _FLAT = 1e-6        # of a face's size: edges as near a plane as this can be sampled in it
 _CLOSE = 1e-5       # the model's own normal is kept where it is as near as this to the surface's
 _TRUE = 1e-6        # of an entity's size: how near its own surfaces a sample must be
@@ -109,20 +112,37 @@ class _Inside:
 
     def _read(self):
         geometry, face_id = self.geometry, self.face_id
-        self.loops = [np.asarray(loop, dtype=float)
-                      for loop in geometry.face_trim_loops_uv(face_id, curve_samples=_TRIM_SAMPLES)]
+        coarse, self.loops = ([np.asarray(loop, dtype=float) for loop in geometry.face_trim_loops_uv(face_id, curve_samples=n)]
+                              for n in (_TRIM_SAMPLES, 2 * _TRIM_SAMPLES - 1))
         if any(len(loop) < 2 or not np.all(np.isfinite(loop)) for loop in self.loops):
             raise GeometryError(f"the trim of face {face_id} cannot be read in its own coordinates")
         self.low, self.high = self.loops[0].min(axis=0), self.loops[0].max(axis=0)
+        self._read_bands(coarse)
+
+    def _read_bands(self, coarse):
+        """How far the real edge can be off each side: the finer polygon is about four times as near as the coarse one."""
+
+        self.unit = np.where(self.high > self.low, self.high - self.low, 1.0)
+        self.bands = []
+        for rough, loop in zip(coarse, self.loops):
+            off = _to_sides(loop / self.unit, rough / self.unit)
+            self.bands.append(0.5 * np.maximum(off, np.roll(off, -1)))
 
     def points(self, uv):
         return np.asarray(self.geometry.evaluate_face_many(self.face_id, uv), dtype=float).reshape(-1, 3)
 
     def _kept(self, uv):
+        """The points inside the polygons, without those between a side and the edge it stands for."""
+
         inside = _within(uv, self.loops[0])
         for hole in self.loops[1:]:
             inside &= ~_within(uv, hole)
-        return uv[inside]
+        uv = uv[inside]
+        for loop, band in zip(self.loops, self.bands):
+            bent = band > 1e-12
+            if len(uv) and np.any(bent):
+                uv = uv[_to_sides(uv / self.unit, loop / self.unit, bent, band[bent]) > 0.0]
+        return uv
 
     def grid(self):
         for count in (_GRID, 5 * _GRID):            # the finer one for a trim that is narrow in its own box
@@ -208,10 +228,11 @@ class _Inside:
 class _InPlane(_Inside):
     """The inside of a flat face, along two directions of its plane and in parts of its size."""
 
-    def __init__(self, geometry, face_id, origin, axes, size, loops):
+    def __init__(self, geometry, face_id, origin, axes, size, coarse, loops):
         self.geometry, self.face_id, self.origin, self.axes, self.size = geometry, face_id, origin, axes, size
         self.loops = [self.chart(loop) for loop in loops]
         self.low, self.high = self.loops[0].min(axis=0), self.loops[0].max(axis=0)
+        self._read_bands([self.chart(loop) for loop in coarse])
 
     def points(self, uv):
         return self.origin + self.size * uv @ self.axes
@@ -229,22 +250,29 @@ def _in_plane(geometry, face_id):
 
     face = geometry.faces[face_id]
     shape = flat_shape(face)
-    if not (shape is None or isinstance(shape, Plane)):
-        return None
-    loops = []
+    coarse, loops = [], []
     for loop in (face.loop, *face.holes):
-        points = []
+        lines = []
         for use in loop:
-            line = _Edge(geometry, use.edge, _TRIM_SAMPLES).sample()[1]
-            points.append(line[:-1] if use.forward else line[:0:-1])
-        loops.append(np.vstack(points))
+            straight = geometry.edges[use.edge].curve is None
+            line = (geometry.sample_edge(use.edge, np.asarray((0.0, 1.0))) if straight
+                    else _Edge(geometry, use.edge, 2 * _FLAT_SAMPLES - 1).sample()[1])
+            lines.append(line[:-1] if use.forward else line[:0:-1])
+        loops.append(np.vstack(lines))
+        coarse.append(np.vstack([line[::2] for line in lines]))
     every = np.vstack(loops)
     origin = every.mean(axis=0)
     size = float(np.linalg.norm(np.ptp(every, axis=0)))
-    if shape is None:
+    if not isinstance(shape, Plane):
         axes = np.linalg.svd(every - origin, full_matrices=False)[2]
         off = float(np.max(np.abs((every - origin) @ axes[2])))
-        flat = off <= 64.0 * _EPS * (size + float(np.max(np.abs(every))))
+        if shape is not None:           # as good as flat, or not at all
+            try:
+                hull, factor = _shape_points(face_id, shape)
+            except NotExact:
+                return None
+            off = max(off, factor * float(np.max(np.abs((hull - origin) @ axes[2]))))
+        flat = shape is None and off <= 64.0 * _EPS * (size + float(np.max(np.abs(every))))
     else:
         first = np.asarray(shape.u_vector, dtype=float)
         normal = np.cross(first, shape.v_vector)
@@ -254,7 +282,7 @@ def _in_plane(geometry, face_id):
         off, flat = float(np.max(np.abs((every - origin) @ normal))), True
     if not off <= _FLAT * size:
         return None
-    return _InPlane(geometry, face_id, origin, axes[:2], size, loops), flat
+    return _InPlane(geometry, face_id, origin, axes[:2], size, coarse, loops), flat
 
 
 def _off_surface(surface, points, limit) -> float:
@@ -295,6 +323,20 @@ def _within(points, polygon):
         crosses = ((a[:, 1] > y) != (b[:, 1] > y)) & (x < a[:, 0] + (y - a[:, 1]) * slope)
         inside.append(np.count_nonzero(crosses, axis=1) % 2 == 1)
     return np.concatenate(inside)
+
+
+def _to_sides(points, polygon, which=slice(None), less=0.0):
+    """The distance from each point to the nearest side of a polygon, each side as near as ``less`` more."""
+
+    start, step = polygon[which], (np.roll(polygon, -1, axis=0) - polygon)[which]
+    length = np.sum(step * step, axis=1)
+    length = np.where(length > 0.0, length, 1.0)
+    found = []
+    for part in np.array_split(points, 1 + len(points) * len(start) // 200_000):
+        offset = part[:, None, :] - start[None]
+        t = np.clip(np.sum(offset * step[None], axis=2) / length, 0.0, 1.0)
+        found.append((np.linalg.norm(offset - t[..., None] * step[None], axis=2) - less).min(axis=1))
+    return np.concatenate(found)
 
 
 def _off_lines(points, lines):

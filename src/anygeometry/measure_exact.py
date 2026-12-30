@@ -329,7 +329,7 @@ class FlatRegion(_Region):
         super().__init__(uses, e, pad)
         self.origin, self.normal = origin, normal
         self.tilt = 0.0         # how far, in radians, the normal of the edges or the stored plane may be off this one
-        self.mapped = False     # whether the face has a map with a normal of its own at every point
+        self.mapped = False     # on a stored map near a plane: its slope can be anything between its data points
         self.e1, self.e2 = first, np.cross(normal, first)
 
     def off(self) -> float:
@@ -398,6 +398,7 @@ class RoundRegion(_Region):
         self.rise = float(support.radius_end) - self.r0 if cone else 0.0
         self.height = float(support.height)
         self.origin = np.asarray(support.origin, dtype=float)
+        self.blur = pad + 16.0 * _EPS * float(np.max(np.abs(self.origin)))      # of a point read from the origin
         numbers = (self.r0, self.r0 + self.rise, self.height, *self.origin)
         # Along the axis nothing below compares the edges with the stored surface: a far origin rounds every height.
         if (not max(map(abs, numbers)) <= _LARGEST
@@ -568,7 +569,7 @@ def exact_region(geometry, face_id, curves, e, pad):
     if shape is not None and not isinstance(shape, Plane):
         hull, factor = _shape_points(face_id, shape)
         off = max(off, factor * float(np.max(np.abs((hull - origin) @ normal))))
-        region.mapped = True            # near a plane, but its slope can be anything between its data points
+        region.mapped = True
     if not off <= e:
         if shape is not None and not isinstance(shape, Plane):
             raise NotExact(f"face {face_id} is on a {type(shape).__name__} that is not flat")
@@ -732,15 +733,16 @@ def _between_rings(region):
 def exact_normal(geometry, face_id):
     """``(unit normal, point proved to be inside the face)``, or :class:`NotExact`.
 
-    The sign is that of ``du x dv`` at the face's ``(u, v)`` middle, and so is
-    the value where the middle is on the face. The direction is right to 1e-6,
-    and that of a stored map other than a plane, cylinder or cone must agree
-    with it at that middle.
+    For a face without a stored surface or on a plane, cylinder or cone, not for
+    one on a ruled, Coons or NURBS map that is as good as flat. The sign is that of ``du x dv`` at the face's ``(u, v)`` middle, and so is
+    the value where the middle is on the face. The direction is right to 1e-6.
     """
 
     tol, pad = tolerance(geometry, (geometry.entity_ref("face", face_id),))
     region = exact_region(geometry, face_id, {}, 0.125 * tol, pad)
     flat = isinstance(region, FlatRegion)
+    if flat and region.mapped:
+        raise NotExact(f"face {face_id} is on a stored map that is only as good as flat: its normal can vary")
     if flat and not region.tilt <= _DIRECTION:
         raise NotExact(f"the normal of face {face_id} is uncertain: it is not flat enough for its size, "
                        "or the two directions of its plane are nearly parallel")
@@ -748,7 +750,7 @@ def exact_normal(geometry, face_id):
     foot, height = region.foot(middle)
 
     def regular(point):         # the direction from the axis is known well: never so at the apex of a cone
-        return flat or region.read(point)[0] > max(region.margin, pad / _DIRECTION)
+        return flat or region.read(point)[0] > max(region.margin, region.blur / _DIRECTION)
 
     if not regular(middle):
         raise NotExact(f"the (u, v) middle of face {face_id} is too near the axis")
@@ -761,9 +763,9 @@ def exact_normal(geometry, face_id):
     sign = math.copysign(1.0, turned)
     true = sign * outward
     face = geometry.faces[face_id]
-    if flat and region.mapped and not (flat_shape(face) is (face.parameterization or face.surface)
-                        and float(np.linalg.norm(true - mapped)) <= _DIRECTION):
-        raise NotExact(f"the map of face {face_id} has another normal at its middle than the edges")
+    if (face.parameterization is not None and face.parameterization is not flat_shape(face)
+            and not float(np.linalg.norm(true - mapped)) <= _DIRECTION):
+        raise NotExact(f"the display map of face {face_id} has another normal than its surface")
     try:                        # the model's own normal is kept, bit for bit, where it is right
         shown = np.asarray(geometry.face_normal(face_id, 0.5, 0.5), dtype=float)
     except GeometryError:
@@ -772,8 +774,6 @@ def exact_normal(geometry, face_id):
         true = shown
     if height <= 0.125 * tol and region.inside(foot):
         return true, middle
-    if flat and region.mapped:
-        raise NotExact(f"the (u, v) middle of face {face_id} is off the face, and its map can have another normal elsewhere")
     for point in _between_crossings(region) if flat else _between_rings(region):
         if regular(point) and region.inside(point):
             return (true if flat else sign * region.outward(point)), point

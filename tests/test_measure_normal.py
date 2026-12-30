@@ -290,20 +290,49 @@ def _unit_square(model, surface=None, spline=False):
     return model.add_face([first] + [model.add_line(ids[k], ids[(k + 1) % 4]) for k in (1, 2, 3)], surface=surface)
 
 
-def test_a_crease_of_the_map_leaves_no_exact_normal():
-    """The map is flat to 1e-10 and has a slope of 2.5e-5 at its middle; the normal of its edges was called exact."""
+def test_a_stored_map_that_is_as_good_as_flat_leaves_no_exact_normal():
+    """Such a map can have any slope and any crease between its data; the normal of its edges was called exact."""
 
     model = GeometryModel()
     face = EntityRef("face", _unit_square(model))
-    for xs, zs in (((0, .5 - 1e-6, .5 + 1e-6, 1), (0, 0, 1e-10, 0)), ((0, .5 - 1e-10, .5 + 1e-10, 1), (0, 0, 1e-15, 0)), ((0, .3, .6, 1), (0, 0, 1e-10, 0))):
+    for step, rise in ((1e-6, 1e-10), (1e-10, 1e-15), (1e-9, 2e-14), (.2, 0.)):
+        xs, zs = (0, .5 - step, .5 + step, 1), (0, 0, rise, 0)
         model.set_face_parameterization(face.id, NurbsSurface(
-            1, 2, (0, 0, .49, .51, 1, 1), (0, 0, 0, 1, 1, 1),
+            1, 2, (0, 0, .5 - .1 * min(1., 10 * step), .5 + .1 * min(1., 10 * step), 1, 1), (0, 0, 0, 1, 1, 1),
             tuple(((x, 0, 0), (x, .5, z), (x, 1, 0)) for x, z in zip(xs, zs))))
-        if xs[1] == .3:                 # as flat as before, and without a crease
-            assert measure(model, face, quantity="normal").accuracy == "exact"
-            continue
-        with pytest.raises(GeometryError, match="cannot measure the normal"):
-            measure(model, face, quantity="normal")
+        made = measure(model, face, quantity="normal")
+        assert made.accuracy == "approximate" and "as good as flat" in made.note
+        assert np.linalg.norm(made.value) == pytest.approx(1.) and made.value[2] > .99
+    model = GeometryModel()
+    sides = [tuple((x, y, z) for x, z in zip((0, .5 - 1e-6, .5, .75, 1), (0, 2e-11, 0, 0, 0))) for y in (0, 1)]
+    face = EntityRef("face", _unit_square(model, RuledSurface(*sides)))
+    assert measure(model, face, quantity="normal").accuracy == "approximate"
+
+
+def test_the_exact_normal_agrees_with_the_display_map():
+    model = GeometryModel()
+    face = EntityRef("face", _unit_square(model, Plane((0, 0, 0), (1, 0, 0), (0, 1, 0))))
+    assert measure(model, face, quantity="normal").accuracy == "exact"
+    model.set_face_parameterization(face.id, RuledSurface(((0, 0, -.005), (1, 0, .005)), ((0, 1, -.005), (1, 1, .005))))
+    made = measure(model, face, quantity="normal")
+    assert made.accuracy == "approximate" and "display map" in made.note
+    np.testing.assert_allclose(made.value, (0, 0, 1), atol=1e-12)
+
+
+def test_a_thin_cylinder_with_a_far_origin_has_no_exact_normal():
+    """3.4e-6 off: the direction from the axis is lost in the distance to the stored origin."""
+
+    model = GeometryModel()
+    support = Cylinder((-50000, -50000, 0), (1, 1, 0), (0, 0, 1), 1e-6, 100000 * math.sqrt(2), 0, Q)
+    u, v = support.radial_direction, support.circumferential_direction
+    arcs = [EllipticArc(z * support.axis, 1e-6 * u, 1e-6 * v, 0, Q) for z in (-.01, .01)]
+    a, b, c, d = (model.add_point(*arc.evaluate(t)) for arc in arcs for t in (0., 1.))
+    face = model.add_face([model.add_curve(a, b, arcs[0]), model.add_line(b, d), model.add_curve(c, d, arcs[1]),
+                           model.add_line(c, a)], surface=support)
+    try:
+        assert measure(model, EntityRef("face", face), quantity="normal").accuracy == "approximate"
+    except GeometryError as error:
+        assert "cannot measure the normal of face" in str(error)
 
 
 def test_nearly_parallel_directions_leave_no_exact_normal():
