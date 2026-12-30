@@ -133,15 +133,21 @@ class _Inside:
 
 
 class _InPlane(_Inside):
-    """The inside of a flat face, in lengths along two directions of its plane."""
+    """The inside of a flat face, along two directions of its plane and in parts of its size.
 
-    def __init__(self, geometry, face_id, origin, axes, loops):
-        self.geometry, self.face_id, self.origin, self.axes = geometry, face_id, origin, axes
-        self.loops = [(loop - origin) @ axes.T for loop in loops]
+    The polygon test counts what is within 1e-10 of a side as inside.
+    """
+
+    def __init__(self, geometry, face_id, origin, axes, size, loops):
+        self.geometry, self.face_id, self.origin, self.axes, self.size = geometry, face_id, origin, axes, size
+        self.loops = [self.chart(loop) for loop in loops]
         self.low, self.high = self.loops[0].min(axis=0), self.loops[0].max(axis=0)
 
     def points(self, uv):
-        return self.origin + uv @ self.axes
+        return self.origin + self.size * uv @ self.axes
+
+    def chart(self, points):
+        return (points - self.origin) @ self.axes.T / self.size
 
 
 def _in_plane(geometry, face_id):
@@ -161,9 +167,10 @@ def _in_plane(geometry, face_id):
     every = np.vstack(loops)
     origin = every.mean(axis=0)
     axes = np.linalg.svd(every - origin, full_matrices=False)[2]
-    if not np.max(np.abs((every - origin) @ axes[2])) <= _FLAT * np.linalg.norm(np.ptp(every, axis=0)):
+    size = float(np.linalg.norm(np.ptp(every, axis=0)))
+    if not np.max(np.abs((every - origin) @ axes[2])) <= _FLAT * size:
         return None
-    return _InPlane(geometry, face_id, origin, axes[:2], loops)
+    return _InPlane(geometry, face_id, origin, axes[:2], size, loops)
 
 
 def _off_lines(points, lines):
@@ -248,7 +255,7 @@ def sampled_normal(geometry, face_id):
     flat = isinstance(inside, _InPlane)
     at = np.asarray((0.5, 0.5))
     if flat:
-        at = (np.asarray(geometry.face_point(face_id, 0.5, 0.5), dtype=float) - inside.origin) @ inside.axes.T
+        at = inside.chart(np.asarray(geometry.face_point(face_id, 0.5, 0.5), dtype=float))
     if not len(inside._kept(at[None])):  # noqa: SLF001
         at = _deepest(inside)
     if flat:
