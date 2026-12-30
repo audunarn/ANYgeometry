@@ -13,6 +13,7 @@ metadata; they are not a restriction on neutral face topology.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from copy import deepcopy
 from fractions import Fraction
 import math
@@ -8133,11 +8134,16 @@ class GeometryModel:
         values = np.asarray(points, dtype=float).reshape((-1, 3))
         raw = np.asarray([surface.local_uv(point) for point in values], dtype=float).reshape((-1, 2))
         made = np.clip(raw, 0.0, 1.0)
-        past = raw - made
+        past = np.abs(raw - made)
         if np.any(past):
-            moved = np.linalg.norm(past[:, :1] * surface.u_vector + past[:, 1:] * surface.v_vector, axis=1)
-            rounding = 8.0 * np.finfo(float).eps * max(np.abs(values).max(), np.abs(surface.origin).max())
-            beyond = ~(moved <= self.tolerance.length + rounding)
+            # Each coordinate by itself, with the rounding of the numbers that go into it: a long axis says nothing about
+            # the other one.
+            axes = np.column_stack((surface.u_vector, surface.v_vector))
+            sizes = np.linalg.norm(axes, axis=0)
+            with np.errstate(all="ignore"):
+                rows = np.abs(np.linalg.pinv(axes / sizes))
+                rounding = 8.0 * np.finfo(float).eps * (np.abs(values) + np.abs(surface.origin)) @ rows.T
+                beyond = ~(past * sizes <= self.tolerance.length + rounding)
             made[beyond] = raw[beyond]
         return made
 
@@ -8478,12 +8484,25 @@ class GeometryModel:
             (delta / surface.sweep_angle, axial / surface.height)
         )
 
-    def _past_patch(self, face_id: int):
+    @contextmanager
+    def _undisturbed(self):
+        """Raise at the end when an edit began meanwhile, also one that was rolled back: what was made may mix two states."""
+
+        store, token, journal, revision = self._material_domain_cache, ("building", object()), self._transaction_journal, self._revision
+        store[token] = token                            # an edit that begins clears the store
+        try:
+            yield
+            if store.get(token) is not token or self._transaction_journal is not journal or self._revision != revision:
+                raise GeometryError("the model changed while an intersection was asked for")
+        finally:
+            store.pop(token, None)
+
+    def _past_patch(self, face_id: int, keep: bool = False):
         """``(model, Covering)`` of a cylinder or cone face whose outline goes past its stored patch, else ``None``.
 
         The model holds only that face, on a surface whose patch ends with the outline (``_covering_patch``); its
-        coordinates are those of the ``Covering``. Kept while the committed document is unchanged; for an ordinary face
-        nothing is kept.
+        coordinates are those of the ``Covering``. Kept while the committed document is unchanged; that a face is an
+        ordinary one is kept for ``keep``, where its lines and arcs do not show it at once.
         """
 
         face = self._require_face(face_id)
@@ -8492,7 +8511,7 @@ class GeometryModel:
         held, revision, committed = self._kept_past_patch(face), self._revision, self._transaction_journal is None
         if held is not None:
             return held[3]
-        from ._covering_patch import covered_model
+        from ._covering_patch import _keeps_within, covered_model
         # As in ``_material_domain``: an edit that began meanwhile clears the token, also when it was rolled back.
         cache, building, token = self._material_domain_cache, ("building", "past", int(face_id)), object()
         cache[building] = token
@@ -8500,8 +8519,9 @@ class GeometryModel:
         try:
             made = covered_model(self, (face_id,))
             found = None if made is None else (made[0], made[1][face_id])
-            if (found is not None and committed and cache.get(building) is token and self._transaction_journal is None
-                    and self._revision == revision and self._faces.get(face_id) is face and _default_r4_ambient()):
+            if (committed and cache.get(building) is token and self._transaction_journal is None
+                    and self._revision == revision and self._faces.get(face_id) is face and _default_r4_ambient()
+                    and (found is not None or keep and not _keeps_within(self, face))):
                 cache["past", int(face_id)] = revision, self._tolerance, face, found
         finally:
             if cache.get(building) is token:

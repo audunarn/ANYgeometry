@@ -4849,7 +4849,7 @@ def _reaches_past_patch(geometry, handles) -> bool:
             face_ids = [geometry.face_uses[use].face_id for use in geometry.sheets[handle.id].face_use_ids]
         else:
             continue
-        if any(geometry._past_patch(face_id) is not None for face_id in face_ids):
+        if any(geometry._past_patch(face_id, keep=True) is not None for face_id in face_ids):
             return True
     return False
 
@@ -4862,7 +4862,7 @@ def _require_default_trims() -> None:
 
 
 # The operand pairs of ``_query_intersection`` that hold a face.
-_COVERED_PAIRS = ({"face"}, {"edge", "face"}, {"member", "face"}, {"member", "sheet"})
+_COVERED_PAIRS = (("face",), ("edge", "face"), ("face", "member"), ("member", "sheet"))
 
 
 def _on_covers(geometry, first, second, ask):
@@ -4870,17 +4870,23 @@ def _on_covers(geometry, first, second, ask):
 
     ``None`` when both are ordinary; a refusal is an unclassified result.
     """
+    def refused(error):
+        return _qualified_result(geometry, first, second, IntersectionKind.UNCLASSIFIED,
+                                 diagnostics=("r4_support_precondition", str(error)))
     try:
-        if (first == second or {first.kind, second.kind} not in _COVERED_PAIRS
+        if (first == second or tuple(sorted({first.kind, second.kind})) not in _COVERED_PAIRS
                 or not _reaches_past_patch(geometry, (first, second))):
             return None                     # a face is itself on any patch; other pairs have no answer on any
         _require_default_trims()
-        from ._covering_patch import covered_query
-        made, stored = covered_query(geometry, first, second)
     except GeometryError as error:
-        return _qualified_result(geometry, first, second, IntersectionKind.UNCLASSIFIED,
-                                 diagnostics=("r4_support_precondition", str(error)))
-    return stored(ask(made))
+        return refused(error)
+    from ._covering_patch import covered_query
+    with geometry._undisturbed():
+        try:
+            made, stored = covered_query(geometry, first, second)
+        except GeometryError as error:
+            return refused(error)
+        return stored(ask(made))
 
 
 def _query_intersection(geometry, first, second, *, qualification=None):

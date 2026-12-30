@@ -346,7 +346,7 @@ def test_ordinary_walls_answer_as_without_the_covering_surface(name, monkeypatch
     answers = []
     for off in (False, True):
         if off:
-            monkeypatch.setattr(GeometryModel, "_past_patch", lambda self, face: None)
+            monkeypatch.setattr(GeometryModel, "_past_patch", lambda self, face, keep=False: None)
             for used in ("covering", "covering_view"):
                 monkeypatch.setattr(_covering_patch, used, lambda *args: None)
         cone, fitted, _short, bottom, top = WALLS[name]
@@ -649,7 +649,7 @@ def test_points_within_the_stored_patch_are_decided_on_it(monkeypatch, name):
     assert made[0][1].tobytes() == one.tobytes() and tuple(made[1][1]) == uv and made[2][1] == distance
     assert made[0][0].tobytes() == other[0].tobytes() and tuple(made[1][0]) == other[1]
     with monkeypatch.context() as patch:
-        patch.setattr(type(model), "_past_patch", lambda self, face_id: None)       # as before this module
+        patch.setattr(type(model), "_past_patch", lambda self, face_id, keep=False: None)       # as before this module
         before = model.project_to_face(wall, within)
     assert before[0].tobytes() == one.tobytes() and before[1:] == (uv, distance)
 
@@ -885,8 +885,8 @@ def test_trim_loops_are_not_kept_under_a_revision_they_were_not_made_at(monkeypa
     record = model.faces[wall]
     original, moved = GeometryModel._past_patch, []
 
-    def meanwhile(self, face_id):
-        found = original(self, face_id)
+    def meanwhile(self, face_id, keep=False):
+        found = original(self, face_id, keep)
         calls.append(face_id)
         if self is model and len(calls) == 2 and not moved:
             moved.append(1)
@@ -910,3 +910,73 @@ def test_a_pair_without_an_answer_is_unsupported_on_any_patch(tall):
     for pair in ((sheets[0], edge), (sheets[0], model.handle("face", walls[1])), tuple(sheets)):
         for one, other in (pair, pair[::-1]):
             assert query_intersection(model, one, other).kind is IntersectionKind.UNSUPPORTED
+
+
+# ---------------------------------------------------------------- code review, round 5
+def test_a_loose_radius_does_not_widen_what_is_allowed_of_the_sweep():
+    """Point 1: the box of the curve reached nearly to the axis, and a turn 1e-6 past the start was taken for its rounding."""
+    turns, heights = (.1, -1e-6, math.pi / 2 - 1e-11), (0., .5, 1.)
+    at = lambda a, z, r=1.: (r * math.cos(a), r * math.sin(a), z)
+    controls, weights = [at(turns[0], 0.)], [1.]
+    for a, b, low, high in zip(turns, turns[1:], heights, heights[1:]):
+        half = .5 * abs(b - a)
+        controls += [at(.5 * (a + b), .5 * (low + high), 1. / math.cos(half)), at(b, high)]
+        weights += [math.cos(half), 1.]
+    side = NurbsCurve(2, (0., 0., 0., .5, .5, 1., 1., 1.), tuple(controls), tuple(weights))
+    model = GeometryModel()
+    a, d = (model.add_point(*map(float, side.evaluate(np.array((t,)))[0])) for t in (0., 1.))
+    b, c = model.add_point(*at(1.7, 0.)), model.add_point(*at(1.7, 1.))
+
+    def arc(z, first, last):
+        return EllipticArc((0., 0., z), (1., 0., 0.), (0., 1., 0.), first, last - first)
+    face = model.add_face_from_loop([
+        OrientedEdge(model.add_curve(a, b, arc(0., turns[0], 1.7)), True), OrientedEdge(model.add_line(b, c), True),
+        OrientedEdge(model.add_curve(d, c, arc(1., turns[2], 1.7)), False), OrientedEdge(model.add_curve(a, d, side), False)],
+        surface=Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 1., 0., 1.7))
+    made = covering(model, model.faces[face])
+    assert made is not None and made.first <= -1e-6
+    assert min(loop[:, 0].min() for loop in model.face_trim_loops_uv(face)) == pytest.approx(-1e-6 / 1.7, abs=1e-12)
+
+
+@pytest.mark.parametrize("rolled_back", [True, False])
+def test_a_query_that_an_edit_runs_into_gives_no_answer(monkeypatch, rolled_back):
+    """Point 3: the copy with the covering surface was made of another state than the one that the answer names."""
+    from anygeometry import _covering_patch
+    model, wall = short_wall("cylinder, above")
+    plate = level(model, UPRIGHT, 2.)
+    pair = model.handle("face", wall), model.handle("face", plate)
+    original = _covering_patch.covered_query
+
+    def meanwhile(*args):
+        made = original(*args)
+        try:
+            with model.transaction():
+                for vertex in {model.oriented_start_vertex(use) for use in model.faces[plate].loop}:
+                    x, y, _z = model.vertex_position(vertex)
+                    model.move_point(vertex, x, y, 2.25)
+                if rolled_back:
+                    raise KeyError("rolled back")
+        except KeyError:
+            pass
+        return made
+    monkeypatch.setattr(_covering_patch, "covered_query", meanwhile)
+    with pytest.raises(GeometryError, match="changed while"):
+        query_intersection(model, *pair)
+    monkeypatch.undo()
+    assert not any(type(key) is tuple and key[0] == "building" for key in model._material_domain_cache)
+    height = query_intersection(model, *pair).components[0].witnesses[0][2]
+    assert height == pytest.approx(2. if rolled_back else 2.25)
+    with model.transaction():
+        assert query_intersection(model, *pair).kind is IntersectionKind.CROSS      # within one's own edit as before
+
+
+def test_an_ordinary_face_with_a_spline_edge_is_checked_once(monkeypatch):
+    """Point 4."""
+    from anygeometry import _covering_patch
+    rim = NurbsCurve(2, (0., 0., 0., 1., 1., 1.), ((1., 0., 1.), (1., 1., 1.), (0., 1., 1.)), (1., math.sqrt(.5), 1.))
+    model, face = quarter((0., 0., 0.), rim=rim)
+    calls, original = [], _covering_patch.covering
+    monkeypatch.setattr(_covering_patch, "covering", lambda *args: calls.append(1) or original(*args))
+    line = model.handle("edge", model.add_line(model.add_point(8., 0., 0.), model.add_point(9., 0., 0.)))
+    kinds = [query_intersection(model, model.handle("face", face), line).kind for _ in range(4)]
+    assert kinds == [IntersectionKind.DISJOINT] * 4 and len(calls) == 1

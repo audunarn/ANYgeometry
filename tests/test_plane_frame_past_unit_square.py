@@ -190,3 +190,21 @@ def test_normals_of_a_face_past_the_square_are_left_to_the_single_calls():
     face = model.add_face([model.add_line(a, b) for a, b in zip(corners, corners[1:] + corners[:1])], surface=frame)
     _normals, known = closest_point_normals(model, face, [frame.evaluate(.4, .6 + 2e-11), frame.evaluate(.4, .3)])
     assert not known.any()
+
+
+def test_a_long_axis_does_not_hide_what_the_other_one_shows():
+    """Code review, round 5: the rounding of 1e10 along one axis was allowed along the other."""
+    answers = []
+    for reach in (1., 2.):
+        model = GeometryModel()
+        corners = model.add_points([(0., 0., 0.), (1.000001, 0., 0.), (1.000001, 1e10, 0.), (0., 1e10, 0.)])
+        face = model.add_face([model.add_line(a, b) for a, b in zip(corners, corners[1:] + corners[:1])],
+                              surface=Plane((0., 0., 0.), (reach, 0., 0.), (0., 1e10, 0.)))
+        place = (1.0000005, 5e9, 0.)
+        _foot, uv, distance = model.project_to_face(face, place)
+        assert model.face_contains_uv(face, (1.0000005 / reach, .5))
+        assert np.linalg.norm(model.face_point(face, *uv) - place) <= 2e-6
+        answers.append((distance, model.project_to_face_many(face, [place])[2][0], closest_point(model, place, [model.faces[face].ref])[2]))
+    assert np.max(np.abs(answers)) <= 2e-6
+    outside = model.project_to_face(face, (1.000002, 5e9, 0.))[2]
+    assert outside == pytest.approx(1e-6, abs=1e-12)

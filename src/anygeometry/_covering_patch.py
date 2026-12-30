@@ -366,11 +366,13 @@ class _Outline:
             low, high = box(a, b)
             far = math.hypot(max(abs(low[0]), abs(high[0])), max(abs(low[1]), abs(high[1])))
             tip = far * math.pi <= self.tolerance
-            if tip or not (low[0] <= 0. <= high[0] and low[1] <= 0. <= high[1]):
+            clear = math.hypot(max(low[0], -high[0], 0.), max(low[1], -high[1], 0.))
+            # Not a loose bound: what is allowed of the azimuth is a length over this distance.
+            if tip or 4 * clear >= far:
                 cuts.append((a, b, tip))
                 radius = max(radius, far)
                 if not tip:
-                    least = min(least, math.hypot(max(low[0], -high[0], 0.), max(low[1], -high[1], 0.)))
+                    least = min(least, clear)
                 continue
             if len(cuts) + len(todo) >= _PIECES:
                 self.refuse("the turn of a curve of the outline round the axis is not decided")
