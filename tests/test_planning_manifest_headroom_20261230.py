@@ -1,9 +1,9 @@
-"""The record of the code that a planning process can reach stays clear of its bound (2026-12-30).
+"""The planner's record of what its processes can reach stays clear of its bound (2026-12-30).
 
-The normal worker route records every object that the planner and its workers can reach (``LoadedManifest``) and declines
-when there are more than 120,000. Planning is then still correct, but it runs without worker processes, and only the
-record of the run says so. Main e4300703 needs 98,780 for this plate model (98,615 without a model).
-The record also holds the model's reverse incidence, so it grows with the model: 27 for each member with one axis edge.
+The normal worker route records the code that the planner and its workers can reach, and the model's reverse incidence
+(``LoadedManifest``). When the record does not fit in its bound, the route declines: the plan is the same, but it is made
+without worker processes, and only the record of the run says so. Main e4300703 needs 98,780 for the plate model below.
+Each straight member of one axis edge on such a plate added 27 (measured with 20, 45, 200 and 785 members).
 The owner raised the bound from 100,000 to 120,000 on 2026-12-30 (decision 333). This test fails from 108,000 (90 %),
 while there is still time to act.
 """
@@ -27,7 +27,7 @@ from anygeometry._planning_executor import freeze_model, thaw_model
 from anygeometry._planning_manifest import LoadedManifest
 model = GeometryModel()
 model.add_plate(model.add_points(((0., 0., 0.), (4., 0., 0.), (4., 3., 0.), (0., 3., 0.))))
-manifest = LoadedManifest(thaw_model(freeze_model(model)), include_host=True)      # as for a real plan
+manifest = LoadedManifest(thaw_model(freeze_model(model)), include_host=True)
 parts = {'common': manifest.callables, **manifest.roles}
 print(json.dumps(dict(nodes=manifest.nodes, edges=max(part.graph['assembled_edges'] for part in parts.values()),
                       parts={name: part.nodes for name, part in parts.items()})))
