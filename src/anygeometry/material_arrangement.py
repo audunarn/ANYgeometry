@@ -2463,7 +2463,7 @@ class MaterialDomain:
             # The candidate trim route decides on the outline itself and refuses what the stored patch does not reach.
             from ._covering_patch import covering_view
             from .r4_trim_membership import trim_membership_enabled
-            covered = None if trim_membership_enabled() else covering_view(model, face_id)
+            covered = None if trim_membership_enabled() else covering_view(model, face_id, keep=True)
             if covered is not None:
                 model = covered
                 face = model.faces[face_id]

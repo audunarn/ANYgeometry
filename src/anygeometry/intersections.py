@@ -4873,16 +4873,14 @@ def _on_covers(geometry, first, second, ask):
     def refused(error):
         return _qualified_result(geometry, first, second, IntersectionKind.UNCLASSIFIED,
                                  diagnostics=("r4_support_precondition", str(error)))
-    try:
-        if (first == second or tuple(sorted({first.kind, second.kind})) not in _COVERED_PAIRS
-                or not _reaches_past_patch(geometry, (first, second))):
-            return None                     # a face is itself on any patch; other pairs have no answer on any
-        _require_default_trims()
-    except GeometryError as error:
-        return refused(error)
+    if first == second or tuple(sorted({first.kind, second.kind})) not in _COVERED_PAIRS:
+        return None                         # a face is itself on any patch; other pairs have no answer on any
     from ._covering_patch import covered_query
     with geometry._undisturbed():
         try:
+            if not _reaches_past_patch(geometry, (first, second)):
+                return None
+            _require_default_trims()
             made, stored = covered_query(geometry, first, second)
         except GeometryError as error:
             return refused(error)

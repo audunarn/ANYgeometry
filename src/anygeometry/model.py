@@ -1021,9 +1021,10 @@ class GeometryModel:
                                   self._last_structural_validation_diagnostics),
             )
             self._transaction_journal = journal
-            # A material domain still being built may read this edit's
-            # intermediate state; see ``_material_domain``.
-            self._material_domain_cache.clear()
+        # A material domain still being built may read this edit's
+        # intermediate state; see ``_material_domain``. So may a query
+        # of an open transaction that an edit runs into (``_undisturbed``).
+        self._material_domain_cache.clear()
         journal.depth += 1
 
     def _exit_transaction(self, error: BaseException | None) -> None:
@@ -8142,7 +8143,8 @@ class GeometryModel:
             sizes = np.linalg.norm(axes, axis=0)
             with np.errstate(all="ignore"):
                 rows = np.abs(np.linalg.pinv(axes / sizes))
-                rounding = 8.0 * np.finfo(float).eps * (np.abs(values) + np.abs(surface.origin)) @ rows.T
+                rounding = np.finfo(float).eps * (np.abs(values) + np.abs(surface.origin)
+                                                  + 8.0 * np.abs(values - surface.origin)) @ rows.T
                 beyond = ~(past * sizes <= self.tolerance.length + rounding)
             made[beyond] = raw[beyond]
         return made
@@ -8502,7 +8504,7 @@ class GeometryModel:
 
         The model holds only that face, on a surface whose patch ends with the outline (``_covering_patch``); its
         coordinates are those of the ``Covering``. Kept while the committed document is unchanged; that a face is an
-        ordinary one is kept for ``keep``, where its lines and arcs do not show it at once.
+        ordinary one is kept for ``keep``.
         """
 
         face = self._require_face(face_id)
@@ -8511,7 +8513,7 @@ class GeometryModel:
         held, revision, committed = self._kept_past_patch(face), self._revision, self._transaction_journal is None
         if held is not None:
             return held[3]
-        from ._covering_patch import _keeps_within, covered_model
+        from ._covering_patch import covered_model
         # As in ``_material_domain``: an edit that began meanwhile clears the token, also when it was rolled back.
         cache, building, token = self._material_domain_cache, ("building", "past", int(face_id)), object()
         cache[building] = token
@@ -8521,7 +8523,7 @@ class GeometryModel:
             found = None if made is None else (made[0], made[1][face_id])
             if (committed and cache.get(building) is token and self._transaction_journal is None
                     and self._revision == revision and self._faces.get(face_id) is face and _default_r4_ambient()
-                    and (found is not None or keep and not _keeps_within(self, face))):
+                    and (found is not None or keep)):
                 cache["past", int(face_id)] = revision, self._tolerance, face, found
         finally:
             if cache.get(building) is token:

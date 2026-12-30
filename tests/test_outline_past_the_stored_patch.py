@@ -348,7 +348,7 @@ def test_ordinary_walls_answer_as_without_the_covering_surface(name, monkeypatch
         if off:
             monkeypatch.setattr(GeometryModel, "_past_patch", lambda self, face, keep=False: None)
             for used in ("covering", "covering_view"):
-                monkeypatch.setattr(_covering_patch, used, lambda *args: None)
+                monkeypatch.setattr(_covering_patch, used, lambda *args, **kept: None)
         cone, fitted, _short, bottom, top = WALLS[name]
         model = GeometryModel(model_id="12345678-1234-4234-8234-123456789abc")
         answers.append(public_answers(model, add_wall(model, TURNED, fitted, cone, bottom, top), level(model, TURNED, 2.)))
@@ -432,7 +432,7 @@ def test_a_turn_between_the_stations_is_not_lost():
     outline = object.__new__(_Outline)
     outline.surface, outline.face_id = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 1., 0., 1.), 1
     outline.frame, outline.rounding, outline.tolerance = np.eye(3), 1e-15, 1e-9
-    _stations, lifted, _greatest, _least = outline.lift(circle)
+    _stations, lifted, _reach = outline.lift(circle)
     assert lifted[-1] - lifted[0] == pytest.approx(TAU, abs=1e-9)
 
 
@@ -579,7 +579,8 @@ def test_azimuth_of_a_branch_seen_from_a_nearly_parallel_axis():
     outline.surface, outline.face_id = second, 1
     outline.frame = np.array((second.radial_direction, second.circumferential_direction, second.axis))
     outline.rounding, outline.noise, outline.tolerance = 1e-24, 1e-24, 1e-9
-    stations, lifted, greatest, least = outline.lift(branch)
+    stations, lifted, reach = outline.lift(branch)
+    greatest, least = max(far for far, _near in reach), min(near for _far, near in reach)
     points = outline.local(branch.evaluate(np.linspace(0., 1., 2001)))
     turns = np.unwrap(np.arctan2(points[:, 1], points[:, 0]))
     bound, seen = outline.greatest((branch, stations, lifted, greatest, least), 1., -math.inf)
@@ -980,3 +981,112 @@ def test_an_ordinary_face_with_a_spline_edge_is_checked_once(monkeypatch):
     line = model.handle("edge", model.add_line(model.add_point(8., 0., 0.), model.add_point(9., 0., 0.)))
     kinds = [query_intersection(model, model.handle("face", face), line).kind for _ in range(4)]
     assert kinds == [IntersectionKind.DISJOINT] * 4 and len(calls) == 1
+
+
+# ---------------------------------------------------------------- code review, round 6
+def _ruled(turns, start=1e-8, sweep=1., spline=True):
+    """A cone from the radius ``start`` to 1 over the height 1, whose first side goes through the turns at 0, .5, .75 and 1."""
+    model, heights = GeometryModel(), (0., .5, .75, 1.)
+    radius = lambda z: start + (1. - start) * z
+    at = lambda a, z: (radius(z) * math.cos(a), radius(z) * math.sin(a), z)
+    if len(set(turns)) == 1:
+        side = NurbsCurve(1, (0., 0., 1., 1.), (at(turns[0], 0.), at(turns[0], 1.))) if spline else None
+    else:
+        # Of each span the direction is a quarter arc or less of a rational quadratic, times a radius that is linear along it.
+        controls, weights = [], []
+        for a, b, low, high in zip(turns, turns[1:], heights, heights[1:]):
+            half = .5 * (b - a)
+            circle = [np.array((math.cos(a), math.sin(a), 1.)), math.cos(half) * np.array((math.cos(a + half) / math.cos(half), math.sin(a + half) / math.cos(half), 1.)),
+                      np.array((math.cos(b), math.sin(b), 1.))]
+            line = [(radius(low), low), (radius(high), high)]
+            parts = [np.zeros(4) for _ in range(4)]
+            for i, (x, y, w) in enumerate(circle):
+                for j, (r, z) in enumerate(line):
+                    parts[i + j] += math.comb(2, i) * math.comb(1, j) / math.comb(3, i + j) * np.array((x * r, y * r, w * z, w))
+            controls += [tuple(map(float, part[:3] / part[3])) for part in parts[bool(controls):]]
+            weights += [float(part[3]) for part in parts[bool(weights):]]
+        side = NurbsCurve(3, (0., 0., 0., 0., .5, .5, .5, .75, .75, .75, 1., 1., 1., 1.), tuple(controls), tuple(weights))
+    a, d = (model.add_point(*at(turns[k], z)) for k, z in ((0, 0.), (-1, 1.)))
+    b, c = model.add_point(*at(sweep, 0.)), model.add_point(*at(sweep, 1.))
+
+    def rim(z, first):
+        r = radius(z)
+        return EllipticArc((0., 0., z), (r, 0., 0.), (0., r, 0.), first, sweep - first)
+    face = model.add_face_from_loop([
+        OrientedEdge(model.add_curve(a, b, rim(0., turns[0])), True), OrientedEdge(model.add_line(b, c), True),
+        OrientedEdge(model.add_curve(d, c, rim(1., turns[-1])), False),
+        OrientedEdge(model.add_line(a, d) if side is None else model.add_curve(a, d, side), False)],
+        surface=Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), start, 1., 1., 0., sweep))
+    return model, face
+
+
+def test_the_narrow_end_of_a_cone_does_not_widen_what_is_allowed_at_its_wide_end():
+    """Point 1: 4e-8 rad past the start at the radius .75."""
+    model, face = _ruled((.3, .1, -4e-8, .1))
+    made = covering(model, model.faces[face])
+    assert made is not None and made.first <= -4e-8
+    assert min(loop[:, 0].min() for loop in model.face_trim_loops_uv(face, curve_samples=25)) == pytest.approx(-4e-8, abs=1e-10)
+
+
+@pytest.mark.parametrize("spline", [False, True])
+@pytest.mark.parametrize("past", [0., 4e-8])
+def test_a_generator_of_a_cone_from_a_narrow_end(spline, past):
+    """Points 1 and 4: ordinary at 0, also as a spline; past the start by 3e-8 m at the wide end it is not."""
+    model, face = _ruled((-past,) * 4, spline=spline)
+    made = covering(model, model.faces[face])
+    assert (made is None) == (past == 0.)
+    assert len(model.face_trim_loops_uv(face)[0]) == (34 if not spline else 49)
+
+
+@pytest.mark.parametrize("when", ["admission", "copy"])
+@pytest.mark.parametrize("inside", [False, True])
+def test_an_edit_during_a_query_is_noticed_everywhere(monkeypatch, when, inside):
+    """Point 3: also in an open transaction, and while it is asked whether the wall goes past its patch."""
+    from anygeometry import _covering_patch
+    model, wall = short_wall("cylinder, above")
+    plate = level(model, UPRIGHT, 2.)
+    pair = model.handle("face", wall), model.handle("face", plate)
+    vertex = model.oriented_start_vertex(model.faces[plate].loop[0])
+    place, name = model.vertex_position(vertex).copy(), {"admission": "covered_model", "copy": "covered_query"}[when]
+    original = getattr(_covering_patch, name)
+
+    def meanwhile(*args):
+        made = original(*args)
+        model.move_point(vertex, *place[:2], place[2] + .01)
+        model.move_point(vertex, *place)
+        return made
+    monkeypatch.setattr(_covering_patch, name, meanwhile)
+
+    def ask():
+        with pytest.raises(GeometryError, match="changed while"):
+            query_intersection(model, *pair)
+    if inside:
+        with model.transaction():
+            model.add_point(9., 9., 9.)
+            ask()
+    else:
+        ask()
+    monkeypatch.undo()
+    assert query_intersection(model, *pair).kind is IntersectionKind.CROSS
+
+
+def test_the_material_of_an_ordinary_face_with_a_spline_edge_is_checked_once(monkeypatch):
+    """Point 5."""
+    from anygeometry import _covering_patch
+    from anygeometry.material_arrangement import MaterialDomain
+    model, face = quarter((0., 0., 0.), rim=NurbsCurve(2, (0., 0., 0., 1., 1., 1.), ((1., 0., 1.), (1., 1., 1.), (0., 1., 1.)), (1., math.sqrt(.5), 1.)))
+    calls, original = [], _covering_patch.covering
+    monkeypatch.setattr(_covering_patch, "covering", lambda *args: calls.append(1) or original(*args))
+    for _ in range(3):
+        MaterialDomain.from_model(model, face)
+    assert len(calls) == 1
+
+
+def test_the_controls_of_a_spline_show_an_ordinary_face():
+    """Points 4 and 5: without bounding the curve, and no more than they show."""
+    from anygeometry._covering_patch import _keeps_within
+    for up, ordinary in ((0., True), (1e-6, False)):
+        rim = NurbsCurve(2, (0., 0., 0., 1., 1., 1.), ((1., 0., 1.), (1., 1., 1. + up), (0., 1., 1.)), (1., math.sqrt(.5), 1.))
+        model, face = quarter((0., 0., 0.), rim=rim)
+        assert _keeps_within(model, model.faces[face]) is ordinary
+        assert (covering(model, model.faces[face]) is None) is ordinary

@@ -208,3 +208,16 @@ def test_a_long_axis_does_not_hide_what_the_other_one_shows():
     assert np.max(np.abs(answers)) <= 2e-6
     outside = model.project_to_face(face, (1.000002, 5e9, 0.))[2]
     assert outside == pytest.approx(1e-6, abs=1e-12)
+
+
+def test_an_overhang_that_the_coordinates_resolve_is_kept_far_from_the_origin():
+    """Code review, round 6: eight steps of the coordinates at 1e10, of which none is lost in the difference."""
+    origin, step = 1e10, float(np.spacing(1e10))
+    model = GeometryModel()
+    corners = model.add_points([(origin, 0., 0.), (origin + 1. + 8 * step, 0., 0.), (origin + 1. + 8 * step, 1., 0.), (origin, 1., 0.)])
+    face = model.add_face([model.add_line(a, b) for a, b in zip(corners, corners[1:] + corners[:1])],
+                          surface=Plane((origin, 0., 0.), (1., 0., 0.), (0., 1., 0.)))
+    place = (origin + 1. + 4 * step, .5, 0.)
+    assert model.face_contains_uv(face, (1. + 4 * step, .5))
+    assert model.project_to_face(face, place)[2] == model.project_to_face_many(face, [place])[2][0] == 0.
+    assert closest_point(model, place, [model.faces[face].ref])[2] == 0.

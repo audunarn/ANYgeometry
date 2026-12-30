@@ -201,15 +201,15 @@ class _Outline:
             return middle - half, middle + half
         return turned
 
-    def outer(self, piece, value, found, limit, slack, pieces=((0., 1.),)):
+    def outer(self, piece, value, found, limit, slack, rounding, pieces=((0., 1.),)):
         """``(bound, seen)``: a number no less than the greatest value on the curve, and the greatest value seen on it.
 
         ``piece(a, b)``: no less than the values on that piece; ``value(t)``: the value at a station; ``found``: the greatest
         one seen so far. Pieces are halved until the bound is below ``limit`` or within ``slack`` of the greatest value seen;
-        while the limit lies between the two, until they are as close as the rounding of the enclosures allows, and
+        while the limit lies between the two, until they are as close as the ``rounding`` of the enclosures allows, and
         some steps on, so that the greatest value is seen where that rounding is large.
         """
-        close, more = slack / 16 + 2 * self.rounding, _MORE
+        close, more = slack / 16 + 2 * rounding, _MORE
         heap = [(-piece(a, b), a, b) for a, b in pieces]
         heapq.heapify(heap)
         for _ in range(_PIECES):
@@ -281,7 +281,7 @@ class _Outline:
         with that rounding too large to tell, it is refused.
 
         So an outline taken as ending at the end goes past it by less than the tolerance and 2.2 ``rounding``, 48 eps times
-        the largest coordinate each: 5e-9 at 200 km from the origin. To refuse there would refuse the ordinary faces of a
+        the largest coordinate each (round the axis up to four times that): 5e-9 at 200 km from the origin. To refuse there would refuse the ordinary faces of a
         model in such coordinates, whose curved edges end with the patch.
         """
         if seen > spare or bound <= spare:
@@ -305,7 +305,7 @@ class _Outline:
             if top > limit and course is not None and course(a, b)[1]:
                 return max(height(a), height(b))
             return top
-        return self.outer(piece, height, found, limit, slack)
+        return self.outer(piece, height, found, limit, slack, self.rounding)
 
     # ------------------------------------------------------------------ azimuth
     def _turns_one_way(self, curve, greatest, least):
@@ -338,7 +338,8 @@ class _Outline:
         return False
 
     def lift(self, curve):
-        """``(stations, azimuths without a jump, greatest radius, least radius)`` over pieces of the curve that keep clear of the axis.
+        """``(stations, azimuths without a jump, (greatest, least) distance from the axis)`` over pieces of the curve that keep
+        clear of the axis; no distances for a piece at the tip of a cone.
 
         On such a piece the azimuth differs less than half a turn from that of its start, so none is lost between two
         stations. ``None`` for the azimuth of an end at the tip of a cone, which has none.
@@ -348,19 +349,28 @@ class _Outline:
             radii = np.hypot(ends[:, 0], ends[:, 1])
             tips = radii * math.pi <= self.tolerance
             if np.all(tips):
-                return (0., 1.), (None, None), 0., 0.
+                return (0., 1.), (None, None), (None,)
             if np.any(tips):
                 found = math.atan2(*ends[int(np.argmin(tips))][::-1])
-                return (0., 1.), tuple(None if tip else found for tip in tips), float(np.max(radii)), float(np.max(radii))
-            step = ends[1] - ends[0]
-            length = float(step @ step)
-            near = ends[0] + (min(max(-float(ends[0] @ step) / length, 0.), 1.) * step if length else 0.)
-            if math.hypot(*near) <= 4 * self.rounding:
-                self.refuse("an edge crosses the axis")
-            first = math.atan2(ends[0][1], ends[0][0])
-            turn = math.atan2(ends[0][0] * ends[1][1] - ends[0][1] * ends[1][0], float(ends[0] @ ends[1]))
-            return (0., 1.), (first, first + turn), float(np.max(radii)), math.hypot(*near)
-        box, todo, cuts, radius, least = self.boxes(curve), [(0., 1.)], [], 0., math.inf
+                return (0., 1.), tuple(None if tip else found for tip in tips), ((float(np.max(radii)),) * 2,)
+            stations, lifted, reach, todo = [0.], [math.atan2(ends[0][1], ends[0][0])], [], [(0., 1., *ends)]
+            while todo:
+                a, b, begin, end = todo.pop()
+                step = end - begin
+                length = float(step @ step)
+                near = begin + (min(max(-float(begin @ step) / length, 0.), 1.) * step if length else 0.)
+                near, far = math.hypot(*near), max(math.hypot(*begin), math.hypot(*end))
+                if near <= 4 * self.rounding:
+                    self.refuse("an edge crosses the axis")
+                if 4 * near < far:
+                    half = .5 * (begin + end)
+                    todo += (.5 * (a + b), b, half, end), (a, .5 * (a + b), begin, half)
+                    continue
+                stations.append(b)
+                lifted.append(lifted[-1] + math.atan2(begin[0] * end[1] - begin[1] * end[0], float(begin @ end)))
+                reach.append((far, near))
+            return tuple(stations), tuple(lifted), tuple(reach)
+        box, todo, cuts = self.boxes(curve), [(0., 1.)], []
         while todo:
             a, b = todo.pop()
             low, high = box(a, b)
@@ -369,16 +379,13 @@ class _Outline:
             clear = math.hypot(max(low[0], -high[0], 0.), max(low[1], -high[1], 0.))
             # Not a loose bound: what is allowed of the azimuth is a length over this distance.
             if tip or 4 * clear >= far:
-                cuts.append((a, b, tip))
-                radius = max(radius, far)
-                if not tip:
-                    least = min(least, clear)
+                cuts.append((a, b, tip, (far, clear)))
                 continue
             if len(cuts) + len(todo) >= _PIECES:
                 self.refuse("the turn of a curve of the outline round the axis is not decided")
             middle = .5 * (a + b)
             todo += (middle, b), (a, middle)
-        kept = [row[:2] for row in cuts if not row[2]]
+        kept = [row for row in cuts if not row[2]]
         if not kept or any(left[1] != right[0] for left, right in zip(kept, kept[1:])):
             self.refuse("a curve of the outline passes the axis")
         stations = [kept[0][0], *(row[1] for row in kept)]
@@ -387,31 +394,34 @@ class _Outline:
         lifted = angles[:1]
         for before, after in zip(angles, angles[1:]):
             lifted.append(lifted[-1] + _wrapped(after - before))
+        reach = [row[3] for row in kept]
         if cuts[0][2]:
-            stations, lifted = [0., *stations], [None, *lifted]
+            stations, lifted, reach = [0., *stations], [None, *lifted], [None, *reach]
         if cuts[-1][2]:
-            stations, lifted = [*stations, 1.], [*lifted, None]
-        return tuple(stations), tuple(lifted), radius, least
+            stations, lifted, reach = [*stations, 1.], [*lifted, None], [*reach, None]
+        return tuple(stations), tuple(lifted), tuple(reach)
 
     def turns(self, loop):
         """``(net, [(curve, stations, azimuths, greatest radius, least radius)])`` of a loop, followed round it from curve to curve.
 
+        A curve that comes nearer to the axis is taken in parts, on each of which its distance changes by a factor of 4 at
+        most: what is allowed of an azimuth is a length over that distance.
         A loop through the tip of a cone starts there; it has no turn round the axis.
         """
         rows = []
         for curve, forward in loop:
-            stations, lifted, radius, least = self.lift(curve)
+            stations, lifted, reach = self.lift(curve)
             if any(value is not None for value in lifted):
-                rows.append([curve, stations, lifted, radius, least, forward])
+                rows.append((curve, stations, lifted, reach, forward))
         if not rows:
             self.refuse("the outline lies on the axis")
-        starts = [index for index, row in enumerate(rows) if row[2][0 if row[5] else -1] is None]
-        stops = sum(row[2][-1 if row[5] else 0] is None for row in rows)
+        starts = [index for index, row in enumerate(rows) if row[2][0 if row[4] else -1] is None]
+        stops = sum(row[2][-1 if row[4] else 0] is None for row in rows)
         if len(starts) > 1 or len(starts) != stops:
             self.refuse("the outline passes the axis more than once")
         begin = starts[0] if starts else 0
         found, last, first = [], None, None
-        for curve, stations, lifted, radius, least, forward in rows[begin:] + rows[:begin]:
+        for curve, stations, lifted, reach, forward in rows[begin:] + rows[:begin]:
             known = [value for value in lifted if value is not None]
             start, end = (known[0], known[-1]) if forward else (known[-1], known[0])
             shift = 0. if last is None else _WHOLE * round((last - start) / _WHOLE)
@@ -419,7 +429,14 @@ class _Outline:
                 self.refuse("the outline is not connected round the axis")
             first = start if first is None else first
             last = end + shift
-            found.append((curve, stations, tuple(None if value is None else value + shift for value in lifted), radius, least))
+            lifted = tuple(None if value is None else value + shift for value in lifted)
+            begun, far, near = None, 0., math.inf
+            for index, known in enumerate((*reach, None)):
+                if begun is not None and (known is None or max(far, known[0]) > 4 * min(near, known[1])):
+                    found.append((curve, stations[begun:index + 1], lifted[begun:index + 1], far, near))
+                    begun, far, near = None, 0., math.inf
+                if known is not None:
+                    begun, far, near = index if begun is None else begun, max(far, known[0]), min(near, known[1])
         return 0. if starts else last - first, found
 
     def greatest(self, row, way, limit):
@@ -466,7 +483,7 @@ class _Outline:
                     return min(top, max(turns) + self.rounding / least)
             return top
         pieces = [(a, b) for a, b, *ends in zip(stations, stations[1:], lifted, lifted[1:]) if None not in ends]
-        return self.outer(piece, value, max(known), limit, slack, pieces)
+        return self.outer(piece, value, max(known), limit, slack, self.rounding / least, pieces)
 
     def sweep(self):
         """``(first, last, past)``: the turns of the outline from the start of a partial sweep, whether it leaves it."""
@@ -503,7 +520,7 @@ class _Outline:
 
 
 def _keeps_within(model, face):
-    """Whether lines and arcs alone show, in plain arithmetic, that the face is an ordinary one. False: not shown."""
+    """Whether lines, arcs and the controls of splines show, in plain arithmetic, that the face is an ordinary one. False: not shown."""
     surface, tolerance = face.surface, float(model.tolerance.length)
     if type(surface) is Cone:
         tolerance /= math.hypot(1., (surface.radius_end - surface.radius_start) / surface.height)
@@ -550,6 +567,19 @@ def _keeps_within(model, face):
                 first, last = turn(a, b), turn(c, d)
                 # Within the sweep all along: a short chord can lie across the part that the sweep leaves out.
                 if first is None or last is None or abs(last - first) > math.pi and a * c + b * d > 0.:
+                    return False
+                continue
+            if type(curve) is BezierPath or type(curve).__name__ == "NurbsCurve":
+                turns = []
+                for x, y, z in curve.controls:
+                    x, y, z = x - ox, y - oy, z - oz
+                    if not low <= x * ax + y * ay + z * az <= high:
+                        return False
+                    turns.append(turn(x * rx + y * ry + z * rz, x * cx + y * cy + z * cz))
+                # Each span lies in the hull of ``degree + 1`` controls, and so in their part of the sweep, if that is convex.
+                count = len(turns) if type(curve) is BezierPath else curve.degree + 1
+                if not whole and (None in turns or any(max(turns[k:k + count]) - min(turns[k:k + count]) > 3.
+                                                       for k in range(len(turns) - count + 1))):
                     return False
                 continue
             if type(curve) is Arc:
@@ -713,14 +743,18 @@ def owner_of(model, domain):
     return view if same else model
 
 
-def covering_view(model, face_id):
-    """A view of ``model`` with the face on its covering surface; ``None`` for the ordinary face."""
+def covering_view(model, face_id, keep=False):
+    """A view of ``model`` with the face on its covering surface; ``None`` for the ordinary face. ``keep``: the model may keep it."""
     face = model.faces[face_id]
     if type(face.surface) not in (Cylinder, Cone):
         return None
     held = kept(model, face)
     if held is not None:
         return None if held[3] is None else CoveringView(model, held[3][0].faces[face_id])
+    ask = getattr(model, "_past_patch", None) if keep else None
+    if ask is not None:
+        made = ask(face_id, keep=True)
+        return None if made is None else CoveringView(model, made[0].faces[face_id])
     made = covered_face(model, face)
     return None if made is None else CoveringView(model, made[0])
 
