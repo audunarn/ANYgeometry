@@ -4,6 +4,9 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Fixed (error):** a flat plate against a cone or cylinder, where the distance to the curve could not be bounded next to a fold, ended in a
+  `TypeError` (`multiple values for keyword argument 'reason'`). It is now the refusal that was meant, `unproved_evaluation`, with
+  `cause: fold_distance_unproved` in its details.
 - **Faster, same results:** `plan_intersections(..., reuse=store)` now also remembers the pairs of neighbouring patches of one cylinder,
   cone or extruded wall. They were calculated again on every call, because their answer depends on whether the two faces are on one sheet;
   that is now part of the key. After a small edit of a pipe with 240 patches and 54 members the plan takes 2.4 s instead of 68 s. The first
