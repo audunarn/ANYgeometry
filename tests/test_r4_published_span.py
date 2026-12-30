@@ -1402,7 +1402,7 @@ def test_published_range_follows_the_direct_root_at_a_fold_on_the_base_curve(see
     q, _ = np.linalg.qr(np.random.default_rng(seed).normal(size=(3, 3)))
     x, y, z = (q * np.sign(np.linalg.det(q))).T
     main, branch = Cylinder((0., 0., 0.), tuple(z), tuple(x), 10., 20.), Cylinder(tuple(-20.*x), tuple(x), tuple(y), 2.5, 40.)
-    engine, bounded, enclosed = Canonical(2), 0, 0
+    engine, bounded, enclosed = Canonical(2), set(), set()
     for curve in charts_support(main, branch).curves:
         for lo, hi in ((0., 0.), (1., 1.), (0., 2.**-60), (1-2.**-50, 1.), (2.**-40, 2.**-39), (.25, .2500001)):
             box = Box(Fraction(lo), Fraction(hi))
@@ -1412,9 +1412,27 @@ def test_published_range_follows_the_direct_root_at_a_fold_on_the_base_curve(see
                     found = form(engine, curve, box)
                 except _BudgetExhausted:
                     continue                                                # refused, never wrong
-                bounded += 1
+                bounded.add(form)
                 assert all(side.lo <= Fraction(float(v)) <= side.hi for p in points for v, side in zip(p, found))
                 if lo == hi:
-                    enclosed += 1
+                    enclosed.add(form)
                     assert max(float(side.hi-side.lo) for side in found) < 1e-6
-    assert bounded and enclosed
+    assert published_range in enclosed and bounded == {published_range, fold_branch_enclosure}
+
+
+def test_published_range_keeps_its_answer_where_the_leading_coefficient_vanishes():
+    """A cone and a second surface with A = 0 at the end: the evaluator takes c/q there, and so does the bound."""
+    from fractions import Fraction
+    from anygeometry.exact_predicates import Box, Canonical
+    from anygeometry.quadric_algebra import QuadricSupport
+    from anygeometry.quadric_curves import QuadricIntersectionCurve
+    from anygeometry.r4_published_span import published_range
+    from anygeometry.surfaces import Cone
+
+    b = 2.**-30
+    support = QuadricSupport("general", matrix=(1., 0., 0., 0., 0., 0., 0., 0., -1.), linear=(0., 0., b/2), constant=-b*b)
+    curve = QuadricIntersectionCurve(Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 0., 1., 1.), support, math.pi/6, -math.pi/6, 1,
+                                     "left_square")
+    assert tuple(curve.evaluate(1.)) == (b, 0., b)
+    box = published_range(Canonical(2), curve, Box(Fraction(1), Fraction(1)))
+    assert box is not None and all(part.lo <= Fraction(float(v)) <= part.hi for part, v in zip(box, curve.evaluate(1.)))

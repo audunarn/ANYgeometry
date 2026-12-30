@@ -30,9 +30,14 @@ _EPS = float(np.finfo(float).eps)
 _INF = float("inf")
 
 
-def fold_residue(scale):
-    """On a fold chart ``c / q`` is taken only where ``|q|`` exceeds this (``scale``: that of the coefficients)."""
-    return 2.0**-26 * math.sqrt(scale)
+def fold_residue(fs, a, smaller=min):
+    """On a fold chart ``c / q`` is taken only where ``|q|`` exceeds this (``fs``: the ``FloatSystem``).
+
+    With coefficients rounded to ``eps`` of their size ``c / q`` is off by ``eps |C| / |q|`` and the direct form by
+    ``eps size / |a|``. The direct form is taken where it is the better one and ``q`` is small enough (2**-13) that
+    points away from such a fold keep their bits, and large enough that the two forms meet within 2**-39 of the size.
+    """
+    return smaller(2.0**-13 * fs.size, abs(a) * fs.reach)
 
 
 def _unit_parameters(value):
@@ -247,8 +252,8 @@ class QuadricIntersectionCurve:
             with np.errstate(divide="ignore", invalid="ignore"):
                 return -c / b, np.zeros_like(theta)
         radical = self._radical(fs, theta, anchor, delta, f, side)
-        return (_quadratic_root(a, b, c, radical, self.branch, None if anchor is None else fold_residue(fs.scale)),
-                radical)
+        residue = None if anchor is None else fold_residue(fs, a, np.minimum)
+        return _quadratic_root(a, b, c, radical, self.branch, residue), radical
 
     def _evaluate_scalar(self, tau):
         """One point without numpy: the arrangement calls this tens of thousands of times."""
@@ -282,7 +287,7 @@ class QuadricIntersectionCurve:
             sign_b = 1.0 if b >= 0 else -1.0
             q = -.5 * (b + sign_b * radical)
             big = q / a if a != 0.0 else (_INF if q >= 0 else -_INF)
-            if fold and q != 0.0 and a != 0.0 and abs(q) <= fold_residue(fs.scale):
+            if fold and q != 0.0 and a != 0.0 and abs(q) <= fold_residue(fs, a):
                 small = -.5 * (b - sign_b * radical) / a          # see ``_quadratic_root``
             else:
                 small = c / q if q != 0.0 else 0.0
@@ -679,7 +684,10 @@ def _piece_enclosure(curve, tau_lo, tau_hi):
             inv_2a = (.5 / a_iv[1], .5 / a_iv[0])
             candidates.append(_imul(_iadd(_iscale(b_iv, -1.0), _iscale(r_iv, branch)), inv_2a))
         denominator = _iadd(_iscale(b_iv, -1.0), _iscale(r_iv, -branch))
-        if not (denominator[0] <= 0.0 <= denominator[1]):
+        # Where the evaluator takes the direct form the quotient says nothing about its point (``fold_residue``).
+        direct = (mode != "linear" and candidates and .5 * min(abs(v) for v in denominator)
+                  <= fold_residue(fs, max(abs(v) for v in a_iv)))
+        if not (direct or denominator[0] <= 0.0 <= denominator[1]):
             candidates.append(_imul(_iscale(c_iv, 2.0), (1.0 / denominator[1], 1.0 / denominator[0])))
         if not candidates:
             s_iv = (-_INF, _INF)

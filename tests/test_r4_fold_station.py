@@ -197,8 +197,8 @@ def _first_level(function, curve, parameter, **options):
 @pytest.fixture
 def ratio_everywhere(monkeypatch):
     """The evaluator, and the proofs that follow it, take ``c/q`` also where it is only rounding (``fold_residue``)."""
-    monkeypatch.setattr("anygeometry.quadric_curves.fold_residue", lambda scale: -1.0)
-    monkeypatch.setattr("anygeometry.r4_published_span.fold_residue", lambda scale: -1.0)
+    monkeypatch.setattr("anygeometry.quadric_curves.fold_residue", lambda fs, a, smaller=min: -1.0)
+    monkeypatch.setattr("anygeometry.r4_published_span.fold_residue", lambda fs, a, smaller=min: -1.0)
 
 
 def test_quadric_small_root_is_the_published_c_over_q(ratio_everywhere):
@@ -229,15 +229,15 @@ def test_quadric_small_root_is_the_published_c_over_q(ratio_everywhere):
     assert ranges is not None and _contains(ranges[2], published(mp.mpf(1)), mp.mpf(10)**-40)
 
 
-@pytest.mark.parametrize("z0", (-1e-10, -1e-9, -1.4e-8, -1.6e-8, -1e-7, -1e-6))
+@pytest.mark.parametrize("z0", (-1e-10, -1e-7, -8.62e-5, -8.64e-5, -1e-3))
 def test_quadric_small_root_station_follows_the_evaluator_across_fold_residue(z0):
-    """|q| = |z0| at the fold: the direct root up to 2**-26, ``c/q`` above. Station, jet and range follow both."""
+    """|q| = |z0| at the fold: the direct root up to 2**-13*sqrt(.5), ``c/q`` above. Station, jet and range follow both."""
     from anygeometry.quadric_curves import QuadricIntersectionCurve, fold_residue
     from anygeometry.r4_quadric_station import fold_branch_enclosure, station_from_definition
 
     curve = QuadricIntersectionCurve(_UNIT, _cylinder((-2, 0, z0), 0.6), 0.0, _FOLD, 1, "right_square")
-    direct = -z0 <= fold_residue(curve.plan().floats().scale)
-    assert direct == (z0 >= -1.4e-8)
+    direct = -z0 <= fold_residue(curve.plan().floats(), 1.0)
+    assert direct == (z0 >= -8.62e-5)
     for t in (F(1), F(1)-F(1, 2**40), F(1)-F(1, 2**27), F(3, 4)):
         jet = _first_level(station_from_definition, curve, t, second_order=True)
         assert jet is not None
@@ -247,7 +247,7 @@ def test_quadric_small_root_station_follows_the_evaluator_across_fold_residue(z0
             assert abs(float(published[2])-z0) < 1e-15 and jet[0][2].hi-jet[0][2].lo < F(1, 2**60)
     ranges = _first_level(fold_branch_enclosure, curve, Box(F(1)-F(1, 2**20), F(1)))
     assert ranges is not None
-    for t in (1.0, 1-2.0**-40, 1-2.0**-27, 1-2.0**-26, 1-2.0**-25, 1-2.0**-20):
+    for t in (1.0, 1-2.0**-40, 1-2.0**-27, 1-2.0**-24, 1-2.0**-20):
         assert all(box.lo <= F(float(v)) <= box.hi for box, v in zip(ranges, curve.evaluate(t))), t
 
 
@@ -592,3 +592,29 @@ def test_station_certificate_covers_the_scalar_output_and_batch_use_needs_bit_id
             require_scalar_identity(curve, t, batch)
     with pytest.raises(_BudgetExhausted):
         require_scalar_identity(curve, t, np.nextafter(curve.evaluate(t), np.inf))
+
+
+def test_the_station_follows_one_form_only_where_rounding_cannot_change_it():
+    """The evaluator compares a rounded |q| with a rounded limit, a few ulp of the size of the coefficients off."""
+    from anygeometry.quadric_curves import QuadricIntersectionCurve, fold_residue
+    from anygeometry.r4_quadric_station import _small_root_forms
+
+    curve = QuadricIntersectionCurve(_UNIT, _cylinder((-2, 0, -1e-10), 0.6), 0.0, _FOLD, 1, "right_square")
+    fs = curve.plan().floats()
+    limit = F(fold_residue(fs, 1.0))
+    error = F(2)**-47*F(fs.size)
+    assert _small_root_forms(curve, Box(F(1), F(1)), Box(limit-error, limit-error)) == (True, True)
+    assert _small_root_forms(curve, Box(F(1), F(1)), Box(limit+error, limit+error)) == (True, True)
+    assert _small_root_forms(curve, Box(F(1), F(1)), Box(limit*2, limit*2)) == (False, True)
+    assert _small_root_forms(curve, Box(F(1), F(1)), Box(limit/2, limit/2)) == (True, False)
+
+
+def test_a_fold_with_overflowing_coefficients_is_refused_by_budget():
+    from anygeometry.quadric_curves import QuadricIntersectionCurve
+    from anygeometry.r4_quadric_station import fold_branch_enclosure, station_from_definition
+
+    support = _general((0, 0, 0, 0, 0, 0, 0, 0, 1), (0, 2.0**1022, 1), 1.0)
+    curve = QuadricIntersectionCurve(_cylinder((0, 0, 0), 2.0, axis=(0, 0, 1), radial=(1, 0, 0)), support, math.pi, .25, 1,
+                                     "left_square")
+    assert _first_level(station_from_definition, curve, F(0)) is None
+    assert _first_level(fold_branch_enclosure, curve, Box(F(0), F(0))) is None

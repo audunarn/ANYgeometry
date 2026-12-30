@@ -9,7 +9,7 @@ All notable user-visible changes to ANYgeometry are documented here.
   the ratio of two rounding errors and could lie anywhere along the first surface; up to 8 km was measured. Met by `charts_support` with the larger
   cylinder first, and by a turned elliptic or other extruded pipe crossed by a cylinder centred on its profile plane, about one end in thirty of the
   random pairs tried. **Changed result:** those ends, and the points right beside them, are now on both surfaces to
-  rounding. All other points keep every bit. The exact proofs that repeat this calculation follow it.
+  rounding. Points away from such a fold keep every bit. The exact proofs that repeat this calculation follow it.
 - **Fixed (error):** a flat plate against a cone or cylinder, where the distance to the curve could not be bounded next to a fold, ended in a
   `TypeError` (`multiple values for keyword argument 'reason'`). It is now the refusal that was meant, `unproved_evaluation`, with
   `cause: fold_distance_unproved` in its details.

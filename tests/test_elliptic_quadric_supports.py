@@ -434,10 +434,72 @@ def test_a_curve_ends_on_both_pipes_where_its_fold_lies_on_the_base_curve(name, 
 
 def test_a_point_away_from_the_residue_keeps_its_bits():
     """The direct form is taken only where q is a rounding residue; everywhere else the quotient stays."""
-    from anygeometry.quadric_curves import _quadratic_root, fold_residue
+    from anygeometry.quadric_curves import _quadratic_root
     rng = np.random.default_rng(8)
     b, radical, a = rng.normal(size=500), rng.random(500), rng.uniform(.1, 3., 500)
     c = (b * b - radical ** 2) / (4 * a)
     for branch in (-1, 1):
         assert np.array_equal(_quadratic_root(a, b, c, radical, branch),
-                              _quadratic_root(a, b, c, radical, branch, fold_residue(3.)))
+                              _quadratic_root(a, b, c, radical, branch, 2.**-13 * 1e-3))
+
+
+@pytest.mark.parametrize("factor", (1e-24, 1e-12, 1., 1e12))
+@pytest.mark.parametrize("large, small", ((10., 2.5), (1000., 300.), (.01, .004)))
+def test_a_fold_on_the_base_curve_does_not_depend_on_the_factor_of_the_equation(large, small, factor):
+    """The second pipe as a general quadric stored times ``factor``: near its folds the curve stays on it."""
+    from anygeometry.quadric_curves import QuadricIntersectionCurve
+    first = Cylinder((0, 0, 0), (0, 0, 1), (math.cos(.3), math.sin(.3), 0.), large, 2*large)
+    second = Cylinder((-2*large, 0, 0), (1., 0, 0), (0, 1, 0), small, 4*large)
+    stored = QuadricSupport("general", matrix=tuple(factor*v for v in (0., 0., 0., 0., 1., 0., 0., 0., 1.)),
+                            linear=(0., 0., 0.), constant=-factor*small*small)
+    curves = [c for c in charts_support(first, second).curves if c.parameterization != "linear"]
+    assert curves
+    near = np.geomspace(1e-10, .3, 40)
+    for c in curves:
+        curve = QuadricIntersectionCurve(first, stored, c.start_angle, c.sweep_angle, c.branch, c.parameterization)
+        for t in (0., *near, *(1-near), 1.):
+            assert abs(math.hypot(*curve.evaluate(float(t))[1:])-small) < 1e-14*large
+
+
+def _general(diagonal, linear, constant):
+    matrix = [0.] * 9
+    matrix[0], matrix[4], matrix[8] = diagonal
+    return QuadricSupport("general", matrix=tuple(matrix), linear=linear, constant=constant)
+
+
+def test_a_small_root_that_is_not_a_residue_keeps_the_quotient():
+    """The rulings are nearly parallel to the second surface (A = 2**-120): the direct form has no digits there."""
+    from anygeometry.quadric_curves import QuadricIntersectionCurve
+    e = 2.**-54
+    curve = QuadricIntersectionCurve(Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 4.),
+                                     _general((e, -e, 2.**-120), (-e/2, -.5, 2.**-60), 1.), 0., math.pi/2, 1, "left_square")
+    assert curve.evaluate(1.)[2] == curve.evaluate(np.array([1.]))[0, 2] == 32.
+    lo, hi = curve.bounds(1-2.**-32, 1.)
+    assert lo[2] <= 32. <= hi[2]
+
+
+def test_the_two_forms_meet_where_the_evaluator_changes_between_them():
+    """A fold 1e-10 beside the base curve: no jump along the curve, and one call agrees with an array of calls."""
+    from anygeometry.quadric_curves import QuadricIntersectionCurve, fold_residue
+    curve = QuadricIntersectionCurve(Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 4.),
+                                     Cylinder((-2., 0., -1e-10), (1, 0, 0), (0, 1, 0), .6, 4.),
+                                     0., math.asin(.6), 1, "right_square")
+    fs = curve.plan().floats()
+
+    def direct(t):
+        theta = float(curve._chart(np.array([t]))[0][0])
+        a, b, _c = fs.abc_scalar(theta)
+        return abs(a * curve.evaluate(t)[2] + b) <= fold_residue(fs, a)         # |q| of the small root
+
+    low, high = .5, 1.                                                          # the change, to the last bit
+    assert not direct(low) and direct(high)
+    while math.nextafter(low, 1.) < high:
+        middle = (low + high) / 2
+        low, high = (low, middle) if direct(middle) else (middle, high)
+    around = np.array([low - 1e-12, low, high, high + 1e-12])
+    values = np.array([curve.evaluate(float(t)) for t in around])
+    assert np.ptp(values[:, 2]) < 1e-11
+    assert np.max(np.abs(values - curve.evaluate(around))) < 1e-12
+    lo, hi = curve.bounds(.5, 1.)
+    assert all(np.all(lo <= curve.evaluate(float(t))) and np.all(curve.evaluate(float(t)) <= hi)
+               for t in np.linspace(.5, 1., 200))

@@ -307,17 +307,22 @@ def _exact_fold_anchor(delta_poly, anchor):
     return anchor == 0 and sum(c for c, _s in delta_poly.values()) == 0
 
 
-def _small_root_forms(curve, q):
-    """``(direct, ratio)``: which forms of the small root the evaluator of a fold chart can publish for ``q`` in a Box.
+def _small_root_forms(curve, a, q):
+    """``(direct, ratio)``: which forms of the small root the evaluator of a fold chart can publish for ``a``, ``q`` in Boxes.
 
-    It takes ``(-b + branch r)/(2a)`` instead of ``c/q`` where its binary64 ``|q|`` is at most ``fold_residue``. The
-    factor covers the rounding of that ``|q|`` (a few ulp of the coefficients against 2**-26 of them).
+    It takes ``(-b + branch r)/(2a)`` instead of ``c/q`` where its binary64 ``|q|`` is at most ``fold_residue`` of its
+    binary64 ``a``. The margin covers the rounding of both, a few ulp of the size of the coefficients.
     """
+    import math
+
     from .quadric_curves import fold_residue
 
-    limit = exact(fold_residue(curve.plan().floats().scale))
-    margin = abs(limit)/2**20
-    return min(abs(q.lo), abs(q.hi)) <= limit+margin, max(abs(q.lo), abs(q.hi)) > limit-margin
+    fs = curve.plan().floats()
+    if not (math.isfinite(fs.size) and math.isfinite(fs.reach)):
+        raise _BudgetExhausted()
+    low, high = (exact(fold_residue(fs, float(f(abs(a.lo), abs(a.hi))))) for f in (min, max))
+    margin = exact(fs.size)/2**45
+    return min(abs(q.lo), abs(q.hi)) <= high+margin, max(abs(q.lo), abs(q.hi)) > low-margin
 
 
 def _published_root(engine, curve, sign, a, b, c, radical):
@@ -333,7 +338,7 @@ def _published_root(engine, curve, sign, a, b, c, radical):
         return sign, q, False, engine.div(q, a)
     if q.lo <= 0 <= q.hi:
         raise _BudgetExhausted()
-    direct, ratio = _small_root_forms(curve, q)
+    direct, ratio = _small_root_forms(curve, a, q)
     if not direct:
         return sign, q, True, engine.div(c, q)
     other = engine.neg(engine.div(engine.add(b, engine.mul(-sign, radical)), 2))

@@ -39,7 +39,7 @@ most two, so a branch is `s = (-B +- sqrt(B^2 - 4AC)) / (2A)` (a single rational
   (including reversal), `transformed`, `roots_on(surface)` (exact, with `None` when the chart lies on the
   surface) and `parameters_of(point)`.
 * A fold on the base curve of the first support has `b = c = 0`. There `evaluate` takes the root as
-  `(-b + branch*radical)/(2a)`, since `c/q` would be the ratio of two rounding residues. `evaluate` carries no
+  `(-b + branch*radical)/(2a)`, since `c/q` would be the ratio of two rounding residues; next to it, the form with the smaller error (`fold_residue`). `evaluate` carries no
   promise about the distance to the supports; `evaluate_checked(t, tolerance)` checks each returned point and
   raises on one that is off. See [checked evaluation](CHECKED_EVALUATION.md).
 * Known limit (owner decision 244): for a curve on a cone, the exact work reads the stored cone axis as a unit

@@ -932,7 +932,7 @@ class FloatSystem:
     ``abc[i]`` holds the ``i``-th angular derivative (``0..3``) of ``A``, ``B`` and ``C``;
     ``disc[i]`` those of the discriminant (``0..3``). Rows are relative to the support origin.
     """
-    __slots__ = ("p_rows", "d_rows", "abc", "disc", "linear", "origin", "scale")
+    __slots__ = ("p_rows", "d_rows", "abc", "disc", "linear", "origin", "scale", "size", "reach")
 
     def __init__(self, plan):
         first = plan.first
@@ -968,6 +968,10 @@ class FloatSystem:
             rows.append(tp_derivative(rows[-1]))
         self.disc = tuple(padded(row, 9) for row in rows)
         self.scale = max([abs(v) for poly in (A, B, C) for v in poly] + [1e-300])
+        # The size of B and of sqrt(A C): proportional to the stored equation of the second support, as B itself is.
+        sizes = [max(abs(v) for v in poly) for poly in (A, B, C)]
+        self.size = max(sizes[1], math.sqrt(sizes[0]) * math.sqrt(sizes[2]))
+        self.reach = sizes[2] / self.size if 0.0 < self.size < math.inf else 0.0
 
     def abc_scalar(self, theta, order=0):
         """``(A, B, C)`` (or an angular derivative) at one float angle, without numpy."""
