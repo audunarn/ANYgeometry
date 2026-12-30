@@ -867,3 +867,46 @@ def test_normals_past_either_end_are_left_to_the_single_calls():
                 foot, uv, _distance = model.project_to_face(wall, points[index])
                 assert 0. < uv[1] < 1.
                 assert normals[index].tobytes() == np.asarray(model.face_normal(wall, *uv)).tobytes()
+
+
+# ---------------------------------------------------------------- code review, round 4
+def test_trim_loops_are_not_kept_under_a_revision_they_were_not_made_at(monkeypatch):
+    """Point 3: an edit that is committed after the loops were made and before they are kept."""
+    model = GeometryModel()
+    points = [on_wall(False, a, z) for a, z in ((-.6, 0.), (1., 0.), (1., 1.), (1., 3.), (-.6, 3.))]
+    a, b, middle, c, d = (model.add_point(*point) for point in points)
+
+    def arc(z):
+        return EllipticArc((0., 0., z), (2., 0., 0.), (0., 2., 0.), -.6, 1.6)
+    wall = model.add_face_from_loop([
+        OrientedEdge(model.add_curve(a, b, arc(0.)), True), OrientedEdge(model.add_line(b, middle), True),
+        OrientedEdge(model.add_line(middle, c), True), OrientedEdge(model.add_curve(d, c, arc(3.)), False),
+        OrientedEdge(model.add_line(d, a), True)], surface=stored(False, 0., 3., -.6, 1.6))
+    record = model.faces[wall]
+    original, moved = GeometryModel._past_patch, []
+
+    def meanwhile(self, face_id):
+        found = original(self, face_id)
+        calls.append(face_id)
+        if self is model and len(calls) == 2 and not moved:
+            moved.append(1)
+            model.move_point(middle, *points[2][:2], 1.5)
+        return found
+    calls = []
+    monkeypatch.setattr(GeometryModel, "_past_patch", meanwhile)
+    model.face_trim_loops_uv(wall)
+    assert moved and model.faces[wall] is record
+    monkeypatch.undo()
+    assert np.any(np.isclose(model.face_trim_loops_uv(wall)[0][:, 1], .5, atol=1e-12))
+
+
+@pytest.mark.parametrize("tall", [1e-10, 1., 3.])
+def test_a_pair_without_an_answer_is_unsupported_on_any_patch(tall):
+    """Point 5."""
+    model = GeometryModel()
+    walls = [add_wall(model, UPRIGHT, stored(False, 0., tall, a, .8), False, 0., 3., a, a + .8) for a in (-.6, 1.)]
+    sheets = [model.handle("sheet", model.add_sheet([wall])) for wall in walls]
+    edge = model.handle("edge", model.add_line(model.add_point(8., 0., 0.), model.add_point(9., 0., 0.)))
+    for pair in ((sheets[0], edge), (sheets[0], model.handle("face", walls[1])), tuple(sheets)):
+        for one, other in (pair, pair[::-1]):
+            assert query_intersection(model, one, other).kind is IntersectionKind.UNSUPPORTED

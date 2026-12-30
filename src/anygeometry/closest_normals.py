@@ -89,7 +89,10 @@ def _plane_chart(surface, points):
 
 
 def _plane_material(model, face_id, uv, _points):
-    return model._points_in_face_trim(uv, model.face_trim_loops_uv(face_id))
+    loops = model.face_trim_loops_uv(face_id)
+    if any(np.any((loop < 0.0) | (loop > 1.0)) for loop in loops):
+        return np.zeros(len(uv), dtype=bool)        # past the unit square of its frame: decided by the single calls
+    return model._points_in_face_trim(uv, loops)
 
 
 def _cylinder_chart(surface, points):

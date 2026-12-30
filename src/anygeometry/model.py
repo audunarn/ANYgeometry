@@ -9049,22 +9049,22 @@ class GeometryModel:
                 return tuple(loop.copy() for loop in cached[2])
         # The guard of ``_material_domain``: an edit that began meanwhile clears the token, also when it was rolled back.
         store, building, token = self._material_domain_cache, ("building", "trim", int(face_id)), object()
+        revision = self._revision
         if committed:
             store[building] = token
             committed = self._transaction_journal is None
         try:
             loops = self._compute_face_trim_loops_uv(face_id, face, count)
+            evaluable = face.parameterization if face.parameterization is not None else face.surface
+            # Past the patch they are decided in the context of each call, and kept by the model of the cover.
+            if (committed and not (type(evaluable) in (Cylinder, Cone) and self._past_patch(face_id) is not None)
+                    and store.get(building) is token and self._revision == revision):
+                self._trim_loops_cache[key] = (
+                    revision, face, tuple(loop.copy() for loop in loops)
+                )
         finally:
-            committed = committed and store.get(building) is token
             if store.get(building) is token:
                 store.pop(building, None)
-        evaluable = face.parameterization if face.parameterization is not None else face.surface
-        if committed and type(evaluable) in (Cylinder, Cone) and self._past_patch(face_id) is not None:
-            committed = False                           # decided in the context of each call, and kept by the model of the cover
-        if committed:
-            self._trim_loops_cache[key] = (
-                self._revision, face, tuple(loop.copy() for loop in loops)
-            )
         return loops
 
     def _compute_face_trim_loops_uv(

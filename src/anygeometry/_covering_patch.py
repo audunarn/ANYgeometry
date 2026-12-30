@@ -279,6 +279,10 @@ class _Outline:
         Between the two lies next to nothing but the rounding of the enclosures. It is not material: where it is all that
         reaches past the allowance ``spare``, the outline ends at the end. Seen in the outer half of the allowance and
         with that rounding too large to tell, it is refused.
+
+        So an outline taken as ending at the end goes past it by less than the tolerance and 2.2 ``rounding``, 48 eps times
+        the largest coordinate each: 5e-9 at 200 km from the origin. To refuse there would refuse the ordinary faces of a
+        model in such coordinates, whose curved edges end with the patch.
         """
         if seen > spare or bound <= spare:
             return seen > spare

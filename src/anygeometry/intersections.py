@@ -4861,15 +4861,19 @@ def _require_default_trims() -> None:
         raise GeometryError("outline_past_patch: a face goes on past its stored patch, and the candidate trim decisions do not follow it")
 
 
+# The operand pairs of ``_query_intersection`` that hold a face.
+_COVERED_PAIRS = ({"face"}, {"edge", "face"}, {"member", "face"}, {"member", "sheet"})
+
+
 def _on_covers(geometry, first, second, ask):
     """``ask(model)`` of a pair of which a face goes on past its stored patch, with the parameters of the stored surfaces.
 
     ``None`` when both are ordinary; a refusal is an unclassified result.
     """
     try:
-        if (first == second or not {first.kind, second.kind} <= {"edge", "face", "member", "sheet"}
+        if (first == second or {first.kind, second.kind} not in _COVERED_PAIRS
                 or not _reaches_past_patch(geometry, (first, second))):
-            return None                     # a face is itself on any patch; other operands have no answer on any
+            return None                     # a face is itself on any patch; other pairs have no answer on any
         _require_default_trims()
         from ._covering_patch import covered_query
         made, stored = covered_query(geometry, first, second)

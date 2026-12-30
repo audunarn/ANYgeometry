@@ -181,3 +181,12 @@ def test_the_edge_of_a_large_frame_is_where_the_edge_is(size):
         for made in (model.project_to_face(face, place)[2], model.project_to_face_many(face, [place])[2][0]):
             assert made == pytest.approx(exact, abs=1e-12 + 4e-16 * size)
         assert model.face_contains_uv(face, (x / size, .5)) == (exact == 0.)
+
+
+def test_normals_of_a_face_past_the_square_are_left_to_the_single_calls():
+    """Code review, round 4: the band of the chart admitted a foot that the single call moves to the edge."""
+    model, frame = GeometryModel(), Plane((0., 0., 0.), (2., 3., 4.), (3., 1., 2.))
+    corners = [model.add_point(*map(float, frame.evaluate(*uv))) for uv in ((0., 0.), (2., 0.), (0., .75))]
+    face = model.add_face([model.add_line(a, b) for a, b in zip(corners, corners[1:] + corners[:1])], surface=frame)
+    _normals, known = closest_point_normals(model, face, [frame.evaluate(.4, .6 + 2e-11), frame.evaluate(.4, .3)])
+    assert not known.any()
