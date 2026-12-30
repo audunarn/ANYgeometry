@@ -226,7 +226,8 @@ def _line_range_roots(curve, plane, tolerance):
     ``None``: both ends, and so the whole piece, lie within the tolerance of the plane. Otherwise the crossing, or the
     end that comes within the tolerance without crossing. Neither the ends nor the normal may be rounded: far from the
     origin a rounding of either is larger than the tolerance. The place that is published is rounded all the same, so
-    it is refused where that takes it further from the plane than the tolerance."""
+    it is refused where that takes it further than the tolerance from the plane or from the exact place, which decides
+    on which face it lies."""
     chart = ExactPlane.from_plane(plane)
     band2 = Fraction(tolerance)**2*exact_dot(chart.normal, chart.normal)
     away = lambda point: exact_dot(chart.normal, point)-chart.offset()
@@ -234,12 +235,15 @@ def _line_range_roots(curve, plane, tolerance):
     if max(start*start, end*end) <= band2:
         return None
     if start*end <= 0:
-        root = float(start/(start-end))
+        place = start/(start-end)
     elif min(start*start, end*end) > band2:
         return ()
     else:
-        root = 0. if abs(start) < abs(end) else 1.
-    if away([Fraction(float(x)) for x in curve.evaluate(root)])**2 > band2:
+        place = Fraction(0 if abs(start) < abs(end) else 1)
+    root = float(place)
+    stored = [Fraction(float(x)) for x in curve.evaluate(root)]
+    moved = [a-b for a, b in zip(stored, curve.exact_point(place))]
+    if away(stored)**2 > band2 or exact_dot(moved, moved) > Fraction(tolerance)**2:
         raise GeometryError('the meeting point of a straight line and a plane cannot be stored within the tolerance')
     return (root,)
 

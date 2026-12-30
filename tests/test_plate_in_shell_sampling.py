@@ -107,6 +107,16 @@ def test_an_error_that_leaves_two_retries_is_counted_with_all_its_work():
         assert attempt(lambda: attempt(broken)) is None                         # 2 are left: out of budget before the error
         assert local.extra_boxes == 10 and local.boxes == 0
         assert attempt(lambda: pytest.fail('more than one extra budget')) is None
+    for levels in (1, 2):                                                       # the question whether to charge can fail too
+        local = Work(10, 32)
+        local.max_newton_iterations = 8
+
+        def unsure(_result):
+            raise KeyError('not a refusal')
+        with under(_SamplingWork(local)), pytest.raises(KeyError):
+            action = lambda: attempt(lambda: use(4, True), charged=unsure)
+            action() if levels == 1 else attempt(action)
+        assert local.extra_boxes == 4 and local.boxes == 0
     plain = Work(10, 32)
     with under(plain), pytest.raises(KeyError):                                 # outside a station query as before
         attempt(lambda: attempt(broken))
@@ -289,6 +299,9 @@ def test_a_meeting_point_that_rounds_away_from_the_plane_is_refused():
         with pytest.raises(GeometryError, match='cannot be stored within the tolerance'):
             _support_roots(line, plane, 1e-9, lambda: None)
     assert len(_support_roots(third, skew, 1e-6, lambda: None)) == 1
+    along = LineRange((-2.**54, 0., -1.), (2.**55, 0., 2.))                     # crosses at 0, the stored place is at x = -1
+    with pytest.raises(GeometryError, match='cannot be stored within the tolerance'):
+        _support_roots(along, level, 1e-9, lambda: None)
     assert _support_roots(ends.subcurve(1, 0), level, 1e-9, lambda: None) == (pytest.approx(1e-17),)
 
 

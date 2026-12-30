@@ -1075,17 +1075,18 @@ def attempt(action, charged=lambda result: True):
         setattr(own, name, ChainMap({}, getattr(work, name)))
     token = CURRENT_WORK.set(own)
     try:
-        result = action() or None
-    except PlaneNurbsNotCertified:
-        result = None
+        try:
+            result = action() or None
+        except PlaneNurbsNotCertified:
+            result = None
+        finally:
+            CURRENT_WORK.reset(token)
+        failed = result is None or own.denied > 0
+        free = failed or not charged(result)
     except Exception:
         if getattr(work, "counts_errors", False):
             work.max_boxes -= spare - own.max_boxes + min(own.boxes, own.max_boxes)
         raise
-    finally:
-        CURRENT_WORK.reset(token)
-    failed = result is None or own.denied > 0
-    free = failed or not charged(result)
     extra = spare - own.max_boxes + (min(own.boxes, own.max_boxes) if free else 0)
     if inner:
         work.max_boxes -= extra

@@ -1858,18 +1858,19 @@ class _SamplingWork:
         own.max_newton_iterations, own.is_attempt, own.counts_errors = self.max_newton_iterations, True, True
         token = CURRENT_WORK.set(own)
         try:
-            result = action() or None
-        except PlaneNurbsNotCertified:
-            result = None
+            try:
+                result = action() or None
+            except PlaneNurbsNotCertified:
+                result = None
+            finally:
+                CURRENT_WORK.reset(token)
+            self.guard()
+            failed = result is None or own.denied > 0
+            free = failed or not charged(result)
         except Exception:                       # another refusal goes on to the caller, and is a failed attempt too
             for account in accounts:
                 account.extra_boxes = getattr(account, 'extra_boxes', 0)+spare-own.max_boxes+min(own.boxes, own.max_boxes)
             raise
-        finally:
-            CURRENT_WORK.reset(token)
-        self.guard()
-        failed = result is None or own.denied > 0
-        free = failed or not charged(result)
         # an attempt pays for the failed ones inside it: they have lowered its own limit
         extra = spare-own.max_boxes+(min(own.boxes, own.max_boxes) if free else 0)
         for account in accounts:
