@@ -12,6 +12,7 @@ import subprocess
 import sys
 
 import pytest
+from _planning_numpy_profile_contract import numpy_profile_test
 
 import anygeometry
 
@@ -277,6 +278,7 @@ print(json.dumps([asked >= 5, plan.content_checksum, to_dict(model)]))
     assert never[0] and all(other == never for other in others)
 
 
+@numpy_profile_test
 def test_the_census_of_a_planning_process_refuses_nothing_new():
     """The table must not be mutable module state, and loaded modules of the table must not hold any that is refused."""
     code = MODEL + r'''
@@ -291,6 +293,7 @@ print(json.dumps([first, refused()]))
     assert _run(code) == [[], []]
 
 
+@numpy_profile_test
 def test_no_planning_process_can_reach_a_module_of_the_table():
     """A worker refuses an import during a task. The planner's record of the code that its processes can reach imports
     every module it finds: it loads none of these. Loading them afterwards changes neither the record nor its checks."""
