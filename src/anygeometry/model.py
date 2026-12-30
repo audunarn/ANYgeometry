@@ -8709,6 +8709,12 @@ class GeometryModel:
         if past:
             raise GeometryError("the model changed while a question about it was answered")
 
+    def _covered_query(self, first, second):
+        """``_covering_patch.covered_query``. A method, as ``_past_patch``: a query names no model class of its own."""
+
+        from ._covering_patch import covered_query
+        return covered_query(self, first, second)
+
     def _past_patch(self, face_id: int, keep: bool = False):
         """``(model, Covering)`` of a cylinder or cone face whose outline goes past its stored patch, else ``None``.
 

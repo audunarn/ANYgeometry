@@ -3384,6 +3384,18 @@ _PINNED_AXIAL_END_REFUSALS = (
 )
 
 
+def _pinned_axial_end(model, first, second):
+    """The refusal of two parallel cylinders of which one goes past its stored height, the stored heights of which do not
+    overlap. It stays as it is (owner decisions 112 and 326), also where a fitting patch would show the contact."""
+    if not type(model.faces[first.id].surface) is type(model.faces[second.id].surface) is Cylinder:
+        return None
+    from .r4_parallel_crossing import query_parallel_crossing
+    crossing = query_parallel_crossing(model, first, second, DEFAULT_INTERSECTION_QUALIFICATION_POLICY, axial_ends_only=True)
+    if crossing is None or not any(_PINNED_AXIAL_END_REFUSALS[1] in diagnostic for diagnostic in crossing.diagnostics):
+        return None
+    return crossing
+
+
 def _query_r4_cap(model, first, second, plane_id, cylinder_id, policy):
     """Return a finite axis-normal intersection with its certified stations."""
     from ._r4_curve_face import world_witness

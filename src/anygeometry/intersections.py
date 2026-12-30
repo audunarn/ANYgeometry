@@ -4928,13 +4928,17 @@ def _on_covers(geometry, first, second, ask):
                                  diagnostics=("r4_support_precondition", str(error)))
     if first == second or tuple(sorted({first.kind, second.kind})) not in _COVERED_PAIRS:
         return None                         # a face is itself on any patch; other pairs have no answer on any
-    from ._covering_patch import covered_query
     with geometry._undisturbed():
         try:
             if not _reaches_past_patch(geometry, (first, second)):
                 return None
             _require_default_trims()
-            made, stored = covered_query(geometry, first, second)
+            if first.kind == second.kind == "face":
+                from .curved_intersections import _pinned_axial_end
+                pinned = _pinned_axial_end(geometry, first, second)
+                if pinned is not None:
+                    return pinned
+            made, stored = geometry._covered_query(first, second)
         except GeometryError as error:
             return refused(error)
         return stored(ask(made))

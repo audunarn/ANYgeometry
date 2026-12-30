@@ -30,6 +30,8 @@ from .surfaces import Cone, Cylinder
 
 _SAMPLES = 65
 _PIECES = 4000              # of one curve; most need fewer than 10, an extreme between the ends some 100
+PAST_WITH_OTHER_CHART = "the outline goes past the stored surface, and the face has another chart"
+_SHORT = 2. ** -12  # of a piece of a curve: how narrow the enclosure of a point is, is asked of shorter ones only
 _MORE = 64          # halvings after the bounds stop telling anything
 _ROUNDING = 16 * float(np.finfo(float).eps)     # of a coordinate in the frame of the wall, per metre of the world coordinates
 _WHOLE = 2 * math.pi
@@ -231,11 +233,21 @@ class _Outline:
         one seen so far. Pieces are halved until the bound is below ``limit`` or within ``slack`` of the greatest value seen;
         while the limit lies between the two, until they are as close as the ``rounding`` of the enclosures allows, and
         some steps on, so that the greatest value is seen where that rounding is large.
+
+        Near a fold of a curve its own enclosure keeps a width, 1e-8 m for a wall of a metre, however short the piece is. A
+        short piece whose enclosure is that width, and not the way the curve goes on it, counts with the values seen on it.
         """
-        close, more = slack / 16 + 2 * rounding, _MORE
+        close, more, seen = slack / 16 + 2 * rounding, _MORE, {}
+
+        def at(t):
+            if t not in seen:
+                seen[t] = value(t)
+            return seen[t]
         heap = [(-piece(a, b), a, b) for a, b in pieces]
         heapq.heapify(heap)
         for _ in range(_PIECES):
+            if not heap:
+                return found, found
             top, a, b = heap[0]
             if -top <= max(limit, found + (slack if found > limit else min(slack, close))):
                 if -top <= limit or found > limit or not more:
@@ -243,7 +255,14 @@ class _Outline:
                 more -= 1
             heapq.heappop(heap)
             middle = .5 * (a + b)
-            found = max(found, value(middle))
+            found = max(found, at(middle))
+            if b - a < _SHORT:
+                shorter = min(b, middle + (b - a) / 1024)
+                width = piece(middle, shorter) - max(at(middle), at(shorter))
+                values = [at(a + part * (b - a)) for part in (0., .25, .5, .75, 1.)]
+                found = max(found, *values)
+                if max(values) - min(values) <= width and -top - max(values) <= 2 * width:
+                    continue
             for part in ((a, middle), (middle, b)):
                 heapq.heappush(heap, (-piece(*part), *part))
         self.refuse("how far a curve of the outline reaches is not decided")
@@ -770,7 +789,7 @@ def covered_face(model, face):
                 np.array_equal(getattr(chart, name), getattr(face.surface, name)) for name in chart.__dataclass_fields__):
             chart = found.surface
         else:
-            _refuse(face.id, "the outline goes past the stored surface, and the face has another chart")
+            _refuse(face.id, PAST_WITH_OTHER_CHART)
     return replace(face, surface=found.surface, parameterization=chart), found
 
 

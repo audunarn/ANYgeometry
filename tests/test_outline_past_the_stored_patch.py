@@ -1567,3 +1567,34 @@ def test_within_a_transaction_no_question_reads_the_cache_of_a_subclass(high, co
             assert [repr(question()) for question in questions] == expected
         finally:
             ShutCache.shut = False
+
+
+def test_an_overrun_at_the_fold_of_a_rim_is_seen():
+    """The rim of a tilted pipe in a wall of a cubic ends in folds at the end of the stored sweep, and there the enclosure of
+    the curve is 6e-9 m wide however short the piece: the ordinary face is one, and an overrun is found from the tolerance on."""
+    from test_branch_models import SCENARIOS, run
+    from anygeometry._covering_patch import covering
+    build, _expected = SCENARIOS["a tilted pipe"]
+    model, faces = build()
+    run(model, faces)
+    folded, missed = set(), set()
+    for face in list(model.faces.values()):
+        surface = face.surface
+        if type(surface) is not Cylinder:
+            continue
+        assert covering(model, face) is None
+        if not any(type(model.edges[use.edge].curve).__name__ == "BezierQuadricCurve" for use in face.loop):
+            continue
+        for shorter in (1e-3, 1e-6, 1e-8, 3e-9):
+            turn = shorter / surface.radius
+            for start in (0., turn):                    # the last or the first end of the sweep is moved
+                short = replace(surface, start_angle=surface.start_angle + start, sweep_angle=surface.sweep_angle - turn)
+                found = covering(model, replace(face, surface=short))
+                if found is None:                       # the outline does not reach that end
+                    missed.add((face.id, bool(start)))
+                    continue
+                made, end = found.surface, 0. if start else 1.
+                assert made.start_angle + end * made.sweep_angle == pytest.approx(
+                    surface.start_angle + end * surface.sweep_angle, abs=2e-9)
+                folded.add((face.id, bool(start), shorter))
+    assert len(folded) >= 32 and not missed & {row[:2] for row in folded}

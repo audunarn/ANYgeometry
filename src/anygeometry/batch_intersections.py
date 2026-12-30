@@ -3742,11 +3742,18 @@ def _prepare_intersections(model, operands, *, policy, route,
     from .boundary_contacts import bilinear_boundary, plane_boundary_contacts
     from .r4_angular_patch import AngularPatchRefusal
     from .r4_trim_membership import TrimMembershipRefusal
-    domains, boundary_only = {}, {}
+    from ._covering_patch import PAST_WITH_OTHER_CHART
+    from .material_arrangement import StoredPatchOf
+    domains, boundary_only, other_chart = {}, {}, None
     for face_id in sorted(faces):
         try:
             domains[face_id] = MaterialDomain.from_model(model, face_id)
-        except (AngularPatchRefusal, TrimMembershipRefusal):
+        except TrimMembershipRefusal as refusal:
+            if refusal.predicate != "outline_past_patch" or refusal.reason != PAST_WITH_OTHER_CHART:
+                raise
+            # Refused in any case, after what the stored patch itself refuses first.
+            domains[face_id], other_chart = MaterialDomain.from_model(model, StoredPatchOf(face_id)), other_chart or refusal
+        except AngularPatchRefusal:
             raise
         except GeometryError:
             boundary_only[face_id] = bilinear_boundary(model, face_id)
@@ -4042,6 +4049,8 @@ def _prepare_intersections(model, operands, *, policy, route,
             face_contacts.append(FacePointContact((first_id,second_id),point,tolerance))
             for face_id in (first_id,second_id):
                 points[face_id].append(ArrangementPoint(point))
+    if other_chart is not None:
+        raise other_chart
     if _stages is not None:
         def serial_pair(task,check=check):
             found=[]
