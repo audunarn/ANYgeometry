@@ -8183,6 +8183,7 @@ class GeometryModel:
                     if past is not None:
                         u, v = past[1].to_stored(past[0].face_local_uv(face_id, point))
                         return float(u), float(v)
+            self._require_chart(face_id, evaluable)
             return found
         self._require_ordinary_trims(face, "a local coordinate")
         u, v = self._plane_trim_uv(evaluable, _vector3(point, "point"))[0]
@@ -8331,6 +8332,7 @@ class GeometryModel:
             projected, uv, distances = self._project_builtin_face_many(
                 face_id, evaluable, target.reshape(1, 3), trim_loops
             )
+            self._require_chart(face_id, evaluable)
             return projected[0], (float(uv[0, 0]), float(uv[0, 1])), float(distances[0])
         return self._project_to_face_with_trim(face_id, target, trim_loops)
 
@@ -8517,6 +8519,13 @@ class GeometryModel:
         finally:
             store.pop(token, None)
 
+    def _require_chart(self, face_id: int, chart) -> None:
+        """Raise when the face has got another chart than the one a question about it was answered on."""
+
+        face = self._require_face(face_id)
+        if (face.surface if face.parameterization is None else face.parameterization) is not chart:
+            raise GeometryError("the model changed while a question about it was answered")
+
     def _past_patch(self, face_id: int, keep: bool = False):
         """``(model, Covering)`` of a cylinder or cone face whose outline goes past its stored patch, else ``None``.
 
@@ -8647,10 +8656,7 @@ class GeometryModel:
             within = _within_patch(surface, uv)
             if not np.all(within):
                 with self._undisturbed():
-                    face = self._require_face(face_id)
-                    if (face.surface if face.parameterization is None else face.parameterization) is not surface:
-                        # The feet are on the chart from before an edit, and what follows would be on that after it.
-                        raise GeometryError("the model changed while a question about it was answered")
+                    self._require_chart(face_id, surface)       # the feet are on it, and what follows would be on another
                     past = self._past_patch(face_id)
                     if past is not None:
                         return self._project_past_patch(face_id, surface, targets, within, past)
@@ -8829,9 +8835,11 @@ class GeometryModel:
             # Exact analytical projection does not need an iterative seed. A
             # supplied seed is still validated above, but cannot alter the
             # deterministic closest result.
-            return self._project_builtin_face_many(
+            answer = self._project_builtin_face_many(
                 face_id, evaluable, points, trim_loops
             )
+            self._require_chart(face_id, evaluable)
+            return answer
 
         if initials is None and not face.holes and self._batch_topology_supported(face):
             uv = self.face_local_uv_many(face_id, points)

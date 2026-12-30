@@ -4348,7 +4348,7 @@ def _query_member_material(
                         refused.append((edge.id, face_id))
                         continue
                     uv_path = tuple(
-                        _member_contact_uv(geometry, face_id, point)
+                        _member_contact_uv(geometry, face_id, point, tolerance)
                         for point in witnesses
                     )
                     components.append(
@@ -4388,7 +4388,7 @@ def _query_member_material(
                     unsupported.append(f"face_{face_id}_missing_support")
                     refused.append((edge.id, face_id))
                     continue
-                uv = _member_contact_uv(geometry, face_id, witness)
+                uv = _member_contact_uv(geometry, face_id, witness, tolerance)
                 components.append(
                     IntersectionComponent(
                         (tuple(float(item) for item in witness),),
@@ -4564,17 +4564,21 @@ def _query_edge_edge(
     )
 
 
-def _member_contact_uv(geometry: GeometryModel, face_id: int, point) -> tuple[float, ...]:
-    """The face's own coordinates of a point of a member, those of ``face_trim_loops_uv``.
+def _member_contact_uv(geometry: GeometryModel, face_id: int, point, tolerance: float) -> tuple[float, ...]:
+    """The face's own coordinates of a point of a member that lies on it to ``tolerance``.
 
-    A flat face past the unit square of its ``Plane`` keeps them past it; ``face_local_uv`` stays within.
+    ``face_local_uv`` stays within the unit square of a ``Plane``. A contact that this moves by more than the tolerance lies
+    on a face that goes on past the square, whatever the sampled outline shows, and keeps its coordinates past it.
     """
 
     found = tuple(float(item) for item in geometry.face_local_uv(face_id, point))
     face = geometry.faces[face_id]
     chart = face.surface if face.parameterization is None else face.parameterization
-    if isinstance(chart, Plane) and (0.0 in found or 1.0 in found) and _leaves_unit_square(geometry.face_trim_loops_uv(face_id)):
-        return geometry._face_trim_local_uv(face_id, point)  # noqa: SLF001
+    if isinstance(chart, Plane) and (0.0 in found or 1.0 in found):
+        past = np.subtract(chart.local_uv(point), found)
+        moved = float(np.linalg.norm(past[0] * np.asarray(chart.u_vector) + past[1] * np.asarray(chart.v_vector)))
+        if moved > tolerance or moved > 0.0 and _leaves_unit_square(geometry.face_trim_loops_uv(face_id)):
+            return geometry._face_trim_local_uv(face_id, point)  # noqa: SLF001
     return found
 
 

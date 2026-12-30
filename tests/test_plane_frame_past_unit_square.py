@@ -281,3 +281,41 @@ def test_the_station_of_a_member_past_the_unit_square_is_refused_by_its_own_erro
         with pytest.raises(AttachmentStationMismatch) as caught:
             apply_imprint(model, plan, policy=ConnectionIntent.CONTACT_ONLY)
         assert caught.value.stored_point == pytest.approx((*stored, 0.)) and not model.attachments
+
+
+def round_plate(rim, frame):
+    """A plate of two straight edges through (.35, .5) and a curve that passes x = 1 between its sampled points."""
+    from anygeometry.exact_curves import EllipticArc
+    from anygeometry.model import OrientedEdge
+    start, sweep = -math.pi / 2 + math.pi / 32, math.pi
+    curve = EllipticArc((.501, .5, 0.), (.5, 0., 0.), (0., .5, 0.), start, sweep)
+    model = GeometryModel()
+    first, last = (model.add_point(*point) for point in (((.3, .0145085, 0.), (.49, .9145085, 0.)) if rim == "spline"
+                                                         else curve.evaluate(np.array((0., 1.))).tolist()))
+    corner = model.add_point(.35, .5, 0.)
+    if rim == "arc":
+        edge = model.add_arc(first, model.add_point(*map(float, curve.evaluate(np.array((.3,)))[0])), last)
+    elif rim == "spline":
+        edge = model.add_spline(first, [model.add_point(1.599507, .4645085, 0.)], last)
+    else:
+        edge = model.add_curve(first, last, curve)
+    face = model.add_face_from_loop([OrientedEdge(edge, True), OrientedEdge(model.add_line(last, corner), True),
+                                     OrientedEdge(model.add_line(corner, first), True)],
+                                    surface=Plane((0., 0., 0.), (frame, 0., 0.), (0., frame, 0.)))
+    return model, face
+
+
+@pytest.mark.parametrize("frame", (1., 2.))
+@pytest.mark.parametrize("rim", ("arc", "ellipse", "spline"))
+@pytest.mark.parametrize("line", (((1.0005, .5, -1.), (1.0005, .5, 1.)), ((.9, .5, 0.), (1.01, .5, 0.))))
+def test_member_coordinates_do_not_rest_on_the_sampled_outline(line, rim, frame):
+    """Code review, round 11: the rim reaches x = 1.001, and no sampled point of it lies past 1."""
+    from anygeometry.intersections import query_intersection
+    model, face = round_plate(rim, frame)
+    assert frame * max(loop[:, 0].max() for loop in model.face_trim_loops_uv(face)) < 1.
+    member = model.add_member((model.add_line(*(model.add_point(*point) for point in line)),))
+    found = query_intersection(model, model.handle("member", member), model.handle("face", face))
+    component, = found.components
+    assert max(witness[0] for witness in component.witnesses) == pytest.approx(1.0005 if line[0][2] else 1.001, abs=1e-8 if rim != "spline" else 1e-6)
+    for uv, witness in zip(component.second_parameter_path, component.witnesses, strict=True):
+        assert np.allclose(model.faces[face].surface.evaluate(*uv), witness, rtol=0., atol=1e-8)

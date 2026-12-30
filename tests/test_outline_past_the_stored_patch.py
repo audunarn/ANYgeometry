@@ -1339,3 +1339,29 @@ def test_an_edit_between_the_first_feet_and_the_copy_is_noticed(monkeypatch, man
     after = model.project_to_face_many(wall, points)
     assert np.allclose(after[2], 0., atol=1e-12)
     assert np.allclose(after[1][:, 1] * height, before[1][:, 1], rtol=0., atol=1e-12)
+
+
+@pytest.mark.parametrize("ask", (
+    lambda model, wall, points: model.project_to_face_many(wall, points),
+    lambda model, wall, points: model.project_to_face(wall, points[1]),
+    lambda model, wall, points: model._face_trim_local_uv(wall, points[1])), ids=("many", "one", "place"))
+def test_an_edit_after_feet_that_all_lie_within_the_patch_is_noticed(monkeypatch, ask):
+    """Code review, round 11: no foot asked for the copy, and all were on the chart from before the edit."""
+    model, wall = short_wall("cylinder, above")
+    surface = model.faces[wall].surface
+    points = [surface.evaluate(.5, .25), surface.evaluate(.5, .75)]
+    ask(model, wall, points)
+
+    def edited(original):
+        def meanwhile(self, *args):
+            found = original(self, *args)
+            if self is model:
+                monkeypatch.undo()
+                model.set_face_surface(wall, replace(surface, height=.5 * surface.height))
+            return found
+        return meanwhile
+    for name in ("_builtin_projection_uv_many", "face_local_uv"):
+        monkeypatch.setattr(GeometryModel, name, edited(getattr(GeometryModel, name)))
+    with pytest.raises(GeometryError, match="changed while"):
+        ask(model, wall, points)
+    ask(model, wall, points)
