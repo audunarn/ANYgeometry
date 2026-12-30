@@ -1,0 +1,370 @@
+"""Strict audit of the joints between flat plates and one NURBS shell.
+
+The contract is the one of ``section_audit``: two faces are closer than the tolerance only within 8 tolerances of a shared vertex
+or edge, and an edge leaves a face at a shared vertex within the same distance and stays away. The good models are cut by the
+library; the bad ones are the same models with one thing wrong, or shapes whose distances are worked out by hand.
+"""
+from __future__ import annotations
+
+import json
+import math
+
+import numpy as np
+import pytest
+
+from anygeometry import GeometryModel, OrientedEdge, Plane, strict_audit
+from anygeometry.joint_edges import declare_joint_edge
+from anygeometry.nurbs import CurveOnSurface, NurbsCurve, NurbsSurface
+from anygeometry.section_audit import Work, edge_face, face_face, plane_faces
+from anygeometry.serialization import from_dict, to_dict
+from anygeometry.support_curves import PlaneNurbsCurve
+from test_several_plates import add_face, add_plate, cut, frames, is_plate, places, upright, valley
+
+TOL = 1e-3                                                              # of the shapes worked out by hand
+
+
+def problems(model):
+    return sorted({(str(issue.code), tuple(entity.kind for entity in issue.entities))
+                   for issue in strict_audit(model).issues if str(issue.severity) != 'AuditSeverity.INFO'})
+
+
+def assert_clean(model):
+    for each in (model, from_dict(json.loads(json.dumps(to_dict(model))))):
+        report = strict_audit(each)
+        assert report.clean, [(str(issue.code), issue.entities) for issue in report.issues][:8]
+
+
+# ------------------------------------------------------------------------------------------------------- the good models
+@pytest.mark.parametrize('count, knots, lean', [(1, (), 0.), (2, (.5,), .125), (6, (), 0.)])
+def test_frames_across_a_shell_audit_clean_also_after_save_and_reload(count, knots, lean):
+    model, _shell, _plates = frames(places(count), knots, lean)
+    cut(model)
+    assert_clean(model)
+
+
+def test_a_plate_with_sloping_ends_audits_clean():
+    """The plate's sloping sides are cut at points that are not doubles: its pieces keep exact parts of the authored lines."""
+    model, _shell, _plates = frames(())
+    model.add_sheet((add_plate(model, ((1., -1., .125), (1., 2., .25), (1., 2., .75), (1., -1., .875))),))
+    cut(model)
+    assert_clean(model)
+
+
+def test_a_plate_cut_along_two_branches_audits_clean():
+    """x = -1/16 meets the shell in z = -1/16 + (y - 1/2)**2: two branches between z = 1/4 and 7/16, and the plate piece between
+    them shares an edge with the shell pieces of both sides."""
+    model = GeometryModel()
+    for face in add_face(model, valley()), add_plate(model, upright(-.0625, z=(.25, .4375))):
+        model.add_sheet((face,))
+    cut(model)
+    assert_clean(model)
+
+
+def test_leaning_plates_close_together_audit_clean():
+    """1 cm apart, leaning 1/8 over their height: each plate stands in the chart box of the shell piece beyond the other."""
+    model, _shell, _plates = frames((1.0625, 1.0725), (), .125)
+    cut(model)
+    assert strict_audit(model).clean
+
+
+# -------------------------------------------------------------------------------------------------------- the bad models
+def copied(target, source, *groups):
+    """Faces of another model with their common edges and vertices, each group in a sheet of its own."""
+    vertices, edges = {}, {}
+    for faces in groups:
+        target.add_sheet(tuple(copied_face(target, source, face, vertices, edges) for face in faces))
+    for edge in edges.values():                                          # a joint is declared where the edge is shared
+        if len(target.faces_using_edge(edge)) > 2:
+            declare_joint_edge(target, edge, 1e-9)
+
+
+def copied_face(target, source, face, vertices, edges):
+    old, loop = source.faces[face], []
+    assert not old.holes
+    for use in old.loop:
+        edge = source.edges[use.edge]
+        for vertex in (edge.start, edge.end):
+            if vertex not in vertices:
+                vertices[vertex] = target.add_point(*source.vertex_position(vertex))
+        if use.edge not in edges:
+            ends = vertices[edge.start], vertices[edge.end]
+            edges[use.edge] = (target.add_line(*ends) if type(edge.curve).__name__ == 'Straight'
+                               else target.add_curve(*ends, edge.curve))
+        loop.append(OrientedEdge(edges[use.edge], use.forward))
+    return target.add_face_from_loop(tuple(loop), surface=old.surface)
+
+
+def one_frame(x):
+    model, _shell, _plates = frames((x,))
+    cut(model)
+    plates = [i for i, face in model.faces.items() if is_plate(face)]
+    return model, [i for i in model.faces if i not in plates], plates
+
+
+def test_the_copied_joint_is_clean_when_its_edges_are_shared():
+    source, shells, plates = one_frame(1.)
+    model = GeometryModel()
+    copied(model, source, shells, plates)
+    assert_clean(model)
+
+
+@pytest.mark.parametrize('kind', ('plate and shell apart', 'shell halves apart', 'plate halves apart', 'no sheets'))
+def test_a_joint_that_is_not_declared_is_reported(kind):
+    """Faces with vertices and edges of their own at the joint; or shared edges, but no sheets that say so."""
+    if kind == 'no sheets':
+        model, _shell, _plates = frames((1.,), sheets='none')
+        cut(model)
+    else:
+        source, shells, plates = one_frame(1.)
+        model = GeometryModel()
+        for groups in {'plate and shell apart': ((shells,), (plates,)), 'shell halves apart': ((shells[:1], plates), (shells[1:],)),
+                       'plate halves apart': ((plates[:1], shells), (plates[1:],))}[kind]:
+            copied(model, source, *groups)
+    assert problems(model)
+
+
+def test_a_plate_moved_by_a_micrometre_is_reported():
+    here, there = one_frame(1.), one_frame(1.+1e-6)
+    model = GeometryModel()
+    copied(model, here[0], here[1])
+    copied(model, there[0], there[2])
+    assert problems(model)
+
+
+def test_a_cut_that_is_left_out_is_reported():
+    model, shell, plates = frames(places(2))
+    cut(model, faces=(shell, plates[0]))
+    assert problems(model)
+
+
+@pytest.mark.parametrize('gap, clean', [(.5e-9, False), (1e-3, True)])
+def test_an_extra_contact_away_from_the_joint_is_reported(gap, clean):
+    """The plate piece of one frame keeps its joint with the shell, and a corner of a second plate ends ``gap`` from the shell."""
+    model, _shell, _plates = frames((1.,))
+    cut(model)
+    x, z = 3., .5
+    y = z*z/8+x/4+gap
+    model.add_sheet((add_plate(model, ((x, y, z), (x, y+.5, z-.25), (x, y+.5, z+.25))),))
+    assert strict_audit(model).clean is clean
+
+
+def test_a_plate_that_crosses_too_flatly_is_reported():
+    """The shell y = x/32 + x**2/1024 leaves the plate y = 0 at 1.8 degrees: 16 tolerances from the joint it is 1/2 tolerance away."""
+    model = GeometryModel()
+    row = -1/32+1/1024, -1/1024, 1/32+1/1024
+    shell = add_face(model, NurbsSurface(2, 1, (0.,)*3+(1.,)*3, (0., 0., 1., 1.), tuple(
+        tuple((x, y, z) for z in (0., 1.)) for x, y in zip((-1., 0., 1.), row))))
+    plate = add_plate(model, ((-.5, 0., .25), (.5, 0., .25), (.5, 0., .75), (-.5, 0., .75)))
+    for face in (shell, plate):
+        model.add_sheet((face,))
+    cut(model)
+    assert len(model.faces) > 2 and problems(model)
+
+
+# ------------------------------------------------------------------------------------------- shapes on one plane, by hand
+def polygons(*rings):
+    """Polygons in the plane z = 0, in tolerances; equal corners and sides are shared."""
+    model, vertices, edges, faces = GeometryModel(), {}, {}, []
+    for ring in rings:
+        for point in ring:
+            if point not in vertices:
+                vertices[point] = model.add_point(point[0]*TOL, point[1]*TOL, 0.)
+        loop = []
+        for a, b in zip(ring, ring[1:]+ring[:1]):
+            if (b, a) in edges:
+                loop.append(OrientedEdge(edges[b, a], False))
+            else:
+                if (a, b) not in edges:
+                    edges[a, b] = model.add_line(vertices[a], vertices[b])
+                loop.append(OrientedEdge(edges[a, b], True))
+        faces.append(model.add_face_from_loop(tuple(loop), surface=Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.))))
+    return model, faces
+
+
+def faces_apart(*rings, work=None):
+    from anygeometry._same_support_audit import faces_clean
+    model, (first, second) = polygons(*rings)
+    answers = {faces_clean(model, model.faces[a], model.faces[b], TOL, work or Work())
+               for a, b in ((first, second), (second, first))}
+    assert len(answers) == 1
+    return answers.pop()
+
+
+LEFT = [(0, 0), (0, 100), (-100, 100), (-100, 0)]
+
+
+def test_two_halves_of_a_plate():
+    assert faces_apart(LEFT, [(0, 100), (0, 0), (100, 0), (100, 100)])
+    assert faces_apart(LEFT, [(20, 0), (100, 0), (100, 100), (20, 100)])                    # nothing shared
+    assert faces_apart(LEFT, [(0, 0), (0, -100), (100, -100), (100, 0)])                    # one corner
+
+
+def test_faces_on_the_same_side_of_their_joint_are_refused():
+    assert not faces_apart(LEFT, [(0, 100), (0, 0), (-50, 0), (-50, 100)])                  # sides along each other
+    assert not faces_apart(LEFT, [(0, 100), (0, 0), (-50, 50)])                             # inside
+    assert not faces_apart([(0, 0), (0, 100), (-100, 100), (-100, 0)], [(-60, 40), (-40, 40), (-40, 60), (-60, 60)])
+
+
+def test_a_side_that_reaches_the_other_face_away_from_the_joint_is_refused():
+    def hook(gap):
+        """Shares the side from (0, 0) to (0, 100) and reaches round the left half to ``gap`` below its lower side."""
+        return [(0, 100), (0, 0), (0, -50), (-60, -50), (-60, -gap), (-70, -gap), (-70, -80), (100, -80), (100, 100)]
+    assert faces_apart(LEFT, hook(5))
+    assert not faces_apart(LEFT, hook(.5))
+    assert not faces_apart(LEFT, hook(0))
+    assert not faces_apart(LEFT, hook(-5))
+
+
+@pytest.mark.parametrize('degrees, clean', [(90, True), (30, True), (12, True), (8, False), (5, False)])
+def test_the_angle_between_two_faces_that_share_a_corner(degrees, clean):
+    """At 5 degrees the sides are within a tolerance until 11 tolerances from the corner. (8 degrees keeps the contract, at
+    7.2 tolerances, and is refused: the certificate needs some room.)"""
+    c, s = 100*math.cos(math.radians(degrees)), 100*math.sin(math.radians(degrees))
+    assert faces_apart([(0, 0), (100, 0), (100, -100)], [(0, 0), (c, s), (-50, 100)]) is clean
+
+
+def test_shared_corners_closer_than_two_joint_balls_are_refused():
+    def pair(height):
+        return LEFT[:1]+[(0, height), (-100, 100)], [(0, height), (0, 0), (100, 0), (100, 100)]
+    assert faces_apart(*pair(17)) and not faces_apart(*pair(16))
+
+
+def test_faces_in_parallel_planes_are_not_on_one_support():
+    from anygeometry._same_support_audit import faces_clean
+    model = GeometryModel()
+    faces = [model.faces[add_plate(model, ((x, 0., z), (x+1., 0., z), (x+1., 1., z), (x, 1., z)))] for x, z in ((0., 0.), (2., 1e-12))]
+    assert not faces_clean(model, *faces, 1e-9, Work())
+
+
+def leaving(bend):
+    """In tolerances: an edge leaves the corner (0, 0) of the lower half plane along z = t(17 - 8 bend t + bend t**2)/8. For
+    ``bend`` 1 this is t((t - 4)**2 + 1)/8: 1.25 away at t = 2, and 1/2 away again at t = 4, within 8 tolerances of the corner."""
+    def cubic(c0, c1, c2, c3):                                           # Bezier values on 0 <= t <= 12
+        return c0, c0+c1*12/3, c0+2*c1*12/3+c2*144/3, c0+c1*12+c2*144+c3*1728
+    xs, zs = cubic(0, 1, 0, 0), cubic(0, 17/8, -bend, bend/8)
+    shell = NurbsSurface(3, 1, (0.,)*4+(1.,)*4, (0., 0., 1., 1.), tuple(
+        tuple((x*TOL, y, z*TOL) for y in (-1., 1.)) for x, z in zip(xs, zs)))
+    curve = PlaneNurbsCurve.from_plane(Plane((0., 0., 0.), (1., 0., 0.), (0., 0., 1.)), shell, 0)
+    model = GeometryModel()
+    ends = [model.add_point(*point) for point in curve.evaluate(np.array([0., 1.]))]
+    edge = model.add_curve(*ends, curve)
+    corner = min(ends, key=lambda v: float(np.linalg.norm(model.vertex_position(v))))
+    others = [model.add_point(*point) for point in ((.1, 0., 0.), (.1, 0., -.1), (0., 0., -.1))]
+    ring = [corner, *others]
+    lines = tuple(OrientedEdge(model.add_line(a, b), True) for a, b in zip(ring, ring[1:]+ring[:1]))
+    return model, edge, model.add_face_from_loop(lines, surface=Plane((0., 0., 0.), (1., 0., 0.), (0., 0., 1.)))
+
+
+@pytest.mark.parametrize('bend, clean', [(0, True), (1, False)])
+def test_an_edge_that_comes_back_to_the_face_is_refused(bend, clean):
+    from anygeometry._same_support_audit import edge_face_clean
+    model, edge, face = leaving(bend)
+    points = model.edges[edge].curve.evaluate(np.linspace(0., 1., 4001))/TOL
+    points = points[np.argsort(points[:, 0])]
+    assert np.interp((2., 4.), points[:, 0], points[:, 2]) == pytest.approx((1.25, .5) if bend else (4.25, 8.5), abs=1e-3)
+    assert edge_face_clean(model, edge, model.faces[face], TOL, Work()) is clean
+    assert (edge_face(model, edge, face, TOL, Work()) is True) is clean
+
+
+# ---------------------------------------------------------------------------------------------------- pieces of one shell
+def drop(gap):
+    """A shell bent round to a drop: its two ends u = 0 and u = 1 are ``gap`` apart."""
+    return NurbsSurface(3, 1, (0.,)*4+(1.,)*4, (0., 0., 1., 1.), tuple(
+        tuple((x, y, z) for z in (0., 1.)) for x, y in ((0., 0.), (1., 1.), (-1., 1.), (-gap, 0.))))
+
+
+def test_near_in_space_is_near_along_the_shell():
+    from anygeometry._same_support_audit import _near_is_local
+    whole = (0., 1.), (0., 1.)
+    for surface, answer in ((valley(), True), (valley((.5,)), True), (drop(.1), True), (drop(1e-9), False)):
+        work = Work()
+        work.memory = {}
+        assert _near_is_local(surface, whole, 16e-9, work) is answer
+        first = work.boxes
+        assert _near_is_local(surface, whole, 16e-9, work) is answer and work.boxes == 2*first > 0
+    work = Work(max_boxes=1)
+    work.memory = {}
+    assert not _near_is_local(drop(.1), whole, 16e-9, work)
+
+
+def test_an_edge_and_a_face_at_the_two_ends_of_a_bent_shell():
+    """The shell is folded only as a whole: over the chart of the face alone, near in space is near along the shell."""
+    from anygeometry._same_support_audit import edge_face_clean, faces_clean
+    for gap, clean in ((.5e-9, False), (.1, True)):
+        model, surface = GeometryModel(), drop(gap)
+        first = add_face(model, surface, ((0., 0.), (.1, 0.), (.1, 1.), (0., 1.)))
+        second = add_face(model, surface, ((.9, .25), (1., .25), (1., .75), (.9, .75)))
+        edge = model.faces[second].loop[1].edge                         # u = 1
+        assert edge_face_clean(model, edge, model.faces[first], 1e-9, Work()) is clean
+        assert faces_clean(model, model.faces[first], model.faces[second], 1e-9, Work()) is clean
+
+
+def test_pieces_of_a_shell_that_overlap_or_touch_are_reported():
+    from anygeometry._same_support_audit import faces_clean
+    surface = valley()
+    for low, clean in ((.5, False), (.4, False), (.5+1e-10, False), (.5+1e-6, True)):
+        model = GeometryModel()
+        faces = [model.faces[add_face(model, surface, ring)] for ring in (
+            ((0., 0.), (1., 0.), (1., .5), (0., .5)), ((0., low), (1., low), (1., 1.), (0., 1.)))]
+        assert faces_clean(model, *faces, 1e-9, Work()) is clean
+
+
+def test_the_verdict_and_the_work_do_not_depend_on_what_was_remembered():
+    model, _shell, _plates = frames((1.,))
+    cut(model)
+    pairs = [(a, b) for a in model.faces for b in model.faces if a < b]
+    memory, counts = {}, []
+    for order in (pairs, pairs[::-1]):
+        for pair in order:
+            fresh, warm = Work(), Work()
+            fresh.memory, warm.memory = {}, memory
+            one, two = (model.faces[i].surface for i in pair)
+            flat = [isinstance(surface, Plane) for surface in (one, two)]
+            if flat[0] != flat[1]:
+                answers = [face_face(model, *pair, 1e-9, work) for work in (fresh, warm)]
+            elif all(flat):
+                answers = [plane_faces(model, *pair, 1e-9, work) for work in (fresh, warm)]
+            else:
+                from anygeometry.section_audit import shell_faces
+                answers = [shell_faces(model, *pair, 1e-9, work) for work in (fresh, warm)]
+            assert answers == [True, True]
+            counts.append((fresh.boxes, fresh.subdivisions) == (warm.boxes, warm.subdivisions))
+    assert all(counts)
+
+
+def test_a_budget_that_runs_out_refuses():
+    model, _shell, _plates = frames((1.,))
+    cut(model)
+    from anygeometry.section_audit import shell_faces
+    pair = [i for i, face in model.faces.items() if not is_plate(face)]
+    full = Work()
+    assert shell_faces(model, *pair, 1e-9, full)
+    for share in (0, .3, .9):
+        assert shell_faces(model, *pair, 1e-9, Work(max_boxes=int(share*full.boxes))) is None
+    assert shell_faces(model, *pair, 1e-9, Work(max_boxes=full.boxes))
+
+
+def test_the_box_of_a_patch_is_the_one_of_patch_bounds():
+    from anygeometry._audit_memory import patch_box
+    random = np.random.default_rng(20261230)
+    for surface in (valley(), valley((.5,)), drop(.1)):
+        net = surface.exact_net()
+        for _ in range(20):
+            box = tuple(tuple(sorted(map(float, random.random(2)))) for _axis in range(2))
+            assert [list(map(float, side)) for side in patch_box(surface, box, net)] == [
+                list(map(float, side)) for side in surface.patch_bounds(box, net)[:2]]
+
+
+def test_a_part_of_the_chart_box_beyond_the_trim_is_told_apart():
+    from anygeometry._trimmed_area import outside_face
+    from anygeometry.section_audit import _charging
+    model = GeometryModel()
+    face = model.faces[add_face(model, valley(), ((0., 0.), (1., 0.), (0., 1.)), (((.1, .1), (.1, .4), (.4, .1)),))]
+    work = Work()
+    with _charging(work):
+        def outside(u0, u1, v0, v1):
+            return outside_face(model, face, ((u0, u1), (v0, v1)), 1e-9, work)
+        assert outside(.6, .9, .6, .9) and outside(.15, .2, .15, .2)      # beyond the slope, in the hole
+        assert not outside(.6, .9, .3, .9) and not outside(.02, .05, .02, .05) and not outside(.5, .9, .5, .9)
+        assert not outside(.0, .9, .0, .9)
+    assert work.boxes > 0
