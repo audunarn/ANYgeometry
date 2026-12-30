@@ -653,20 +653,23 @@ def joint_crossing(end, start, height, along):
     return (min(values), max(values)) if values else None
 
 
-def joint_crossings(ends, height, along):
+def joint_crossings(ends, height, along, each=None):
     """``(decided, low, high)`` per ``joint_crossing`` of a loop; ``ends``: per edge, in order around the loop, its
-    ``(start, end)``. ``decided``: the two ends are certainly on different sides."""
+    ``(start, end)``. ``decided``: the two ends are certainly on different sides. ``each()``, if given, is asked first for
+    every piece."""
     for (_start, end), (start, _end) in zip(ends, ends[1:] + ends[:1]):
+        if each is not None:
+            each()
         found = joint_crossing(end, start, height, along)
         if found is not None:
             yield (end.side * start.side < 0, *found)
 
 
-def closing_crossings(ends, height, along, clear=0):
+def closing_crossings(ends, height, along, clear=0, each=None):
     """How many of the straight pieces that close a loop at its joints a ray meets, or ``None`` when undecided.
     ``along(point)`` is positive ahead of the ray's origin; a crossing within ``clear`` of it is undecided."""
     count = 0
-    for decided, low, high in joint_crossings(ends, height, along):
+    for decided, low, high in joint_crossings(ends, height, along, each):
         if high < -clear:
             continue
         if low <= clear or not decided:

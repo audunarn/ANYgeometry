@@ -721,7 +721,7 @@ def test_every_question_about_one_edge_of_a_plate_is_asked_for(monkeypatch, side
     """No scan along the edges of a plate does two exact comparisons without a question in between: neither where an edge
     lies in the plane of the other plate, nor at the plate's own crossings, nor when a stretch is found inside or outside."""
     from anygeometry import several_plates
-    from anygeometry import bounded_cut_graph, nurbs_section_faces, plane_section_plate
+    from anygeometry import bounded_cut_graph, branch_predicates, nurbs_section_faces, plane_section_plate
     model, _shell, _plates = frames((), sheets='none')
     for x in (1., 2.):
         ring = [(x, -1.+3*i/sides, .125) for i in range(sides+1)]+[(x, 1.-2.5*i/sides, .875) for i in range(sides+1)]
@@ -753,6 +753,7 @@ def test_every_question_about_one_edge_of_a_plate_is_asked_for(monkeypatch, side
     # the point in the material of the shell: its edges and the pieces that close the loop
     monkeypatch.setattr(plane_section_plate, '_ray_segment_crossing',          # which piece of the plate holds its hole
                         counted('ray', plane_section_plate._ray_segment_crossing))
+    monkeypatch.setattr(branch_predicates, 'joint_crossing', counted('closing', branch_predicates.joint_crossing))
     monkeypatch.setattr(nurbs_section_faces, '_segment_distance2',
                         counted('shell', nurbs_section_faces._segment_distance2))
     stage = several_plates.stage_several
@@ -768,7 +769,7 @@ def test_every_question_about_one_edge_of_a_plate_is_asked_for(monkeypatch, side
             cutting.clear()
     monkeypatch.setattr(several_plates, 'stage_several', staged)
     plan_intersections(model, tuple(model.handle('face', i) for i in model.faces), policy=CONNECT)
-    assert most == {'box': 1, 'edges': 1, 'shell': 1, 'ray': 1}
+    assert most == {'box': 1, 'edges': 1, 'shell': 1, 'ray': 1, 'closing': 1}
     questions = [0]
 
     def ask():
@@ -819,3 +820,31 @@ def test_a_limit_or_a_cancellation_while_a_hole_of_a_plate_is_placed(monkeypatch
     done.clear()
     refused_unchanged(model, 'predicate budget', replace(CONNECT, max_predicates=limit-1))
     assert not done
+
+
+def test_a_cut_whose_curve_closes_inside_the_shell_goes_round_as_for_one_plate():
+    """The bowl x = 10 + (y - 1/2)**2 + (z - 1/2)**2 is cut by x = 10 1/16 in a circle of radius 1/4 around its middle.
+
+    The plate covers y >= 9/16 only. The arc on it is the cut and the rest of the circle is a helper, so the shell
+    falls into the disc and the ring around it, for the plate alone (as on main) and with a second one that misses."""
+    squares, pictures = (.25, -.25, .25), []
+    for second in (False, True):
+        model = GeometryModel()
+        face = add_face(model, NurbsSurface(2, 2, (0.,)*3+(1.,)*3, (0.,)*3+(1.,)*3, tuple(
+            tuple((10.+squares[i]+squares[j], .5*i, .5*j) for j in range(3)) for i in range(3))))
+        add_plate(model, ((10.0625, .5625, -1.), (10.0625, 2., -1.), (10.0625, 2., 2.), (10.0625, .5625, 2.)))
+        if second:
+            far = add_plate(model, upright(12., (-1., 2.), (-1., 2.)))
+        cut(model)
+        pieces = [model.faces[ref.id] for ref in model.resolve_ref(EntityRef('face', face))]
+        disc, = (piece for piece in pieces if not piece.holes)
+        ring, = (piece for piece in pieces if piece.holes)
+        assert {use.edge for use in disc.loop} == {use.edge for use in ring.holes[0]} and len(ring.loop) == 4
+        assert all(math.hypot(y-.5, z-.5) == pytest.approx(.25) for _x, y, z in corners(model, disc.loop))
+        for use in disc.loop:                                                 # four faces on the plate, else a helper
+            _x, y, _z = model.edges[use.edge].curve.evaluate(.5)
+            assert len(model.faces_using_edge(use.edge)) == (4 if y > .5625 else 2)
+        if second:
+            model.remove_face(far)
+        pictures.append(picture(model))
+    assert pictures[0] == pictures[1]

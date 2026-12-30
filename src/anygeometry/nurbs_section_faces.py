@@ -643,8 +643,6 @@ def contains_chart_curves(curves, point, tolerance, forward=None, each=None):
         count, decided, ends = 0, True, []
 
         def height(p):                                          # as ``_ray_passage`` signs the sides
-            if each is not None:
-                each()
             return (p[1] - point[1]) * direction[0] - (p[0] - point[0]) * direction[1]
         for curve, along_parameter in zip(curves, forward, strict=True):
             if each is not None:
@@ -679,7 +677,7 @@ def contains_chart_curves(curves, point, tolerance, forward=None, each=None):
         if decided:
             closing = closing_crossings(
                 ends, height, lambda p: (p[0] - point[0]) * direction[0] + (p[1] - point[1]) * direction[1],
-                Fraction(tolerance) * Fraction(1.000001 * math.hypot(*direction)))
+                Fraction(tolerance) * Fraction(1.000001 * math.hypot(*direction)), each)
             if closing is not None:
                 return (count + closing) % 2 == 1
     return None

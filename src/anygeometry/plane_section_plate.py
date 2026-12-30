@@ -492,8 +492,6 @@ def _contains(model, loop, point, frame, check, each=None):
         def ahead(p):
             return (p[0]-point[0])+slope*(p[1]-point[1])
         def height(p):
-            if each is not None:
-                each()
             return slope*(p[0]-point[0])-(p[1]-point[1])
         try:
             for use in loop:
@@ -529,7 +527,7 @@ def _contains(model, loop, point, frame, check, each=None):
                 passed = [world_end(end) for end in _engine(curve, normal, offset, classify, 32)]
                 passed = [BoundaryEnd(end.side, lambda end=end: [frame.uv(p) for p in end.corners()]) for end in passed]
                 ends.append(tuple(passed if use.forward else passed[::-1]))
-            closing = closing_crossings(ends, height, ahead)
+            closing = closing_crossings(ends, height, ahead, each=each)
             if closing is None:
                 continue
             return bool((count[0]+closing)%2)

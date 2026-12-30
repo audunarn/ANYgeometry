@@ -19,8 +19,9 @@ all plates are found first; then every face is built once.
    boxes of the joints, and in a box each can be moved to the other, so the side of a point outside all boxes is the same
    for both, also when a ray passes through a box. That the point is outside is asked first.
 
-As for one plate, a cut is continued along its section curve to the edge of the NURBS face; what lies outside the plate is
-an auxiliary edge. Refused by name: plates that touch or cross, cuts that meet on the NURBS face, plates that reach past
+As for one plate, the whole section curve of a plate that is cut divides the NURBS face: a cut is continued along it to the
+edge of the face, or, where the curve is closed, round to the other end of the cut. What lies outside the plate is an
+auxiliary edge. Refused by name: plates that touch or cross, cuts that meet on the NURBS face, plates that reach past
 its edge or hold a closed section, plates in one plane, more than one NURBS face, and a NURBS face with other trims than
 its authored straight chart segments.
 """
