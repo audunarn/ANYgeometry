@@ -8629,7 +8629,8 @@ class GeometryModel:
         if records is None:
             yield
             return
-        store, token, journal, revision = self._material_domain_cache, ("building", object()), self._transaction_journal, self._revision
+        token, journal, revision = ("building", object()), self._transaction_journal, self._revision
+        store = {} if journal is not None else self._material_domain_cache      # which may be shut within a transaction
         store[token] = token                            # an edit that begins clears the store
         try:
             yield
