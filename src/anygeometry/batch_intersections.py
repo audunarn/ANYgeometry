@@ -904,6 +904,21 @@ def _event_subpath(path, start, end, *, source_parameters=False):
     return replace(path,curve=path.curve.subcurve(start,end))
 
 
+def _takes_place_of(first, second, tolerance):
+    """Whether a straight piece and an arc (or two straight pieces) have the same ends and lie within the tolerance.
+
+    An arc of less than half a turn is convex: nowhere is it farther from its chord than 8/3 of the distance at a
+    station over the middle quarter of the chord. Other pairs of curves have no such bound and are not decided."""
+    if not (type(first) is LinePath and type(second) in (LinePath, EllipticArc)
+            or type(second) is LinePath and type(first) is EllipticArc):
+        return False
+    if any(type(curve) is EllipticArc and abs(curve.sweep_angle) > 3. for curve in (first, second)):
+        return False
+    one, other = (curve.evaluate(np.asarray((0., 1., .5))) for curve in (first, second))
+    return bool(np.linalg.norm(one[2]-other[2]) <= .25*tolerance and any(
+        np.linalg.norm(one[:2]-ends, axis=1).max() <= .25*tolerance for ends in (other[:2], other[1::-1])))
+
+
 def _normalise_cells(arrangement):
     # Kernel loops have at least three edges. Analytic lenses and circles can
     # have two mathematical edges; split one chart without adding a seam.
@@ -922,14 +937,12 @@ def _normalise_cells(arrangement):
     # A cell too small for the area tolerance of its face is left out. Beside a joint the face then has a hole, or
     # no joint at all, without a message: every joint, member line and seam inside a face has a cell on both sides,
     # or nothing is planned. (A boundary has one; a rebuilt cap names no source edge.) One cell is right where the
-    # path takes the place of a boundary within the tolerance, as a plate does that touches the rim of a hole.
+    # path takes the place of a piece of the boundary, as a plate does that touches the rim of a round plate.
     counted = tuple(zip(arrangement.paths, sides.values(), strict=True))
-    replaced = [path.curve for path, count in counted if not count and path.source_edge is not None]
     for path, count in counted:
         if (count != 2 and path.source_edge is None and (path.owners or path.member_ids or path.decomposition)
-                and not (count and any(all(
-                    point_parameters(curve, path.curve.evaluate(t), tolerance=arrangement.world_tolerance)
-                    for t in (0., .5, 1.)) for curve in replaced))):
+                and not (count and any(_takes_place_of(path.curve, rim.curve, arrangement.world_tolerance)
+                                       for rim, left in counted if not left and rim.source_edge is not None))):
             raise GeometryError(f"intersection material arrangement face:{arrangement.face_id}: "
                                 "a cell beside a joint is too small for the tolerances of this face")
     if not split:
@@ -5142,7 +5155,7 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
         from .r4_member_decomposition import MemberJunctionArrangement, prepare_junction, retire_caps
         exact_contacts = {}
         certified_cells = []
-        joint_faces, left_out = {}, set()
+        joint_faces = {}
         for arrangement in plan.arrangements:
             check()
             tolerance = arrangement.world_tolerance
@@ -5154,12 +5167,13 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
                 exact_contacts[(arrangement.face_id,arrangement.root_edge)] = root_id
             else:
                 mapping = {index: edge(path, arrangement.face_id,index) for index, path in enumerate(arrangement.paths)}
-            held = {index for cell in arrangement.cells for loop in (cell.outer, *cell.holes) for index, _ in loop}
+            held = {mapping[index].edge for cell in arrangement.cells for loop in (cell.outer, *cell.holes) for index, _ in loop}
             for index, path in enumerate(arrangement.paths):
-                if index not in held:
-                    left_out.add(mapping[index].edge)
-                elif path.owners:
+                if path.owners:
                     joint_faces.setdefault(mapping[index].edge, (path.owners, set()))[1].add(arrangement.face_id)
+                if mapping[index].edge not in held and set(model.faces_using_edge(mapping[index].edge)) - {face.id}:
+                    # This face takes another edge in its place, and would come loose from its neighbour.
+                    raise GeometryError("a joint did not become one edge of both of its faces")
             strip = strip_sources.get(face.id)
             if isinstance(strip,NotchedSource):
                 for index, use in mapping.items():
@@ -5257,9 +5271,7 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
             if cone_contact is not None:
                 from .r4_cone_interior import apply_cone_interior_contact
                 joint_ids.add(apply_cone_interior_contact(model,cone_contact,children,check))
-        # A face that left out a piece took another edge in its place: no other face may be joined to that piece.
-        if (any(owner in tolerances_by_face and owner not in used for owners, used in joint_faces.values() for owner in owners)
-                or any(edge_id in model.edges and model.faces_using_edge(edge_id) for edge_id in left_out)):
+        if any(owner in tolerances_by_face and owner not in used for owners, used in joint_faces.values() for owner in owners):
             raise GeometryError("a joint did not become one edge of both of its faces")
         if cone_interiors:
             raise GeometryError("paired cone graph is missing its two-cell arrangement")

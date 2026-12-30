@@ -5,6 +5,7 @@ station beside it, so the free end of the arc in the plate was taken for a cross
 stayed whole, without a message, while the wall was cut along the arc.
 """
 import math
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -14,8 +15,8 @@ from anygeometry.arrangement_geometry import LinePath, freeze_edge, point_parame
 from anygeometry.entities import OrientedEdge
 from anygeometry.errors import GeometryError
 from anygeometry.exact_curves import EllipticArc
-from anygeometry.material_arrangement import ArrangementPath, MaterialDomain, arrange_material
-from anygeometry.operations import punch_hole
+from anygeometry.material_arrangement import (ArrangementCell, ArrangementPath, MaterialArrangement, MaterialDomain,
+                                              arrange_material)
 from anygeometry.surfaces import Cone, Cylinder, Plane
 from anygeometry.tolerance import TolerancePolicy
 
@@ -251,18 +252,64 @@ def test_a_joint_that_apply_does_not_share_is_refused(monkeypatch):
     assert len(model.edges) == edges                       # nothing was changed
 
 
-def test_a_joint_that_leaves_the_rim_of_a_hole_open_is_refused():
-    """A plate touches the rim of a hole. Over 10 micrometres rounding puts the joint inside the hole, within the tolerance of the
-    rim: the plate with the hole keeps the rim there, the other its own edge, and the two are not joined."""
-    turn, origin = frame(2)
+def round_plate_beside_a_joint(sweep, cells):
+    """A plate with a side that is an arc, and a joint along the chord of the arc; ``cells`` are the paths of its cells."""
+    arc = EllipticArc((0., 0., 0.), (1., 0., 0.), (0., 1., 0.), 0., sweep)
+    ends = [tuple(map(float, arc.evaluate(t))) for t in (0., 1.)]
+    paths = (ArrangementPath(arc, source_edge=1), ArrangementPath(LinePath(*ends), owners=(1, 2)),
+             ArrangementPath(LinePath(ends[1], (0., 0., 0.)), source_edge=2),
+             ArrangementPath(LinePath((0., 0., 0.), ends[0]), source_edge=3))
+    return MaterialArrangement(1, paths, tuple(ArrangementCell(tuple((k, True) for k in cell)) for cell in cells), 1.)
 
-    def place(x, y, z):
-        return tuple(map(float, origin + turn @ np.array((x, y, z))))
 
+def test_a_joint_has_a_cell_on_both_sides_or_takes_the_place_of_a_rim():
+    from anygeometry.batch_intersections import _normalise_cells
+    replaced = round_plate_beside_a_joint(4e-5, [(1, 2, 3)])       # the arc lies 2e-10 from the joint
+    assert _normalise_cells(replaced) is replaced
+    for sweep, cells in ((4e-5, [(0, 2, 3)]),                      # the joint is in no cell
+                         (1e-3, [(1, 2, 3)])):                     # the cell between joint and arc is missing: 1.2e-7 wide
+        with pytest.raises(GeometryError, match="face:1: a cell beside a joint is too small"):
+            _normalise_cells(round_plate_beside_a_joint(sweep, cells))
+
+
+def test_a_replaced_piece_of_a_rim_that_a_neighbour_shares_is_refused(monkeypatch):
+    """The neighbour would keep the piece, and come loose from the face that took another edge in its place."""
+    from anygeometry import batch_intersections
     model = GeometryModel()
-    holed = model.add_plate(model.add_points([place(x, y, 0.) for x, y in ((-3, -3), (3, -3), (3, 3), (-3, 3))]))
-    punch_hole(model, holed, place(0., 0., 0.), 1.)
-    model.add_plate(model.add_points([place(*p) for p in ((-4., 1., -1.), (4., 1., -1.), (4., 1., 1.), (-4., 1., 1.))]))
-    handles = [model.handle("face", face) for face in sorted(model.faces)]
-    with pytest.raises(GeometryError, match="too small for the tolerances of this face"):
-        plan_intersections(model, handles, policy="connect")
+    a, b, c, d, e, f = model.add_points([(0., 0., 0.), (2., 0., 0.), (2., 1., 0.), (0., 1., 0.), (2., -1., 0.), (0., -1., 0.)])
+    common = model.add_line(a, b)
+    plate = model.add_face([common, model.add_line(b, c), model.add_line(c, d), model.add_line(d, a)])
+    model.add_face([common, model.add_line(b, e), model.add_line(e, f), model.add_line(f, a)])
+    cross = model.add_plate(model.add_points([(-1., .5, -1.), (3., .5, -1.), (3., .5, 1.), (-1., .5, 1.)]))
+    real = batch_intersections._normalise_cells
+
+    def bowed(arrangement):
+        index = next((k for k, path in enumerate(arrangement.paths) if path.source_edge == common), None)
+        if index is None:
+            return real(arrangement)
+        radius, start = 1e3, arrangement.paths[index].curve.evaluate(0.)
+        half = math.asin(1. / radius)                              # another edge with the same ends
+        way = 1. if start[0] == 0. else -1.
+        arc = EllipticArc((1., -radius * math.cos(half), 0.), (0., radius, 0.), (way * radius, 0., 0.), -half, 2 * half)
+        assert np.linalg.norm(arc.evaluate(0.) - start) < 1e-10
+        paths = (*arrangement.paths, ArrangementPath(arc))
+        swap = lambda loop: tuple((len(paths) - 1 if k == index else k, forward) for k, forward in loop)
+        return real(replace(arrangement, paths=paths, cells=tuple(
+            ArrangementCell(swap(cell.outer), tuple(map(swap, cell.holes))) for cell in arrangement.cells)))
+
+    monkeypatch.setattr(batch_intersections, "_normalise_cells", bowed)
+    plan = plan_intersections(model, [model.handle("face", face) for face in (plate, cross)], policy="connect")
+    with pytest.raises(GeometryError, match="one edge of both of its faces"):
+        apply_intersections(model, plan, policy="connect")
+
+
+def test_only_a_piece_with_a_proven_distance_takes_the_place_of_another():
+    from anygeometry.batch_intersections import _takes_place_of
+    arc = EllipticArc((0., 0., 0.), (1., 0., 0.), (0., 1., 0.), 0., 4e-5)            # 2e-10 from its chord
+    chord = LinePath(tuple(arc.evaluate(0.)), tuple(arc.evaluate(1.)))
+    assert _takes_place_of(arc, chord, TOLERANCE) and _takes_place_of(LinePath(chord.end, chord.start), arc, TOLERANCE)
+    assert not _takes_place_of(arc, chord, 1e-10)                                    # too far
+    assert not _takes_place_of(arc, LinePath(chord.start, (1., 1e-5, 0.)), TOLERANCE)     # another end
+    assert not _takes_place_of(arc, arc, TOLERANCE)                                  # two arcs: no bound
+    turn = EllipticArc((0., 0., 0.), (1e-10, 0., 0.), (0., 1e-10, 0.), 0., 6.)
+    assert not _takes_place_of(turn, LinePath(tuple(turn.evaluate(0.)), tuple(turn.evaluate(1.))), TOLERANCE)
