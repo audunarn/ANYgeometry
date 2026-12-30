@@ -13,6 +13,7 @@ found = plate_fields(model, plan)                              # read-only
 for field in found.fields:
     field.cells                       # ((face, cell number), ...)
     field.shape, field.length, field.width, field.radius
+    field.axial_length, field.arc_width, field.angle, field.axis       # of a curved rectangle
     field.sides                       # straight sides, or curved lines, with their lines, length and ends
     field.loops                       # the outline, then the openings
     field.inside, field.contacts      # lines and points where something ends inside
@@ -42,6 +43,37 @@ The docstring of the module is the contract, with the codes. In short:
   origin. A plate through the seam of two cylinder patches can be named on one of them only; that gives `seam_mismatch`.
 - **Not covered.** A plan for a part of the model, or with a kind of connection switched off, makes all its fields undecided (`not_compared`). A survey does not name its
   operands, so that is not noticed there: give it everything. Fields are not divided around openings here; see below.
+
+## Curved rectangles
+
+A field on one cylinder with two straight sides along the axis and two arcs across it has the shape `curved rectangle`:
+
+| | |
+|---|---|
+| `axial_length` | along the axis, in metres; also where that is the shorter way |
+| `arc_width` | along the arc: `radius * angle`, in metres |
+| `angle` | round the axis, in radians, above 0 and below a full turn |
+| `axis` | a point of the axis, at half of the length, and a unit direction. Which way it points says nothing |
+
+- `length` and `width` stay `None`: they are of flat rectangles. `sides` is as before, with one side for each curved line, so that an arc
+  in three pieces gives six sides. The `length` of such a side is that of 17 points; use `arc_width`. Which of the four sides a
+  line is on follows from the axis: it is an arc if its two ends are at one height.
+- **Which side is hollow.** `radius` has no sign. `PlateDivision.normal(point)` points away from the axis on every cylinder, however it is
+  stored, so the hollow side is the one against it. The normal of the plate itself (`model.face_normal`) can point either way.
+
+  ```python
+  point, along = map(np.array, field.axis)
+  out = at - point; out -= out @ along * along             # from the axis to the point `at` of the field
+  towards_axis = -np.array(division.normal(at))            # = -out / field.radius
+  ```
+- **Tolerances** are those of flat rectangles: right angles within 1e-7 radians, that is 1e-7 of the length of each line; opposite sides within
+  1e-4 of the shorter one, in metres and in radians. Arcs of any kind of curve count, in any number of pieces.
+- **Nearly flat.** The surface decides: a plate on a cylinder is curved however shallow it is, and a plate on a plane never is.
+- **Not a curved rectangle:** cones, slanted ends, steps, openings, bands all round the axis, and fields with a doubt. They are `curved`, and
+  the four numbers are `None`.
+- **Which plates are joined** is for the planner to allow: it refuses many pairs of plates of one cylinder that are stored in different ways.
+
+A program that asks for `shape == "curved"` to find curved fields must also accept `"curved rectangle"`, or ask for `field.curved`.
 
 ## Rectangles round openings
 

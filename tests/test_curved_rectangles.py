@@ -1,0 +1,346 @@
+"""Fields on one cylinder with two straight sides along the axis and two arcs across it (``anygeometry.plate_fields``)."""
+from dataclasses import replace
+import math
+
+import numpy as np
+import pytest
+
+import anygeometry as ag
+from anygeometry import GeometryModel, plan_intersections, survey_intersections, to_dict
+from anygeometry.extrusions import EllipseDirectrix
+from anygeometry.nurbs import NurbsCurve
+from anygeometry.plate_fields import DIRECTION_TOLERANCE, FieldLine, PlateField, _around, plate_fields
+from test_intersection_survey import POLICY, beam, operands, plate
+from test_plate_fields import codes, fields, placed
+
+R, HIGH, PITCH = 6., 4., math.tau / 48                      # a panel of ANYfem's tripod leg section: 4 m x .7854 m
+HERE = (0., 0., 0.), (0., 0., 1.), (1., 0., 0.)
+FAR = (3e4, -2e4, 1e4), (2., 1., 2.), (-1., 2., 0.)          # turned, and tens of kilometres away
+
+
+def frame(place):
+    origin, axis, side = (np.array(item, dtype=float) for item in place)
+    axis /= np.linalg.norm(axis); side -= side @ axis * axis; side /= np.linalg.norm(side)
+    return origin, axis, side, np.cross(axis, side)
+
+
+class Shell:
+    """Plates on one cylinder, by angle and height. Points and edges are shared; a plate can be stored in several ways."""
+
+    def __init__(self, place=HERE, radius=R, model=None):
+        self.model, self.radius, self.known, self.edges = model or GeometryModel(), radius, {}, {}
+        self.origin, self.axis, self.side, self.over = frame(place)
+
+    def at(self, angle, height, more=0.):
+        return self.origin + height * self.axis + (self.radius + more) * (math.cos(angle) * self.side + math.sin(angle) * self.over)
+
+    def point(self, angle, height):
+        key = round(angle, 12), round(height, 12)
+        if key not in self.known:
+            self.known[key] = self.model.add_point(*self.at(angle, height))
+        return self.known[key]
+
+    def line(self, one, two, stored="ellipse"):
+        """Between two places: along the axis, or round it at one height or on a slanted plane."""
+        ends = self.point(*one), self.point(*two)
+        if frozenset(ends) not in self.edges:
+            if abs(one[0] - two[0]) < 1e-9:
+                edge = self.model.add_line(*ends)
+            elif stored == "arc":
+                edge = self.model.add_arc(ends[0], self.model.add_point(*self.at((one[0] + two[0]) / 2, one[1])), ends[1])
+            else:                                           # the height goes on with the sine of the angle from the middle
+                middle, half = (one[0] + two[0]) / 2, (two[0] - one[0]) / 2
+                rise = (two[1] - one[1]) / 2 / math.sin(half)
+                u = self.radius * (math.cos(middle) * self.side + math.sin(middle) * self.over)
+                v = self.radius * (math.cos(middle) * self.over - math.sin(middle) * self.side) + rise * self.axis
+                edge = self.model.add_curve(*ends, ag.EllipticArc(
+                    self.origin + (one[1] + two[1]) / 2 * self.axis, u, v, -half, 2 * half))
+            self.edges[frozenset(ends)] = edge
+        return self.edges[frozenset(ends)]
+
+    def surface(self, kind="cylinder", start=0., sweep=math.tau):
+        """The full turn from ``start`` on, between two heights beyond every plate here, in one of the ways to store it."""
+        low, high = self.origin - 1. * self.axis, self.origin + 50. * self.axis
+        if kind == "cylinder":
+            return ag.Cylinder(low, self.axis, self.side, self.radius, 51., start, sweep)
+        if kind == "turned":                                # the axis the other way, and from another direction
+            return ag.Cylinder(high, -self.axis, self.over, self.radius, 51., math.pi / 2 - start, -sweep)
+        if kind == "downwards":                             # as ANYfem's example: its normals point inwards
+            return ag.Cylinder(high, self.axis, self.side, self.radius, -51., start, sweep)
+        if kind == "cone":
+            return ag.Cone(low, self.axis, self.side, self.radius, self.radius, 51., start, sweep)
+        u, v = self.radius * self.side, self.radius * self.over
+        if kind == "oblique":                               # an oblique section that is extruded
+            u = u + .3 * self.axis
+        return ag.ExtrudedSurface(EllipseDirectrix(low, u, v, start, sweep), 51. * self.axis)
+
+    def add(self, corners, kind="cylinder", stored="ellipse", start=None):
+        """A plate with these places round it."""
+        start = min(angle for angle, _height in corners) - .1 if start is None else start
+        return self.model.add_face([self.line(one, two, stored) for one, two in zip(corners, corners[1:] + corners[:1])],
+                                   surface=self.surface(kind, start))
+
+    def panel(self, low=0., high=PITCH, bottom=0., top=HIGH, below=(), above=(), **settings):
+        """With points on the arc at the bottom and at the top."""
+        return self.add([(low, bottom), *((angle, bottom) for angle in below), (high, bottom),
+                         (high, top), *((angle, top) for angle in reversed(above)), (low, top)], **settings)
+
+
+def numbers(field):
+    return field.axial_length, field.arc_width, field.angle, field.axis
+
+
+def assert_rectangle(field, shell, angle=PITCH, height=HIGH, near=1e-9):
+    assert field.shape == "curved rectangle" and field.curved and field.proven
+    assert field.length is None is field.width and field.radius == pytest.approx(shell.radius, rel=1e-14)
+    assert field.axial_length == pytest.approx(height, abs=near) and field.arc_width == pytest.approx(shell.radius * angle, abs=near)
+    assert field.angle == pytest.approx(angle, abs=near / shell.radius) and field.arc_width == field.radius * field.angle
+    point, along = map(np.array, field.axis)
+    assert np.linalg.norm(along) == pytest.approx(1., abs=1e-15) and abs(along @ shell.axis) == pytest.approx(1., abs=1e-15)
+    away = point - shell.origin
+    assert np.linalg.norm(away - away @ shell.axis * shell.axis) <= near
+
+
+def assert_none(field):
+    assert field.shape == "curved" and field.curved and numbers(field) == (None,) * 4 and field.length is None is field.width
+
+
+KINDS = ["cylinder", "turned", "downwards", "cone", "extruded", "oblique"]
+
+
+# ---------------------------------------------------------------------- what is one
+@pytest.mark.parametrize("place", [HERE, FAR])
+@pytest.mark.parametrize("stored", ["ellipse", "arc"])
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_panel_has_its_length_along_the_axis_and_its_width_along_the_arc(kind, stored, place):
+    shell = Shell(place); shell.panel(kind=kind, stored=stored)
+    field, = fields(shell.model).fields
+    assert_rectangle(field, shell)
+    assert len(field.sides) == 4 and max(side.length for side in field.sides if not side.straight) < R * PITCH     # that of its points
+
+
+def test_a_flat_field_has_none_of_the_new_numbers():
+    model = GeometryModel(); plate(model, (0, 0, 0), (4, 0, 0), (0, 2, 0))
+    field, = fields(model).fields
+    assert (field.shape, field.length, field.width) == ("rectangle", 4., 2.) and numbers(field) == (None,) * 4
+    assert [PlateField.__dataclass_fields__[name].default for name in ("axial_length", "arc_width", "angle", "axis")] == [None] * 4
+
+
+@pytest.mark.parametrize("place", [HERE, FAR])
+@pytest.mark.parametrize("below, above", [((.05,), ()), ((.02, .09), (.03, .04, .11)), ((.0001,), (.13,))])
+def test_an_arc_in_pieces_is_one_side(below, above, place):
+    shell = Shell(place); shell.panel(below=below, above=above)
+    field, = fields(shell.model).fields
+    assert_rectangle(field, shell)
+    assert len(field.sides) == 4 + len(below) + len(above)          # as before: each curved line is a side
+
+
+def test_an_arc_may_be_a_spline():
+    shell = Shell(); a, b = shell.point(0., 0.), shell.point(PITCH, 0.); half = PITCH / 2
+    middle = shell.at(half, 0.) / math.cos(half); weight = math.cos(half)
+    shell.edges[frozenset((a, b))] = shell.model.add_curve(a, b, NurbsCurve(
+        2, (0, 0, 0, 1, 1, 1), [tuple(map(float, point)) for point in (shell.at(0., 0.), middle, shell.at(PITCH, 0.))], (1., weight, 1.)))
+    shell.panel(); field, = fields(shell.model).fields; assert_rectangle(field, shell)
+
+
+class Drawn(ag.EllipticArc):
+    """An arc of which the module does not know that it is one: it has to follow it with its bounds."""
+
+
+@pytest.mark.parametrize("back", [False, True])
+@pytest.mark.parametrize("sweep", [.01, 1., -2., 3.1, 3.2, -4.5, 6.28])
+def test_the_angle_of_a_curve_is_that_of_the_way_it_goes(sweep, back):
+    axes, middle = (tuple(map(float, row)) for row in np.eye(3)), (1., 2., 3.); axes = tuple(axes)
+    def angle(kind, rise=0.):
+        curve = kind((1., 2., 3.5), (R, 0., 0.), (0., R, rise), .3, sweep)
+        points = tuple(map(tuple, curve.evaluate(np.linspace(0., 1., 17)).tolist()))
+        return _around(FieldLine(0, 0, "joint", points[::-1] if back else points, (0, 1)), {0: [curve]}, axes, middle, R, 1e-8)
+    want = -sweep if back else sweep
+    assert angle(ag.EllipticArc) == (want, True)
+    found, circle = angle(Drawn); assert found == pytest.approx(want, abs=1e-12) and not circle
+    assert (angle(ag.EllipticArc, 1e-3)[0] is None) == (abs(sweep) > 1.)        # slanted: past its highest or lowest point
+
+
+def test_a_piece_of_an_arc_that_is_as_good_as_straight_is_a_piece_of_the_arc():
+    shell = Shell(); shell.panel(below=(.0300, .03005))             # .3 mm of 6 m: 2 nm from its chord
+    field, = fields(shell.model).fields
+    assert any(len(line.points) == 2 and abs(line.points[0][2] - line.points[1][2]) < 1e-9 for line in field.loops[0])
+    assert_rectangle(field, shell)
+
+
+@pytest.mark.parametrize("kinds", [("cylinder", "turned"), ("extruded", "downwards"), ("cone", "oblique"), ("turned", "cone")])
+@pytest.mark.parametrize("place", [HERE, FAR])
+def test_a_panel_over_several_plates_has_one_axis(kinds, place):
+    """The planner refuses most pairs of plates that are stored in two ways, so the plan is that of the same plates as cylinders."""
+    def built(one, two):
+        shell = Shell(place)
+        shell.panel(0., .05, 0., 1.5, kind=one); shell.panel(.05, PITCH, 0., 1.5, kind=two)
+        shell.panel(0., .05, 1.5, HIGH, kind=two); shell.panel(.05, PITCH, 1.5, HIGH, kind=one)
+        return shell
+    same, shell = built("cylinder", "cylinder").model, built(*kinds); model = shell.model
+    plan = replace(plan_intersections(same, operands(same), policy=POLICY), model_id=model.model_id, revision=model.revision,
+                   source_checksum=to_dict(model)["checksum"]["value"])
+    field, = plate_fields(model, plan).fields
+    assert len(field.cells) == 4 and not field.inside
+    assert_rectangle(field, shell)
+
+
+@pytest.mark.parametrize("place", [HERE, FAR])
+def test_stiffeners_and_girders_divide_a_plate_into_panels(place):
+    """The ends of the stiffener above divide the arcs of the panels below, which one stiffener less divides."""
+    shell = Shell(place); model = shell.model; stops = [k * PITCH for k in range(5)]
+    shell.panel(0., stops[4], 0., HIGH, below=stops[1:4], above=stops[1:4]); shell.panel(0., stops[4], HIGH, 2 * HIGH, above=stops[1:4], below=stops[1:4])
+    for k in (1, 2, 3):
+        model.add_member([shell.line((stops[k], HIGH), (stops[k], 2 * HIGH))])
+    model.add_member([shell.line((stops[2], 0.), (stops[2], HIGH))])
+    model.add_member([ag.OrientedEdge(shell.line((one, HIGH), (two, HIGH)), forward) for one, two in zip(stops, stops[1:])
+                      for forward in [model.edges[shell.line((one, HIGH), (two, HIGH))].start == shell.point(one, HIGH)]])
+    found = fields(model).fields; assert len(found) == 6
+    for field in found:
+        assert_rectangle(field, shell, field.angle if abs(field.angle - 2 * PITCH) < 1e-9 else PITCH)
+    assert sorted(round(field.angle / PITCH, 9) for field in found) == [1.] * 4 + [2.] * 2
+
+
+def test_plates_across_a_pipe_and_along_its_axis_cut_curved_rectangles():
+    """The lines that the planner calculates, not the edges of a model."""
+    shell = Shell(); shell.panel(0., 1.2, 0., 9., stored="arc")
+    for z in (2., 6.):
+        plate(shell.model, (0, 0, z), (9, 0, 0), (0, 9, 0))
+    plate(shell.model, (5., -1., -1.), (0, 9, 0), (0, 0, 12))       # a chord plane: two rulings of the cylinder, one on this plate
+    cut = math.acos(5. / 6.); found = [field for field in fields(shell.model).fields if field.curved]
+    assert len(found) == 6 and all(field.proven for field in found)
+    assert sorted((round(field.axial_length, 9), round(field.angle, 9)) for field in found) == sorted(
+        (length, round(angle, 9)) for length in (2., 3., 4.) for angle in (cut, 1.2 - cut))
+
+
+@pytest.mark.parametrize("low, high", [(-.3, .3), (3., 3.4), (-1., 2.5), (.2, .2 + 1.5 * math.pi), (0., math.radians(359.))])
+def test_a_panel_may_pass_the_seam_of_the_angle_and_half_a_turn(low, high):
+    shell = Shell(); middle = [(low * (4 - k) + high * k) / 4 for k in (1, 2, 3)]
+    shell.panel(low, high, below=middle, above=middle, start=low - math.radians(.4)); field, = fields(shell.model).fields
+    assert_rectangle(field, shell, high - low)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_the_hollow_side_is_that_of_the_axis_whichever_way_the_surface_is_stored(kind):
+    """``PlateDivision.normal`` points away from the axis. The normal of the face need not."""
+    shell = Shell(FAR); face = shell.panel(kind=kind); found = fields(shell.model); field, = found.fields; division, = found.plates
+    point, along = map(np.array, field.axis); at = shell.at(.07, 1.3); out = at - point; out -= out @ along * along
+    assert np.dot(division.normal(at), out) == pytest.approx(R, abs=1e-9)
+    _at, uv, _away = shell.model.project_to_face(face, at); stored = shell.model.face_normal(face, *uv) @ np.array(division.normal(at))
+    assert stored == pytest.approx(-1. if kind in ("turned", "downwards") else 1., abs=1e-6)
+
+
+def test_a_survey_gives_the_same_numbers_without_proof():
+    shell = Shell(); shell.panel(); plan, = fields(shell.model).fields; seen, = fields(shell.model, survey_intersections).fields
+    assert seen.shape == "curved rectangle" and numbers(seen) == numbers(plan) and not seen.proven
+
+
+def test_what_ends_inside_leaves_the_panel_as_on_a_flat_plate():
+    shell = Shell(); shell.panel(); beam(shell.model, shell.at(.06, 2.), shell.at(.06, 2., 1.))
+    field, = fields(shell.model).fields
+    assert_rectangle(field, shell); assert len(field.contacts) == 1
+
+
+# ---------------------------------------------------------------------- nearly flat
+@pytest.mark.parametrize("radius", [1e2, 1e4, 1e6])
+def test_a_shallow_panel_is_curved_by_its_surface_and_as_wide_as_a_flat_one(radius):
+    """At 1e6 m the arc is nowhere further than .1 micrometre from its chord."""
+    shell = Shell(radius=radius); shell.panel(high=1. / radius); field, = fields(shell.model).fields
+    assert_rectangle(field, shell, 1. / radius, near=1e-8 if radius == 1e6 else 1e-9)
+
+
+def test_a_radius_that_drowns_in_the_rounding_of_the_coordinates_gives_no_numbers():
+    shell = Shell(radius=3e6); shell.panel(high=1. / 3e6)
+    field, = fields(shell.model).fields; assert_none(field)
+
+
+# ---------------------------------------------------------------------- what is none
+@pytest.mark.parametrize("tilt, one", [(0., True), (2e-8, True), (3e-7, False), (1e-3, False), (.3, False)])
+def test_a_slanted_end_is_no_arc_across_the_axis(tilt, one):
+    """As at the mitre of a leg. ``tilt`` in radians, beside DIRECTION_TOLERANCE."""
+    assert DIRECTION_TOLERANCE == 1e-7
+    shell = Shell(); shell.add([(0., 0.), (PITCH, 0.), (PITCH, HIGH + tilt * R * PITCH), (0., HIGH)]); field, = fields(shell.model).fields
+    (assert_none if not one else lambda field: assert_rectangle(field, shell, near=1e-7))(field)
+
+
+def test_an_end_that_bows_between_level_corners_is_no_arc_across_the_axis():
+    shell = Shell(); corner = [(0., 0.), (PITCH, 0.), (PITCH, HIGH), (0., HIGH)]; ends = shell.point(*corner[2]), shell.point(*corner[3])
+    middle, half, rise = PITCH / 2, PITCH / 2, 1e-3             # an oblique section, highest in the middle
+    u = shell.radius * (math.cos(middle) * shell.side + math.sin(middle) * shell.over) + rise / (1 - math.cos(half)) * shell.axis
+    v = shell.radius * (math.cos(middle) * shell.over - math.sin(middle) * shell.side)
+    shell.edges[frozenset(ends)] = shell.model.add_curve(*ends, ag.EllipticArc(
+        (HIGH - rise / (1 - math.cos(half)) * math.cos(half)) * shell.axis, u, v, half, -2 * half))
+    shell.add(corner); field, = fields(shell.model).fields; assert_none(field)
+
+
+@pytest.mark.parametrize("corners", [
+    [(0., 0.), (.1, 0.), (.1, 2.), (.2, 2.), (.2, 4.), (0., 4.)],                               # an L
+    [(0., 0.), (.1, 0.), (.1, 1.), (.2, 1.), (.2, 0.), (.3, 0.), (.3, 4.), (0., 4.)],           # a notch
+    [(0., 0.), (.2, 0.), (.2, 4.)],
+])
+def test_other_outlines_are_none(corners):
+    shell = Shell(); shell.add(corners); field, = fields(shell.model).fields; assert_none(field); assert field.radius == R
+
+
+def test_a_step_in_an_arc_is_none():
+    """Two arcs at heights that differ by 1 mm, with a ruling of 1 mm between them."""
+    shell = Shell(); shell.add([(0., 0.), (.05, 0.), (.05, 1e-3), (PITCH, 1e-3), (PITCH, 4.), (0., 4.)])
+    field, = fields(shell.model).fields; assert_none(field)
+
+
+def test_a_cone_is_none():
+    model = GeometryModel(); a, b, c, d = model.add_points([(2, 0, 0), (0, 2, 0), (0, 1.5, 3), (1.5, 0, 3)])
+    quarter = lambda size, z: ag.EllipticArc((0, 0, z), (size, 0, 0), (0, size, 0), 0., math.pi / 2)
+    model.add_face([model.add_curve(a, b, quarter(2., 0)), model.add_line(b, c), model.add_curve(d, c, quarter(1.5, 3)), model.add_line(d, a)],
+                   surface=ag.Cone(*HERE, 2., 1.5, 3., 0., math.pi / 2))
+    field, = fields(model).fields; assert_none(field); assert field.radius is None
+
+
+@pytest.mark.parametrize("stiffener", [False, True])
+def test_a_band_round_the_axis_is_none(stiffener):
+    """Also with one stiffener: the field goes on from its one side round to the other."""
+    shell = Shell(); quarters = [k * math.pi / 2 for k in range(5)]
+    for z in (0., HIGH):                                        # the last quarter ends where the first one starts
+        shell.known[round(quarters[4], 12), z] = shell.point(0., z)
+    for low, high in zip(quarters, quarters[1:]):
+        shell.panel(low, high)
+    if stiffener:
+        shell.model.add_member([shell.line((0., 0.), (0., HIGH))])
+    field, = fields(shell.model).fields
+    assert len(field.loops) == 2 and bool(field.inside) == stiffener and field.radius == R; assert_none(field)
+
+
+def test_a_panel_with_an_opening_is_none():
+    shell = Shell(); face = shell.panel(0., .5); corners = [(.1, 1.), (.3, 1.), (.3, 3.), (.1, 3.)]
+    ag.trim_face(shell.model, face, [[ag.OrientedEdge(shell.line(one, two), True) for one, two in zip(corners, corners[1:] + corners[:1])]])
+    field, = fields(shell.model).fields; assert len(field.loops) == 2; assert_none(field)
+
+
+@pytest.mark.parametrize("piece, doubt", [(.3, []), (.0005, ["short_line"])])
+def test_a_doubt_about_the_field_gives_no_numbers(piece, doubt):
+    """An arc with a piece at its end that is larger, or smaller, than a place of 1 mm."""
+    shell = Shell(model=placed(1e-3)); shell.panel(below=(piece / R,)); field, = fields(shell.model).fields; assert codes(field) == doubt
+    if doubt:
+        assert_none(field)
+    else:
+        assert_rectangle(field, shell)
+
+
+@pytest.mark.parametrize("turn, one", [(0., True), (3e-8, True), (4e-8, False)])
+def test_small_turns_from_plate_to_plate_do_not_add_up(turn, one):
+    """Four plates, each turned a little about their common line: two by two they continue each other, but not the first and the last."""
+    model = GeometryModel(); stops = [k * PITCH for k in range(5)]; centre = [np.zeros(2)]
+    on = lambda k, angle: centre[k] + R * np.array((math.cos(angle), math.sin(angle)))
+    seams = [on(0, 0.)]
+    for k in range(4):
+        seams.append(on(k, stops[k + 1] + k * turn))
+        centre.append(seams[-1] - R * np.array((math.cos(stops[k + 1] + (k + 1) * turn), math.sin(stops[k + 1] + (k + 1) * turn))))
+    low, high = ([model.add_point(x, y, z) for x, y in seams] for z in (0., HIGH)); along = [model.add_line(*ends) for ends in zip(low, high)]
+    for k in range(4):
+        arc = lambda z, row: model.add_curve(row[k], row[k + 1], ag.EllipticArc((*centre[k], z), (R, 0, 0), (0, R, 0), stops[k] + k * turn, PITCH))
+        model.add_face([arc(0., low), along[k + 1], arc(HIGH, high), along[k]],
+                       surface=ag.Cylinder((*centre[k], -1.), (0, 0, 1), (1, 0, 0), R, 9., stops[k] - .1, math.tau))
+    field, = fields(model).fields; assert len(field.cells) == 4
+    assert field.shape == ("curved rectangle" if one else "curved") and (field.arc_width is None) is not one
+    if one:
+        assert field.arc_width == pytest.approx(4 * R * PITCH, abs=1e-6)
