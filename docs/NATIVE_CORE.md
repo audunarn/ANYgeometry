@@ -1,13 +1,14 @@
 # Optional compiled core
 
 The optional C++17 extension `anygeometry._core` uses the CPython stable ABI.
-It provides four batch kernels. Each has a Python reference with the same
+It provides five batch kernels. Each has a Python reference with the same
 signature in `anygeometry.reference`.
 
 | Kernel | Operation |
 | --- | --- |
 | `plane_evaluate` | Evaluate plane points from UV coordinates |
 | `bspline_evaluate` | Evaluate B-spline and NURBS curve points and derivatives |
+| `bspline_surface_evaluate` | Evaluate tensor-product B-spline and NURBS surface points and chart derivatives |
 | `walk_classify` | Classify projected points using previously certified boundary pieces |
 | `cover_count` | Count the chart copies that hold a query over the kept boundary rows of a full-turn cylinder face |
 
@@ -95,6 +96,46 @@ still serves the others. Using `cover_count` raises `ImportError` with
 instructions to rebuild or to disable native dispatch, and a changed binding
 raises `RuntimeError`, as for `walk_classify`.
 
+## Evaluating NURBS surfaces in batches
+
+The public methods `NurbsSurface.evaluate_many`, `derivatives_many` and
+`second_derivatives_many` use `backend.bspline_surface`. On a native install,
+batches of two or more samples call `bspline_surface_evaluate` in
+`native/include/surface.hpp`. Single samples, empty batches and Python-only
+installs use `anygeometry.reference.surface`. A changed binding raises
+`RuntimeError`. A missing kernel on an older extension raises `ImportError`
+when a batch needs it.
+
+The raw signature is
+`bspline_surface_evaluate(degree_u, degree_v, knots_u, knots_v, controls, weights, uv, ranges, order, out)`.
+The raw kernel accepts integer degrees 1–15. Public surfaces keep their
+existing degree limit of 7 and validate the geometry before dispatch.
+
+| Float64 buffer | Layout |
+| --- | --- |
+| `knots_u`, `knots_v` | Clamped, finite, non-decreasing vectors of length `n + degree + 1` with interior multiplicity at most the degree. |
+| `controls` | Finite net of shape `(nu, nv, 3)`. |
+| `weights` | Positive finite `(nu, nv)` array scaled by a power of two, or shape `(0,)` for a polynomial surface. |
+| `uv` | Shape `(m, 2)` with parameters mapped into the chart ranges by `nurbs._map`. |
+| `ranges` | Vector `(u0, u1, v0, v1)` with distinct endpoints on each axis inside the knot domain. Either range may be reversed. |
+| `out` | Shape `(m, order + 1, 3)`. Order 0 returns points, order 1 returns `(S_u, S_v)` and order 2 returns `(S_uu, S_uv, S_vv)`. |
+
+Positions use the right-hand span at an interior knot. Derivatives use the
+left span at the larger end of each chart range and include the signed chart
+scales. Subtracting the first active control before differentiation gives
+exact zeros for constant nets and preserves derivatives under translations
+that leave the stored control differences unchanged.
+
+The numerical loop runs without the GIL. Each sample reuses `find_span`
+and `basis_derivatives` and reads the local controls directly. The kernel
+checks for overlap and stages all results before writing to `out`. A
+non-finite result raises `ValueError` and leaves the output untouched.
+Callers must leave all buffers unchanged until the call returns.
+
+See the [expansion plan](NATIVE_CORE_EXPANSION.md) for the component error
+bounds used in development. `tests/test_nurbs_surface_exact.py` checks all
+six outputs against exact rational interpolation.
+
 ## Backend selection and reporting
 
 The backend is chosen once, when `anygeometry` is imported:
@@ -147,6 +188,8 @@ references.
 - `tests/test_native_walk.py` compares the native classifier to its Python reference and checks projection against the uncached walk.
 - `tests/test_native_cover.py` compares `cover_count` and its reference with `LoopCover.count` and an exact rational
   oracle, checks the refusals before writing, and compares warm projection and station questions with the walk.
+- `tests/test_native_surface.py` compares `bspline_surface_evaluate` and its reference with analytic and rational values and with each
+  other within the documented bounds, checks the refusals before writing, and checks that the public surface methods reach the kernel.
 - `tools/native_wheel_smoke.py --require-native | --expect-python`: run against
   an installed distribution outside the source tree.
 - `.github/workflows/native-wheels.yml` (manual): abi3 wheels on Windows,
@@ -156,7 +199,7 @@ references.
 
 ## Kernel input contract
 
-The raw walk and cover kernels and their Python references accept compatible
+The raw walk, cover and surface kernels and their Python references accept compatible
 buffer exporters, including NumPy arrays and memoryviews. They borrow storage
 without copying. Outputs must be writable and disjoint from inputs.
 

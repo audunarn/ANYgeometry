@@ -9,6 +9,7 @@ classification, coordinates within a stated bound).
 from .analytic_surfaces import plane_evaluate
 from .bspline import bspline_evaluate
 from .cover import cover_count
+from .surface import bspline_surface_evaluate
 from .walk import walk_classify
 
-__all__ = ["bspline_evaluate", "cover_count", "plane_evaluate", "walk_classify"]
+__all__ = ["bspline_evaluate", "bspline_surface_evaluate", "cover_count", "plane_evaluate", "walk_classify"]

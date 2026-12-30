@@ -26,7 +26,7 @@ import numpy as np
 
 from . import reference
 
-__all__ = ["backend_info", "bspline_curve", "cover_count", "plane_evaluate", "walk_classify"]
+__all__ = ["backend_info", "bspline_curve", "bspline_surface", "cover_count", "plane_evaluate", "walk_classify"]
 
 _TRUE = {"1", "true", "TRUE", "yes", "YES"}
 
@@ -92,6 +92,49 @@ def _native_cover_count(rows, queries, out):
             or getattr(_CORE, "cover_count", _stale_cover_count) is not _COVER_KERNEL):
         raise RuntimeError("cover_count binding changed after backend selection")
     _COVER_KERNEL(rows, queries, out)
+
+
+def _stale_bspline_surface_evaluate(*_arguments):
+    raise ImportError(
+        "the installed anygeometry._core predates the bspline_surface_evaluate kernel: rebuild or reinstall the compiled core, or "
+        "set ANYGEOMETRY_DISABLE_NATIVE=1 to use the Python references")
+
+
+# As for cover_count: an extension built before this kernel is refused when it is used, never replaced.
+bspline_surface_evaluate = getattr(_KERNELS, "bspline_surface_evaluate", _stale_bspline_surface_evaluate)
+_SURFACE_KERNEL = bspline_surface_evaluate
+# A batch of at least this many samples is evaluated by the compiled kernel; smaller ones use the Python reference.
+SURFACE_BATCH_MINIMUM = 2
+
+
+def _native_bspline_surface_evaluate(*arguments):
+    """Check the surface kernel at dispatch, independently of the curve point cache."""
+    if (_CORE is not _RUNTIME_TRUSTED_CORE or bspline_surface_evaluate is not _SURFACE_KERNEL
+            or getattr(_CORE, "bspline_surface_evaluate", _stale_bspline_surface_evaluate) is not _SURFACE_KERNEL):
+        raise RuntimeError("bspline_surface_evaluate binding changed after backend selection")
+    _SURFACE_KERNEL(*arguments)
+
+
+def bspline_surface(degree_u, degree_v, knots_u, knots_v, controls, weights, uv, ranges, order=0):
+    """Surface points or chart derivatives, shape ``(m, order + 1, 3)`` (see :mod:`anygeometry.reference.surface`).
+
+    ``controls`` is ``(nu, nv, 3)``; ``weights`` is ``None`` or ``(nu, nv)`` positive, already scaled by an exact power of two;
+    ``uv`` holds the parameters already mapped onto the knot domains and ``ranges`` is ``(u0, u1, v0, v1)`` of the chart. Inputs
+    are copied to aligned storage only when needed and never modified. A batch of ``SURFACE_BATCH_MINIMUM`` or more samples runs
+    on the compiled kernel when the backend is native (an old build without it raises ``ImportError``); smaller ones run the
+    Python reference. Raises ``ValueError`` for invalid input and for a result that is not finite, never returns one.
+    """
+    degree_u, degree_v, order = reference.surface.checked_orders(degree_u, degree_v, order)
+    uv = _aligned(uv)
+    if uv.ndim != 2 or uv.shape[1] != 2:
+        raise ValueError("bspline_surface_evaluate: expected mapped parameters of shape (m, 2)")
+    weights = np.empty(0) if weights is None else _aligned(weights)
+    out = np.empty((len(uv), order + 1, 3))
+    run = (_native_bspline_surface_evaluate if _CORE is not None and len(out) >= SURFACE_BATCH_MINIMUM
+           else reference.bspline_surface_evaluate)
+    run(degree_u, degree_v, _aligned(knots_u), _aligned(knots_v), _aligned(controls),
+        weights, uv, _aligned(ranges), order, out)
+    return out
 
 
 MAX_BSPLINE_DEGREE = 15

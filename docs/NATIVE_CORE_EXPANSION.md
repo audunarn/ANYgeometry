@@ -51,6 +51,34 @@ comparisons. A point is a rectangle of zero width and height.
   and adjacent floats. Exercise invalidation and the installed Python-only
   and native paths. The initial projection cutoff of 16 points is provisional.
 
+## Third step — batched NURBS surface evaluation
+
+Use the existing C++ curve basis routines in both directions on a tensor
+product surface. Keep the immutable surface definition, input validation,
+affine chart mapping and power-of-two weight scaling in Python. The kernel
+evaluates each parameter pair from its local control points. This avoids
+gathering a four-dimensional array of controls for the whole batch.
+
+- Preserve the shapes of `evaluate_many`, `derivatives_many` and
+  `second_derivatives_many`. Position uses the usual right-hand knot span.
+  Derivatives use the inward span at the upper chart limit, including on
+  reversed charts. Apply the signed chart factors after rational division.
+- Anchor derivatives at the first active control. A constant control net
+  must yield zero derivatives. Reject malformed buffers and non-finite
+  results before publishing any output.
+- Keep batch and individual evaluations consistent. Test the installed
+  extension against the Python path and exact rational de Boor interpolation
+  differentiated through the blends. The latter check uses exactly
+  representable chart maps, repeated knots, mixed degrees, reversed ranges
+  and control scales from `2**-400` to `2**400`.
+- The development check for derivative orders `(a, b)`, including points at
+  `(0, 0)`, bounds component errors at mapped binary64 parameters by
+  `1000 eps C R**(1+a+b) (p |du| / h_u)**a (q |dv| / h_v)**b`.
+  Here C is the largest absolute control coordinate, R is the weight ratio,
+  p and q are the degrees, du and dv are chart lengths in knot coordinates
+  and each h is the shortest positive span in that direction. Existing
+  tighter application tests remain in force.
+
 ## Candidate order after these steps
 
 Choose the next operation from current profiles. The order below is a working
@@ -58,7 +86,6 @@ hypothesis. No timings or improvement claims are attached to this change.
 
 | Candidate | Work to move together | Evidence needed before enabling |
 | --- | --- | --- |
-| NURBS surface evaluation | Batches of parameters sharing knots and control nets, building on the curve kernel | Independent rational examples, derivatives at repeated knots, scaling and endpoint tests. Adopt explicit error bounds before enabling. |
 | Spatial search | Many queries on one stable set of bounds | Exact candidate sets, deterministic ordering, work counters and invalidation after edits. Check downstream contact consumers separately. |
 
 For each candidate, first bound how much of an application operation it could
@@ -74,7 +101,9 @@ machine load comparable. Separate cold calls, warm small and large batches,
 near-boundary points and repeated edits. Count native decisions and deferrals.
 Include snapshot preparation, allocation and conversion in the total. Check
 single-station dispatch and repeated row validation separately. If constructing
-the bounds dominates, investigate reusing the existing exact work first. Measure
+the bounds dominates, investigate reusing the existing exact work first.
+For surfaces, separate position, gradient and second derivative calls and
+include control net conversion, span search and result preparation. Measure
 peak memory and the complete tripod workflow as well as the projection stage.
 Use the existing [performance and regression criteria](PERFORMANCE_ARCHITECTURE.md).
 If conversion dominates, revisit batch selection before considering any cache

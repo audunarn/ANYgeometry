@@ -128,6 +128,40 @@ def main() -> None:
     if refused.tolist() != [7.0] * 6:
         sys.exit("cover_count wrote before refusing")
 
+    # bspline_surface_evaluate: a rational quarter cylinder (degrees 2 and 1), every order, selected backend = reference.
+    surface_knots_u, surface_knots_v = np.array([0, 0, 0, 1, 1, 1.]), np.array([0, 0, 1, 1.])
+    surface_controls = np.array([[[x, y, z] for z in (0.0, 1.0)] for x, y in ((1.0, 0.0), (1.0, 1.0), (0.0, 1.0))])
+    surface_weights = np.array([[1.0, 1.0], [half, half], [1.0, 1.0]])
+    scaled_surface_weights = np.ldexp(surface_weights, -np.frexp(surface_weights.max())[1])
+    chart = np.column_stack((np.linspace(0.0, 1.0, 9), np.linspace(1.0, 0.0, 9)))
+    surface_ranges = np.array([0.0, 1.0, 0.0, 1.0])
+    for order in (0, 1, 2):
+        expected_surface = np.empty((9, order + 1, 3))
+        reference.bspline_surface_evaluate(2, 1, surface_knots_u, surface_knots_v, surface_controls, scaled_surface_weights,
+                                           chart, surface_ranges, order, expected_surface)
+        surface_values = backend.bspline_surface(2, 1, surface_knots_u, surface_knots_v, surface_controls,
+                                                 scaled_surface_weights, chart, surface_ranges, order)
+        if not np.allclose(surface_values, expected_surface, rtol=0, atol=1e-13):
+            sys.exit(f"bspline_surface_evaluate disagrees with its reference at order {order}")
+        if order == 0 and np.max(np.abs(np.hypot(surface_values[:, 0, 0], surface_values[:, 0, 1]) - 1.0)) > 8 * np.finfo(float).eps:
+            sys.exit("bspline_surface_evaluate quarter cylinder radius error exceeds 8 eps")
+    untouched = np.full((9, 2, 3), 7.0)
+    try:
+        backend.bspline_surface_evaluate(2, 1, surface_knots_u, surface_knots_v, surface_controls, scaled_surface_weights,
+                                         chart + 2.0, surface_ranges, 1, untouched)
+    except ValueError:
+        pass
+    else:
+        sys.exit("bspline_surface_evaluate accepted parameters outside the knot domain")
+    if untouched.tolist() != np.full((9, 2, 3), 7.0).tolist():
+        sys.exit("bspline_surface_evaluate wrote before refusing")
+    from anygeometry.nurbs import NurbsSurface
+    curved = NurbsSurface(2, 1, tuple(surface_knots_u), tuple(surface_knots_v),
+                          tuple(tuple(map(tuple, row)) for row in surface_controls.tolist()),
+                          tuple(map(tuple, surface_weights.tolist())))
+    if not np.allclose(np.hypot(*curved.evaluate_many(chart)[:, :2].T), 1.0, rtol=0, atol=8 * np.finfo(float).eps):
+        sys.exit("NurbsSurface.evaluate_many quarter cylinder radius error exceeds 8 eps")
+
     model = anygeometry.GeometryModel()
     model.add_plate(model.add_points(((0, 0, 0), (2, 0, 0), (2, 1, 0), (0, 1, 0))))
     model.validate_topology()

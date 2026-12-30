@@ -64,6 +64,25 @@ def test_patched_numeric_method_disables_read_context(monkeypatch):
     assert not canonical_material_context()
 
 
+@pytest.mark.parametrize("target", ["chart", "dispatch", "reference", "basis", "kernel"])
+def test_surface_kernel_replacement_disables_material_read(monkeypatch, target):
+    from anygeometry import backend
+    from anygeometry.nurbs import NurbsSurface
+    from anygeometry.reference import surface
+    owner, name = {
+        "chart": (NurbsSurface, "_chart_values"),
+        "dispatch": (backend, "bspline_surface"),
+        "reference": (surface, "_evaluate"),
+        "basis": (surface, "inward_spans"),
+        "kernel": (backend, "bspline_surface_evaluate"),
+    }[target]
+    assert canonical_material_context()
+    with monkeypatch.context() as patch:
+        patch.setattr(owner, name, lambda *args: None)
+        assert not canonical_material_context()
+    assert canonical_material_context()
+
+
 def test_actual_callback_mutation_refused_at_same_frontier():
     model,regions,chords,cells=square_cells()
     support=regions.regions[0].support
