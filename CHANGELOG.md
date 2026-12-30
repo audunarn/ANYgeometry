@@ -16,6 +16,7 @@ All notable user-visible changes to ANYgeometry are documented here.
   - A normal has the point it is taken at as its witness (none before). It is taken at the `(u, v)` middle as before where that is on the face, and
     otherwise at another point of the face. On cylinders and cones the exact normal differs from the old one by up to about 3e-6, the error of the
     difference it was read by.
+- **New:** the MCP server answers the distance to a face, with the mark. It refused it while the number ignored the trim.
 - **New refusals:** `measure` raises `GeometryError` for a distance that is not a finite number (`inf` before), and for the distance to or the
   normal of a face whose trim cannot be sampled, such as a tube closed by rings without a seam against an edge.
 - **Faster, same results:** `plan_intersections(..., reuse=store)` now also remembers the pairs of neighbouring patches of one cylinder,
