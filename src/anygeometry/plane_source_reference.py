@@ -401,8 +401,11 @@ def contains_section_loop(plane, loop, point, tolerance, *, boundary=True):
             true_ends[i] = (a, a), (b, b)
             if _segment_distance2(a, b, world) <= tol2:
                 return boundary
-        elif mixed:
-            true_ends[i] = tuple(tuple(tuple(Q(float(x)) for x in corner) for corner in curve.end_box(end)) for end in (0, 1))
+    # the ends of the section edges after all straight edges: these cost work, which may run out
+    if mixed:
+        true_ends = {i: true_ends[i] if i in true_ends else tuple(
+            tuple(tuple(Q(float(x)) for x in corner) for corner in curve.end_box(end)) for end in (0, 1))
+            for i, curve in enumerate(curves)}
     # the straight pieces first: they are decided exactly, a section edge can stay undecided near its own end
     undecided = False
     for i, (first, _last) in true_ends.items():

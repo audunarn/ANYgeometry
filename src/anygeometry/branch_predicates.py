@@ -1047,7 +1047,8 @@ def attempt(action, charged=lambda result: True):
     failure the caller's Work (counters and value caches) is as if there had been no attempt. The work not charged to
     the caller, of failed attempts and of results that ``charged`` excepts, is bounded by one more budget
     (``extra_boxes``). A nested account (``attempt_scope``: the mesher's station query) does the same, and every
-    account it charges has room for the attempt. Any other work context gets no attempts and answers as
+    account it charges has room for the attempt; an attempt inside its attempt is counted there also when it ends in
+    another error (``counts_errors``). Any other work context gets no attempts and answers as
     without them. ``action`` keeps what it learns to itself: only its result may reach the caller."""
     from collections import ChainMap
     from copy import copy
@@ -1077,6 +1078,10 @@ def attempt(action, charged=lambda result: True):
         result = action() or None
     except PlaneNurbsNotCertified:
         result = None
+    except Exception:
+        if getattr(work, "counts_errors", False):
+            work.max_boxes -= spare - own.max_boxes + min(own.boxes, own.max_boxes)
+        raise
     finally:
         CURRENT_WORK.reset(token)
     failed = result is None or own.denied > 0

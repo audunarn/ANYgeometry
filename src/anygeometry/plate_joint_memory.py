@@ -33,9 +33,9 @@ _PROVEN = ContextVar('anygeometry_proven_plate_joints', default=None)
 
 
 @contextmanager
-def proving_joints_once():
-    """One memory for the operation in progress; a query inside it uses the same one."""
-    if _PROVEN.get() is not None:
+def proving_joints_once(operation=False):
+    """One memory for the operation in progress; a query inside it uses the same one, another operation has its own."""
+    if not operation and _PROVEN.get() is not None:
         yield
         return
     proven = {}

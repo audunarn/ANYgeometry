@@ -91,6 +91,28 @@ def test_a_station_query_inside_a_plain_attempt_gets_no_retry_of_its_own():
         assert attempt(lambda: pytest.fail('nobody would pay')) is None
 
 
+def test_an_error_that_leaves_two_retries_is_counted_with_all_its_work():
+    from anygeometry.branch_predicates import attempt
+
+    def broken():
+        use(4, None)
+        raise KeyError('not a refusal')
+    local = Work(10, 32)
+    local.max_newton_iterations = 8
+    with under(_SamplingWork(local)):
+        for spent in (4, 8):
+            with pytest.raises(KeyError):
+                attempt(lambda: attempt(broken))
+            assert local.extra_boxes == spent and local.boxes == 0
+        assert attempt(lambda: attempt(broken)) is None                         # 2 are left: out of budget before the error
+        assert local.extra_boxes == 10 and local.boxes == 0
+        assert attempt(lambda: pytest.fail('more than one extra budget')) is None
+    plain = Work(10, 32)
+    with under(plain), pytest.raises(KeyError):                                 # outside a station query as before
+        attempt(lambda: attempt(broken))
+    assert plain.boxes == getattr(plain, 'extra_boxes', 0) == 0
+
+
 def test_an_error_inside_the_retry_restores_the_account():
     from anygeometry.branch_predicates import attempt
     with prepared_material_boundary_sampling_operation():
@@ -195,6 +217,18 @@ def test_the_order_of_the_edges_does_not_decide_a_contact_with_a_straight_edge()
             assert [contains_section_loop(LEVEL, paths, point, 1e-9, boundary=flag) for flag in (True, False)] == [True, False]
 
 
+def test_a_straight_edge_is_decided_before_the_section_edges_cost_anything(monkeypatch):
+    from anygeometry import support_curves
+    loop, first, last = half_disc(.1, .55, LineRange)
+    middle = tuple((Q(a)+Q(b))/2 for a, b in zip(first[:2], last[:2]))
+    for paths in (loop, loop[::-1]):
+        monkeypatch.setattr(support_curves, '_SECTIONS', type(support_curves._SECTIONS)())        # the arcs are not built yet
+        work = Work(1, 32)
+        with under(work):
+            assert contains_section_loop(LEVEL, paths, middle, 1e-9) is True
+        assert work.boxes == 1
+
+
 def test_an_outline_of_section_edges_alone_keeps_its_answer_at_a_gap():
     loop, _first, _last = half_disc(0., 1., LinePath)
     circle = loop[0].curve
@@ -243,6 +277,19 @@ def test_the_normal_of_the_plane_is_not_rounded_either():
     assert _support_roots(line, plane, 1e-7, lambda: None) == (0.,)
     assert _support_roots(line.subcurve(1, 0), plane, 1e-7, lambda: None) == (1.,)
     assert _support_roots(line, plane, 2e-7, lambda: None) is None
+
+
+def test_a_meeting_point_that_rounds_away_from_the_plane_is_refused():
+    level = Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.))
+    ends = LineRange((0., 0., -1e16), (0., 0., .1))                             # the root 1-1e-17 rounds to the end
+    assert _support_roots(ends, level, .2, lambda: None) == (1.,)
+    skew = Plane((0., 0., 0.), (3., -1., 0.), (0., 7., -3.))                    # 3x + 9y + 21z = 0
+    third = LineRange((1e9, 0., -1e9/7-1.), (1e9, 0., -1e9/7+1.))               # the place on it is no float
+    for line, plane in ((ends, level), (third, skew), (third.subcurve(1, 0), skew)):
+        with pytest.raises(GeometryError, match='cannot be stored within the tolerance'):
+            _support_roots(line, plane, 1e-9, lambda: None)
+    assert len(_support_roots(third, skew, 1e-6, lambda: None)) == 1
+    assert _support_roots(ends.subcurve(1, 0), level, 1e-9, lambda: None) == (pytest.approx(1e-17),)
 
 
 def test_an_end_is_a_contact_by_its_distance_from_the_plane_and_not_by_the_parameter():
@@ -413,6 +460,20 @@ def test_a_station_operation_proves_a_joint_once_and_charges_it_once(proofs):
     with prepared_material_boundary_sampling_operation():
         assert source_joint(model, vertex, edge) == first                                   # nothing from the last one
     assert len(proofs) == 3
+
+
+def test_an_operation_inside_another_has_a_memory_of_its_own(proofs):
+    from anygeometry._canonical_plate_joint import source_joint
+    model, vertex, edge = deck()
+    with prepared_material_boundary_sampling_operation():
+        with prepared_material_boundary_sampling_operation():
+            source_joint(model, vertex, edge)
+        assert len(proofs) == 1
+        first = source_joint(model, vertex, edge)
+        assert len(proofs) == 2                                                 # nothing from the inner one
+        with prepared_material_boundary_sampling_operation():
+            source_joint(model, vertex, edge)
+        assert len(proofs) == 3 and source_joint(model, vertex, edge) is first and len(proofs) == 3
 
 
 def test_everything_the_proof_reads_is_in_the_key(proofs):

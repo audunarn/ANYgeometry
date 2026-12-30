@@ -1855,7 +1855,7 @@ class _SamplingWork:
         if spare <= 0:
             return None
         own = Work(spare, self.max_depth)
-        own.max_newton_iterations, own.is_attempt = self.max_newton_iterations, True
+        own.max_newton_iterations, own.is_attempt, own.counts_errors = self.max_newton_iterations, True, True
         token = CURRENT_WORK.set(own)
         try:
             result = action() or None
@@ -1938,7 +1938,7 @@ def prepared_material_boundary_sampling_operation(*, qualification=None):
     token = CURRENT_WORK.set(work)
     failure = None
     try:
-        with proving_joints_once():
+        with proving_joints_once(operation=True):
             yield work.max_depth
         if CURRENT_WORK.get() is not work:
             raise GeometryError('boundary sampling operation work context changed')

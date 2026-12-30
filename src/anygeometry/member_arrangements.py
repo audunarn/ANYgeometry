@@ -225,17 +225,23 @@ def _line_range_roots(curve, plane, tolerance):
 
     ``None``: both ends, and so the whole piece, lie within the tolerance of the plane. Otherwise the crossing, or the
     end that comes within the tolerance without crossing. Neither the ends nor the normal may be rounded: far from the
-    origin a rounding of either is larger than the tolerance."""
+    origin a rounding of either is larger than the tolerance. The place that is published is rounded all the same, so
+    it is refused where that takes it further from the plane than the tolerance."""
     chart = ExactPlane.from_plane(plane)
     band2 = Fraction(tolerance)**2*exact_dot(chart.normal, chart.normal)
-    start, end = (exact_dot(chart.normal, curve.exact_point(t))-chart.offset() for t in (0, 1))
+    away = lambda point: exact_dot(chart.normal, point)-chart.offset()
+    start, end = (away(curve.exact_point(t)) for t in (0, 1))
     if max(start*start, end*end) <= band2:
         return None
     if start*end <= 0:
-        return (float(start/(start-end)),)
-    if min(start*start, end*end) > band2:
+        root = float(start/(start-end))
+    elif min(start*start, end*end) > band2:
         return ()
-    return (0.,) if abs(start) < abs(end) else (1.,)
+    else:
+        root = 0. if abs(start) < abs(end) else 1.
+    if away([Fraction(float(x)) for x in curve.evaluate(root)])**2 > band2:
+        raise GeometryError('the meeting point of a straight line and a plane cannot be stored within the tolerance')
+    return (root,)
 
 
 def _legacy_cylinder_roots(curve, support, tolerance, check):
