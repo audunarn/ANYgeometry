@@ -576,10 +576,11 @@ def test_a_box_beside_the_polygon_is_not_clear_of_an_edge_that_is_kept():
     face = next(face for face in model.faces.values() if is_plate(face))
     frame, loops = plate_loops(model, face)
     plate = several_plates._Plate(face.id, *plane_equation(face.surface), frame, loops,
-                                  several_plates._slack(model, face, frame, loops), None, [])
+                                  several_plates._slack(model, face, frame, loops, lambda: False), None, [])
     beside = tuple(Q(x) for x in (1., 3.+1.2e-9, .625))                       # on the kept edge
     away = tuple(Q(x) for x in (1., 3.+1e-8, .625))
-    assert not several_plates._plate_clear(plate, beside, beside) and several_plates._plate_clear(plate, away, away)
+    assert not several_plates._plate_clear(plate, beside, beside, lambda: False)
+    assert several_plates._plate_clear(plate, away, away, lambda: False)
 
 
 def test_the_area_of_a_thin_piece_of_the_shell_is_in_its_interval():
@@ -608,7 +609,7 @@ def test_the_area_of_a_thin_piece_of_the_shell_is_in_its_interval():
                 ends.append(pair if use.forward else pair[::-1])
         exact = sum(a[0]*b[1]-a[1]*b[0] for a, b in ends)/2
         for level in (0, 2, 4):
-            low, high = chart_area(model, chart, loop, level, {})
+            low, high = chart_area(model, chart, loop, level, {}, lambda: False)
             assert low <= exact <= high and high-low < 1e-12
         seen.append(abs(float(exact)))
     assert min(seen) == pytest.approx(2.**-20/3, rel=1e-6) and sum(seen) == pytest.approx(1.)
@@ -683,3 +684,33 @@ def test_a_section_between_the_stored_edge_and_the_polygon_is_not_missed(origin)
                              surface=Plane(at(1., 2., .125), (0., 1., 0.), (0., 0., .75)))
     add_plate(model, tuple(at(*point) for point in upright(1.5, (2., 4.), (.703125, .796875))))
     refused_unchanged(model, 'do not join exactly')
+
+
+@pytest.mark.parametrize('stop', ('limit', 'cancelled'))
+def test_every_comparison_of_two_plate_edges_is_counted_and_can_be_cancelled(monkeypatch, stop):
+    """Two leaning plates with 32 edges each: 1024 pairs of edges, 64 comparisons of an edge with the other plate."""
+    from anygeometry import several_plates
+    model, _shell, _plates = frames((), sheets='none')
+    for gap in (.5, 1.):
+        ring = [(gap+y, y, z) for y, z in (
+            *((-1.+3*i/8, .125) for i in range(8)), *((2., .125+.75*i/8) for i in range(8)),
+            *((2.-3*i/8, .875) for i in range(8)), *((-1., .875-.75*i/8) for i in range(8)))]
+        vertices = [model.add_point(*point) for point in ring]
+        model.add_face_from_loop(tuple(OrientedEdge(model.add_line(a, b), True) for a, b in zip(
+            vertices, vertices[1:]+vertices[:1])), surface=Plane((gap, 0., 0.), (1., 1., 0.), (0., 0., 1.)))
+    done, asked, distance = [0], [0], several_plates._segments2
+
+    def counted(*points):
+        done[0] += 1
+        return distance(*points)
+
+    def cancelled():
+        asked[0] = done[0]
+        return done[0] >= 100
+    monkeypatch.setattr(several_plates, '_segments2', counted)
+    if stop == 'limit':
+        refused_unchanged(model, 'predicate budget', replace(CONNECT, max_predicates=400))
+        assert 0 < done[0] < 400
+    else:
+        refused_unchanged(model, 'cancelled', replace(CONNECT, cancellation_check=cancelled))
+        assert done[0] == asked[0] == 100

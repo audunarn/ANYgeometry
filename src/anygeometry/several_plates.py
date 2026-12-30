@@ -84,7 +84,7 @@ class _Block:
 # ---------------------------------------------------------------------------------------------- the plates
 
 
-def _slack(model, face, frame, loops):
+def _slack(model, face, frame, loops, check):
     """How far the stored edges and vertices of a plate can be from the polygon ``loops``, which joins the start points
     of the edges in the plate's plane. An edge kept from an earlier cut can end beside the start of the next one."""
     from .line_ranges import LineRange
@@ -92,6 +92,7 @@ def _slack(model, face, frame, loops):
     for loop, corners in zip((face.loop, *face.holes), loops):
         placed = [tuple(frame.world(*uv)) for uv in corners]
         for use, first, last in zip(loop, placed, placed[1:]+placed[:1]):
+            check()
             edge = model.edges[use.edge]
             ends = [_exact(model.vertex_position(vertex)) for vertex in (edge.start, edge.end)]
             near = list(zip(ends, (first, last) if use.forward else (last, first)))
@@ -133,7 +134,8 @@ def _plate_record(model, face_id, support, qualification, check):
         raise GeometryError('bounded section component budget or coincident support refused')
     frame, loops = plate_loops(model, face)
     curves = [PlaneNurbsCurve.from_plane(face.surface, support, i) for i in range(len(section.paths))]
-    plate = _Plate(face_id, *plane_equation(face.surface), frame, loops, _slack(model, face, frame, loops), section, curves)
+    plate = _Plate(face_id, *plane_equation(face.surface), frame, loops, _slack(model, face, frame, loops, check),
+                   section, curves)
     if not _edges_join(model, face, frame):
         _require_clear_of_section(plate, check)
     for i, curve in enumerate(curves):
@@ -179,9 +181,10 @@ def _world_edges(plate):
     return [(a, b) for loop in loops for a, b in zip(loop, loop[1:]+loop[:1])]
 
 
-def require_plates_apart(first, second, tolerance):
+def require_plates_apart(first, second, tolerance, check):
     """Refuse two plates that touch, cross or come within the tolerance of each other. Exact, on the plates' material:
-    the distance of the polygons must be larger than the tolerance and what the stored boundaries can be beside them."""
+    the distance of the polygons must be larger than the tolerance and what the stored boundaries can be beside them.
+    ``check()`` is asked before each comparison of an edge with the other plate or with one of its edges."""
     from .exact_predicates import Outcome
     from .planar_exact import clip_line_to_region, point_in_region
     n, m = first.normal, second.normal
@@ -200,6 +203,7 @@ def require_plates_apart(first, second, tolerance):
         def inside(point):
             return point_in_region(other.frame.uv(point), other.loops) is not Outcome.BELOW
         for a, b in own:
+            check()
             at, to = _dot(other.normal, a)-other.offset, _dot(other.normal, b)-other.offset
             if at == to == 0:
                 start, stop = other.frame.uv(a), other.frame.uv(b)
@@ -210,11 +214,13 @@ def require_plates_apart(first, second, tolerance):
             if meet or at*at <= limit*size and inside(a):
                 raise SeveralPlatesRefused('plates that touch or cross each other are not yet cut against a NURBS face in '
                                            'one call')
-    if any(_segments2(*one, *other) <= limit for one in edges[0] for other in edges[1]):
-        raise SeveralPlatesRefused('plates that touch or cross each other are not yet cut against a NURBS face in one call')
+    for one, other in product(*edges):
+        check()
+        if _segments2(*one, *other) <= limit:
+            raise SeveralPlatesRefused('plates that touch or cross each other are not yet cut against a NURBS face in one call')
 
 
-def _plate_clear(plate, lower, upper):
+def _plate_clear(plate, lower, upper, check):
     """Whether the box is certified clear of the plate's material."""
     from .exact_predicates import Outcome
     from .planar_exact import point_in_region
@@ -224,7 +230,8 @@ def _plate_clear(plate, lower, upper):
     if min(heights) > 0 or max(heights) < 0:
         return True
     box = _box(plate.frame, (lower, upper))
-    return (all(_line_box_clear(a, b, box) for loop in plate.loops for a, b in zip(loop, loop[1:]+loop[:1]))
+    return (not any(check() or not _line_box_clear(a, b, box)
+                    for loop in plate.loops for a, b in zip(loop, loop[1:]+loop[:1]))
             and point_in_region(tuple((lo+hi)/2 for lo, hi in box), plate.loops) is Outcome.BELOW)
 
 
@@ -503,7 +510,7 @@ def _certify_neighbourhoods(model, parent, trims, cut, plates, events, tolerance
         check()
         lower, upper = boxes[key]
         others = [plate for plate in plates if plate is not event.plate or event.trim is not None]
-        if not all(_plate_clear(plate, lower, upper) for plate in others):
+        if not all(_plate_clear(plate, lower, upper, check) for plate in others):
             raise SeveralPlatesRefused('a plate is not certified clear of a crossing of another edge or plate')
         for plate in cut:
             for path, curve in enumerate(plate.curves):
@@ -514,6 +521,7 @@ def _certify_neighbourhoods(model, parent, trims, cut, plates, events, tolerance
                     raise SeveralPlatesRefused('a crossing is not certified clear of another section curve')
             for path, curve in enumerate(plate.curves):
                 for t in curve.breakpoints():
+                    check()
                     low, high = map(_exact, _certified_world_bounds(curve, t, t))
                     if _boxes_meet((lower, upper), (low, high)):
                         raise SeveralPlatesRefused('a crossing is not certified clear of a joint of a section curve')
@@ -672,7 +680,7 @@ def _segments_area(ends):
     return sum(a[0]*b[1]-a[1]*b[0] for a, b in ends)/2
 
 
-def chart_area(model, chart, loop, level, known):
+def chart_area(model, chart, loop, level, known, check):
     """An interval that holds what the edges of a loop on the NURBS face add to its signed area in the chart.
 
     In rational numbers, no rounding. A section curve is taken in pieces, each a graph over one chart direction: the area
@@ -684,6 +692,7 @@ def chart_area(model, chart, loop, level, known):
     from .support_curves import PlaneNurbsCurve
     low = high = Q(0)
     for use in loop:
+        check()
         curve = model.edges[use.edge].curve
         if not isinstance(curve, PlaneNurbsCurve):
             ends = tuple(tuple(curve.pcurve.exact_point(t)) for t in (0, 1))
@@ -695,6 +704,7 @@ def chart_area(model, chart, loop, level, known):
             points = [chart.rect(*curve.chart_enclosure(t)) for t in (spans[0][0], *(hi for _lo, hi in spans))]
             least = most = Q(0)
             for (lo, hi), a, b in zip(spans, points, points[1:]):
+                check()
                 chord, beside = sub(mul(a[0], b[1]), mul(a[1], b[0])), _size(_piece_rect(curve, chart, lo, hi))
                 least, most = least+chord[0]/2-beside, most+chord[1]/2+beside
             known[use.edge, level] = least, most
@@ -748,13 +758,14 @@ def _nurbs_pieces(model, parent, cuts, events, check):
         joints = [small[vertex] for use in walk if (vertex := model.oriented_start_vertex(use)) in small
                   and vertex in at_trim]
         for level in (2, 4, 6, 8):
-            found = with_joints(chart_area(model, chart, walk, level, known),
+            found = with_joints(chart_area(model, chart, walk, level, known, check),
                                 [(ends[i-1][1], ends[i][0]) for i in range(len(ends))], joints, (Q(0), Q(0)))
             if found[0] > 0 or found[1] < 0:
                 break
         return found
 
     def contains(outer, walk):
+        check()
         curve, radius = model.edges[walk[0].edge].curve, Q(0)
         if isinstance(curve, PlaneNurbsCurve):
             box = chart.rect(*curve.chart_enclosure(.5))
@@ -770,7 +781,7 @@ def _nurbs_pieces(model, parent, cuts, events, check):
         return answer
     # where the plate's edge meets the curve inside the NURBS face, two pieces of ONE curve end at the same parameter
     at_trim = {event.vertex for event in events if event.trim is not None}
-    source = [chart_area(model, chart, loop, 0, known) for loop in loops]
+    source = [chart_area(model, chart, loop, 0, known, check) for loop in loops]
     total = [sum(row[i] if (sum(row) > 0) == (index == 0) else -row[1-i] for index, row in enumerate(source)) for i in (0, 1)]
     found = pieces(_directed(model, loops, [sum(row) for row in source]), cuts, len(face.holes), total, area, contains, check)
     return _build_face(model, face, found, sum(source[0]) < 0)
@@ -804,6 +815,7 @@ def _plate_pieces(model, plate, cuts, events, check):
         return with_joints(alone, [(ends[i-1][1], ends[i][0]) for i in range(len(ends))], joints, (Q(0), Q(0)))
 
     def contains(outer, walk):
+        check()
         box = _curve_box(model, walk[0].edge, frame, .5, .5)
         _outside_joints(joined.values(), box)
         return _witness_inside(model, outer, box, frame, check)
@@ -842,7 +854,7 @@ def stage_several(model, plate_faces, parents, qualification, check, edge_draft,
     plates = [_plate_record(model, face_id, face.surface, qualification, check) for face_id in plate_faces]
     for first, second in combinations(plates, 2):
         check()
-        require_plates_apart(first, second, tolerance)
+        require_plates_apart(first, second, tolerance, check)
     cut, events, inside = [], {}, {}
     for plate in plates:
         own = dict(_trim_events(plate, trims, check))
