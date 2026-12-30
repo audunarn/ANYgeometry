@@ -12,6 +12,9 @@ All notable user-visible changes to ANYgeometry are documented here.
   such a face past its patch lie outside 0..1 (`face_support_point` of them is the point), and `support` of its trimmed chart is the surface that reaches round
   the outline. **Refused** (`outline_past_patch`): an outline past the tip of the cone or more than once round a partial sweep, a face with another chart than its
   surface, a saved contact inside the face, and outlines whose reach cannot be decided. Faces within their stored patch are decided as before, to the last bit.
+- **Fixed (wrong coordinates):** the contact of a straight member with a flat face that goes on past the unit square of its `Plane`. The point was right, its
+  face parameters were those of the nearest point of the unit square ((1, 1) for (2, 1.5, 0) on unit axes). **Changed result:** they are those of the point, as
+  for an edge. An attachment still holds 0..1, and such a station is still refused with `AttachmentStationMismatch`.
 - **Fixed (refused):** `Cone.local_uv` and `project_to_face` at the tip of a cone whose axis is tilted. The tip lies off the axis by the
   rounding of its coordinates, and the direction of that rounding could not be certified: `the reported turn of the azimuth is not
   certified`. Every azimuth names the tip, so none is asked for there. Points beside the tip are decided as before. **Not changed:** a
