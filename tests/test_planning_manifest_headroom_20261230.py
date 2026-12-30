@@ -2,7 +2,8 @@
 
 The normal worker route records every object that the planner and its workers can reach (``LoadedManifest``) and declines
 when there are more than 120,000. Planning is then still correct, but it runs without worker processes, and only the
-record of the run says so. Main e4300703 needs 98,780 (98,615 without a model; the size of the model does not matter).
+record of the run says so. Main e4300703 needs 98,780 for this plate model (98,615 without a model).
+The record also holds the model's reverse incidence, so it grows with the model: 27 for each member with one axis edge.
 The owner raised the bound from 100,000 to 120,000 on 2026-12-30 (decision 333). This test fails from 108,000 (90 %),
 while there is still time to act.
 """
