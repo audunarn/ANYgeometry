@@ -7,8 +7,9 @@ and tolerances 1e-10 and 1e-12, and checks every accepted value equals ``evaluat
     py -3.14 tools/checked_evaluation_samples.py SET [SHARD NSHARDS] [--tol 1e-10]
 
 SET = ordinary | placed | walls | rotated | adversarial.  Expected at 1e-10 (RESULT.md, reach
-4*sqrt(r_small*tol)): every point accepted except the points proved off a support (rotated 502,
-adversarial 123); ordinary 43648, placed 12896, walls 3200 points all accepted.
+4*sqrt(r_small*tol)): every point accepted: ordinary 43648, placed 12896, walls 3200, rotated 25200,
+adversarial 2656 (before the evaluator was corrected at folds on the base curve, 502 rotated and 123
+adversarial points were proved off a support).
 """
 
 import argparse

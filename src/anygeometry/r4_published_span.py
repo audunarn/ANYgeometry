@@ -37,6 +37,7 @@ from types import MemberDescriptorType
 import numpy as np
 
 from .exact_predicates import Box, _BudgetExhausted, exact
+from .quadric_curves import fold_residue
 
 LIBM_ULPS = 2
 """Stated accuracy of ``math.sin`` / ``math.cos`` in ulp (owner decision 19, platform-tested)."""
@@ -308,6 +309,8 @@ def _root(engine, curve, fs, theta, fold, trig):
         radicals = _sqrt_parts(_discriminant(engine, fs, theta))
     # A product or a halving may underflow to zero: every radical splits again.
     radicals = [part for radical in radicals for part in _parts(radical)]
+    # On a fold chart the evaluator takes ``-.5*(b - sign_b*radical)/a`` instead of ``c/q`` where ``|q|`` is at most this.
+    residue = None if fold is None else fold_residue(fs.scale)
     roots = []
     # sign_b = 1.0 if b >= 0 else -1.0; q = -.5*(b + sign_b*radical). Each case is followed on
     # its own part: b == 0, b > 0 and b < 0; the radical zero or not; q zero (small = 0.0) or not.
@@ -316,7 +319,14 @@ def _root(engine, curve, fs, theta, fold, trig):
         for radical in radicals:
             for q in _parts(_mul(_const(-.5), _add(b_part, _mul(_const(sign), radical)))):
                 if (sign > 0) == (curve.branch > 0):
-                    roots.append(_const(0.0) if q[0] == q[1] == 0 else _div(c, q))
+                    if q[0] == q[1] == 0:
+                        roots.append(_const(0.0))
+                        continue
+                    if residue is not None and max(q[0], -q[1]) <= residue:
+                        roots.append(_div(_mul(_const(-.5), _sub(b_part, _mul(_const(sign), radical))), a))
+                        if max(-q[0], q[1]) <= residue:
+                            continue
+                    roots.append(_div(c, q))
                 else:
                     roots.append(_div(q, a))
     return _hull(*roots)

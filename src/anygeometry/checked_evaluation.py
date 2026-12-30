@@ -25,8 +25,8 @@ What is not promised
 --------------------
 * Nothing about curve points between checked parameters: the promise is only for the points
   actually handed out.  A chord or mesh edge between two checked points is not covered.
-* Nothing about ``evaluate()`` itself, which is unchanged and may return points far off the
-  supports on some fold charts; ``evaluate_checked`` refuses those, it does not repair them.
+* Nothing about ``evaluate()`` itself. A point of it that is far off the supports is refused by
+  ``evaluate_checked``, not repaired.
 * "On the branch piece" is the reach above, not ``tolerance``: past a fold a returned point may
   be up to ``4*sqrt(r_small*tolerance)`` from the piece while within ``tolerance`` of both
   supports.

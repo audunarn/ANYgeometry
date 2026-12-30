@@ -30,6 +30,11 @@ _EPS = float(np.finfo(float).eps)
 _INF = float("inf")
 
 
+def fold_residue(scale):
+    """On a fold chart ``c / q`` is taken only where ``|q|`` exceeds this (``scale``: that of the coefficients)."""
+    return 2.0**-26 * math.sqrt(scale)
+
+
 def _unit_parameters(value):
     try:
         result = np.asarray(value, dtype=float)
@@ -49,13 +54,20 @@ def _affine(value):
     return matrix
 
 
-def _quadratic_root(a, b, c, radical, branch):
-    """``(-b + branch*radical)/(2a)`` without cancellation (and finite where ``a`` vanishes)."""
+def _quadratic_root(a, b, c, radical, branch, residue=None):
+    """``(-b + branch*radical)/(2a)`` without cancellation (and finite where ``a`` vanishes).
+
+    ``residue`` (:func:`fold_residue`, a fold chart only): a fold on the base curve of the first support has
+    ``b = c = 0``, so ``c / q`` is the ratio of two rounding residues there and the point can be anywhere on the
+    ruling. Where ``|q|`` is that small the direct form is taken; its error is a few ulp of the coefficients.
+    """
     sign_b = np.where(b >= 0, 1.0, -1.0)
     q = -.5 * (b + sign_b * radical)
     with np.errstate(divide="ignore", invalid="ignore"):
         big = q / a
         small = np.where(q != 0, c / q, 0.0)
+        if residue is not None:
+            small = np.where((q != 0) & (a != 0) & (np.abs(q) <= residue), -.5 * (b - sign_b * radical) / a, small)
     plus = np.where(sign_b > 0, small, big)
     minus = np.where(sign_b > 0, big, small)
     return plus if branch > 0 else minus
@@ -235,7 +247,8 @@ class QuadricIntersectionCurve:
             with np.errstate(divide="ignore", invalid="ignore"):
                 return -c / b, np.zeros_like(theta)
         radical = self._radical(fs, theta, anchor, delta, f, side)
-        return _quadratic_root(a, b, c, radical, self.branch), radical
+        return (_quadratic_root(a, b, c, radical, self.branch, None if anchor is None else fold_residue(fs.scale)),
+                radical)
 
     def _evaluate_scalar(self, tau):
         """One point without numpy: the arrangement calls this tens of thousands of times."""
@@ -269,7 +282,10 @@ class QuadricIntersectionCurve:
             sign_b = 1.0 if b >= 0 else -1.0
             q = -.5 * (b + sign_b * radical)
             big = q / a if a != 0.0 else (_INF if q >= 0 else -_INF)
-            small = c / q if q != 0.0 else 0.0
+            if fold and q != 0.0 and a != 0.0 and abs(q) <= fold_residue(fs.scale):
+                small = -.5 * (b - sign_b * radical) / a          # see ``_quadratic_root``
+            else:
+                small = c / q if q != 0.0 else 0.0
             plus, minus = (small, big) if sign_b > 0 else (big, small)
             s = plus if self.branch > 0 else minus
         ct, st = math.cos(theta), math.sin(theta)

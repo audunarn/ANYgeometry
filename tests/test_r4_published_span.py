@@ -1387,3 +1387,34 @@ def test_an_interrupted_closure_check_does_not_poison_the_bind(interrupt):
     assert not AngularLoop.bind(chart, loop)._drop_if_changed()
     assert all(key == "snapshot" or type(key) is not tuple or key[0] != "closed" for key in classifier._memo)
     assert AngularLoop.bind(chart, loop).classify((.5, .125), 1e-9) == "Interior"
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_published_range_follows_the_direct_root_at_a_fold_on_the_base_curve(seed):
+    """Where q is a rounding residue the evaluator of a fold chart takes (-b + branch r)/(2a), and so must its bound."""
+    import numpy as np
+    from fractions import Fraction
+    from anygeometry.exact_predicates import Box, Canonical, _BudgetExhausted
+    from anygeometry.quadric_supports import charts_support
+    from anygeometry.r4_published_span import published_range
+    from anygeometry.r4_quadric_station import fold_branch_enclosure
+
+    q, _ = np.linalg.qr(np.random.default_rng(seed).normal(size=(3, 3)))
+    x, y, z = (q * np.sign(np.linalg.det(q))).T
+    main, branch = Cylinder((0., 0., 0.), tuple(z), tuple(x), 10., 20.), Cylinder(tuple(-20.*x), tuple(x), tuple(y), 2.5, 40.)
+    engine, bounded, enclosed = Canonical(2), 0, 0
+    for curve in charts_support(main, branch).curves:
+        for lo, hi in ((0., 0.), (1., 1.), (0., 2.**-60), (1-2.**-50, 1.), (2.**-40, 2.**-39), (.25, .2500001)):
+            box = Box(Fraction(lo), Fraction(hi))
+            points = [curve.evaluate(float(t)) for t in np.linspace(lo, hi, 9)]
+            for form in (published_range, fold_branch_enclosure):
+                try:
+                    found = form(engine, curve, box)
+                except _BudgetExhausted:
+                    continue                                                # refused, never wrong
+                bounded += 1
+                assert all(side.lo <= Fraction(float(v)) <= side.hi for p in points for v, side in zip(p, found))
+                if lo == hi:
+                    enclosed += 1
+                    assert max(float(side.hi-side.lo) for side in found) < 1e-6
+    assert bounded and enclosed

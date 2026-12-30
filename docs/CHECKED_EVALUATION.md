@@ -11,7 +11,7 @@ fails or cannot be decided raises `CheckedEvaluationRefusal` (a `GeometryError`)
 tolerance, a subclass or another curve type raises a plain `GeometryError`; an error `evaluate()` itself
 raises for a parameter (for example `OverflowError` for `10**1000`) propagates unchanged.
 
-`evaluate()` is unchanged. It is still used for planning and everywhere else; this slice only
+`evaluate()` was not changed by this call. It is still used for planning and everywhere else; this slice only
 adds the checked call (using it where points leave the kernel is a later slice).
 
 ## What is promised
@@ -51,9 +51,10 @@ against the surfaces themselves.
 
 - **Nothing between checked points.** A chord, mesh edge or any curve point at a parameter that
   was not passed to `evaluate_checked` is not covered.
-- Nothing about `evaluate()`: on some fold charts it returns points far off the supports
-  (hundreds of units and more in the rotated sample and the adversarial family). `evaluate_checked`
-  refuses those points; it does not repair them. The evaluator fix is a separate change.
+- Nothing about `evaluate()`. Until December 2026 `QuadricIntersectionCurve.evaluate` returned points far off
+  the supports (hundreds of units and more in the rotated sample and the adversarial family) where a fold lies on
+  the base curve of the first support. It no longer does, and no point of the samples below is off a support any
+  more; that is a measurement, not a promise. `evaluate_checked` refuses such a point; it does not repair it.
 - Past a fold, "on the branch piece" means within `4*sqrt(r_small*tolerance)`, not within
   `tolerance` (the float fold anchor is not the exact fold).
 
@@ -94,8 +95,8 @@ in absolute values), argued in the code but not machine-checked; the branch-piec
 | ordinary | 43648 | 0 | 0 |
 | placed | 12896 | 0 | 0 |
 | walls | 3200 | 0 | 32 (16 curves), `branch_piece` |
-| rotated | 25200 | 502 off a support | 584 off a support |
-| adversarial | 2656 | 123 off a support | 145 off a support |
+| rotated | 25200 | 0 (502 off a support before the evaluator fix) | 0 (584) |
+| adversarial | 2656 | 0 (123 off a support before the evaluator fix) | 0 (145) |
 
 Every accepted value equals `evaluate(t)` bit for bit. The adversarial set had 1888 points in the
 measurement; since PR 86 the cylinder-pair builder also builds 48 curves (8 joints) it refused

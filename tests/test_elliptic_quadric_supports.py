@@ -387,3 +387,57 @@ def test_pipes_in_other_positions_keep_the_topology_valid_and_the_material_conse
     run_plan(model, faces)
     assert model.validate_topology() == () and joint_residual(model) < 1e-12
     assert abs(material_area(model) - before) <= 1e-12 * before
+
+
+# -------------------------------------------------------------------------------- folds on the base curve
+
+
+def _frame(name):
+    if name == "along the axes":
+        return np.eye(3)
+    q, _ = np.linalg.qr(np.random.default_rng(int(name.split()[-1])).normal(size=(3, 3)))
+    return q * np.sign(np.linalg.det(q))
+
+
+def _off(surface, point):
+    """Distance of a point from the pipe (a circular one here), without the engine's own implicit form."""
+    if isinstance(surface, Cylinder):
+        origin, axis, radius = np.asarray(surface.origin), np.asarray(surface.axis), surface.radius
+    else:
+        origin, axis = np.asarray(surface.directrix.center), np.asarray(surface.vector)
+        axis, radius = axis / np.linalg.norm(axis), float(np.linalg.norm(surface.directrix.u_vector))
+    rest = point - origin
+    return abs(float(np.linalg.norm(rest - (rest @ axis) * axis)) - radius)
+
+
+@pytest.mark.parametrize("name", ["along the axes", *(f"turned {seed}" for seed in range(12))])
+@pytest.mark.parametrize("extruded", [False, True])
+def test_a_curve_ends_on_both_pipes_where_its_fold_lies_on_the_base_curve(name, extruded):
+    """A branch pipe centred on the plane the main pipe is drawn in: at the folds B and C of the ruling quadratic both
+    vanish, and the end point was a ratio of two rounding residues, up to 100 m from the pipes."""
+    x, y, z = _frame(name).T
+    start = tuple(math.cos(.3) * x + math.sin(.3) * y)
+    main = (tube((0., 0., 0.), 10., 10., tuple(20. * z), u=x, v=y, v_range=(-1., 1.)) if extruded
+            else Cylinder((0., 0., 0.), tuple(z), start, 10., 20.))
+    branch = Cylinder(tuple(-20. * x), tuple(x), tuple(y), 2.5, 40.)
+    curves = [curve for curve in charts_support(main, branch).curves if curve.parameterization != "linear"]
+    assert curves
+    stations = (0., 1e-17, 1e-12, 1e-9, .5, 1 - 1e-9, 1 - 1e-12, 1 - 2.**-53, 1.)
+    for curve in curves:
+        batch = curve.evaluate(np.asarray(stations))
+        for t, together in zip(stations, batch):
+            for point in (curve.evaluate(t), together):
+                assert max(_off(main, point), _off(branch, point)) < 1e-12
+        lo, hi = curve.bounds()
+        assert np.all(batch >= lo - 1e-9) and np.all(batch <= hi + 1e-9)
+
+
+def test_a_point_away_from_the_residue_keeps_its_bits():
+    """The direct form is taken only where q is a rounding residue; everywhere else the quotient stays."""
+    from anygeometry.quadric_curves import _quadratic_root, fold_residue
+    rng = np.random.default_rng(8)
+    b, radical, a = rng.normal(size=500), rng.random(500), rng.uniform(.1, 3., 500)
+    c = (b * b - radical ** 2) / (4 * a)
+    for branch in (-1, 1):
+        assert np.array_equal(_quadratic_root(a, b, c, radical, branch),
+                              _quadratic_root(a, b, c, radical, branch, fold_residue(3.)))

@@ -4,6 +4,12 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Fixed (wrong coordinates):** the end of an intersection curve on a cylinder, a cone or an extruded wall that lies where the curve turns back
+  (a fold) and on the base curve of the first surface: the circle or profile its lengths are measured from. There the point was calculated as
+  the ratio of two rounding errors and could lie anywhere along the first surface; up to 8 km was measured. Met by `charts_support` with the larger
+  cylinder first, and by a turned elliptic or other extruded pipe crossed by a cylinder centred on its profile plane, about one end in thirty of the
+  random pairs tried. **Changed result:** those ends, and the points right beside them, are now on both surfaces to
+  rounding. All other points keep every bit. The exact proofs that repeat this calculation follow it.
 - **Fixed (error):** a flat plate against a cone or cylinder, where the distance to the curve could not be bounded next to a fold, ended in a
   `TypeError` (`multiple values for keyword argument 'reason'`). It is now the refusal that was meant, `unproved_evaluation`, with
   `cause: fold_distance_unproved` in its details.
@@ -757,7 +763,7 @@ published; the latest release is 0.4.5. The entries below are on main only.
   0.45 ms per point (median, ordinary joints at 1e-10); pass all parameters of an edge in one
   array call. Details: [Checked evaluation](docs/CHECKED_EVALUATION.md).
 
-- Known limit of `evaluate()` (see the checked evaluation entry above): on some fold charts
+- Known limit of `evaluate()` (see the checked evaluation entry above; corrected since, see the top of this list): on some fold charts
   of the intersection curves it returns points far off the supports (hundreds of units and more
   in the repository samples). `evaluate_checked` is the opt-in check: it returns only points it
   has shown to be within the given tolerance of both (unbounded) supports, and raises otherwise.

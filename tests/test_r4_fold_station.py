@@ -194,7 +194,14 @@ def _first_level(function, curve, parameter, **options):
     return None
 
 
-def test_quadric_small_root_is_the_published_c_over_q():
+@pytest.fixture
+def ratio_everywhere(monkeypatch):
+    """The evaluator, and the proofs that follow it, take ``c/q`` also where it is only rounding (``fold_residue``)."""
+    monkeypatch.setattr("anygeometry.quadric_curves.fold_residue", lambda scale: -1.0)
+    monkeypatch.setattr("anygeometry.r4_published_span.fold_residue", lambda scale: -1.0)
+
+
+def test_quadric_small_root_is_the_published_c_over_q(ratio_everywhere):
     """The evaluator takes the small root as c/q with the anchored radical, which is not the root of
     the anchored quadratic. Near the fold of this offset pair they differ by ~1e-7."""
     from anygeometry.quadric_curves import QuadricIntersectionCurve
@@ -220,6 +227,28 @@ def test_quadric_small_root_is_the_published_c_over_q():
         assert _contains(jet[0][2], published(_mp(t)), mp.mpf(10)**-40), t
     ranges = _first_level(fold_branch_enclosure, curve, Box(F(15, 16), F(1)))
     assert ranges is not None and _contains(ranges[2], published(mp.mpf(1)), mp.mpf(10)**-40)
+
+
+@pytest.mark.parametrize("z0", (-1e-10, -1e-9, -1.4e-8, -1.6e-8, -1e-7, -1e-6))
+def test_quadric_small_root_station_follows_the_evaluator_across_fold_residue(z0):
+    """|q| = |z0| at the fold: the direct root up to 2**-26, ``c/q`` above. Station, jet and range follow both."""
+    from anygeometry.quadric_curves import QuadricIntersectionCurve, fold_residue
+    from anygeometry.r4_quadric_station import fold_branch_enclosure, station_from_definition
+
+    curve = QuadricIntersectionCurve(_UNIT, _cylinder((-2, 0, z0), 0.6), 0.0, _FOLD, 1, "right_square")
+    direct = -z0 <= fold_residue(curve.plan().floats().scale)
+    assert direct == (z0 >= -1.4e-8)
+    for t in (F(1), F(1)-F(1, 2**40), F(1)-F(1, 2**27), F(3, 4)):
+        jet = _first_level(station_from_definition, curve, t, second_order=True)
+        assert jet is not None
+        published = curve.evaluate(float(t))
+        assert all(box.lo-F(1, 2**50) <= F(float(v)) <= box.hi+F(1, 2**50) for box, v in zip(jet[0], published)), t
+        if t == 1 and direct:       # the fold of the exact pair is at z0
+            assert abs(float(published[2])-z0) < 1e-15 and jet[0][2].hi-jet[0][2].lo < F(1, 2**60)
+    ranges = _first_level(fold_branch_enclosure, curve, Box(F(1)-F(1, 2**20), F(1)))
+    assert ranges is not None
+    for t in (1.0, 1-2.0**-40, 1-2.0**-27, 1-2.0**-26, 1-2.0**-25, 1-2.0**-20):
+        assert all(box.lo <= F(float(v)) <= box.hi for box, v in zip(ranges, curve.evaluate(t))), t
 
 
 def test_both_sine_right_end_velocity_uses_the_exact_anchor():
@@ -499,7 +528,7 @@ def test_linear_end_with_an_overflowing_float_discriminant_refuses_typed(end):
         assert _first_level(station_from_definition, curve, F(end), second_order=order) is None
 
 
-def test_angular_loop_closure_sees_the_published_gap_at_a_rounded_fold():
+def test_angular_loop_closure_sees_the_published_gap_at_a_rounded_fold(ratio_everywhere):
     """Codex r5 HIGH: the B2 branches meet exactly at the fold (z = -eps), but the scalar
     evaluator publishes z = 0 for branch +1 and -eps for -1, a 9.3e-10 gap. Ranges now include
     the published endpoints, so a 1e-12 band refuses the closure; a 1e-9 band still closes."""
@@ -519,6 +548,24 @@ def test_angular_loop_closure_sees_the_published_gap_at_a_rounded_fold():
     with pytest.raises(Exception, match="angular_loop_closure"):
         AngularLoop.bind(StoredChart.bind(1, chart), loop).classify((.125, .5), 1e-12)
     assert AngularLoop.bind(StoredChart.bind(1, chart), loop).classify((.125, .5), 1e-9) == "Interior"
+
+
+def test_angular_loop_closes_at_a_rounded_fold_that_both_branches_publish():
+    """The pair above as it is evaluated now: both branches publish the fold at z = -eps, there is no gap."""
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.material_arrangement import ArrangementPath
+    from anygeometry.quadric_curves import QuadricIntersectionCurve
+    from anygeometry.r4_angular_loop import AngularLoop
+    from anygeometry.r4_default_ordering import StoredChart
+
+    eps = 2.0**-30
+    support = _general((2, 0, 0, 0, 0, 0, 0, 0, 1), (-1, -0.5, eps), eps*eps)
+    up = QuadricIntersectionCurve(_UNIT, support, 0.0, 0.25, 1, "left_square")
+    down = QuadricIntersectionCurve(_UNIT, support, 0.25, -0.25, -1, "right_square")
+    assert float(up.evaluate(0.0)[2]) == float(down.evaluate(1.0)[2]) == -eps
+    chart = Cylinder((0, 0, -2), (0, 0, 1), (1, 0, 0), 1, 4, 0, 1)
+    loop = tuple(ArrangementPath(c) for c in (up, LinePath(tuple(up.evaluate(1.0)), tuple(down.evaluate(0.0))), down))
+    assert AngularLoop.bind(StoredChart.bind(1, chart), loop).classify((.125, .5), 1e-12) == "Interior"
 
 
 def test_station_certificate_covers_the_scalar_output_and_batch_use_needs_bit_identity():
