@@ -317,7 +317,7 @@ def _small_root_forms(curve, side, delta):
     if low > span*(1+slack):
         return False, True
     anchor = curve.start_angle if side > 0 else curve.start_angle+curve.sweep_angle
-    direct = base_fold(curve.plan().floats(), anchor, curve._side_run(float(side)))
+    direct = base_fold(curve.plan().floats(), anchor)
     return direct, not direct or high > span*(1-slack)
 
 

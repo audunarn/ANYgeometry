@@ -109,8 +109,8 @@ tests with an ambient SDK 1.x fallback do not verify the declared SDK 2.x instal
   CRS metadata are not additional transformations; no CRS reprojection occurs.
 - Coordinate helper availability does not activate a CAD export adapter.
 - `evaluate()` of intersection curves (`CylinderIntersectionCurve`, `QuadricIntersectionCurve`,
-  `BezierQuadricCurve`) carries no promise about the distance to the supports. No point far off them is known
-  since the fold ends of `QuadricIntersectionCurve` were corrected. `evaluate_checked(t, tolerance)` is the
+  `BezierQuadricCurve`) carries no promise about the distance to the supports. The end of a fold on the
+  base curve of a cone, or where the supports are nearly parallel or almost touch, can still be far off them. `evaluate_checked(t, tolerance)` is the
   opt-in check and raises on points it cannot show to be within tolerance; it does not repair them. See
   [checked evaluation](CHECKED_EVALUATION.md).
 - `anygeometry.floating_envelope.build_envelope` does not detect a self-intersecting shell,

@@ -34,27 +34,25 @@ BASE_SPAN = 2.0**-10
 """Angle from a fold on the base curve within which the direct root is taken (:func:`base_fold`)."""
 
 
-def base_fold(fs, anchor, run):
-    """Whether the fold at the angle ``anchor`` lies on the base curve of the first support, the chart's side being ``run``.
+def base_fold(fs, anchor):
+    """Whether the discriminant has a fold at the angle ``anchor`` that lies on the base curve of the first support.
 
     ``b = c = 0`` there, so near it ``c / q`` is the ratio of two rounding residues and the point can be anywhere on
     the ruling. Within ``BASE_SPAN`` of such a fold the evaluator takes ``(-b + branch*radical) / (2a)``, whose error is
-    a few ulp of the coefficients; every proof that follows the evaluator asks here too. It is taken only where the
-    radical has grown enough at the end of the span that both forms agree there up to rounding.
+    a few ulp of the coefficients; every proof that follows the evaluator asks here too. The fold itself decides, not
+    the chart: a chart clipped just before its fold and a double contact keep ``c / q``.
     """
     if fs.size == 0.0:
         return False
-    found = fs.base_folds.get((anchor, run))
+    found = fs.base_folds.get(anchor)
     if found is None:
-        found = False
-        if abs(fs.abc_scalar(anchor)[1]) <= 2.0**-16 * fs.size:
-            span = min(abs(run), BASE_SPAN)
-            delta = math.copysign(span, run)
-            grown = math.sqrt(max(delta * fs.difference_scalar(anchor, delta), 0.0))
-            found = grown >= 2.0**-9 * fs.size * (1.0 if span < abs(run) else span)
+        square, slope = fs.size * fs.size, abs(fs.discriminant_scalar(anchor, 1))
+        # Zero at the fold up to the rounding of the coefficients and of the angle itself (times the slope).
+        found = (abs(fs.abc_scalar(anchor)[1]) <= 2.0**-16 * fs.size and slope >= 2.0**-30 * square
+                 and abs(fs.discriminant_scalar(anchor)) <= 2.0**-45 * (square + slope))
         if len(fs.base_folds) >= 64:
             fs.base_folds.clear()
-        fs.base_folds[anchor, run] = found
+        fs.base_folds[anchor] = found
     return found
 
 
@@ -257,10 +255,6 @@ class QuadricIntersectionCurve:
         return (fs, p0 + c * p1 + s * p2, d0 + c * d1 + s * d2, -s * p1 + c * p2, -s * d1 + c * d2,
                 -c * p1 - s * p2, -c * d1 - s * d2)
 
-    def _side_run(self, side):
-        """The signed angle of one side of a fold chart (half of it with a fold at both ends)."""
-        return side * self.sweep_angle * (.5 if self.parameterization == "both_sine" else 1.0)
-
     def _direct(self, fs, anchor, delta, side):
         """Where an array evaluation takes the direct root (:func:`base_fold`), or ``None``."""
         near = np.abs(delta) <= BASE_SPAN
@@ -268,7 +262,7 @@ class QuadricIntersectionCurve:
             return None
         end = self.start_angle + self.sweep_angle
         found = [near & (np.asarray(side) == way) for way, angle in ((1.0, self.start_angle), (-1.0, end))
-                 if np.any(near & (np.asarray(side) == way)) and base_fold(fs, angle, self._side_run(way))]
+                 if np.any(near & (np.asarray(side) == way)) and base_fold(fs, angle)]
         return np.logical_or.reduce(found) if found else None
 
     def _radical(self, fs, theta, anchor, delta, f, side):
@@ -319,7 +313,7 @@ class QuadricIntersectionCurve:
             big = q / a if a != 0.0 else (_INF if q >= 0 else -_INF)
             if q == 0.0:
                 small = 0.0
-            elif fold and abs(delta) <= BASE_SPAN and base_fold(fs, anchor, self._side_run(side)):
+            elif fold and abs(delta) <= BASE_SPAN and base_fold(fs, anchor):
                 small = -.5 * (b - sign_b * radical) / a
             else:
                 small = c / q
@@ -707,8 +701,8 @@ def _piece_enclosure(curve, tau_lo, tau_hi):
                 f2 = (f_iv[0] * f_iv[0], f_iv[1] * f_iv[1])
                 d_vals = sorted((side * sweep * f2[0], side * sweep * f2[1]))
                 d_lo, d_hi = (min(0.0, d_vals[0]), max(0.0, d_vals[1])) if f_iv[0] <= 0 else (d_vals[0], d_vals[1])
-                near = min(abs(v) for v in d_vals) <= BASE_SPAN and base_fold(fs, anchor, curve._side_run(side))
-                forms |= {near, near and max(abs(v) for v in d_vals) <= BASE_SPAN}
+                near = min(abs(v) for v in d_vals) <= BASE_SPAN * (1 + 8 * _EPS) and base_fold(fs, anchor)
+                forms |= {near, near and max(abs(v) for v in d_vals) <= BASE_SPAN * (1 - 8 * _EPS)}
                 h_iv = _difference_interval(fs, anchor, d_lo, d_hi)
                 inner = _iscale(h_iv, side * sweep)
                 piece = _imul(f_iv, (math.sqrt(max(inner[0], 0.0)), math.sqrt(max(inner[1], 0.0))))

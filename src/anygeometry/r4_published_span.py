@@ -312,7 +312,7 @@ def _root(engine, curve, fs, theta, fold, trig):
     # Within BASE_SPAN of a fold on the base curve the evaluator takes -.5*(b - sign_b*radical)/a in the place of c/q.
     direct, quotient = False, True
     if fold is not None and max(delta[0], -delta[1]) <= BASE_SPAN:
-        direct = base_fold(fs, curve.start_angle if side > 0 else curve.start_angle+curve.sweep_angle, curve._side_run(side))
+        direct = base_fold(fs, curve.start_angle if side > 0 else curve.start_angle+curve.sweep_angle)
         quotient = not direct or max(-delta[0], delta[1]) > BASE_SPAN
     roots = []
     # sign_b = 1.0 if b >= 0 else -1.0; q = -.5*(b + sign_b*radical). Each case is followed on

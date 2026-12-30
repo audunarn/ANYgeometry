@@ -197,8 +197,8 @@ def _first_level(function, curve, parameter, **options):
 @pytest.fixture
 def ratio_everywhere(monkeypatch):
     """The evaluator, and the proofs that follow it, take ``c/q`` also where it is only rounding (``base_fold``)."""
-    monkeypatch.setattr("anygeometry.quadric_curves.base_fold", lambda fs, anchor, run: False)
-    monkeypatch.setattr("anygeometry.r4_published_span.base_fold", lambda fs, anchor, run: False)
+    monkeypatch.setattr("anygeometry.quadric_curves.base_fold", lambda fs, anchor: False)
+    monkeypatch.setattr("anygeometry.r4_published_span.base_fold", lambda fs, anchor: False)
 
 
 def test_quadric_small_root_is_the_published_c_over_q(ratio_everywhere):
@@ -236,7 +236,7 @@ def test_quadric_small_root_station_follows_the_evaluator_beside_the_base_curve(
     from anygeometry.r4_quadric_station import fold_branch_enclosure, station_from_definition
 
     curve = QuadricIntersectionCurve(_UNIT, _cylinder((-2, 0, z0), 0.6), 0.0, _FOLD, 1, "right_square")
-    direct = base_fold(curve.plan().floats(), _FOLD, -_FOLD)
+    direct = base_fold(curve.plan().floats(), _FOLD)
     assert direct == (z0 >= -5.38e-6)
     for t in (F(1), F(1)-F(1, 2**40), F(1)-F(1, 2**27), F(3, 4)):
         jet = _first_level(station_from_definition, curve, t, second_order=True)

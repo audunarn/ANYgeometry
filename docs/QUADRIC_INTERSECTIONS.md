@@ -40,8 +40,9 @@ most two, so a branch is `s = (-B +- sqrt(B^2 - 4AC)) / (2A)` (a single rational
   surface) and `parameters_of(point)`.
 * A fold on the base curve of the first support has `b = c = 0`, and `c/q` next to it is the ratio of two rounding
   residues. Within 2^-10 rad of such a fold `evaluate` takes the root as `(-b + branch*radical)/(2a)`
-  (`quadric_curves.base_fold`: `b` at the fold within 2^-16 of the size of the coefficients). Not on a cone, and not where the
-  rulings are nearly parallel to the second support: there `c/q` stays, and such an end point can still be far off.
+  (`quadric_curves.base_fold`: `b` at the fold within 2^-16 of the size of the coefficients, the discriminant zero there to
+  rounding, with a slope). Not on a cone, not where the rulings are nearly parallel to the second support, and not where the
+  supports touch or almost touch (slope below 2^-30 of the size): there `c/q` stays, and such an end point can still be far off.
   `evaluate` carries no promise about the distance to the supports; `evaluate_checked(t, tolerance)` checks each
   returned point and raises on one that is off. See [checked evaluation](CHECKED_EVALUATION.md).
 * Known limit (owner decision 244): for a curve on a cone, the exact work reads the stored cone axis as a unit

@@ -440,7 +440,7 @@ def test_a_curve_whose_folds_lie_beside_the_base_curve_keeps_its_bits(height, mo
     curves, stations = charts_support(main, branch).curves, np.linspace(0., 1., 33)
     assert any(curve.parameterization != "linear" for curve in curves)
     points = [(curve.evaluate(stations), [curve.evaluate(float(t)) for t in stations], curve.bounds(0., .25)) for curve in curves]
-    monkeypatch.setattr(module, "base_fold", lambda fs, anchor, run: False)
+    monkeypatch.setattr(module, "base_fold", lambda fs, anchor: False)
     module._cached_bounds.cache_clear()
     for curve, (batch, single, box) in zip(curves, points):
         assert np.array_equal(batch, curve.evaluate(stations)) and np.array_equal(box, curve.bounds(0., .25))
@@ -522,7 +522,7 @@ def test_only_the_points_beside_a_fold_on_the_base_curve_change(monkeypatch):
     curves = [curve for curve in charts_support(main, branch).curves if curve.parameterization != "linear"]
     stations = np.linspace(0., 1., 201)
     new = [curve.evaluate(stations) for curve in curves]
-    monkeypatch.setattr(module, "base_fold", lambda fs, anchor, run: False)
+    monkeypatch.setattr(module, "base_fold", lambda fs, anchor: False)
     changed = 0
     for curve, points in zip(curves, new):
         same = np.all(points == curve.evaluate(stations), axis=1)
@@ -559,3 +559,44 @@ def test_bounds_hold_both_forms_of_a_chart_with_two_different_folds():
         lo, hi = curve.bounds(low, high)
         for t in np.linspace(low, high, 50):
             assert np.all(lo <= curve.evaluate(float(t))) and np.all(curve.evaluate(float(t)) <= hi)
+
+
+def _crossing(centre, start, sweep):
+    """The curves of a unit pipe, ``sweep`` of it from ``start``, with a pipe of radius .6 along x through ``centre``."""
+    first = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 4., start, sweep)
+    second = Cylinder((-2., *centre), (1, 0, 0), (0, 1, 0), .6, 4.)
+    return [curve for curve in charts_support(first, second).curves if curve.parameterization != "linear"]
+
+
+def test_a_chart_clipped_just_before_its_fold_keeps_the_quotient():
+    """The patch ends 1.5e-11 rad before the fold: the end point lies on the edge of the patch, not at the fold."""
+    height = -2.**-18
+    curves = _crossing((0., height), 0., math.asin(math.sqrt(.36 - height**2)))
+    ends = [curve.evaluate(1.)[2] for curve in curves if curve.parameterization == "right_square"]
+    assert ends and min(abs(z) for z in ends) < 1e-9
+
+
+def test_bounds_hold_the_first_point_past_the_span():
+    curves = _crossing((0., -2.**-18), float.fromhex("0x1.702cb6d1defd8p-4"), float.fromhex("0x1.1b7363580c80bp-1"))
+    t = float.fromhex("0x1.ea7f03db22d0ep-1")
+    assert curves
+    for curve in curves:
+        for low in (t, *(t + k * 2.**-53 for k in range(-6, 7))):
+            lo, hi = curve.bounds(low, math.nextafter(low, 1.))
+            assert np.all(lo <= curve.evaluate(low)) and np.all(curve.evaluate(low) <= hi)
+
+
+@pytest.mark.parametrize("height", (0., -1e-10))
+def test_nearly_tangent_pipes_and_their_slices_end_at_the_fold(height):
+    """The folds lie 1.4e-4 rad beside the tangent ruling; a slice that keeps the fold keeps its point."""
+    curves = _crossing((.4 - 1e-8, height), -.4, 2.)
+    assert curves
+    for curve in curves:
+        for end in ((1.,) if curve.parameterization == "right_square" else (0., 1.) if curve.parameterization == "both_sine" else (0.,)):
+            point = curve.evaluate(end)
+            assert abs(math.hypot(point[1] - .4 + 1e-8, point[2] - height) - .6) < 1e-14
+            if abs(point[1]) > .5:
+                assert abs(point[2] - height) < 1e-7
+            for cut in (.3, .9, .999):
+                part = curve.subcurve(end, 1 - cut if end == 0. else cut)
+                assert np.max(np.abs(part.evaluate(0.) - point)) < 1e-14
