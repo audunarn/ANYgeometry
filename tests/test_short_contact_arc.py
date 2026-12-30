@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from anygeometry import GeometryModel, apply_intersections, plan_intersections
-from anygeometry.arrangement_geometry import LinePath, point_parameters
+from anygeometry.arrangement_geometry import LinePath, freeze_edge, point_parameters
 from anygeometry.entities import OrientedEdge
 from anygeometry.errors import GeometryError
 from anygeometry.exact_curves import EllipticArc
@@ -115,6 +115,29 @@ def test_a_short_contact_joins_wall_and_plate(options):
         for dip in (3e-8, 1e-7):
             model, walls, plate = wall_and_plate(seed, dip=dip, **options)
             assert joint(model, walls, plate) >= len(walls), (seed, dip)
+
+
+@pytest.mark.parametrize("cone", [False, True])
+def test_a_short_circular_joint_is_one_edge(cone):
+    """The side of a level plate pokes through the middle of a wall. The joint is a circle, which is stored through three
+    points; on a short arc they give another center, or none, and the plate then got an edge of its own on the same place."""
+    for seed in range(3):
+        for dip in (2e-8, 2e-7, 3e-5):
+            model, (wall,), _plate = wall_and_plate(seed, cone=cone)
+            turn, origin = frame(seed)
+            surface = model.faces[wall].surface
+            level, angle = .5, .7
+            reach = 1.3 + (.35 * level / 1.1 if cone else 0.)
+            out, along = (turn @ np.array(v) for v in ((math.cos(angle), math.sin(angle), 0.),
+                                                       (-math.sin(angle), math.cos(angle), 0.)))
+            center = origin + level * turn[:, 2]
+            side = model.add_plate(model.add_points([tuple(map(float, center + x * out + y * along)) for x, y in (
+                (reach - dip, -6.), (9., -6.), (9., 6.), (reach - dip, 6.))]))
+            assert joint(model, (wall,), side) == 1, (seed, dip)
+            shared = [edge for edge in model.edges if {type(model.faces[face].surface)
+                                                       for face in model.faces_using_edge(edge)} == {Plane, type(surface)}]
+            middle = turn.T @ (freeze_edge(model, shared[0]).evaluate(.5) - origin)
+            assert abs(math.hypot(middle[0], middle[1]) - reach) < 1e-8 and abs(middle[2] - level) < 1e-8
 
 
 def test_an_edge_that_joins_nothing_is_refused(monkeypatch):

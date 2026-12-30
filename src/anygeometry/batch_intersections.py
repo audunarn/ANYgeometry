@@ -51,7 +51,7 @@ from .analytic_supports import plane_cylinder_support, cylinder_cylinder_support
 from .arrangement_geometry import (LinePath, BezierPath, freeze_edge,
                                    point_parameters, curve_junctions, _junction_bounds_policy)
 from .entities import EntityRef, OrientedEdge
-from .curves import Straight
+from .curves import DegenerateArcError, Straight, arc_frame
 from .errors import GeometryError
 from .exact_curves import EllipticArc, CylinderIntersectionCurve
 from .extruded_supports import extruded_support
@@ -5089,9 +5089,20 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
                     midpoint = r3.output(r3.Station.on_curve(curve, Fraction(1, 2)), tolerance)
                 else:
                     midpoint = curve.evaluate(.5)
-                via = model.add_point(*midpoint)
-                model.mark_construction_vertices((via,))
-                edge_id = model.add_arc(start, via, end)
+                # The circle through three stored points of a short arc has a rounded center and radius (or none).
+                # Where it is not the circle of the plan, the arc is stored as it is: the other face finds it again.
+                try:
+                    frame = arc_frame(model.vertex_position(start), midpoint, model.vertex_position(end))
+                    stored = _coincident(curve, EllipticArc(frame.center, frame.radius*frame.e1,
+                                                            frame.radius*frame.e2, 0., frame.sweep), .5*model.tolerance.length)
+                except DegenerateArcError:
+                    stored = False
+                if stored:
+                    via = model.add_point(*midpoint)
+                    model.mark_construction_vertices((via,))
+                    edge_id = model.add_arc(start, via, end)
+                else:
+                    edge_id = model.add_curve(start, end, curve)
             else:
                 edge_id = model.add_curve(start, end, curve)
             edge_curves.setdefault(edge_id, freeze_edge(model, edge_id))
