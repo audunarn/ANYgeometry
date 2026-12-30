@@ -1142,6 +1142,41 @@ def test_the_sheet_of_two_patches_is_in_the_key(kind, monkeypatch):
     assert store.report.face_pair == reuse.ReuseCount(pairs, 0, 0)
 
 
+def test_rectangles_that_touch_on_no_common_sheet_are_not_stored(monkeypatch):
+    """Their proof reads the faces of the model. That is noticed also when a handler on the way loses the exception."""
+    from anygeometry import batch_intersections as batch
+    model, faces, _ = _shell("rectangles")
+    store = IntersectionReuse()
+    for lost in (False, True):
+        if lost:
+            real = batch._certified_empty
+
+            def swallowed(*args):
+                try:
+                    return real(*args)
+                except BaseException:
+                    return False
+            monkeypatch.setattr(batch, "_certified_empty", swallowed)
+        for _ in range(2):
+            _same(model, store)
+            assert store.report.face_pair == reuse.ReuseCount(0, len(faces), 0)
+
+
+def test_a_joined_sheet_leaves_the_other_pairs_stored():
+    model, faces, _ = _shell("pipe")
+    plates = [_plate(model, (-3, -3, z), (3, -3, z), (3, 3, z), (-3, 3, z)) for z in (-.3, .4)]
+    store = IntersectionReuse()
+    _same(model, store)
+    pairs = store.report.face_pair.calculated
+    model.add_sheet(plates)
+    _same(model, store)
+    assert store.report.face_pair == reuse.ReuseCount(pairs, 0, 0)
+    model.add_sheet(faces)
+    _same(model, store)
+    count = store.report.face_pair
+    assert count.calculated == len(faces) and count.reused == pairs - len(faces) > 0
+
+
 def test_an_overlap_on_one_shell_is_refused_every_time():
     model, faces, _ = _shell("pipe")
     model._put_entity("face", replace(model.faces[faces[0]], id=max(model.faces) + 1))
@@ -1403,7 +1438,9 @@ def test_curve_provenance_is_in_the_key():
 def test_the_pair_step_reads_nothing_of_the_model_but_its_tolerance_and_the_sheet():
     view = reuse._PairModel(GeometryModel(), True)
     assert view.tolerance == TolerancePolicy() and view.one_sheet and not view.touched
-    for read in (lambda: view.faces, lambda: getattr(view, "x", None), lambda: hasattr(view, "sheets")):
+    assert not reuse._PairModel(GeometryModel(), False).one_sheet
+    view = reuse._PairModel(GeometryModel())                                     # the key does not hold it
+    for read in (lambda: view.one_sheet, lambda: view.faces, lambda: getattr(view, "x", None), lambda: hasattr(view, "sheets")):
         view.touched = False
         with pytest.raises(reuse._OutsideKey):
             read()

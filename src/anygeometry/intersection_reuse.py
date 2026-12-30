@@ -42,10 +42,11 @@ Hidden inputs, one by one:
   supports.
 * Cones, extruded supports and Bezier paths: all their attributes are encoded, but for the inversion tables of a Bezier
   directrix, which follow from its control points (:func:`_record_types`).
-* Model content: the pair step sees only the tolerance policy and whether the two faces are on one sheet, which is part
-  of its key (:class:`_PairModel`); a pair that asks for more (two flat plates in one plane, two rectangles on one
-  cylinder that touch and are on different sheets) is calculated with the model and not stored. The other three
-  steps get no model.
+* Model content: the pair step sees only the tolerance policy and, for two cylinders, two cones or two extrusions,
+  whether the faces are on one sheet, which is then part of the key (:class:`_PairModel`). That is all that patches
+  side by side on one such surface need, so these pairs are stored. A pair that asks for more is calculated with the
+  model and not stored: two flat plates in one plane, and two native rectangles of one cylinder that touch and are not
+  on one sheet (their proof reads the faces and loops of the model). The other three steps get no model.
 * The kernel's plan caches (``quadric_algebra._cached_plan`` and ``branch_algebra._cached_poly_plan``, 512 entries of
   the process each): their keys hold the bits of the supports, so a plan has no value of an equal pair met earlier. But
   the cuts of one plate with the patches of a pipe or cone hold ONE quadric object from them, and the bytes of a plan
@@ -496,13 +497,20 @@ class _OutsideKey(BaseException):
 class _PairModel:
     """The model as the pair step's key knows it. Reading anything else ends the attempt; ``touched`` tells it even
     if the exception is lost. The policy is read from the model each time: a callback can replace it. ``one_sheet``
-    is whether the two faces are on one sheet, as it is in the key."""
-    __slots__ = ("_model", "one_sheet", "touched")
+    is what the key says: whether the two faces are on one sheet, or None where the key does not hold it."""
+    __slots__ = ("_model", "_one_sheet", "touched")
 
-    def __init__(self, model, one_sheet):
+    def __init__(self, model, one_sheet=None):
         self._model = model
-        self.one_sheet = one_sheet
+        self._one_sheet = one_sheet
         self.touched = False
+
+    @property
+    def one_sheet(self):
+        if self._one_sheet is None:
+            self.touched = True
+            raise _OutsideKey("one_sheet")
+        return self._one_sheet
 
     tolerance = property(lambda self: self._model.tolerance)
 
@@ -947,15 +955,18 @@ class _Session:
         """(curves, points) of two faces; ``calculate(source, points)`` returns the curves and appends the points."""
         from .batch_intersections import _on_one_sheet
         from .runtime_diagnostics import _planning_transaction, _publish_planning
+        from .surfaces import Cone, Cylinder, ExtrudedSurface
         (one, own), (two, other) = self._domain(first), self._domain(second)
         key = None
-        one_sheet = _on_one_sheet(model, first, second)
+        # Only for these pairs: a sheet that is joined leaves the stored steps of all others valid.
+        one_sheet = (_on_one_sheet(model, first, second) if type(first.support) is type(second.support)
+                     and type(first.support) in (Cylinder, Cone, ExtrudedSurface) else None)
         if one is not None and two is not None:
             shared = sorted((own.places[item], other.places[item]) for item in own.places.keys() & other.places.keys())
             try:
                 key = self._key("face_pair", first=one, second=two, shared=_text(shared), tolerance=_number(tolerance),
                                 face_tolerances=b"".join(map(_number, face_tolerances)),
-                                one_sheet=b"1" if one_sheet else b"0")
+                                one_sheet=b"" if one_sheet is None else b"01"[one_sheet:one_sheet + 1])
             except _Unaudited:
                 pass
         audited = [False]
