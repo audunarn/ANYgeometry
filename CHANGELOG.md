@@ -29,6 +29,11 @@ All notable user-visible changes to ANYgeometry are documented here.
   within the unit square of their `Plane` have the same answers to the last bit.
 - **Fixed (wrong answer):** `face_normal` at `u` or `v` above 1 pointed to the other side of the face: its difference step turned back to 1.
   Such coordinates name points of a face that goes on past the unit square of its surface. Within 0..1 nothing changes.
+- **Faster, same results:** `plan_intersections` and `apply_intersections` with a NURBS face. One call looked at every face again
+  each time it looked at the model, up to 64 times. A face that was found valid is now not checked again in the same call, as long as
+  the face, its edges, their end points, the tolerance and the work limits are the same. One frame in a 12 x 6 m shell takes about
+  half of the time. A call that was refused only because these repeated checks used up its work limit can now pass. `plan_imprint`,
+  queries, calls with two NURBS faces and calls without a NURBS face are unchanged.
 - **Faster, same results:** `project_to_face` and `project_to_face_many` on trimmed `Cylinder` and `Cone` faces whose
   edges are cut by a cylinder, a cone or a plane. Each point was decided by an exact walk along the whole boundary, 17 to
   190 ms per call. The pieces of the boundary that the walk halves are now kept with the face, with outward-rounded bounds,

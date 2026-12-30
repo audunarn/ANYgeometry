@@ -5311,7 +5311,7 @@ def plan_imprint(
         # The bounded owner requalifies the literal source definitions.  A
         # caller-supplied query is never geometric authority for publication.
         batch_plan = plan_bounded(geometry, tuple(sorted((first_parent, second_parent))),
-                                  normalized_policy, qualified_policy)
+                                  normalized_policy, qualified_policy, check_faces_once=False)
         fresh = query_intersection(geometry, first_parent, second_parent,
                                    qualification=qualified_policy)
         if not fresh.classified:

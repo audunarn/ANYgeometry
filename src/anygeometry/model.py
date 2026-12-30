@@ -194,7 +194,7 @@ def _snap_chain_local_rounding(parameter: float, bound: Fraction) -> float | Non
 
 
 
-from ._budget_provenance import denial_mark, note_entry
+from ._budget_provenance import FACE_CHECKS, denial_mark, note_entry
 
 
 class NoLocalInverseError(GeometryError):
@@ -2050,7 +2050,9 @@ class GeometryModel:
                             break
                 if not errors:
                     with stored_face_validation(self, identifier):
-                        errors.extend(self._validate_face_geometry(identifier))
+                        checks = FACE_CHECKS.get()
+                        errors.extend(self._validate_face_geometry(identifier) if checks is None
+                                      else checks.problems(self, identifier))
 
         for name in sorted(journal.group_changes):
             for reference in self._groups.get(name, ()):
@@ -5815,7 +5817,9 @@ class GeometryModel:
                 message.startswith(f"face {face_id} ") for message in errors
             ):
                 with stored_face_validation(self, face_id):
-                    errors.extend(self._validate_face_geometry(face_id))
+                    checks = FACE_CHECKS.get()
+                    errors.extend(self._validate_face_geometry(face_id) if checks is None
+                                  else checks.problems(self, face_id))
         keys = self.entity_keys()
         for name, members in sorted(self.groups.items()):
             for reference in sorted(members, key=lambda item: (item.kind, item.id)):
