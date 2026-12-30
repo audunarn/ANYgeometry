@@ -867,6 +867,7 @@ MODULE_KNOWN = names("""
     curves.has_certified_boundary curves.has_in_plane_curves existing_material_preparation.eligible
     existing_material_preparation.neighbour_edges existing_material_preparation.neighbour_groups
     existing_material_preparation.try_plan_existing extruded_supports.extruded_support
+    face_check_memory.checking_faces_once
     face_moments.has_hole_directions face_moments.winding_with_outer in_plane_curves.chart_box
     interchange.face_support_for_interchange interior_edges.validate_interior_edges
     joint_edges.declare_joint_edge material_pair.pair_plan_operands model_transport.capture_model_transfer

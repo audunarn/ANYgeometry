@@ -285,6 +285,8 @@ def _publish_qualified(model, staged, receipt, checksum, *, register=None):
     # Commit frontier: no observer can veto publication or cause a rollback
     # after another subscriber has observed the committed change.
     model._change_hooks = hooks
+    from ._budget_provenance import FACE_CHECKS
+    token = FACE_CHECKS.set(None)           # nor may one see the face checks remembered by this call
     try:
         model._notifying_hooks = True       # inside the try: an interrupt may not leave it set
         from .r4_trim_membership import observing_change
@@ -296,3 +298,4 @@ def _publish_qualified(model, staged, receipt, checksum, *, register=None):
                     continue
     finally:
         model._notifying_hooks = False
+        FACE_CHECKS.reset(token)
