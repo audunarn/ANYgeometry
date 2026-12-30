@@ -282,15 +282,23 @@ def _plate_events(model, plate, tolerance, check):
                 float(sum(root.isolator)/2), carrier=along, position=position)
 
 
+def _grouped(rows, key):
+    """``{key(row): [row, ...]}``, in the order of the rows."""
+    result = {}
+    for row in rows:
+        result.setdefault(key(row), []).append(row)
+    return result
+
+
 def _stations(plate, path, events):
-    """``[(parameter, key, interval)]`` along one section curve: its events and arc joints, certified apart."""
+    """``[(parameter, key, interval)]`` along one section curve: its ``events`` (key, event) and arc joints, certified
+    apart."""
     count = len(plate.section.paths[path].arcs)
     closed = plate.section.paths[path].closed
     rows = [(Q(0), ('arc', plate.face, path, 0), (Q(0), Q(0))),
             (Q(1), ('arc', plate.face, path, 0 if closed else count), (Q(1), Q(1)))]
     rows += [(Q(t), ('arc', plate.face, path, k+1), (Q(t), Q(t))) for k, t in enumerate(plate.curves[path].breakpoints())]
-    rows += [(Q(event.parameter), key, event.on) for key, event in events.items()
-             if event.plate is plate and event.path == path]
+    rows += [(Q(event.parameter), key, event.on) for key, event in events]
     rows.sort(key=lambda row: (row[2], row[1][0] == 'arc'))
     result = []
     for row in rows:
@@ -309,8 +317,9 @@ def _material_blocks(model, face, plate, events, check):
     from .nurbs_plane_arrangement import _inside
     from .nurbs_section_faces import _Chart, _corners
     chart, loops = _Chart(face.surface), (face.loop, *face.holes)
+    on_path = _grouped(events.items(), lambda row: row[1].path)
     for path, curve in enumerate(plate.curves):
-        rows, before = _stations(plate, path, events), None
+        rows, before = _stations(plate, path, on_path.get(path, ())), None
         found = []
         for (_lo, start, first), (_hi, end, last) in zip(rows, rows[1:]):
             check()
@@ -341,11 +350,12 @@ def _in_plate(plate, blocks, events, check):
         lo = events[block.start].on[1] if block.start in events else block.lo
         hi = events[block.end].on[0] if block.end in events else block.hi
         # the interval of a crossing with the NURBS face's edge holds no crossing with the plate's edges
-        if _gap_inside(plate.ledgers[block.path], plate.curves[block.path], plate.frame, plate.loops, lo, hi, check,
-                       each=check):
+        found = bool(_gap_inside(plate.ledgers[block.path], plate.curves[block.path], plate.frame, plate.loops, lo, hi,
+                                 check, each=check))
+        if found:
             inside.append(block)
         for key in (block.start, block.end):
-            ends.setdefault(key, []).append(block in inside)
+            ends.setdefault(key, []).append(found)
     for key, sides in ends.items():
         if key[0] == 'plate' and (len(sides) != 2 or sides[0] == sides[1]):
             raise GeometryError('a plate-boundary station does not change the inside/outside status')
@@ -507,6 +517,7 @@ def _certify_neighbourhoods(model, parent, trims, cut, plates, events, tolerance
             raise SeveralPlatesRefused('a plate is not certified clear of a crossing of another edge or plate')
         for plate in cut:
             for path, curve in enumerate(plate.curves):
+                check()
                 own = plate is event.plate
                 if own and (path == event.path or event.trim is None):
                     continue
@@ -538,9 +549,9 @@ def _certify_cuts_apart(cut, check):
     runs = []
     for plate in cut:
         chart = _Chart(plate.curves[0].surface)
-        for path in sorted({block.path for block in plate.blocks}):
+        for path, blocks in sorted(_grouped(plate.blocks, lambda block: block.path).items()):
             curve, spans = plate.curves[path], []
-            for block in (block for block in plate.blocks if block.path == path):
+            for block in blocks:
                 if spans and spans[-1][1] == block.lo:
                     spans[-1] = spans[-1][0], block.hi
                 else:
@@ -550,9 +561,9 @@ def _certify_cuts_apart(cut, check):
                 piece = curve.subcurve(float(lo), float(hi))
                 runs.append((plate, piece, _piece_rect(piece, chart, 0., 1.)))
     for (first, one, rect), (second, other, box) in combinations(runs, 2):
+        check()
         if first is second:
             continue                                    # the paths of one regular section do not meet
-        check()
         if _rect_gap2(rect, box) > 0:
             continue
         try:
@@ -568,7 +579,7 @@ def _certify_cuts_apart(cut, check):
 # ---------------------------------------------------------------------------------------------- the build
 
 
-def _split_trim(model, edge_id, rows, edge_draft, source_draft):
+def _split_trim(model, edge_id, rows, edge_draft, source_draft, check):
     """Split one edge of the NURBS face at its events, as ``fragment_nurbs_plane`` does. ``[(edge, start, end)]``."""
     from .edge_subcurve_preimages import _edge_ancestry_definition, _record_edge_subcurve_split
     from .prepared_material_source_transfer import _before_edge_partition_split, _record_edge_partition_split
@@ -576,6 +587,7 @@ def _split_trim(model, edge_id, rows, edge_draft, source_draft):
     rows = sorted(rows, key=lambda event: event.along)
     current, previous, result = edge_id, Q(0), []
     for index, event in enumerate(rows):
+        check()
         parameter = sum(event.along)/2
         local = float((parameter-previous)/(1-previous))
         if not 0 < local < 1:
@@ -601,16 +613,17 @@ def _split_trim(model, edge_id, rows, edge_draft, source_draft):
     return [*result, current]
 
 
-def _split_plate_edges(model, events, edge_draft, source_draft):
+def _split_plate_edges(model, events, edge_draft, source_draft, check):
     """Split the plates' edges at their stations. ``{edge: its pieces}``."""
     from .bounded_cut_cells import split_edge_at_vertex
     result = {}
-    for edge_id in sorted({event.edge for event in events}):
-        rows = sorted((event for event in events if event.edge == edge_id), key=lambda event: event.carrier)
+    for edge_id, rows in sorted(_grouped(events, lambda event: event.edge).items()):
+        rows = sorted(rows, key=lambda event: event.carrier)
         if any(a.along[1] >= b.along[0] for a, b in zip(rows, rows[1:])):
             raise GeometryError('plate-edge stations are not separated along their edge')
         current, previous, done = edge_id, Q(0), []
         for event in rows:
+            check()
             local = (event.carrier-previous)/(1-previous)
             if not 0 < local < 1:
                 raise GeometryError('certified plate station is not interior to its plate edge')
@@ -868,10 +881,12 @@ def stage_several(model, plate_faces, parents, qualification, check, edge_draft,
     events = {key: event for key, event in events.items() if key in used}
 
     tol, known = Q(float(tolerance)), {}
+    on_trim = _grouped((event for event in events.values() if event.trim is not None), lambda event: event.edge)
+    on_plate_edge = _grouped((event for event in events.values() if event.trim is None), lambda event: event.plate.face)
     for edge in trims:
-        rows = [event for event in events.values() if event.trim is not None and event.edge == edge]
+        rows = on_trim.get(edge, [])
         if rows:
-            _split_trim(model, edge, rows, edge_draft, source_draft)
+            _split_trim(model, edge, rows, edge_draft, source_draft, check)
         for event in rows:
             lower, upper = _grown(event, tol)
             if not all(lo <= x <= hi for x, lo, hi in zip(_exact(model.vertex_position(event.vertex)), lower, upper)):
@@ -886,6 +901,7 @@ def stage_several(model, plate_faces, parents, qualification, check, edge_draft,
         vertices[key] = event.vertex
     physical, auxiliary, on_face, on_plate = [], [], [], {}
     for plate in cut:
+        cuts = {(block.path, block.start, block.end) for block in inside[plate.face]}
         sheets = bool(model._face_structural_uses.get(plate.face) or model._face_structural_uses.get(parent))
         for block in plate.blocks:
             check()
@@ -896,7 +912,7 @@ def stage_several(model, plate_faces, parents, qualification, check, edge_draft,
             edge = model.add_curve(vertices[block.start], vertices[block.end], curve.subcurve(float(block.lo), float(block.hi)))
             _mark_generated_edges(source_draft, (edge,))
             made = [edge]
-            if block in inside[plate.face]:
+            if (block.path, block.start, block.end) in cuts:
                 if sheets and block.start[0] == block.end[0] == 'plate' and block.start[3] == block.end[3]:
                     made = list(split_generated_edge(model, edge, source_draft))  # a loop of a sheet needs three edges
                 physical += made
@@ -906,13 +922,14 @@ def stage_several(model, plate_faces, parents, qualification, check, edge_draft,
             on_face += made
         if len(physical)+len(auxiliary) > qualification.max_trace_segments:
             raise GeometryError('plane split trace qualification budget exhausted')
-    _split_plate_edges(model, [event for event in events.values() if event.trim is None], edge_draft, source_draft)
+    _split_plate_edges(model, [event for event in events.values() if event.trim is None], edge_draft, source_draft,
+                       check)
 
     def ends(edges):
         return [(edge, model.edges[edge].start, model.edges[edge].end) for edge in edges]
     mappings = [(parent, _nurbs_pieces(model, parent, ends(on_face), list(events.values()), check))]
     for plate in plates:
-        own = [event for event in events.values() if event.plate is plate and event.trim is None]
-        mappings.append((plate.face, _plate_pieces(model, plate, ends(on_plate[plate.face]), own, check)
-                         if plate in cut else (plate.face,)))
+        mappings.append((plate.face, _plate_pieces(model, plate, ends(on_plate[plate.face]),
+                                                   on_plate_edge.get(plate.face, []), check)
+                         if inside[plate.face] else (plate.face,)))
     return mappings, tuple(physical), tuple(auxiliary)

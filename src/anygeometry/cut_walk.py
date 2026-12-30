@@ -54,10 +54,8 @@ def closed_walks(boundary, cuts, order=None, check=lambda: None):
             raise CutWalkRefused('a cut has a loose end inside the face')
         else:
             raise CutWalkRefused('the order of the cuts at a vertex is not certified')
-    following = {}
-    for (edge, forward), (_start, end) in half.items():
-        rays = around[end]
-        following[edge, forward] = rays[rays.index((edge, not forward))-1]
+    before = {ray: rays[i-1] for rays in around.values() for i, ray in enumerate(rays)}     # a ray leaves one vertex only
+    following = {(edge, forward): before[edge, not forward] for edge, forward in half}
     if set(following.values()) != set(half):
         raise CutWalkRefused('a walk leaves the material of the face')
     walks, open_ = [], dict.fromkeys(half)
@@ -77,19 +75,25 @@ def closed_walks(boundary, cuts, order=None, check=lambda: None):
     return walks
 
 
-def _parts(boundary, cuts):
-    """``(edges, vertices, connected parts)`` of the picture."""
-    parent, edges = {}, 0
-
-    def root(vertex):
-        parent.setdefault(vertex, vertex)
-        while parent[vertex] != vertex:
-            vertex = parent[vertex]
-        return vertex
+def _parts(boundary, cuts, check):
+    """``(edges, vertices, connected parts)`` of the picture. ``check()`` is asked at each end of an edge."""
+    beside, seen, parts = {}, set(), 0
     for _edge, start, end in (*boundary, *cuts):
-        edges += 1
-        parent[root(start)] = root(end)
-    return edges, len(parent), sum(vertex == above for vertex, above in parent.items())
+        beside.setdefault(start, []).append(end)
+        beside.setdefault(end, []).append(start)
+    for first in beside:
+        if first in seen:
+            continue
+        parts += 1
+        seen.add(first)
+        waiting = [first]
+        while waiting:
+            for vertex in beside[waiting.pop()]:
+                check()
+                if vertex not in seen:
+                    seen.add(vertex)
+                    waiting.append(vertex)
+    return len(boundary)+len(cuts), len(beside), parts
 
 
 def pieces(boundary, cuts, holes, source_area, area, contains, check, order=None):
@@ -97,7 +101,8 @@ def pieces(boundary, cuts, holes, source_area, area, contains, check, order=None
 
     ``holes``: how many holes the face has. ``area(walk)``: an interval that holds the signed area of the walk, joints
     included (see ``several_plates``). ``source_area``: the same of the whole face. ``contains(outer, walk)``: whether
-    the walk lies inside the other; it raises when that is not certified. ``check()`` is asked at every half edge as it is walked.
+    the walk lies inside the other; it raises when that is not certified. ``check()`` is asked at every half edge as it is
+    walked, and before two walks are compared.
     """
     walks = closed_walks(boundary, cuts, order, check)
     outer, inner, low, high = [], [], 0, 0
@@ -107,16 +112,18 @@ def pieces(boundary, cuts, holes, source_area, area, contains, check, order=None
             raise CutWalkRefused('the direction of a piece is not certified by its area')
         (outer if least > 0 else inner).append(walk)
         low, high = low+least, high+most
-    edges, vertices, parts = _parts(boundary, cuts)
+    edges, vertices, parts = _parts(boundary, cuts, check)
     if len(outer) != edges-vertices+parts-holes or len(inner) != parts-1:
         raise CutWalkRefused("the number of pieces does not agree with Euler's formula")
     if low > source_area[1] or high < source_area[0]:
         raise CutWalkRefused('the areas of the pieces do not add up to the face')
-    owned = [[] for _ in outer]
+    owned, used = [[] for _ in outer], [frozenset(use.edge for use in walk) for walk in outer]
     for walk in inner:
-        edges = {use.edge for use in walk}
-        around = [i for i, other in enumerate(outer)
-                  if {use.edge for use in other} != edges and contains(other, walk)]
+        edges, around = frozenset(use.edge for use in walk), []
+        for i, other in enumerate(outer):
+            check()
+            if used[i] != edges and contains(other, walk):
+                around.append(i)
         if len(around) > 1:
             around = [i for i in around if all(i == j or contains(outer[j], outer[i]) for j in around)]
         if len(around) != 1:

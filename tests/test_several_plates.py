@@ -848,3 +848,32 @@ def test_a_cut_whose_curve_closes_inside_the_shell_goes_round_as_for_one_plate()
             model.remove_face(far)
         pictures.append(picture(model))
     assert pictures[0] == pictures[1]
+
+
+@pytest.mark.parametrize('limit', ('cancelled', 'predicate budget'))
+def test_a_limit_or_a_cancellation_while_the_parts_are_counted(monkeypatch, limit):
+    """The check of Euler's formula follows every edge again: it stops at the next one, not after all of them."""
+    from anygeometry import cut_walk
+    model, _shell, _plates = frames((), sheets='none')
+    for x in (.75, 1.5, 2.25, 3.):
+        add_plate(model, upright(x, (-1., 2.), (.125, .875)))
+    count, questions, entered, left = cut_walk._parts, [], [], []
+
+    def noted(*given):
+        entered.append(len(questions))
+        result = count(*given)
+        left.append(len(questions))
+        return result
+    monkeypatch.setattr(cut_walk, '_parts', noted)
+
+    def asked():
+        questions.append(0)
+        return limit == 'cancelled' and bool(entered)
+    policy = replace(CONNECT, cancellation_check=asked)
+    if limit != 'cancelled':
+        plan_intersections(model, tuple(model.handle('face', i) for i in model.faces), policy=policy)
+        assert len(left) == 5 and left[0]-entered[0] > 20                     # the shell, then each plate
+        policy = replace(CONNECT, max_predicates=entered[0]+3)
+        entered.clear(), left.clear(), questions.clear()
+    refused_unchanged(model, limit, policy)
+    assert len(entered) == 1 and not left

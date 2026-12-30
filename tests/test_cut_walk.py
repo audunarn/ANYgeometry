@@ -42,7 +42,7 @@ def test_one_cut_gives_two_pieces_with_the_material_to_the_left():
     found = pieces(SQUARE, [(10, 'h', 'g')], 0, (4, 4), signed({(1, 2, 10, 6): 1, (3, 4, 5, -10): 3}), never,
                    lambda: asked.append(1))
     assert names(outer for outer, _holes in found) == [(1, 2, 10, 6), (3, 4, 5, -10)]
-    assert all(not holes for _outer, holes in found) and len(asked) == 8
+    assert all(not holes for _outer, holes in found) and len(asked) == 8+2*7       # half edges, then ends of edges
 
 
 @pytest.mark.parametrize('forward', itertools.product((True, False), repeat=6))
@@ -181,3 +181,14 @@ def test_the_walk_can_be_stopped_at_every_half_edge(stop):
     assert len(asked) == stop
     asked.clear()
     assert len(closed_walks(boundary, [(9, 0, 2)], check=lambda: asked.append(0))) == 2 and len(asked) == 6
+
+
+@pytest.mark.parametrize('count', (1, 2, 40))
+def test_the_parts_are_counted_with_one_question_at_each_end_of_an_edge(count):
+    """``count`` separate rings of three edges, and a chain of cuts from the first ring to a loose vertex."""
+    from anygeometry.cut_walk import _parts
+    rings = [(None, (ring, i), (ring, (i+1) % 3)) for ring in range(count) for i in range(3)]
+    chain = [(None, (0, i), (0, i+1)) for i in range(2, 2+count)]
+    asked = []
+    found = _parts(rings, chain, lambda: asked.append(0))
+    assert found == (4*count, 4*count, count) and len(asked) == 8*count
