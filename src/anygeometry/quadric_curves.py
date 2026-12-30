@@ -30,19 +30,31 @@ _EPS = float(np.finfo(float).eps)
 _INF = float("inf")
 
 
-def base_fold(fs, anchor):
-    """Whether the fold of a chart at the angle ``anchor`` lies on the base curve of the first support.
+BASE_SPAN = 2.0**-10
+"""Angle from a fold on the base curve within which the direct root is taken (:func:`base_fold`)."""
+
+
+def base_fold(fs, anchor, run):
+    """Whether the fold at the angle ``anchor`` lies on the base curve of the first support, the chart's side being ``run``.
 
     ``b = c = 0`` there, so near it ``c / q`` is the ratio of two rounding residues and the point can be anywhere on
-    the ruling. The evaluator then takes ``(-b + branch*radical) / (2a)`` over the whole side of the chart; its error is
-    a few ulp of the coefficients. One answer for the side: nothing changes along it, and every proof that follows the
-    evaluator asks here.
+    the ruling. Within ``BASE_SPAN`` of such a fold the evaluator takes ``(-b + branch*radical) / (2a)``, whose error is
+    a few ulp of the coefficients; every proof that follows the evaluator asks here too. It is taken only where the
+    radical has grown enough at the end of the span that both forms agree there up to rounding.
     """
-    if fs.base_limit < 0.0:
+    if fs.size == 0.0:
         return False
-    found = fs.base_folds.get(anchor)
+    found = fs.base_folds.get((anchor, run))
     if found is None:
-        found = fs.base_folds[anchor] = abs(fs.abc_scalar(anchor)[1]) <= fs.base_limit
+        found = False
+        if abs(fs.abc_scalar(anchor)[1]) <= 2.0**-16 * fs.size:
+            span = min(abs(run), BASE_SPAN)
+            delta = math.copysign(span, run)
+            grown = math.sqrt(max(delta * fs.difference_scalar(anchor, delta), 0.0))
+            found = grown >= 2.0**-9 * fs.size * (1.0 if span < abs(run) else span)
+        if len(fs.base_folds) >= 64:
+            fs.base_folds.clear()
+        fs.base_folds[anchor, run] = found
     return found
 
 
@@ -65,7 +77,7 @@ def _affine(value):
     return matrix
 
 
-def _quadratic_root(a, b, c, radical, branch, direct=False):
+def _quadratic_root(a, b, c, radical, branch, direct=None):
     """``(-b + branch*radical)/(2a)`` without cancellation (and finite where ``a`` vanishes).
 
     ``direct`` (:func:`base_fold`): where the formula is taken as it stands.
@@ -74,7 +86,9 @@ def _quadratic_root(a, b, c, radical, branch, direct=False):
     q = -.5 * (b + sign_b * radical)
     with np.errstate(divide="ignore", invalid="ignore"):
         big = q / a
-        small = np.where(q != 0, np.where(direct, -.5 * (b - sign_b * radical) / a, c / q), 0.0)
+        small = np.where(q != 0, c / q, 0.0)
+        if direct is not None:
+            small = np.where(direct & (q != 0), -.5 * (b - sign_b * radical) / a, small)
     plus = np.where(sign_b > 0, small, big)
     minus = np.where(sign_b > 0, big, small)
     return plus if branch > 0 else minus
@@ -243,6 +257,20 @@ class QuadricIntersectionCurve:
         return (fs, p0 + c * p1 + s * p2, d0 + c * d1 + s * d2, -s * p1 + c * p2, -s * d1 + c * d2,
                 -c * p1 - s * p2, -c * d1 - s * d2)
 
+    def _side_run(self, side):
+        """The signed angle of one side of a fold chart (half of it with a fold at both ends)."""
+        return side * self.sweep_angle * (.5 if self.parameterization == "both_sine" else 1.0)
+
+    def _direct(self, fs, anchor, delta, side):
+        """Where an array evaluation takes the direct root (:func:`base_fold`), or ``None``."""
+        near = np.abs(delta) <= BASE_SPAN
+        if not np.any(near) or fs.size == 0.0:
+            return None
+        end = self.start_angle + self.sweep_angle
+        found = [near & (np.asarray(side) == way) for way, angle in ((1.0, self.start_angle), (-1.0, end))
+                 if np.any(near & (np.asarray(side) == way)) and base_fold(fs, angle, self._side_run(way))]
+        return np.logical_or.reduce(found) if found else None
+
     def _radical(self, fs, theta, anchor, delta, f, side):
         if anchor is None:
             return np.sqrt(np.maximum(fs.discriminant(theta), 0.0))
@@ -254,8 +282,7 @@ class QuadricIntersectionCurve:
             with np.errstate(divide="ignore", invalid="ignore"):
                 return -c / b, np.zeros_like(theta)
         radical = self._radical(fs, theta, anchor, delta, f, side)
-        direct = anchor is not None and np.where(np.asarray(side) > 0, base_fold(fs, self.start_angle),
-                                                 base_fold(fs, self.start_angle + self.sweep_angle))
+        direct = None if anchor is None else self._direct(fs, anchor, delta, side)
         return _quadratic_root(a, b, c, radical, self.branch, direct), radical
 
     def _evaluate_scalar(self, tau):
@@ -292,7 +319,7 @@ class QuadricIntersectionCurve:
             big = q / a if a != 0.0 else (_INF if q >= 0 else -_INF)
             if q == 0.0:
                 small = 0.0
-            elif fold and base_fold(fs, anchor):
+            elif fold and abs(delta) <= BASE_SPAN and base_fold(fs, anchor, self._side_run(side)):
                 small = -.5 * (b - sign_b * radical) / a
             else:
                 small = c / q
@@ -665,6 +692,7 @@ def _piece_enclosure(curve, tau_lo, tau_hi):
             r_iv = (math.sqrt(max(d_iv[0], 0.0)), math.sqrt(max(d_iv[1], 0.0)))
         else:
             r_iv = None
+            forms = set()                           # whether a point of the piece takes the direct root, one or both
             for lo, hi in ((tau_lo, min(tau_hi, .5)), (max(tau_lo, .5), tau_hi)) if mode == "both_sine" else ((tau_lo, tau_hi),):
                 if lo > hi:
                     continue
@@ -679,6 +707,8 @@ def _piece_enclosure(curve, tau_lo, tau_hi):
                 f2 = (f_iv[0] * f_iv[0], f_iv[1] * f_iv[1])
                 d_vals = sorted((side * sweep * f2[0], side * sweep * f2[1]))
                 d_lo, d_hi = (min(0.0, d_vals[0]), max(0.0, d_vals[1])) if f_iv[0] <= 0 else (d_vals[0], d_vals[1])
+                near = min(abs(v) for v in d_vals) <= BASE_SPAN and base_fold(fs, anchor, curve._side_run(side))
+                forms |= {near, near and max(abs(v) for v in d_vals) <= BASE_SPAN}
                 h_iv = _difference_interval(fs, anchor, d_lo, d_hi)
                 inner = _iscale(h_iv, side * sweep)
                 piece = _imul(f_iv, (math.sqrt(max(inner[0], 0.0)), math.sqrt(max(inner[1], 0.0))))
@@ -689,16 +719,15 @@ def _piece_enclosure(curve, tau_lo, tau_hi):
             inv_2a = (.5 / a_iv[1], .5 / a_iv[0])
             candidates.append(_imul(_iadd(_iscale(b_iv, -1.0), _iscale(r_iv, branch)), inv_2a))
         denominator = _iadd(_iscale(b_iv, -1.0), _iscale(r_iv, -branch))
-        # On a side that takes the direct form the quotient says nothing about the point.
-        direct = mode != "linear" and ((mode != "right_square" and base_fold(fs, start))
-                                       or (mode != "left_square" and base_fold(fs, end)))
-        if not (direct or denominator[0] <= 0.0 <= denominator[1]):
+        if not (denominator[0] <= 0.0 <= denominator[1]):
             candidates.append(_imul(_iscale(c_iv, 2.0), (1.0 / denominator[1], 1.0 / denominator[0])))
         if not candidates:
             s_iv = (-_INF, _INF)
         else:
             s_iv = (max(c[0] for c in candidates), min(c[1] for c in candidates))
-            if s_iv[0] > s_iv[1]:                                  # rounding made the two forms disjoint
+            if mode != "linear" and forms == {True}:               # the quotient says nothing about these points
+                s_iv = candidates[0]
+            elif s_iv[0] > s_iv[1] or (mode != "linear" and True in forms):                                  # rounding made the two forms disjoint
                 s_iv = (min(c[0] for c in candidates), max(c[1] for c in candidates))
     cos_r, sin_r = _trig_range(th_lo, th_hi)
     lo_box, hi_box = [], []

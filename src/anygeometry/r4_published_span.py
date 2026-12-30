@@ -37,7 +37,7 @@ from types import MemberDescriptorType
 import numpy as np
 
 from .exact_predicates import Box, _BudgetExhausted, exact
-from .quadric_curves import base_fold
+from .quadric_curves import BASE_SPAN, base_fold
 
 LIBM_ULPS = 2
 """Stated accuracy of ``math.sin`` / ``math.cos`` in ulp (owner decision 19, platform-tested)."""
@@ -309,8 +309,11 @@ def _root(engine, curve, fs, theta, fold, trig):
         radicals = _sqrt_parts(_discriminant(engine, fs, theta))
     # A product or a halving may underflow to zero: every radical splits again.
     radicals = [part for radical in radicals for part in _parts(radical)]
-    # The evaluator's -.5*(b - sign_b*radical)/a in the place of c/q, on the side of a fold on the base curve.
-    direct = fold is not None and base_fold(fs, curve.start_angle if fold[1] > 0 else curve.start_angle+curve.sweep_angle)
+    # Within BASE_SPAN of a fold on the base curve the evaluator takes -.5*(b - sign_b*radical)/a in the place of c/q.
+    direct, quotient = False, True
+    if fold is not None and max(delta[0], -delta[1]) <= BASE_SPAN:
+        direct = base_fold(fs, curve.start_angle if side > 0 else curve.start_angle+curve.sweep_angle, curve._side_run(side))
+        quotient = not direct or max(-delta[0], delta[1]) > BASE_SPAN
     roots = []
     # sign_b = 1.0 if b >= 0 else -1.0; q = -.5*(b + sign_b*radical). Each case is followed on
     # its own part: b == 0, b > 0 and b < 0; the radical zero or not; q zero (small = 0.0) or not.
@@ -321,9 +324,10 @@ def _root(engine, curve, fs, theta, fold, trig):
                 if (sign > 0) == (curve.branch > 0):
                     if q[0] == q[1] == 0:
                         roots.append(_const(0.0))
-                    elif direct:
+                        continue
+                    if direct:
                         roots.append(_div(_mul(_const(-.5), _sub(b_part, _mul(_const(sign), radical))), a))
-                    else:
+                    if quotient:
                         roots.append(_div(c, q))
                 else:
                     roots.append(_div(q, a))

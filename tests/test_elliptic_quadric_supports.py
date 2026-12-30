@@ -434,13 +434,13 @@ def test_a_curve_ends_on_both_pipes_where_its_fold_lies_on_the_base_curve(name, 
 
 @pytest.mark.parametrize("height", (.3, 5., 1e-3))
 def test_a_curve_whose_folds_lie_beside_the_base_curve_keeps_its_bits(height, monkeypatch):
-    """The direct form is taken only on the side of a fold on the base curve; every other curve keeps the quotient."""
+    """The direct form is taken only beside a fold on the base curve; every other curve keeps the quotient."""
     import anygeometry.quadric_curves as module
     main, branch = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 10., 20.), Cylinder((-20., 0., height), (1., 0., 0.), (0., 1., 0.), 2.5, 40.)
     curves, stations = charts_support(main, branch).curves, np.linspace(0., 1., 33)
     assert any(curve.parameterization != "linear" for curve in curves)
     points = [(curve.evaluate(stations), [curve.evaluate(float(t)) for t in stations], curve.bounds(0., .25)) for curve in curves]
-    monkeypatch.setattr(module, "base_fold", lambda fs, anchor: False)
+    monkeypatch.setattr(module, "base_fold", lambda fs, anchor, run: False)
     module._cached_bounds.cache_clear()
     for curve, (batch, single, box) in zip(curves, points):
         assert np.array_equal(batch, curve.evaluate(stations)) and np.array_equal(box, curve.bounds(0., .25))
@@ -484,7 +484,7 @@ def test_a_small_root_that_is_not_a_residue_keeps_the_quotient():
 
 @pytest.mark.parametrize("height", (0., 1e-13, -1e-10, 1e-7, 1e-3))
 def test_a_curve_does_not_jump_beside_a_fold_near_the_base_curve(height):
-    """One form for the whole side: neighbouring parameters give neighbouring points, one by one and as an array."""
+    """Neighbouring parameters give neighbouring points, one by one and as an array, also where the form changes."""
     from anygeometry.quadric_curves import QuadricIntersectionCurve
     curve = QuadricIntersectionCurve(Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 4.),
                                      Cylinder((-2., 0., height), (1, 0, 0), (0, 1, 0), .6, 4.),
@@ -514,3 +514,48 @@ def test_bounds_hold_the_points_of_a_fold_beside_the_base_curve():
                                      math.pi/2, .25, 1, "left_square")
     t = float.fromhex("0x1.0000000000001p-67")
     assert abs(curve.evaluate(t)[2] - curve.evaluate(math.nextafter(t, 1.))[2]) < 1e-15
+
+
+def test_only_the_points_beside_a_fold_on_the_base_curve_change(monkeypatch):
+    import anygeometry.quadric_curves as module
+    main, branch = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 10., 20.), Cylinder((-20., 0., 0.), (1., 0., 0.), (0., 1., 0.), 2.5, 40.)
+    curves = [curve for curve in charts_support(main, branch).curves if curve.parameterization != "linear"]
+    stations = np.linspace(0., 1., 201)
+    new = [curve.evaluate(stations) for curve in curves]
+    monkeypatch.setattr(module, "base_fold", lambda fs, anchor, run: False)
+    changed = 0
+    for curve, points in zip(curves, new):
+        same = np.all(points == curve.evaluate(stations), axis=1)
+        far = np.abs(curve._chart(stations)[3]) > module.BASE_SPAN
+        assert np.all(same[far]) and np.any(far)
+        changed += int(np.sum(~same))
+    assert changed
+
+
+def test_the_direct_form_is_not_taken_where_it_is_the_worse_one():
+    """A fold on the base curve, but: overflowing coefficients with a tiny A, a cone, and a curve that ends in c = 0 far
+    from its fold. All three published their exact end point and still do."""
+    from anygeometry.quadric_curves import QuadricIntersectionCurve
+    pipe = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 4.)
+
+    def curve(first, xx, xy, xz, zz, linear, start, sweep):
+        matrix = (xx, xy/2, xz/2, xy/2, 0., 0., xz/2, 0., zz)
+        return QuadricIntersectionCurve(first, QuadricSupport("general", matrix=matrix, linear=linear, constant=0.),
+                                        start, sweep, 1, "left_square")
+    none, start = (0., 0., 0.), -math.pi/2 + 2.**-41
+    assert curve(pipe, 0., 2.**1020, 2.**-10, 2.**-1046, none, start, -start).evaluate(1.)[2] == 0.
+    assert curve(pipe, 0., 1., 2.**-24, 1., none, -math.pi/2, math.pi/2).evaluate(1.)[2] == 0.
+    cone, start = Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 2., 1.), -math.pi - 2.**-42
+    assert np.array_equal(curve(cone, 0., 0., 0., 1., (0., .5, 0.), start, -start).evaluate(1.), (1., 0., 0.))
+
+
+def test_bounds_hold_both_forms_of_a_chart_with_two_different_folds():
+    from anygeometry.quadric_curves import QuadricIntersectionCurve
+    b = 2.**-14
+    support = QuadricSupport("general", matrix=(0., -.5, 0., -.5, b*b/4, b/2, 0., b/2, 1.), linear=(0., 0., 0.), constant=0.)
+    curve = QuadricIntersectionCurve(Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 4.), support, 0., math.pi/2 - 1e-13, 1,
+                                     "both_sine")
+    for low, high in ((math.nextafter(1., 0.), 1.), (0., 1.), (0., 1e-9), (.4, .6)):
+        lo, hi = curve.bounds(low, high)
+        for t in np.linspace(low, high, 50):
+            assert np.all(lo <= curve.evaluate(float(t))) and np.all(curve.evaluate(float(t)) <= hi)

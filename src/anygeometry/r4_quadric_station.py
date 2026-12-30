@@ -307,25 +307,42 @@ def _exact_fold_anchor(delta_poly, anchor):
     return anchor == 0 and sum(c for c, _s in delta_poly.values()) == 0
 
 
-def _published_root(engine, curve, side, sign, a, b, c, radical):
+def _small_root_forms(curve, side, delta):
+    """``(direct, quotient)``: which forms of the small root the evaluator can take at the angles ``delta`` (a Box) from
+    the fold of one side. The factor covers the rounding of its own ``delta``."""
+    from .quadric_curves import BASE_SPAN, base_fold
+
+    low = 0 if delta.lo <= 0 <= delta.hi else min(abs(delta.lo), abs(delta.hi))
+    high, span, slack = max(abs(delta.lo), abs(delta.hi)), exact(BASE_SPAN), Fraction(1, 2**40)
+    if low > span*(1+slack):
+        return False, True
+    anchor = curve.start_angle if side > 0 else curve.start_angle+curve.sweep_angle
+    direct = base_fold(curve.plan().floats(), anchor, curve._side_run(float(side)))
+    return direct, not direct or high > span*(1-slack)
+
+
+def _published_root(engine, curve, side, delta, sign, a, b, c, radical):
     """The evaluator's root as ``(sign, q, small, root)``: q = -(b + sign r)/2, then q/a (large) or c/q (small).
 
     ``small`` is True when the branch selects c/q. With an anchored radical c/q is not the
     root of a s^2 + b s + c, so it is enclosed as published, not as (-b + branch r)/(2a).
-    Where the evaluator takes the latter (``base_fold``) it is q/a of the other sign; a q
-    of c/q that may vanish is refused there as well.
+    Where the evaluator takes the latter (``base_fold``) it is q/a of the other sign; where it can
+    take either, ``small`` is None and the root holds both. A q of c/q that may vanish is refused.
     """
-    from .quadric_curves import base_fold
-
     q = engine.neg(engine.div(engine.add(b, engine.mul(sign, radical)), 2))
     if curve.branch != sign:
         return sign, q, False, engine.div(q, a)
     if q.lo <= 0 <= q.hi:
         raise _BudgetExhausted()
-    if not base_fold(curve.plan().floats(), curve.start_angle if side > 0 else curve.start_angle+curve.sweep_angle):
+    direct, quotient = _small_root_forms(curve, side, delta)
+    if not direct:
         return sign, q, True, engine.div(c, q)
-    q = engine.neg(engine.div(engine.add(b, engine.mul(-sign, radical)), 2))
-    return -sign, q, False, engine.div(q, a)
+    other = engine.neg(engine.div(engine.add(b, engine.mul(-sign, radical)), 2))
+    root = engine.div(other, a)
+    if quotient:
+        ratio = engine.div(c, q)
+        return sign, q, None, Box(min(root.lo, ratio.lo), max(root.hi, ratio.hi))
+    return -sign, other, False, root
 
 
 def _fold_station(engine, curve, parameter, origin, rows, quadric, second_order):
@@ -364,7 +381,9 @@ def _fold_station(engine, curve, parameter, origin, rows, quadric, second_order)
         root = engine.div(q, a)
     else:
         sign = _published_sign(b_poly, b, strict=True)
-        sign, q, small, root = _published_root(engine, curve, side, sign, a, b, c, radical)
+        sign, q, small, root = _published_root(engine, curve, side, delta, sign, a, b, c, radical)
+        if small is None:           # one jet cannot follow both forms
+            raise _BudgetExhausted()
     dc = _tp_evaluate(engine, _tp_derivative(c_poly), harmonics)
     a_rate, b_rate, c_rate = (engine.mul(x, theta_rate) for x in (da, db, dc))
     q_rate = engine.neg(engine.div(engine.add(b_rate, engine.mul(sign, radical_rate)), 2))
@@ -851,7 +870,7 @@ def fold_branch_enclosure(engine, curve, parameter):
     if _exact_fold_anchor(delta_poly, anchor):
         root = engine.div(engine.add(engine.neg(b), engine.mul(curve.branch, radical)), engine.mul(2, a))
     else:
-        root = _published_root(engine, curve, side, _published_sign(b_poly, b), a, b, c, radical)[-1]
+        root = _published_root(engine, curve, side, delta, _published_sign(b_poly, b), a, b, c, radical)[-1]
     sine, cosine = harmonics[1]
     p, d, _, _, _, _ = _ruling_coefficients(engine, rows, quadric, sine, cosine)
     point = _transform(engine, curve, _add(engine, origin, _add(engine, p, d, root)), translate=True)
