@@ -311,7 +311,7 @@ def test_only_a_piece_with_a_proven_distance_takes_the_place_of_another():
     assert not _takes_place_of(arc, chord, 1e-10)                                    # too far
     assert not _takes_place_of(arc, LinePath(chord.start, (1., 1e-5, 0.)), TOLERANCE)     # another end
     assert not _takes_place_of(arc, arc, TOLERANCE)                                  # two arcs: no bound
-    flat = EllipticArc((0., 0., 0.), (1., 0., 0.), (0., 1e-10, 0.), -.1, 2.1)        # goes 5 mm past the end of its chord
+    flat = EllipticArc((0., 0., 0.), (1., 0., 0.), (0., 1e-10, 0.), -.1, 2.1)        # its middle is not over the middle of its chord
     assert not _takes_place_of(flat, LinePath(tuple(flat.evaluate(0.)), tuple(flat.evaluate(1.))), TOLERANCE)
     turn = EllipticArc((0., 0., 0.), (1e-10, 0., 0.), (0., 1e-10, 0.), 0., 6.)
     assert not _takes_place_of(turn, LinePath(tuple(turn.evaluate(0.)), tuple(turn.evaluate(1.))), TOLERANCE)
