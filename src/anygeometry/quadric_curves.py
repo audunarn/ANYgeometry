@@ -46,10 +46,14 @@ def base_fold(fs, anchor):
         return False
     found = fs.base_folds.get(anchor)
     if found is None:
+        a, b, c = fs.abc_scalar(anchor)
         square, slope = fs.size * fs.size, abs(fs.discriminant_scalar(anchor, 1))
         # Zero at the fold up to the rounding of the coefficients and of the angle itself (times the slope).
-        found = (abs(fs.abc_scalar(anchor)[1]) <= 2.0**-26 * fs.size and slope >= 2.0**-30 * square
+        found = (abs(b) <= 2.0**-26 * fs.size and slope >= 2.0**-30 * square
                  and abs(fs.discriminant_scalar(anchor)) <= 2.0**-45 * (square + slope))
+        # (b^2 - 4|ac|)/slope is how far the direct root is off the second support, as an angle: where it is more than
+        # rounding, ``anchor`` is the edge of a patch beside the fold. A b below 2**-32 is too small to tell.
+        found = found and (abs(b) <= 2.0**-32 * fs.size or b * b - 4 * abs(a * c) <= 2.0**-45 * slope)
         if len(fs.base_folds) >= 64:
             fs.base_folds.clear()
         fs.base_folds[anchor] = found

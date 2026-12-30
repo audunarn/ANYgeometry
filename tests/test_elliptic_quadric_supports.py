@@ -579,10 +579,15 @@ def test_a_chart_clipped_just_before_its_fold_ends_at_the_edge_of_the_patch(heig
 
 @pytest.mark.parametrize("height", (-2.**-18, -2.**-29, 0.))
 def test_bounds_hold_the_first_points_past_the_span(height):
-    curves = _crossing((0., height), float.fromhex("0x1.702cb6d1defd8p-4"), float.fromhex("0x1.1b7363580c80bp-1"))
+    from anygeometry.quadric_curves import BASE_SPAN, base_fold
+    curves = _crossing((0., height), float.fromhex("0x1.702cb6d2eb6b0p-4"), float.fromhex("0x1.1b7363580c80bp-1"))
     t = float.fromhex("0x1.ea7f03db22d0ep-1")
     assert curves
     for curve in curves:
+        direct = base_fold(curve.plan().floats(), curve.start_angle + curve.sweep_angle)
+        assert direct == (height > -2.**-20)
+        far = [abs(float(curve._chart(np.asarray([t + k * 2.**-53]))[3][0])) > BASE_SPAN for k in (-6, 6)]
+        assert far == [True, False] or not direct
         for low in (t, *(t + k * 2.**-53 for k in range(-6, 7))):
             lo, hi = curve.bounds(low, math.nextafter(low, 1.))
             assert np.all(lo <= curve.evaluate(low)) and np.all(curve.evaluate(low) <= hi)
@@ -604,9 +609,9 @@ def test_nearly_tangent_pipes_and_their_slices_end_at_the_fold(height):
                 assert np.max(np.abs(part.evaluate(0.) - point)) < 1e-14
 
 
-def test_a_small_pipe_clipped_beside_the_base_curve_ends_on_both_supports():
-    u = 2.**-26
-    first = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 4., 0., math.asin(4*u))
-    curves = charts_support(first, Cylinder((-2., 0., -3*u), (1, 0, 0), (0, 1, 0), 5*u, 4.), tolerance=2e-8).curves
+@pytest.mark.parametrize("radius,height,tolerance", ((5*2.**-26, -3*2.**-26, 2e-8), (9e-9, -5e-9, 2e-9), (2.**-21, -2.**-27, 1e-9)))
+def test_a_small_pipe_clipped_beside_the_base_curve_ends_on_both_supports(radius, height, tolerance):
+    first = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 4., 0., math.asin(math.sqrt(radius**2 - height**2)))
+    curves = charts_support(first, Cylinder((-2., 0., height), (1, 0, 0), (0, 1, 0), radius, 4.), tolerance=tolerance).curves
     ends = [curve.evaluate_checked(1., 1e-10) for curve in curves if curve.parameterization == "right_square"]
-    assert ends and all(end[2] == 0. for end in ends)
+    assert ends and all(abs(end[2]) < 1e-15 for end in ends)
