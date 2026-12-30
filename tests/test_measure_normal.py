@@ -13,10 +13,11 @@ import pytest
 
 from anygeometry import EntityRef, GeometryError, GeometryModel, measure
 from anygeometry.entities import OrientedEdge
+from anygeometry.exact_curves import EllipticArc
 from anygeometry.extrusions import BezierDirectrix
 from anygeometry.operations import punch_hole
 from anygeometry.nurbs import NurbsCurve
-from anygeometry.surfaces import Cylinder, ExtrudedSurface, Plane, RuledSurface
+from anygeometry.surfaces import Cone, Cylinder, ExtrudedSurface, Plane, RuledSurface
 
 from test_measure_distance import (FRAMES, H, L_SHAPE, Q, RECTANGLE, _Built, _bow, _cylinder_face, _quarter,
                                    _tube, _warped)
@@ -237,6 +238,49 @@ def test_the_witness_is_never_just_outside_the_trim():
                                             surface=Plane((0, 0, 0), (1, 0, 0), (0, 1, 0))))
     value, point = _normal(model, face)
     assert tuple(value) == (0., 0., 1.) and point[0] < x
+
+
+def test_no_normal_is_exact_at_an_apex():
+    """The display map puts its middle on the apex, where a cone has no normal."""
+
+    model = GeometryModel()
+    arcs = [EllipticArc((0, 0, 1), (1, 0, 0), (0, 1, 0), k * math.tau / 3, math.tau / 3) for k in range(3)]
+    ids = [model.add_point(*arc.evaluate(0.)) for arc in arcs]
+    face = model.add_face([model.add_curve(ids[k], ids[(k + 1) % 3], arc) for k, arc in enumerate(arcs)],
+                          surface=Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 0, 1, 1))
+    model.set_face_parameterization(face, Plane((-.5, -.5, -.5), (0, 1, 0), (1, 0, 1)))
+    try:
+        made = measure(model, EntityRef("face", face), quantity="normal")
+    except GeometryError as error:
+        assert "cannot measure the normal" in str(error)
+    else:
+        assert np.linalg.norm(made.witnesses[0]) > 1e-3 or made.accuracy == "approximate"
+
+
+@pytest.mark.parametrize("far", [1e6, 1e9, 1e11])
+@pytest.mark.parametrize("stored", [True, False])
+@pytest.mark.parametrize("turn", [1., -1.])
+def test_the_normal_of_a_plate_far_off(far, stored, turn):
+    """The model's differences are rounded away there; the plate was refused."""
+
+    model = GeometryModel()
+    points = [(far, far, 0.), (far + 1, far, 0.), (far + 1, far + 1, 0.), (far, far + 1, 0.)]
+    ids = [model.add_point(*p) for p in points]
+    # A plate as narrow as the tolerance has no exact answer unless its plane is stored.
+    face = model.add_face([model.add_line(a, b) for a, b in zip(ids, ids[1:] + ids[:1])],
+                          surface=Plane((far, far, 0), (turn, 0, 0), (0, 1, 0)) if stored else None)
+    made = measure(model, EntityRef("face", face), quantity="normal")
+    np.testing.assert_allclose(made.value, (0, 0, turn if stored else 1.), atol=1e-6)
+
+
+def test_a_narrow_face_that_is_not_quite_flat_has_no_exact_normal():
+    """Its edges fix the direction no better than how far they are off a plane, over its width."""
+
+    model = GeometryModel()
+    w, off = 2e-8, 1e-10
+    ids = [model.add_point(*p) for p in ((0, 0, 0), (1, 0, 0), (1, w, off), (0, w, -off))]
+    face = model.add_face([model.add_line(a, b) for a, b in zip(ids, ids[1:] + ids[:1])])
+    assert measure(model, EntityRef("face", face), quantity="normal").accuracy == "approximate"
 
 
 def test_other_quantities_state_no_accuracy():

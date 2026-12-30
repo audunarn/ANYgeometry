@@ -666,18 +666,32 @@ def test_circular_edges_that_do_not_quite_meet_are_not_exact():
 
 
 def test_an_intersection_curve_is_not_exact():
-    """Finding 2: a raw curve point over 100 m off its own surfaces was taken as proof of a distance of 0."""
+    """Finding 2: a raw curve point over 100 m off its own surfaces was taken as proof of a distance of 0.
+
+    Two of the curves evaluate so far off at their end. They are refused; the others give an approximate number.
+    """
 
     first = Cylinder((0, 0, 0), (0, 0, 1), (math.cos(.3), math.sin(.3), 0), 10, 20)
     second = Cylinder((-20, 0, 0), (1, 0, 0), (0, 1, 0), 2.5, 40)
+    refused = 0
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         for curve in charts_support(first, second).curves:
+            ends = curve.evaluate(np.array((0., 1.)))
             model = GeometryModel()
-            a, b = (model.add_point(*p) for p in curve.evaluate(np.array((0., 1.))))
-            edge = EntityRef("edge", model.add_curve(a, b, curve))
-            made = measure(model, (EntityRef("vertex", a), edge))
-            assert made.accuracy == "approximate" and "QuadricIntersectionCurve" in made.note
+            a, b = (EntityRef("vertex", model.add_point(*p)) for p in ends)
+            edge = EntityRef("edge", model.add_curve(a.id, b.id, curve))
+            wrong = max(abs(np.hypot(ends[:, 1], ends[:, 2]) - 2.5)) > 1.
+            refused += wrong
+            for vertex in (a, b):
+                if wrong:
+                    with pytest.raises(GeometryError, match="leaves the surfaces"):
+                        measure(model, (vertex, edge))
+                else:
+                    made = measure(model, (vertex, edge))
+                    assert made.accuracy == "approximate" and "QuadricIntersectionCurve" in made.note
+                    assert made.value <= 1e-9
+    assert refused == 2
 
 
 @pytest.mark.parametrize("cone", [True, False])
@@ -734,16 +748,131 @@ def test_a_slightly_warped_face_is_not_flattened():
 
 
 @pytest.mark.parametrize("trap", ["ignore", "raise"])
-def test_an_overflow_is_a_typed_refusal(trap):
+def test_an_overflow_is_a_number_or_a_typed_refusal(trap):
     """Finding 8: ``inf``, or a raw ``FloatingPointError``."""
 
     model = GeometryModel()
-    near, far = (EntityRef("vertex", model.add_point(x, 0, 0)) for x in (0, 1e200))
-    line = EntityRef("edge", model.add_line(model.add_point(0, 1, 0), model.add_point(1, 1, 0)))
+    near, far, top, bottom = (EntityRef("vertex", model.add_point(x, 0, 0)) for x in (0, 1e200, 1.7e308, -1.7e308))
     with np.errstate(over=trap):
-        for pair in ((near, far), (far, near), (line, far)):
+        for pair in ((near, far), (far, near)):
+            made = measure(model, pair)
+            assert (made.accuracy, made.value) == ("exact", 1e200)
+        for pair in ((top, bottom), (bottom, top)):
             with pytest.raises(GeometryError, match="cannot measure the distance"):
                 measure(model, pair)
+
+
+# ------------------------------------------------------------------ first review of the exact and the sampled route
+
+
+def _plate(model, points, surface=None):
+    ids = [model.add_point(*map(float, p)) for p in points]
+    return EntityRef("face", model.add_face([model.add_line(a, b) for a, b in zip(ids, ids[1:] + ids[:1])],
+                                            surface=surface))
+
+
+def _quarter_shell(model, z=0., height=1.):
+    """A quarter of the unit cylinder between 0 and ``height``; its support is stored at ``z``."""
+
+    arcs = [EllipticArc((0, 0, k), (1, 0, 0), (0, 1, 0), 0, Q) for k in (0., height)]
+    a, b, c, d = (model.add_point(*arc.evaluate(t)) for arc in arcs for t in (0., 1.))
+    edges = [model.add_curve(a, b, arcs[0]), model.add_line(b, d), model.add_curve(c, d, arcs[1]), model.add_line(a, c)]
+    return EntityRef("face", model.add_face(edges, surface=Cylinder((0, 0, z), (0, 0, 1), (1, 0, 0), 1, height, 0, Q)))
+
+
+def test_an_arc_with_a_huge_start_angle_is_not_exact():
+    """1.68 for a point on the arc: the phase is lost in the subtraction."""
+
+    model = GeometryModel()
+    curve = EllipticArc((0, 0, 0), (1, 0, 0), (0, 1, 0), 1e16 + 24, 6)
+    a, b, on = (model.add_point(*curve.evaluate(t)) for t in (0., 1., .5))
+    made = measure(model, (EntityRef("vertex", on), EntityRef("edge", model.add_curve(a, b, curve))))
+    assert made.accuracy == "approximate" and made.value <= 1e-9 and "angles" in made.note
+
+
+def test_huge_coordinates_are_not_exact():
+    """1e80 for two lines that cross: the squares of cross products overflow."""
+
+    model = GeometryModel()
+    size = 1e80
+    a, b = (EntityRef("edge", model.add_line(model.add_point(*(-size * np.array(way))), model.add_point(*(size * np.array(way)))))
+            for way in ((1., 0., 0.), (0., 1., 0.)))
+    for pair in ((a, b), (b, a)):
+        made = measure(model, pair)
+        assert made.accuracy == "approximate" and made.value <= 1e-9 * size
+
+
+@pytest.mark.parametrize("z", [1e10, -1e10])
+def test_a_cylinder_with_a_far_origin_is_not_exact(z):
+    """4e-7 for a point on the face: the height above the stored origin is rounded."""
+
+    model = GeometryModel()
+    face, vertex = _quarter_shell(model, z), EntityRef("vertex", model.add_point(.6, .8, .5000004))
+    try:
+        made = measure(model, (vertex, face))
+    except GeometryError as error:
+        assert "cannot measure the distance" in str(error)
+    else:
+        assert made.accuracy == "approximate"
+
+
+def test_a_witness_on_a_nearly_circular_ellipse_is_on_the_ellipse():
+    """1e-10 off it, and called exact."""
+
+    model = GeometryModel()
+    curve = EllipticArc((0, 0, 0), (1, 0, 0), (0, 1 + 1e-10, 0), 0, Q)
+    a, b = (model.add_point(*curve.evaluate(t)) for t in (0., 1.))
+    made = measure(model, (EntityRef("vertex", b), EntityRef("edge", model.add_curve(a, b, curve))))
+    x, y, _z = made.witnesses[1]
+    assert made.accuracy == "approximate" and made.value <= 1e-15
+    assert abs(x * x + (y / (1 + 1e-10)) ** 2 - 1.) <= 1e-14
+
+
+def test_a_display_map_off_the_surface_is_not_measured():
+    """5.9e-9 where the real gap is 0.4: the samples lay on the display map."""
+
+    model = GeometryModel()
+    face = _quarter_shell(model, 0., 100.)
+    edge = EntityRef("edge", model.add_line(model.add_point(.84, 1.12, 49), model.add_point(.84, 1.12, 51)))
+    before = measure(model, (edge, face))
+    assert before.accuracy == "approximate" and abs(before.value - .4) <= 1e-6
+    model.set_face_parameterization(face.id, Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1.4, 100, 0, Q))
+    with pytest.raises(GeometryError, match="cannot measure the distance"):
+        measure(model, (edge, face))
+    # Too little for the edges to show, on a long face.
+    model.set_face_parameterization(face.id, Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1.001, 100, 0, Q))
+    with pytest.raises(GeometryError, match="display map"):
+        measure(model, (edge, face))
+    model.set_face_parameterization(face.id, Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 100, 0, Q))
+    assert abs(measure(model, (edge, face)).value - .4) <= 1e-6
+
+
+def test_the_order_of_two_sampled_entities_does_not_matter():
+    """0.5 one way and 0 the other: two samples were equally near, and only one was refined."""
+
+    model = GeometryModel()
+
+    def edge(points, knots):
+        a, b = (model.add_point(*points[i]) for i in (0, -1))
+        return EntityRef("edge", model.add_curve(a, b, NurbsCurve(1, knots, points)))
+
+    a = edge(((0, 0, 0), (64, 0, 0)), (0, 0, 1, 1))
+    b = edge(((63.5, -1, 0), (63.5, 1, 0), (0, .5, 0)), (0, 0, .5, 1, 1))
+    one, other = measure(model, (a, b)), measure(model, (b, a))
+    assert one.accuracy == "approximate" and one.value == other.value <= 1e-7
+    assert one.witnesses == other.witnesses[::-1]
+
+
+@pytest.mark.parametrize("h", [1e-7, 1e-9, 1e-5])
+def test_a_slightly_warped_face_is_sampled_on_its_own_map(h):
+    """1e-24, to a point of a fitted plane; the face is the saddle ``h (1 - 2 x)(1 - 2 y)``."""
+
+    model = GeometryModel()
+    face = _plate(model, [(0, 0, h), (1, 0, -h), (1, 1, h), (0, 1, -h)])
+    made = measure(model, (EntityRef("vertex", model.add_point(.25, .25, 0)), face))
+    x, y, z = made.witnesses[1]
+    assert made.accuracy == "approximate" and abs(z - h * (1 - 2 * x) * (1 - 2 * y)) <= 1e-15
+    assert abs(made.value - .25 * h) <= 1e-3 * h
 
 
 # ------------------------------------------------------------------ against an independent truth

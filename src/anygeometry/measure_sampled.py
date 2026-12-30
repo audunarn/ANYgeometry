@@ -8,10 +8,13 @@ on any other. The distance is that between two
 such points. It is therefore normally too large, and a part of a trim that is
 narrower than the samples can be missed.
 
-The nearest samples are refined by samples around them, ever closer, so that a
-gap between smooth entities comes out far better than the first grid.
+Several of the nearest samples are refined by samples around them, ever closer, so that a
+gap between smooth entities comes out far better than the first grid. The
+answer does not depend on the order the two are given in.
 
-A face whose sampled trim does not run along its edges, or holds no point, is
+A face whose sampled trim does not run along its edges, or holds no point, or
+whose display map leaves its stored surface, and an intersection curve that
+leaves the two surfaces it is the cut of, are
 refused with a :class:`~anygeometry.errors.GeometryError`: no number could be
 trusted at all.
 """
@@ -22,14 +25,20 @@ import numpy as np
 
 from .errors import GeometryError
 from .measure_exact import flat_shape
-from .surfaces import Plane
+from .surfaces import Cone, CoonsSurface, Cylinder, Plane, RuledSurface
 
 _GRID = 24          # samples each way over a face
+_EPS = float(np.finfo(float).eps)
 _ROUNDS = 26        # refinements, each with half the step of the one before
-_STARTS = 4         # pairs of parts that are refined
+_FIRST = 6          # of them for every start, the rest for the best ones
+_STARTS = 8         # pairs of samples to start from: that many with a face's inside, and as many more
+_LAST = 3           # the best ones
+_EACH = 3           # starts for one pair of parts
+_APART = 4.0        # steps between two of them
 _STENCIL = np.linspace(-1.0, 1.0, 5)
 _TRIM_SAMPLES = 33  # per curved edge
-_FLAT = 1e-6        # of a face's size: edges as near a plane as this are sampled in it
+_FLAT = 1e-6        # of a face's size: edges as near a plane as this can be sampled in it
+_TRUE = 1e-6        # of an entity's size: how near its own surfaces a sample must be
 
 
 class _Point:
@@ -57,6 +66,19 @@ class _Edge:
             inner = spans[:-1, None] + np.diff(spans)[:, None] * np.asarray((0.25, 0.5, 0.75))
             self.t = np.unique(np.concatenate((self.t, spans, inner.ravel())))
         self.width = 1.0 / (count - 1)
+        self._require_on_supports()
+
+    def _require_on_supports(self):
+        """An intersection curve is only as good as its evaluation: some come out far off their own surfaces."""
+
+        checked = getattr(self.geometry.edges[self.edge_id].curve, "evaluate_checked", None)
+        if checked is None:
+            return
+        size = float(np.linalg.norm(np.ptp(self._at(self.t)[1], axis=0)))
+        try:
+            checked(self.t, max(self.geometry.tolerance.length, _TRUE * size))
+        except GeometryError as error:
+            raise GeometryError(f"edge {self.edge_id} leaves the surfaces it is the intersection of ({error})") from error
 
     def _at(self, t):
         points = np.asarray(self.geometry.sample_edge(self.edge_id, t), dtype=float).reshape(-1, 3)
@@ -109,7 +131,7 @@ class _Inside:
         start = np.vstack(self.loops)
         end = np.vstack([np.roll(loop, -1, axis=0) for loop in self.loops])
         first, last = self.points(start), self.points(end)
-        ok = _off_lines(first, lines) <= 5e-3 * extent
+        ok = _off_lines(first, lines) <= 1e-3 * extent
         limit = 0.25 * np.linalg.norm(last - first, axis=1) + 1e-6 * extent
         for t in (0.25, 0.5, 0.75):                 # a loop that goes round the surface jumps back across it
             away = self.points((1.0 - t) * start + t * end) - ((1.0 - t) * first + t * last)
@@ -117,6 +139,19 @@ class _Inside:
         if not ok:
             raise GeometryError(f"the trim of face {self.face_id}, read in its own coordinates, "
                                 "does not follow its edges")
+
+    def require_map_on_surface(self):
+        """Where a display map is set, its samples must lie on the stored surface: that is the face."""
+
+        face = self.geometry.faces[self.face_id]
+        surface = face.surface
+        if (face.parameterization is None or surface is None or surface is face.parameterization
+                or isinstance(surface, CoonsSurface) and not surface.has_boundaries):
+            return
+        points = self.points(self.grid())
+        size = float(np.linalg.norm(np.ptp(points, axis=0)))
+        if not _off_surface(surface, points, _TRUE * size) <= _TRUE * size:
+            raise GeometryError(f"the display map of face {self.face_id} could not be shown to follow its surface")
 
     def sample(self):
         uv = self.grid()
@@ -151,7 +186,7 @@ class _InPlane(_Inside):
 
 
 def _in_plane(geometry, face_id):
-    """The face as an :class:`_InPlane`, or ``None`` where it is not flat."""
+    """The face as an :class:`_InPlane` and whether it is flat to rounding, or ``None`` where it is not flat."""
 
     face = geometry.faces[face_id]
     shape = flat_shape(face)
@@ -166,11 +201,43 @@ def _in_plane(geometry, face_id):
         loops.append(np.vstack(points))
     every = np.vstack(loops)
     origin = every.mean(axis=0)
-    axes = np.linalg.svd(every - origin, full_matrices=False)[2]
     size = float(np.linalg.norm(np.ptp(every, axis=0)))
-    if not np.max(np.abs((every - origin) @ axes[2])) <= _FLAT * size:
+    if shape is None:
+        axes = np.linalg.svd(every - origin, full_matrices=False)[2]
+        off = float(np.max(np.abs((every - origin) @ axes[2])))
+        flat = off <= 64.0 * _EPS * (size + float(np.max(np.abs(every))))
+    else:
+        first = np.asarray(shape.u_vector, dtype=float)
+        normal = np.cross(first, shape.v_vector)
+        first, normal = first / np.linalg.norm(first), normal / np.linalg.norm(normal)
+        axes = np.stack((first, np.cross(normal, first), normal))
+        origin = origin - float((origin - np.asarray(shape.origin, dtype=float)) @ normal) * normal
+        off, flat = float(np.max(np.abs((every - origin) @ normal))), True
+    if not off <= _FLAT * size:
         return None
-    return _InPlane(geometry, face_id, origin, axes[:2], size, loops)
+    return _InPlane(geometry, face_id, origin, axes[:2], size, loops), flat
+
+
+def _off_surface(surface, points, limit) -> float:
+    """The largest distance from the points to a stored surface; ``inf`` where that cannot be told."""
+
+    if isinstance(surface, Plane):
+        normal = np.cross(surface.u_vector, surface.v_vector)
+        away = (points - np.asarray(surface.origin, dtype=float)) @ (normal / np.linalg.norm(normal))
+    elif isinstance(surface, (Cylinder, Cone)):
+        cone = isinstance(surface, Cone)
+        offset = points - np.asarray(surface.origin, dtype=float)
+        z = offset @ np.asarray(surface.axis, dtype=float)
+        r0 = float(surface.radius_start if cone else surface.radius)
+        slope = (float(surface.radius_end) - r0) / float(surface.height) if cone else 0.0
+        away = np.linalg.norm(offset - z[:, None] * np.asarray(surface.axis, dtype=float), axis=1) - (r0 + slope * z)
+    elif isinstance(surface, (RuledSurface, CoonsSurface)):
+        from .face_measures import _chart_on
+
+        return limit if _chart_on(surface, points, limit) is not None else np.inf
+    else:
+        return np.inf
+    return float(np.max(np.abs(away)))
 
 
 def _off_lines(points, lines):
@@ -193,10 +260,17 @@ def _face_parts(geometry, face_id):
     ids = list(dict.fromkeys(use.edge for loop in (face.loop, *face.holes) for use in loop))
     count = 65 if len(ids) <= 8 else 33 if len(ids) <= 32 else 17
     edges = [_Edge(geometry, item, count) for item in ids]
-    inside = _in_plane(geometry, face_id)
-    if inside is None:
+    plane = _in_plane(geometry, face_id)
+    if plane is not None and plane[1]:
+        return [plane[0], *edges]
+    try:
         inside = _Inside(geometry, face_id)
         inside.require_loops_on([edge.sample()[1] for edge in edges])
+        inside.require_map_on_surface()
+    except GeometryError:
+        if plane is None:
+            raise
+        inside = plane[0]           # a slight warp, and no map of the model's follows the edges
     return [inside, *edges]
 
 
@@ -221,31 +295,75 @@ def _nearest(a, b):
     return best
 
 
+def _starts(at_a, a, step_a, at_b, b, step_b):
+    """``(distance, i, j)`` of the nearest samples, and of others that are not beside them."""
+
+    rows, columns = (np.full(len(a), np.inf), np.zeros(len(a), int)), (np.full(len(b), np.inf), np.zeros(len(b), int))
+    for start in range(0, len(a), 256):
+        away = np.linalg.norm(a[start:start + 256, None, :] - b[None, :, :], axis=2)
+        j = np.argmin(away, axis=1)
+        rows[0][start:start + 256], rows[1][start:start + 256] = away[np.arange(len(away)), j], j
+        i = np.argmin(away, axis=0)
+        least = away[i, np.arange(len(b))]
+        closer = least < columns[0]
+        columns[0][closer], columns[1][closer] = least[closer], start + i[closer]
+    distance = np.concatenate((rows[0], columns[0]))
+    i = np.concatenate((np.arange(len(a)), columns[1]))
+    j = np.concatenate((rows[1], np.arange(len(b))))
+    found = []
+    while len(distance) and len(found) < _EACH:
+        k = int(np.argmin(distance))
+        found.append((float(distance[k]), int(i[k]), int(j[k])))
+        beside = (np.all(np.abs(at_a[i] - at_a[i[k]]) <= _APART * step_a, axis=1)
+                  & np.all(np.abs(at_b[j] - at_b[j[k]]) <= _APART * step_b, axis=1))
+        distance, i, j = distance[~beside], i[~beside], j[~beside]
+    return found
+
+
 def sampled_distance(geometry, first, second):
     """``(point on first, point on second)``: the nearest pair of samples found."""
 
+    if (second.kind, second.id) < (first.kind, first.id):
+        return sampled_distance(geometry, second, first)[::-1]
     sides = [[(part, *part.sample()) for part in _parts(geometry, reference)] for reference in (first, second)]
     starts = []
     for a, at_a, points_a in sides[0]:
         for b, at_b, points_b in sides[1]:
-            if len(points_a) and len(points_b):
-                distance, i, j = _nearest(points_a, points_b)
-                starts.append((distance, len(starts), a, at_a[i], points_a[i], b, at_b[j], points_b[j]))
-    best = None
-    for distance, _order, a, at_a, p, b, at_b, q in sorted(starts, key=lambda item: item[:2])[:_STARTS]:
-        step_a, step_b = a.step(), b.step()
-        for _ in range(_ROUNDS):
-            near_a, points_a = a.around(at_a, step_a)
-            near_b, points_b = b.around(at_b, step_b)
-            closer, i, j = _nearest(points_a, points_b)
-            if closer < distance:
-                distance, at_a, p, at_b, q = closer, near_a[i], points_a[i], near_b[j], points_b[j]
-            step_a, step_b = 0.5 * step_a, 0.5 * step_b
-        if best is None or distance < best[0]:
-            best = (distance, p, q)
-    if best is None or not np.isfinite(best[0]):
+            face = isinstance(a, _Inside) or isinstance(b, _Inside)
+            for rank, (distance, i, j) in enumerate(_starts(at_a, points_a, a.step(), at_b, points_b, b.step())):
+                # A face's samples are farther apart than an edge's: its nearest ones are not left out for that.
+                starts.append((rank or not face, distance, len(starts),
+                               _Pair(distance, a, at_a[i], points_a[i], b, at_b[j], points_b[j])))
+    starts.sort(key=lambda item: item[:3])
+    chosen = starts[:_STARTS] + sorted(starts[_STARTS:], key=lambda item: item[1:3])[:_STARTS]
+    pairs = [item[3] for item in chosen]
+    for pair in pairs:
+        pair.refine(_FIRST)
+    pairs = sorted(pairs, key=lambda pair: pair.distance)[:_LAST]
+    for pair in pairs:
+        pair.refine(_ROUNDS - _FIRST)
+    best = min(pairs, key=lambda pair: pair.distance, default=None)
+    if best is None or not np.isfinite(best.distance):
         raise GeometryError("no finite point of them could be sampled")
-    return best[1], best[2]
+    return best.p, best.q
+
+
+class _Pair:
+    """Two samples, brought nearer to each other round by round."""
+
+    def __init__(self, distance, a, at_a, p, b, at_b, q):
+        self.distance, self.a, self.at_a, self.p, self.b, self.at_b, self.q = distance, a, at_a, p, b, at_b, q
+        self.step_a, self.step_b = a.step(), b.step()
+
+    def refine(self, rounds):
+        for _ in range(rounds):
+            near_a, points_a = self.a.around(self.at_a, self.step_a)
+            near_b, points_b = self.b.around(self.at_b, self.step_b)
+            closer, i, j = _nearest(points_a, points_b)
+            if closer < self.distance:
+                self.distance, self.at_a, self.p = closer, near_a[i], points_a[i]
+                self.at_b, self.q = near_b[j], points_b[j]
+            self.step_a, self.step_b = 0.5 * self.step_a, 0.5 * self.step_b
 
 
 def sampled_normal(geometry, face_id):
@@ -258,10 +376,12 @@ def sampled_normal(geometry, face_id):
         at = inside.chart(np.asarray(geometry.face_point(face_id, 0.5, 0.5), dtype=float))
     if not len(inside._kept(at[None])):  # noqa: SLF001
         at = _deepest(inside)
-    if flat:
-        return geometry.face_normal(face_id, 0.5, 0.5), inside.points(at[None])[0]
-    u, v = float(at[0]), float(at[1])
-    return geometry.face_normal(face_id, u, v), geometry.face_point(face_id, u, v)
+    u, v = (0.5, 0.5) if flat else map(float, at)
+    try:
+        normal = geometry.face_normal(face_id, u, v)
+    except GeometryError:           # far off, the differences it is read by are lost
+        normal = geometry.face_normal_many(face_id, ((u, v),))[0]
+    return normal, inside.points(at[None])[0]
 
 
 def _deepest(inside):

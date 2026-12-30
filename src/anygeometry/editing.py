@@ -5,6 +5,7 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from itertools import product
+import math
 from typing import Iterable, Mapping, Sequence
 
 import numpy as np
@@ -1221,6 +1222,8 @@ def _distance(geometry: GeometryModel, first: EntityRef, second: EntityRef) -> M
         f"the distance between {first.kind} {first.id} and {second.kind} {second.id}")
     with np.errstate(all="ignore"):
         value = float(np.linalg.norm((np.asarray(a) - np.asarray(b))[None, None, :], axis=2)[0, 0])
+    if not np.isfinite(value):              # the square of a large difference, or the difference itself
+        value = math.dist(a, b)
     if not np.isfinite(value):
         raise GeometryError(f"cannot measure the distance between {first.kind} {first.id} and "
                             f"{second.kind} {second.id}: it is not a finite number")
