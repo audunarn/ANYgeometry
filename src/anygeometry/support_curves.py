@@ -32,6 +32,7 @@ from fractions import Fraction
 from contextvars import ContextVar
 from .curve_parameter_matching import _cooperative_tick
 import math
+from operator import mul
 
 import numpy as np
 
@@ -410,17 +411,7 @@ class PlaneNurbsCurve:
         elif high_value == 0:
             lo = hi = Fraction(1)
         else:
-            lo, hi = Fraction(0), Fraction(1)
-            for _ in range(self._INITIAL_ROOT_BISECTIONS):
-                middle = (lo + hi) / 2
-                value = _de_casteljau(column, middle)
-                if value == 0:
-                    lo = hi = middle
-                    break
-                if (value > 0) == (low_value > 0):
-                    lo = middle
-                else:
-                    hi = middle
+            lo, hi = _bisected(_integer_scaled([column])[0], self._INITIAL_ROOT_BISECTIONS)
 
         def knot(x):
             value = x0 + x * (x1 - x0)
@@ -973,6 +964,12 @@ def _de_casteljau(values: list, t: Fraction) -> Fraction:
     return work[0]
 
 
+def _over_common_denominator(rows):
+    """The rows (rational numbers) times their least common denominator, as integers, and that denominator."""
+    denominator = math.lcm(*(value.denominator for row in rows for value in row))
+    return [[value.numerator * (denominator // value.denominator) for value in row] for row in rows], denominator
+
+
 def _integer_scaled(rows) -> list:
     """Bernstein rows (Fractions) times the least common denominator: integers with the same signs
     (sign tests are all the subdivision needs; CI tiers C1: rational splits dominated the audit)."""
@@ -987,12 +984,57 @@ def _halve_scaled(values: list):
     """De Casteljau split at 1/2 of integer Bernstein coefficients, both halves scaled by ``2**n``
     (``n`` the degree): sums only, the signs those of the exact halves."""
     n = len(values) - 1
+    if n == 3:                                                  # the same sums, written out for the usual degrees
+        a, b, c, d = values
+        ab, bc, cd = a + b, b + c, c + d
+        abc, bcd = ab + bc, bc + cd
+        middle = abc + bcd
+        return [a << 3, ab << 2, abc << 1, middle], [middle, bcd << 1, cd << 2, d << 3]
+    if n == 2:
+        a, b, c = values
+        ab, bc = a + b, b + c
+        return [a << 2, ab << 1, ab + bc], [ab + bc, bc << 1, c << 2]
     left, right, work = [values[0] << n], [values[-1] << n], list(values)
     for k in range(1, n + 1):
         work = [a + b for a, b in zip(work, work[1:])]          # scaled by 2**k
         left.append(work[0] << (n - k))
         right.append(work[-1] << (n - k))
     return left, right[::-1]
+
+
+def _restriction(degree, lo: Fraction, hi: Fraction):
+    """The integer matrix ``M`` and its scale: ``M a / scale`` are the Bernstein coefficients over ``[lo, hi]``.
+
+    Coefficient ``i`` is the blossom at ``degree - i`` times ``lo`` and ``i`` times ``hi``."""
+    q = math.lcm(lo.denominator, hi.denominator)
+    a, b = lo.numerator * (q // lo.denominator), hi.numerator * (q // hi.denominator)
+    rows = [[1]]
+    for _ in range(degree):                                     # one more argument: ``lo`` in each row, ``hi`` in a new last one
+        rows = [[(q - t) * left + t * right for left, right in zip(row + [0], [0] + row)]
+                for row, t in (*((row, a) for row in rows), (rows[-1], b))]
+    return rows, q ** degree
+
+
+def _bisected(values: list, halvings: int, tick=None):
+    """``(lo, hi)`` in ``[0, 1]`` after bisecting ``halvings`` times for the zero of the polynomial with the integer
+    Bernstein coefficients ``values``, whose ends have opposite signs; ``lo == hi`` where a middle is the zero.
+
+    Exact: ``values`` are always those over ``[at, at + 1] / 2**done``, times a positive number. ``tick()`` is called
+    before each halving; the evaluation of a point counts none."""
+    positive, at = values[0] > 0, 0
+    for done in range(1, halvings + 1):
+        if tick is not None:
+            tick()
+        left, right = _halve_scaled(values)
+        at *= 2
+        if right[0] == 0:
+            middle = Fraction(at + 1, 2 ** done)
+            return middle, middle
+        if (right[0] > 0) == positive:
+            values, at = right, at + 1
+        else:
+            values = left
+    return Fraction(at, 2 ** halvings), Fraction(at + 1, 2 ** halvings)
 
 
 def _split_at(values: list, t: Fraction):
@@ -1110,12 +1152,17 @@ def _exact_knot_partials(surface, net, u, v, box=None):
     def combine(degree_u, ku, cu, degree_v, kv, cv, entry):
         span_u, span_v = _exact_span(degree_u, ku, cu, side_u), _exact_span(degree_v, kv, cv, side_v)
         basis_u, basis_v = _exact_basis(degree_u, ku, span_u, u), _exact_basis(degree_v, kv, span_v, v)
-        total = [Fraction(0)] * 4
-        for a, nu in enumerate(basis_u):
-            for b, nv in enumerate(basis_v):
-                if nu and nv:
-                    value = entry(span_u - degree_u + a, span_v - degree_v + b)
-                    total = [x + nu * nv * y for x, y in zip(total, value)]
+        rows = [(nu * nv, *entry(span_u - degree_u + a, span_v - degree_v + b))
+                for a, nu in enumerate(basis_u) for b, nv in enumerate(basis_v) if nu and nv]
+        if not rows:
+            return [Fraction(0)] * 4
+        # exact sums of products, over one denominator for the weights and one for each coordinate
+        weights, *columns = zip(*rows)
+        (weights,), scale = _over_common_denominator([weights])
+        total = []
+        for column in columns:
+            (values,), denominator = _over_common_denominator([column])
+            total.append(Fraction(sum(map(mul, weights, values)), scale * denominator))
         return total
 
     def difference(i, j, di, dj, degree, knots, index):

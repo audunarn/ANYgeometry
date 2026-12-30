@@ -154,15 +154,15 @@ def _area(model, loop, surface):
     raise GeometryError('plane cut cycle orientation is not certified')
 
 
-def _inside(model, loops, point, clearance=Q(0)):
+def _inside(model, loops, point, clearance=Q(0), each=None):
     answers = []
     for loop in loops:
         curves = [model.edges[e.edge].curve for e in loop]
         forward = [e.forward for e in loop]
-        contact = chart_boundary_contact(curves, point, clearance, forward=forward)
+        contact = chart_boundary_contact(curves, point, clearance, forward=forward, each=each)
         if contact is not False:
             return None
-        answer = contains_chart_curves(curves, point, clearance, forward)
+        answer = contains_chart_curves(curves, point, clearance, forward, each)
         if answer is None:
             return None
         answers.append(answer)

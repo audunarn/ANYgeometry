@@ -1567,7 +1567,7 @@ def _imprint_components(
                         for face_id in first_active
                         if geometry.face_contains_uv(
                             face_id,
-                            geometry.face_local_uv(face_id, witnesses[0]),
+                            geometry._face_trim_local_uv(face_id, witnesses[0]),  # noqa: SLF001
                         )
                     ),
                     None,
@@ -1578,7 +1578,7 @@ def _imprint_components(
                         for face_id in second_active
                         if geometry.face_contains_uv(
                             face_id,
-                            geometry.face_local_uv(face_id, witnesses[0]),
+                            geometry._face_trim_local_uv(face_id, witnesses[0]),  # noqa: SLF001
                         )
                     ),
                     None,
@@ -1730,7 +1730,8 @@ def _axial_plane_cylinder_segment(
     cylinder_face: int,
 ) -> tuple[np.ndarray, np.ndarray]:
     plane = geometry.faces[plane_face].surface
-    cylinder = geometry.faces[cylinder_face].surface
+    past = geometry._past_patch(cylinder_face)
+    cylinder = geometry.faces[cylinder_face].surface if past is None else past[1].surface
     assert isinstance(plane, Plane) and isinstance(cylinder, Cylinder)
     if abs(float(plane.normal @ cylinder.axis)) > geometry.tolerance.angular:
         raise GeometryError(
@@ -4347,10 +4348,7 @@ def _query_member_material(
                         refused.append((edge.id, face_id))
                         continue
                     uv_path = tuple(
-                        tuple(
-                            float(item)
-                            for item in geometry.face_local_uv(face_id, point)
-                        )
+                        _member_contact_uv(geometry, face_id, point)
                         for point in witnesses
                     )
                     components.append(
@@ -4390,10 +4388,7 @@ def _query_member_material(
                     unsupported.append(f"face_{face_id}_missing_support")
                     refused.append((edge.id, face_id))
                     continue
-                uv = tuple(
-                    float(item)
-                    for item in geometry.face_local_uv(face_id, witness)
-                )
+                uv = _member_contact_uv(geometry, face_id, witness)
                 components.append(
                     IntersectionComponent(
                         (tuple(float(item) for item in witness),),
@@ -4567,6 +4562,33 @@ def _query_edge_edge(
             else geometry.tolerance.effective_length(scale)
         ),
     )
+
+
+def _member_contact_uv(geometry: GeometryModel, face_id: int, point) -> tuple[float, ...]:
+    """The face's own coordinates of a point of a member, those of ``face_trim_loops_uv``.
+
+    A flat face past the unit square of its ``Plane`` keeps them past it; ``face_local_uv`` stays within.
+    """
+
+    found = tuple(float(item) for item in geometry.face_local_uv(face_id, point))
+    face = geometry.faces[face_id]
+    chart = face.surface if face.parameterization is None else face.parameterization
+    if isinstance(chart, Plane) and (0.0 in found or 1.0 in found):
+        return geometry._face_trim_local_uv(face_id, point)  # noqa: SLF001
+    return found
+
+
+def _stations_within_chart(geometry: GeometryModel, edge_handle, face_id: int, path):
+    """The coordinates of ``_member_contact_uv`` as a record holds them, within 0..1 as those of ``face_local_uv``.
+
+    ``require_route_station`` refuses a station that this moves.
+    """
+
+    face = geometry.faces[face_id]
+    chart = face.surface if face.parameterization is None else face.parameterization
+    if edge_handle is None or not isinstance(chart, Plane) or not isinstance(geometry.edges[edge_handle.id].curve, Straight):
+        return path
+    return tuple(tuple(min(1.0, max(0.0, float(item))) for item in uv) for uv in path)
 
 
 def _edge_contact_uv(geometry: GeometryModel, face_id: int, point) -> tuple[float, ...]:
@@ -4839,6 +4861,89 @@ def _require_ordinary_operands(geometry, handles) -> None:
             require_not_curve_trimmed(geometry, geometry.faces[face_id], "an intersection")
 
 
+def _reaches_past_patch(geometry, handles) -> bool:
+    """Whether a face of the operands goes on past the stored patch of its cylinder or cone."""
+    for handle in handles:
+        if handle.kind == "face":
+            face_ids = (handle.id,)
+        elif handle.kind == "sheet":
+            face_ids = [geometry.face_uses[use].face_id for use in geometry.sheets[handle.id].face_use_ids]
+        else:
+            continue
+        if any(geometry._past_patch(face_id, keep=True) is not None for face_id in face_ids):
+            return True
+    return False
+
+
+def _ends_named(geometry, first, second) -> bool:
+    """Whether the pair is answered as the angular patch and candidate trim decisions together answer it.
+
+    They take a wall on its stored patch alone. A cap that ends with the patch says so (a ``native`` end), and only such
+    an answer is given for a wall that goes on past it (``_only_named_ends``).
+    """
+    from .r4_angular_patch import angular_patch_enabled
+    from .r4_trim_membership import trim_membership_enabled
+    return (first.kind == second.kind == "face" and first != second and angular_patch_enabled() and trim_membership_enabled()
+            and _reaches_past_patch(geometry, (first, second)))
+
+
+def _only_named_ends(geometry, result):
+    if result.components and all(item.cap_event is not None and any(end.kind == "native" for end in item.cap_event.endpoints)
+                                 for item in result.components):
+        return result
+    return _qualified_result(geometry, result.first_parent, result.second_parent, IntersectionKind.UNCLASSIFIED,
+                             diagnostics=("r4_support_precondition", _CANDIDATE_TRIMS_PAST))
+
+
+_CANDIDATE_TRIMS_PAST = "outline_past_patch: a face goes on past its stored patch, and the candidate trim decisions do not follow it"
+
+
+def _require_plan_past_patch(geometry, handles) -> None:
+    """A plan of candidate trim decisions with a wall past its patch: every pair with it is one with named ends."""
+    for index, first in enumerate(handles):
+        for second in handles[index + 1:]:
+            if _reaches_past_patch(geometry, (first, second)) and not (
+                    _ends_named(geometry, first, second) and query_intersection(geometry, first, second).classified):
+                _require_default_trims()
+
+
+def _require_default_trims() -> None:
+    """The candidate trim decisions take a face that goes on past its stored patch on the patch alone, or refuse it."""
+    from .r4_trim_membership import trim_membership_enabled
+    if trim_membership_enabled():
+        raise GeometryError(_CANDIDATE_TRIMS_PAST)
+
+
+# The operand pairs of ``_query_intersection`` that hold a face.
+_COVERED_PAIRS = (("face",), ("edge", "face"), ("face", "member"), ("member", "sheet"))
+
+
+def _on_covers(geometry, first, second, ask):
+    """``ask(model)`` of a pair of which a face goes on past its stored patch, with the parameters of the stored surfaces.
+
+    ``None`` when both are ordinary; a refusal is an unclassified result.
+    """
+    def refused(error):
+        return _qualified_result(geometry, first, second, IntersectionKind.UNCLASSIFIED,
+                                 diagnostics=("r4_support_precondition", str(error)))
+    if first == second or tuple(sorted({first.kind, second.kind})) not in _COVERED_PAIRS:
+        return None                         # a face is itself on any patch; other pairs have no answer on any
+    with geometry._undisturbed():
+        try:
+            if not _reaches_past_patch(geometry, (first, second)):
+                return None
+            _require_default_trims()
+            if first.kind == second.kind == "face":
+                from .curved_intersections import _pinned_axial_end
+                pinned = _pinned_axial_end(geometry, first, second)
+                if pinned is not None:
+                    return pinned
+            made, stored = geometry._covered_query(first, second)
+        except GeometryError as error:
+            return refused(error)
+        return stored(ask(made))
+
+
 def _query_intersection(geometry, first, second, *, qualification=None):
     if not isinstance(geometry, GeometryModel):
         raise TypeError("query_intersection needs a GeometryModel")
@@ -4859,6 +4964,15 @@ def _query_intersection(geometry, first, second, *, qualification=None):
     if undecided is not None:
         return undecided
     refusal = _query_admission(geometry, (first_handle, second_handle))
+    try:
+        with_ends = refusal is None and _ends_named(geometry, first_handle, second_handle)
+    except GeometryError as error:                      # a wall past its patch that no other patch holds
+        with_ends, refusal = False, str(error)
+    if refusal is None and not with_ends:
+        covered = _on_covers(geometry, first_handle, second_handle, lambda made: _query_intersection(
+            made, first_handle, second_handle, qualification=qualified_policy))
+        if covered is not None:
+            return covered
     if refusal is not None:
         result = _qualified_result(geometry, first_handle, second_handle, IntersectionKind.UNCLASSIFIED,
                                    diagnostics=("r4_support_precondition", refusal))
@@ -4969,7 +5083,7 @@ def _query_intersection(geometry, first, second, *, qualification=None):
         )
     if geometry.revision != revision:
         raise RuntimeError("intersection query unexpectedly mutated the geometry model")
-    return result
+    return _only_named_ends(geometry, result) if with_ends else result
 
 
 def _normalize_intersection_policy(policy: object) -> object:
@@ -5187,6 +5301,15 @@ def plan_imprint(
             resolution = geometry.resolve_handle(parent)
             if resolution.status is not ResolutionStatus.ACTIVE:
                 raise GeometryError("imprint plan parents must still be active")
+        if _reaches_past_patch(geometry, (first_parent, second_parent)):
+            # An answer for the stored patch alone (of an earlier release, or made by hand) is not one for the face,
+            # nor is one given before either operand was changed.
+            def contacts(answer):
+                return (answer.kind, answer.dimension, [np.asarray(item.witnesses, dtype=float).tolist() for item in answer.components])
+            fresh = query_intersection(geometry, first_parent, second_parent, qualification=qualified_policy)
+            if contacts(fresh) != contacts(result):
+                raise GeometryError("the given result is not that of a face that goes on past its stored patch")
+            result = fresh
     else:
         if second is None:
             raise GeometryError("plan_imprint needs two operands or a qualified result")
@@ -6200,6 +6323,8 @@ def _member_sheet_application(
             if point is None:
                 raise GeometryError("member-sheet component lacks face parameters")
             parameter_path = (point,)
+        parameter_path = _stations_within_chart(
+            geometry, component.first_subparent if member_is_first else component.second_subparent, face_handle.id, parameter_path)
         u_values = tuple(float(item[0]) for item in parameter_path)
         v_values = tuple(float(item[1]) for item in parameter_path)
         target_parameters = (

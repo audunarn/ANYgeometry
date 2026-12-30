@@ -811,8 +811,8 @@ def _angular_local_uv(support, point) -> tuple[float, float]:
     ``_angle_on_sweep``; every support attribute is read once and the same snapshot feeds the value
     and its certificate (``_certify_azimuth``). The chart data must be float64 (``_chart_vector``,
     ``_chart_scalar``; the first test below is their fast path); ``point`` is converted as main did.
-    Not certified inside ``point_turn_uncertified(support)``. A NumPy floating-point error is a typed
-    refusal.
+    Not certified inside ``point_turn_uncertified(support)``. The stored tip of a cone has no azimuth to
+    certify (``_stored_apex``). A NumPy floating-point error is a typed refusal.
     """
     vector = _vector3(point, "point")
     try:
@@ -858,8 +858,45 @@ def _angular_local_uv(support, point) -> tuple[float, float]:
         return (_exact_dot(exact_radial, [exact(value) for value in radial_direction.tolist()]),
                 _exact_dot(exact_radial, [exact(value) for value in circumferential.tolist()]))
 
-    _certify_azimuth(start, sweep, float(x), float(y), error, angle, delta, (u, v), exact_xy, point=True)
+    try:
+        _certify_azimuth(start, sweep, float(x), float(y), error, angle, delta, (u, v), exact_xy, point=True)
+    except AngularWindowRefusal:
+        apex = _stored_apex(support, vector, origin, axis, height) if math.isfinite(u) else None
+        if apex is None:
+            raise
+        # The tip of a cone: it lies off the axis only by the rounding of its own coordinates, and the exact
+        # azimuth asked for above is that of this rounding. Every azimuth names the tip, as for a point on the axis,
+        # with the ``v`` of the tip itself: one that is rounded has the radius of the cone times the rounding.
+        v = apex
     return u, v
+
+
+def _stored_apex(support, point, origin, axis, height) -> float | None:
+    """``v`` of the tip of a ``Cone`` (0 or 1) when ``point`` is that tip, to the rounding of its own coordinates.
+
+    An end radius of exactly zero, and the point the apex as ``evaluate`` forms it, or within the radial screen of
+    ``MaterialDomain.at_apex`` and two last steps of the numbers that make up the coordinate of it, in each by itself:
+    a large one says nothing about the others, and the far end nothing about a tip at the origin. Nor does it hide a
+    point that lies more than the length tolerance (1e-9) beside the tip by coordinates that can tell. No other point is.
+    """
+    if not isinstance(support, Cone):
+        return None
+    start, radius_end = _chart_scalar(support.radius_start, "radius_start"), _chart_scalar(support.radius_end, "radius_end")
+    if start != 0.0 and radius_end != 0.0:
+        return None
+    try:
+        apex = origin if start == 0.0 else origin + height * axis
+        gap, offset, end = point - apex, point - origin, 0.0 if start == 0.0 else 1.0
+        if not np.any(gap):
+            return end
+        if not float(np.linalg.norm(offset - float(offset @ axis) * axis)) <= 1e-9 * max(start, radius_end):
+            return None
+        parts = (origin,) if start == 0.0 else (origin, height * axis, apex)
+        rounding = 2.0 * np.spacing(np.max(np.abs(parts), axis=0))
+        beside = max(1e-9, float(np.linalg.norm(2.0 * np.spacing(np.abs(apex)))))
+        return end if bool(np.all(np.abs(gap) <= rounding)) and float(np.linalg.norm(gap)) <= beside else None
+    except FloatingPointError:
+        return None
 
 
 def _exact_dot(a, b):
