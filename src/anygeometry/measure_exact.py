@@ -407,6 +407,9 @@ class RoundRegion(_Region):
         self.axis = np.asarray(support.axis, dtype=float)
         self.radial = np.asarray(support.radial_direction, dtype=float)
         self.around = np.asarray(support.circumferential_direction, dtype=float)
+        frame = np.stack((self.axis, self.radial, self.around))
+        if not float(np.max(np.abs(frame @ frame.T - np.eye(3)))) <= 64.0 * _EPS:
+            raise NotExact("its stored directions are not square to each other")
         # Towards the growing radius: the way a ray leaves every face (it cannot run into an apex).
         self.up = math.copysign(1.0, self.rise * self.height) if self.rise else 1.0
         self.rings, self.sides = [], []
@@ -734,7 +737,7 @@ def exact_normal(geometry, face_id):
     """``(unit normal, point proved to be inside the face)``, or :class:`NotExact`.
 
     For a face without a stored surface or on a plane, cylinder or cone, not for
-    one on a ruled, Coons or NURBS map that is as good as flat. The sign is that of ``du x dv`` at the face's ``(u, v)`` middle, and so is
+    one with a ruled, Coons or NURBS map that is as good as flat. The sign is that of ``du x dv`` at the face's ``(u, v)`` middle, and so is
     the value where the middle is on the face. The direction is right to 1e-6.
     """
 
@@ -746,6 +749,9 @@ def exact_normal(geometry, face_id):
     if flat and not region.tilt <= _DIRECTION:
         raise NotExact(f"the normal of face {face_id} is uncertain: it is not flat enough for its size, "
                        "or the two directions of its plane are nearly parallel")
+    display = geometry.faces[face_id].parameterization
+    if display is not None and not isinstance(display, (Plane, Cylinder, Cone)):
+        raise NotExact(f"face {face_id} has a display map with a normal that can vary")
     middle = np.asarray(geometry.face_point(face_id, 0.5, 0.5), dtype=float)
     foot, height = region.foot(middle)
 
@@ -756,16 +762,11 @@ def exact_normal(geometry, face_id):
         raise NotExact(f"the (u, v) middle of face {face_id} is too near the axis")
     outward = region.normal if flat else region.outward(middle)
     # From the derivatives of the face's map: the differences the model reads its normal by are lost far off.
-    mapped = np.asarray(geometry.face_normal_many(face_id, ((0.5, 0.5),)), dtype=float)[0]
-    turned = float(outward @ mapped)
+    turned = float(outward @ np.asarray(geometry.face_normal_many(face_id, ((0.5, 0.5),)), dtype=float)[0])
     if not abs(turned) >= 0.5:
         raise NotExact(f"the (u, v) map of face {face_id} does not follow its surface")
     sign = math.copysign(1.0, turned)
     true = sign * outward
-    face = geometry.faces[face_id]
-    if (face.parameterization is not None and face.parameterization is not flat_shape(face)
-            and not float(np.linalg.norm(true - mapped)) <= _DIRECTION):
-        raise NotExact(f"the display map of face {face_id} has another normal than its surface")
     try:                        # the model's own normal is kept, bit for bit, where it is right
         shown = np.asarray(geometry.face_normal(face_id, 0.5, 0.5), dtype=float)
     except GeometryError:
@@ -773,7 +774,7 @@ def exact_normal(geometry, face_id):
     if float(np.linalg.norm(true - shown)) <= 1e-9:
         true = shown
     if height <= 0.125 * tol and region.inside(foot):
-        return true, middle
+        return true, (middle if height <= pad else foot)
     for point in _between_crossings(region) if flat else _between_rings(region):
         if regular(point) and region.inside(point):
             return (true if flat else sign * region.outward(point)), point

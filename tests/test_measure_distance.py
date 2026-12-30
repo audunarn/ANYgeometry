@@ -162,7 +162,9 @@ def _assert_on(model, reference, point, tol):
         for loop in loops:
             ring = chart(loop) - chart(point)
             if support is not None and abs(ring[0, 0] - ring[-1, 0]) > 3. * r0:
-                turns = None            # a ring round the whole surface: not read here
+                turns = None            # a ring round the whole surface: only the heights are read
+                heights = np.concatenate([(x - support.origin) @ support.axis for x in loops])
+                assert heights.min() - tol <= z <= heights.max() + tol
                 break
             following = np.roll(ring, -1, axis=0)
             turns += round(np.sum(np.arctan2(ring[:, 0] * following[:, 1] - ring[:, 1] * following[:, 0],
@@ -190,6 +192,13 @@ def test_the_check_of_the_witnesses_sees_one_that_is_off_its_entity():
         for point in points:
             with pytest.raises(AssertionError):
                 _assert_on(where, face, np.array(point, dtype=float), 1e-9)
+
+
+def test_the_check_of_the_witnesses_sees_one_beyond_the_end_of_a_tube():
+    model, face = _tube()
+    _assert_on(model, face, np.array((1., 0., .5)), 1e-9)
+    with pytest.raises(AssertionError):
+        _assert_on(model, face, np.array((1., 0., 2.)), 1e-9)
 
 
 def _approximate(model, a, b, expected, slack=1e-6):
@@ -1065,6 +1074,61 @@ def test_nothing_between_a_round_hole_and_its_polygon_is_taken_for_the_plate():
     for turn in np.linspace(0., math.pi / 2, 23):
         point = at - 9.998 * np.array((math.cos(angle) - math.cos(turn), math.sin(angle) - math.sin(turn), 0.))
         _approximate(build.model, build.vertex(point), EntityRef("face", max(build.model.faces)), .002, slack=1e-9)
+
+
+def _skew_cylinder():
+    """Directions that are 3e-6 from square: the radial one was given almost along the axis."""
+
+    model = GeometryModel()
+    support = Cylinder((0, 0, 0), (1, 1, 0), (1, 1, 1e-10), 1e-3, 2e-5, -Q, math.pi)
+    v = 1e-3 * support.circumferential_direction
+    arcs = [EllipticArc(z * support.axis, (0, 0, np.linalg.norm(v)), v, -Q, math.pi) for z in (0, support.height)]
+    a, b, c, d = (model.add_point(*arc.evaluate(t)) for arc in arcs for t in (0., 1.))
+    face = model.add_face([model.add_curve(a, b, arcs[0]), model.add_line(b, d), model.add_curve(c, d, arcs[1]),
+                           model.add_line(c, a)], surface=support)
+    return model, EntityRef("face", face), support
+
+
+def test_a_cylinder_with_a_skew_frame_is_not_exact():
+    """3.1e-9 for a point of the face."""
+
+    model, face, support = _skew_cylinder()
+    made = measure(model, (EntityRef("vertex", model.add_point(*support.evaluate(.5, .5))), face))
+    assert made.accuracy == "approximate" and "not square" in made.note and made.value <= 1e-9
+
+
+@pytest.mark.parametrize("round_face", [True, False])
+def test_a_short_notch_between_the_samples_of_a_trim_is_not_lost(round_face):
+    """2e-10 instead of 0.22: the notch takes a hundredth of the edge's parameter."""
+
+    model = GeometryModel()
+    knots, controls = (0, 0, .516, .52, .53, 1, 1), ((0, 0, 0), (.2, 0, 0), (.5, .6, 0), (.8, 0, 0), (1, 0, 0))
+    if not round_face:
+        ids = [model.add_point(*p) for p in ((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0))]
+        face = model.add_face([model.add_curve(*ids[:2], NurbsCurve(1, knots, controls))]
+                              + [model.add_line(ids[k], ids[(k + 1) % 4]) for k in (1, 2, 3)],
+                              surface=RuledSurface(((0, 0, 0), (1, 0, 0)), ((0, 1, 0), (1, 1, 0))))
+        _approximate(model, EntityRef("vertex", model.add_point(.5, .1, 0)), EntityRef("face", face),
+                     .5 * .3 / math.hypot(.3, .6), slack=1e-9)
+        return
+    # The same on a cylinder patch, in chords that are within the tolerance of it.
+    model = GeometryModel(tolerance=TolerancePolicy(length=1e-5, surface_residual=1e-5))
+    t = np.concatenate((np.linspace(0, .2, 60)[:-1], np.linspace(.2, .8, 400), np.linspace(.8, 1, 60)[1:]))
+    h = np.interp(t, (0, .2, .5, .8, 1), (0, 0, .6, 0, 0))
+    points = np.column_stack((np.cos(Q * t), np.sin(Q * t), h))
+    at = np.interp(t, (0, .2, .8, 1), (0, .5165, .5295, 1))
+    curve = NurbsCurve(1, (0, *at, 1), tuple(map(tuple, points)))
+    arc = EllipticArc((0, 0, 1), (1, 0, 0), (0, 1, 0), 0, Q)
+    a, b, c, d = (model.add_point(*map(float, p)) for p in (points[0], points[-1], arc.evaluate(1.), arc.evaluate(0.)))
+    face = model.add_face([model.add_curve(a, b, curve), model.add_line(b, c), model.add_curve(d, c, arc),
+                           model.add_line(d, a)], surface=Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 1, 0, Q))
+    vertex = EntityRef("vertex", model.add_point(math.cos(Q / 2), math.sin(Q / 2), .1))
+    try:
+        made = measure(model, (vertex, EntityRef("face", face)))
+    except GeometryError as error:
+        assert "does not follow its edges" in str(error)
+    else:
+        assert made.accuracy == "approximate" and made.value > .2
 
 
 # ------------------------------------------------------------------ against an independent truth

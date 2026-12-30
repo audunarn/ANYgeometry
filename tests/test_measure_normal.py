@@ -11,7 +11,7 @@ import math
 import numpy as np
 import pytest
 
-from anygeometry import EntityRef, GeometryError, GeometryModel, measure
+from anygeometry import EntityRef, GeometryError, GeometryModel, TolerancePolicy, measure
 from anygeometry.entities import OrientedEdge
 from anygeometry.exact_curves import EllipticArc
 from anygeometry.extrusions import BezierDirectrix
@@ -19,7 +19,7 @@ from anygeometry.operations import punch_hole
 from anygeometry.nurbs import NurbsCurve, NurbsSurface
 from anygeometry.surfaces import Cone, Cylinder, ExtrudedSurface, Plane, RuledSurface
 
-from test_measure_distance import (FRAMES, H, L_SHAPE, Q, RECTANGLE, _Built, _bow, _cylinder_face, _quarter,
+from test_measure_distance import (FRAMES, H, L_SHAPE, Q, RECTANGLE, _Built, _bow, _cylinder_face, _quarter, _skew_cylinder,
                                    _tube, _warped)
 from test_nurbs_section_faces import bow_below_deck, with_hole
 
@@ -317,6 +317,31 @@ def test_the_exact_normal_agrees_with_the_display_map():
     made = measure(model, face, quantity="normal")
     assert made.accuracy == "approximate" and "display map" in made.note
     np.testing.assert_allclose(made.value, (0, 0, 1), atol=1e-12)
+
+
+def test_a_narrow_span_of_the_display_map_leaves_no_exact_normal():
+    model = GeometryModel()
+    face = _unit_square(model, Plane((0, 0, 0), (1, 0, 0), (0, 1, 0)))
+    d, w = 2**-30, 2**-26
+    model.set_face_parameterization(face, NurbsSurface(
+        1, 2, (0, 0, .5 - w, .5 + w, 1, 1), (0, 0, 0, 1, 1, 1),
+        tuple(((x, 0, 0), (x, .5, z), (x, 1, 0)) for x, z in zip((0, .5 - d, .5 + d, 1), (0, -1e-14, 1e-14, 0)))))
+    assert measure(model, EntityRef("face", face), quantity="normal").accuracy == "approximate"
+
+
+def test_the_witness_of_a_normal_is_on_the_stored_plane():
+    """0.1 mm off it, on the display map."""
+
+    model = GeometryModel(tolerance=TolerancePolicy(length=1e-3))
+    face = _unit_square(model, Plane((0, 0, 0), (1, 0, 0), (0, 1, 0)))
+    model.set_face_parameterization(face, Plane((0, 0, 1e-4), (1, 0, 0), (0, 1, 0)))
+    made = measure(model, EntityRef("face", face), quantity="normal")
+    assert made.accuracy == "exact" and made.witnesses[0][2] == 0. and made.value == (0., 0., 1.)
+
+
+def test_a_cylinder_with_a_skew_frame_has_no_exact_normal():
+    model, face, _support = _skew_cylinder()
+    assert measure(model, face, quantity="normal").accuracy == "approximate"
 
 
 def test_a_thin_cylinder_with_a_far_origin_has_no_exact_normal():

@@ -68,9 +68,9 @@ class _Edge:
         breaks = getattr(geometry.edges[edge_id].curve, "breakpoints", None)
         breaks = np.asarray(() if breaks is None else tuple(breaks()), dtype=float)
         self.t = np.linspace(0.0, 1.0, count)
-        if 0 < len(breaks) <= 200:                  # also the narrow spans
+        if 0 < len(breaks) <= 4000:                 # also the narrow spans
             spans = np.unique(np.concatenate(((0.0, 1.0), breaks)))
-            inner = spans[:-1, None] + np.diff(spans)[:, None] * np.asarray((0.25, 0.5, 0.75))
+            inner = spans[:-1, None] + np.diff(spans)[:, None] * np.asarray((0.25, 0.5, 0.75) if len(spans) <= 200 else (0.5,))
             self.t = np.unique(np.concatenate((self.t, spans, inner.ravel())))
         self.width = 1.0 / (count - 1)
         self.confirm(self.t)
@@ -165,6 +165,11 @@ class _Inside:
         for t in (0.25, 0.5, 0.75):                 # a loop that goes round the surface jumps back across it
             away = self.points((1.0 - t) * start + t * end) - ((1.0 - t) * first + t * last)
             ok = ok and bool(np.all(np.linalg.norm(away, axis=1) <= limit))
+        # And the other way round: a short bend of an edge, between the corners of its polygon, must not be lost.
+        steps = np.linspace(0.0, 1.0, 9)[:-1, None]
+        round_ = [self.points(np.vstack([(1.0 - steps) * a + steps * b for a, b in zip(loop, np.roll(loop, -1, axis=0))]))
+                  for loop in self.loops]
+        ok = ok and _off_lines(np.vstack(lines), [np.vstack((line, line[:1])) for line in round_]) <= 1e-3 * extent
         if not ok:
             raise GeometryError(f"the trim of face {self.face_id}, read in its own coordinates, "
                                 "does not follow its edges")
@@ -272,7 +277,7 @@ def _in_plane(geometry, face_id):
             except NotExact:
                 return None
             off = max(off, factor * float(np.max(np.abs((hull - origin) @ axes[2]))))
-        flat = shape is None and off <= 64.0 * _EPS * (size + float(np.max(np.abs(every))))
+        flat = off <= 64.0 * _EPS * (size + float(np.max(np.abs(every))))
     else:
         first = np.asarray(shape.u_vector, dtype=float)
         normal = np.cross(first, shape.v_vector)
