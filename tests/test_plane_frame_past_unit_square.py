@@ -446,3 +446,30 @@ def test_a_corner_past_two_sides_is_judged_by_its_distance_in_space(over):
         component, = query_intersection(model, model.handle("member", member), model.handle("face", face)).components
         for uv, witness in zip(component.second_parameter_path, component.witnesses, strict=True):
             assert np.linalg.norm(surface.evaluate(*uv) - witness) <= 1e-9
+
+
+def test_axes_at_a_small_angle_name_the_point_exactly_or_refuse():
+    """Code review, round 15: one pair names (320, 832); none names a place between the steps of coordinates of 1e8."""
+    from anygeometry.intersections import query_intersection
+    model = GeometryModel()
+    surface = Plane((0., 0., 0.), (1., 0., 0.), (1., 2.**-17, 0.))
+    corners = [model.add_point(x, y, 0.) for x, y in ((0., 0.), (1024., 0.), (1024., 1024.), (0., 1024.))]
+    face = model.add_face([model.add_line(a, b) for a, b in zip(corners, corners[1:] + corners[:1])], surface=surface)
+
+    def through(*point):
+        ends = [model.add_point(*point, z) for z in (-1., 1.)]
+        member = model.add_member((model.add_line(*ends),))
+        return lambda: query_intersection(model, model.handle("member", member), model.handle("face", face))
+    component, = through(320., 832.)().components
+    assert component.second_parameter_path == ((-109051584., 109051904.),)
+    np.testing.assert_array_equal(surface.evaluate(*component.second_parameter_path[0]), component.witnesses[0])
+    for target in ((320., 832., .5), (320., 2000., 0.)):
+        for point, uv, _distance in (model.project_to_face(face, target), [row[0] for row in model.project_to_face_many(face, [target])]):
+            assert np.linalg.norm(surface.evaluate(*uv) - point) <= 1e-9
+            assert np.linalg.norm(point - (320., min(target[1], 1024.), 0.)) <= 1e-9
+    refused = through(320.1234567891, 832.3)
+    with pytest.raises(GeometryError, match="nearly parallel"):
+        refused()
+    for ask in (model.project_to_face, lambda *a: model.project_to_face_many(a[0], [a[1]])):
+        with pytest.raises(GeometryError, match="nearly parallel"):
+            ask(face, (320.1234567891, 832.3, 1.))

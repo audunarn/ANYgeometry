@@ -4875,11 +4875,43 @@ def _reaches_past_patch(geometry, handles) -> bool:
     return False
 
 
+def _ends_named(geometry, first, second) -> bool:
+    """Whether the pair is answered as the angular patch and candidate trim decisions together answer it.
+
+    They take a wall on its stored patch alone. A cap that ends with the patch says so (a ``native`` end), and only such
+    an answer is given for a wall that goes on past it (``_only_named_ends``).
+    """
+    from .r4_angular_patch import angular_patch_enabled
+    from .r4_trim_membership import trim_membership_enabled
+    return (first.kind == second.kind == "face" and first != second and angular_patch_enabled() and trim_membership_enabled()
+            and _reaches_past_patch(geometry, (first, second)))
+
+
+def _only_named_ends(geometry, result):
+    if result.components and all(item.cap_event is not None and any(end.kind == "native" for end in item.cap_event.endpoints)
+                                 for item in result.components):
+        return result
+    return _qualified_result(geometry, result.first_parent, result.second_parent, IntersectionKind.UNCLASSIFIED,
+                             diagnostics=("r4_support_precondition", _CANDIDATE_TRIMS_PAST))
+
+
+_CANDIDATE_TRIMS_PAST = "outline_past_patch: a face goes on past its stored patch, and the candidate trim decisions do not follow it"
+
+
+def _require_plan_past_patch(geometry, handles) -> None:
+    """A plan of candidate trim decisions with a wall past its patch: every pair with it is one with named ends."""
+    for index, first in enumerate(handles):
+        for second in handles[index + 1:]:
+            if _reaches_past_patch(geometry, (first, second)) and not (
+                    _ends_named(geometry, first, second) and query_intersection(geometry, first, second).classified):
+                _require_default_trims()
+
+
 def _require_default_trims() -> None:
     """The candidate trim decisions take a face that goes on past its stored patch on the patch alone, or refuse it."""
     from .r4_trim_membership import trim_membership_enabled
     if trim_membership_enabled():
-        raise GeometryError("outline_past_patch: a face goes on past its stored patch, and the candidate trim decisions do not follow it")
+        raise GeometryError(_CANDIDATE_TRIMS_PAST)
 
 
 # The operand pairs of ``_query_intersection`` that hold a face.
@@ -4928,7 +4960,8 @@ def _query_intersection(geometry, first, second, *, qualification=None):
     if undecided is not None:
         return undecided
     refusal = _query_admission(geometry, (first_handle, second_handle))
-    if refusal is None:
+    with_ends = refusal is None and _ends_named(geometry, first_handle, second_handle)
+    if refusal is None and not with_ends:
         covered = _on_covers(geometry, first_handle, second_handle, lambda made: _query_intersection(
             made, first_handle, second_handle, qualification=qualified_policy))
         if covered is not None:
@@ -5043,7 +5076,7 @@ def _query_intersection(geometry, first, second, *, qualification=None):
         )
     if geometry.revision != revision:
         raise RuntimeError("intersection query unexpectedly mutated the geometry model")
-    return result
+    return _only_named_ends(geometry, result) if with_ends else result
 
 
 def _normalize_intersection_policy(policy: object) -> object:

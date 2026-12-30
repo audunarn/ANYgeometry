@@ -1498,6 +1498,47 @@ def test_an_edit_after_the_certificate_of_a_projection_is_noticed(monkeypatch, a
     assert made[0] is not None
 
 
+@MANY_OR_ONE
+def test_a_certificate_of_an_outline_that_is_rolled_back_is_not_used(monkeypatch, ask):
+    """Code review, round 15: the outline is at z = 2 to 4 before and after, and at 0 to 1 as the certificate is made."""
+    from anygeometry import r4_cone_trim
+    model, wall, patch, moved = narrow_wall(False, 2., 4.)
+    original, made = r4_cone_trim.model_certificate, []
+
+    def edited(*args):
+        monkeypatch.undo()
+        with pytest.raises(ZeroDivisionError), model.transaction():
+            moved(0., 1.)
+            made.append(original(*args))
+            raise ZeroDivisionError
+        return made[0]
+    with experimental_trim_membership():
+        monkeypatch.setattr(r4_cone_trim, "model_certificate", edited)
+        with pytest.raises(GeometryError, match="changed while"):
+            ask(model, wall, [patch(0., 1.).evaluate(.5, .75), patch(0., 1.).evaluate(.5, .6)])
+    assert made[0] is not None
+
+
+def test_both_candidate_contexts_answer_only_where_the_cut_end_is_named():
+    """A contact cut at the end of the stored patch says so (``native``); one that was missed is refused, as is its plan."""
+    from anygeometry.r4_angular_patch import experimental_angular_patch
+    model, wall = short_wall("cylinder, sweep")
+    crossing = level(model, UPRIGHT, 2.)
+    beyond = add_plate(model, UPRIGHT, (0., .95, 2.5), (3., .95, 2.5), (3., 3., 2.5), (0., 3., 2.5))
+    tall, high = short_wall("cylinder, above")
+    above = level(tall, UPRIGHT, 2.)
+    with experimental_angular_patch(), experimental_trim_membership():
+        component, = query_intersection(model, model.handle("face", wall), model.handle("face", crossing)).components
+        assert [end.kind for end in component.cap_event.endpoints] == ["native", "native"]
+        for owner, *pair in ((model, wall, beyond), (tall, high, above)):
+            handles = tuple(owner.handle("face", face) for face in pair)
+            answer = query_intersection(owner, *handles)
+            assert not answer.classified and "outline_past_patch" in answer.diagnostics[1]
+            with pytest.raises(GeometryError, match="outline_past_patch"):
+                plan_intersections(owner, handles, policy=CONNECT)
+    assert query_intersection(model, model.handle("face", wall), model.handle("face", beyond)).kind.name == "CROSS"
+
+
 class ShutCache(GeometryModel):
     """A subclass that does not let its cache be read while it is shut."""
     shut = False
@@ -1516,7 +1557,8 @@ def test_within_a_transaction_no_question_reads_the_cache_of_a_subclass(high, co
     places = [patch(0., 1.).evaluate(.5, .5), patch(0., high).evaluate(.5, 1.) + (0., 0., .2), patch(0., 1.).evaluate(.9, .1) * (1.3, 1.3, 1.)]
     questions = (lambda: model.project_to_face_many(wall, places), lambda: [model.project_to_face(wall, place) for place in places],
                  lambda: [model.face_contains_uv(wall, (.5, v)) for v in (.2, 1.)], lambda: [model.face_local_uv(wall, place) for place in places],
-                 lambda: [model._face_trim_local_uv(wall, place) for place in places[:2]])
+                 lambda: [model._face_trim_local_uv(wall, place) for place in places[:2]],
+                 lambda: [loop.tolist() for loop in model.face_trim_loops_uv(wall)])
     expected = [repr(question()) for question in questions]
     model.__class__ = ShutCache
     with model.transaction():

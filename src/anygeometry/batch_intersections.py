@@ -3613,9 +3613,9 @@ def plan_intersections(model, operands, *, policy, reuse=None, _parallel_control
     _require_ordinary_operands(model, handles)
     from .r4_trim_membership import trim_membership_enabled
     if trim_membership_enabled():
-        from .intersections import _reaches_past_patch, _require_default_trims
+        from .intersections import _reaches_past_patch, _require_plan_past_patch
         if _reaches_past_patch(model, handles):
-            _require_default_trims()
+            _require_plan_past_patch(model, handles)
     effective = _policy(policy)
     mode = resolve_planning_mode(effective)         # once per planning call (ADR-T2 v2 section 1)
     seam = resolve_seam_policy(effective)           # once per planning call (RS-0)
