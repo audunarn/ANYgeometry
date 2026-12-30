@@ -372,7 +372,8 @@ def contains_section_loop(plane, loop, point, tolerance, *, boundary=True):
     """Certified contact followed by exact branch-root parity, for loops of section edges and straight pieces.
 
     A straight piece is the segment between its ends' exact projections on the plane, as in ``_line_endpoints``.
-    The boundary is the one ``_contains`` closes: with the straight pieces between edge ends that do not meet."""
+    In such a mixed outline the straight pieces that close it between edge ends that do not meet (``_contains``) are
+    boundary too. An outline of section edges alone uses them for the parity only."""
     from .arrangement_geometry import LinePath
     from .nurbs_domain import ChartContainmentUndecided
     from .plane_section_plate import _contains
@@ -383,7 +384,8 @@ def contains_section_loop(plane, loop, point, tolerance, *, boundary=True):
         raise GeometryError('mixed planar implicit containment is not qualified')
     world = frame.world(*point)
     tol2 = Q(float(tolerance))**2
-    places, edges, true_ends = {}, {}, []
+    places, edges, true_ends = {}, {}, {}
+    mixed = not all(isinstance(c, PlaneNurbsCurve) for c in curves)
     for i, curve in enumerate(curves):
         edges[i] = SimpleNamespace(id=i, curve=curve, start=(i, 0), end=(i, 1))
         if not isinstance(curve, PlaneNurbsCurve):
@@ -396,11 +398,29 @@ def contains_section_loop(plane, loop, point, tolerance, *, boundary=True):
             a, b = (tuple(frame.world(*frame.uv(p))) for p in ends)
             edges[i].curve = Straight()
             places[i, 0], places[i, 1] = a, b
-            true_ends.append(((a, a), (b, b)))
+            true_ends[i] = (a, a), (b, b)
             if _segment_distance2(a, b, world) <= tol2:
                 return boundary
+        elif mixed:
+            true_ends[i] = tuple(tuple(tuple(Q(float(x)) for x in corner) for corner in curve.end_box(end)) for end in (0, 1))
+    # the straight pieces first: they are decided exactly, a section edge can stay undecided near its own end
+    undecided = False
+    for i, (first, _last) in true_ends.items():
+        last = true_ends[(i-1) % len(curves)][1]
+        if first == last:
             continue
-        true_ends.append(tuple(tuple(tuple(Q(float(x)) for x in corner) for corner in curve.end_box(end)) for end in (0, 1)))
+        # the closing piece between two ends, each known within a box: the piece between the middles is off by the slack
+        middles = [tuple((a+b)/2 for a, b in zip(*box)) for box in (last, first)]
+        slack = max(sum(b-a for a, b in zip(*box)) for box in (last, first))/2
+        away2, reach = _segment_distance2(*middles, world), Q(float(tolerance))
+        if away2 > (reach+slack)**2:
+            continue
+        if slack <= reach and away2 <= (reach-slack)**2:
+            return boundary
+        undecided = True
+    for curve in curves:
+        if not isinstance(curve, PlaneNurbsCurve):
+            continue
         pending = [(Q(0), Q(1), 0)]
         while pending:
             lo, hi, depth = pending.pop()
@@ -418,18 +438,7 @@ def contains_section_loop(plane, loop, point, tolerance, *, boundary=True):
             charge_split()
             mid = (lo+hi)/2
             pending.extend(((lo, mid, depth+1), (mid, hi, depth+1)))
-    for i, (first, _last) in enumerate(true_ends):
-        last = true_ends[i-1][1]
-        if first == last:
-            continue
-        # the closing piece between two ends, each known within a box: the piece between the middles is off by the slack
-        middles = [tuple((a+b)/2 for a, b in zip(*box)) for box in (last, first)]
-        slack = max(sum(b-a for a, b in zip(*box)) for box in (last, first))/2
-        away2, reach = _segment_distance2(*middles, world), Q(float(tolerance))
-        if away2 > (reach+slack)**2:
-            continue
-        if slack <= reach and away2 <= (reach-slack)**2:
-            return boundary
+    if undecided:
         raise ChartContainmentUndecided('planar implicit boundary contact is undecided')
     proxy = SimpleNamespace(edges=edges, vertex_position=places.__getitem__,
                             oriented_start_vertex=lambda use: (use.edge, 0 if use.forward else 1),

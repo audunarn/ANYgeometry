@@ -104,6 +104,13 @@ def test_an_error_inside_the_retry_restores_the_account():
         assert CURRENT_WORK.get() is station and station.boxes == 0
         assert station.local.extra_boxes == 1                                   # but it has had its extra work
 
+        def broken_after_a_failed_one():
+            assert attempt(lambda: use(3, None)) is None
+            broken()
+        with pytest.raises(KeyError):
+            attempt(broken_after_a_failed_one)
+        assert station.local.extra_boxes == 5 and station.boxes == 0
+
 
 # ---------------------------------------------------------------- a plate outline of straight and section edges
 
@@ -179,6 +186,23 @@ def test_contact_with_the_piece_that_closes_a_gap_between_two_ends(line):
     assert answers == {True, False}
 
 
+def test_the_order_of_the_edges_does_not_decide_a_contact_with_a_straight_edge():
+    loop, first, last = half_disc(.1, .55, LinePath)
+    a, b = (tuple(map(Q, p[:2])) for p in (first, last))
+    for near, other in ((a, b), (b, a)):
+        point = tuple(x+Q(1, 2**31)*(y-x) for x, y in zip(near, other))
+        for paths in (loop, loop[::-1]):
+            assert [contains_section_loop(LEVEL, paths, point, 1e-9, boundary=flag) for flag in (True, False)] == [True, False]
+
+
+def test_an_outline_of_section_edges_alone_keeps_its_answer_at_a_gap():
+    loop, _first, _last = half_disc(0., 1., LinePath)
+    circle = loop[0].curve
+    paths = tuple(SimpleNamespace(curve=circle.subcurve(*piece)) for piece in ((0., .25-2.**-29), (.25, 1.)))
+    point = Q(0.500000011254298), Q(-0.5000000038037173)
+    assert contains_section_loop(LEVEL, paths, point, 1.1091275841283038e-8) is False
+
+
 def test_other_edge_families_are_still_refused_in_such_an_outline():
     loop, _first, _last = half_disc(.1, .55, LinePath)
     with pytest.raises(GeometryError, match='not qualified'):
@@ -210,6 +234,21 @@ def test_a_retained_line_far_from_the_origin_is_not_rounded_onto_the_plane():
     assert _support_roots(line(half-step, half+step), plane, 1e-9, lambda: None) == (.5,)
     assert _support_roots(line(half+step, half+2*step), plane, 1e-9, lambda: None) == ()
     assert _support_roots(line(half-step/64, half+step/64), plane, 1e-9, lambda: None) is None
+
+
+def test_the_normal_of_the_plane_is_not_rounded_either():
+    plane = Plane((0., 0., 0.), (2., -1., 0.), (5., 0., -1.))                   # x + 2y + 5z = 0
+    line = LineRange((5e9, 2e-7, -1e9), (5e9, 4e-7, -1e9))                      # 7.3e-8 to 1.5e-7 above it
+    assert _support_roots(line, plane, 1e-9, lambda: None) == ()
+    assert _support_roots(line, plane, 1e-7, lambda: None) == (0.,)
+    assert _support_roots(line.subcurve(1, 0), plane, 1e-7, lambda: None) == (1.,)
+    assert _support_roots(line, plane, 2e-7, lambda: None) is None
+
+
+def test_an_end_is_a_contact_by_its_distance_from_the_plane_and_not_by_the_parameter():
+    plane = Plane((0., 0., 0.), (1., 0., 1.), (0., 1., 0.))                     # z = x
+    for height, expected in ((5e-7, ()), (1.4e-9, (0.,)), (-5e-7, (pytest.approx(5e-10),)), (0., (0.,))):
+        assert _support_roots(LineRange((0., 0., height), (0., 0., 1000.)), plane, 1e-9, lambda: None) == expected
 
 
 # ---------------------------------------------------------------- the joint's root at the end of a cell
@@ -300,6 +339,31 @@ def test_the_straight_edges_of_a_leaning_plate_do_not_switch_the_validity_cache_
     finally:
         object.__setattr__(line, 'domain', domain)
     assert owner._checksum(model) == checksum
+
+
+def test_everything_a_retained_line_holds_is_in_the_key_of_the_validity_cache():
+    """The cache skips the full validation while its key (document checksum, native snapshot) stays the same."""
+    from dataclasses import fields, replace
+    from anygeometry.native_support_snapshots import capture_native_supports
+    from anygeometry.serialization import _qualified_model_state
+    assert [f.name for f in fields(LineRange)] == ['a', 'b', 'domain'] and LineRange.__slots__ == ('a', 'b', 'domain')
+    model = applied(fixture(quadratic(.25), TURNED, .25)[0])
+    key = lambda: (_qualified_model_state(model)['checksum']['value'], capture_native_supports(model))
+    old = next(edge for edge in model.edges.values() if type(edge.curve) is LineRange)
+    line, before = old.curve, key()
+    nudge = lambda point, k: tuple(x if i != k else x+2.**-40 for i, x in enumerate(point))
+    changed = [replace(line, **{name: nudge(getattr(line, name), k)}) for name in ('a', 'b') for k in range(3)]
+    start, end = line.domain
+    inward = Q(1, 2**200) if start < end else -Q(1, 2**200)                      # far below what a float can hold
+    changed += [replace(line, domain=(start+inward, end)), replace(line, domain=(start, end-inward))]
+    for curve in changed:
+        model._edges[old.id] = replace(old, curve=curve)
+        try:
+            assert key()[0] != before[0], curve
+        except GeometryError:                                                   # refused by the key's own checks
+            pass
+    model._edges[old.id] = old
+    assert key() == before
 
 
 def test_the_boundary_of_a_leaning_plate_has_certified_chords():

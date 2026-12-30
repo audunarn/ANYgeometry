@@ -15,6 +15,7 @@ from .quadric_curves import QuadricIntersectionCurve
 from .curves import LineRange
 from .errors import GeometryError
 from .exact_predicates import exact_dot, exact_vector
+from .planar_exact import ExactPlane
 from .nurbs import NurbsSurface
 from .material_arrangement import (ArrangementPath, ArrangementPoint, _beside, _chord_bound, _clear_of, _clip, _closest,
                                    on_face, segment_on_support)
@@ -220,18 +221,21 @@ def _support_roots(curve, support, tolerance, check, *, certify_roots=True):
 
 
 def _line_range_roots(curve, plane, tolerance):
-    """``plane_roots`` for a retained piece of a straight line, with the exact residuals of its exact ends.
+    """Where a retained piece of a straight line meets the plane, from the exact distances of its exact ends.
 
-    Rounded ends would not do: far from the origin a rounding is larger than the tolerance."""
-    normal = exact_vector(plane.normal)
-    offset = exact_dot(normal, exact_vector(plane.origin))
-    start, end = (sum(n*x for n, x in zip(normal, curve.exact_point(t)))-offset for t in (0, 1))
-    if max(abs(start), abs(end)) <= Fraction(tolerance):
+    ``None``: both ends, and so the whole piece, lie within the tolerance of the plane. Otherwise the crossing, or the
+    end that comes within the tolerance without crossing. Neither the ends nor the normal may be rounded: far from the
+    origin a rounding of either is larger than the tolerance."""
+    chart = ExactPlane.from_plane(plane)
+    band2 = Fraction(tolerance)**2*exact_dot(chart.normal, chart.normal)
+    start, end = (exact_dot(chart.normal, curve.exact_point(t))-chart.offset() for t in (0, 1))
+    if max(start*start, end*end) <= band2:
         return None
-    if start == end:
+    if start*end <= 0:
+        return (float(start/(start-end)),)
+    if min(start*start, end*end) > band2:
         return ()
-    root = start/(start-end)
-    return (float(min(1, max(0, root))),) if -Fraction(tolerance) <= root <= 1+Fraction(tolerance) else ()
+    return (0.,) if abs(start) < abs(end) else (1.,)
 
 
 def _legacy_cylinder_roots(curve, support, tolerance, check):

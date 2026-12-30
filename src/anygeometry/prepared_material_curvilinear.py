@@ -1863,7 +1863,7 @@ class _SamplingWork:
             result = None
         except Exception:                       # another refusal goes on to the caller, and is a failed attempt too
             for account in accounts:
-                account.extra_boxes = getattr(account, 'extra_boxes', 0)+min(own.boxes, own.max_boxes)
+                account.extra_boxes = getattr(account, 'extra_boxes', 0)+spare-own.max_boxes+min(own.boxes, own.max_boxes)
             raise
         finally:
             CURRENT_WORK.reset(token)
