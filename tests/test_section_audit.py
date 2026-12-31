@@ -9,6 +9,7 @@ from __future__ import annotations
 import math
 
 import numpy as np
+import pytest
 
 from anygeometry import GeometryModel, Plane
 from anygeometry.nurbs import CurveOnSurface, NurbsCurve, NurbsSurface
@@ -346,3 +347,84 @@ def test_plane_and_nurbs_faces_sharing_section_edges_use_their_exact_intersectio
     model, bow, deck = bow_and_deck()
     from anygeometry.section_audit import face_face
     assert face_face(model, deck, bow, 1e-9) is True
+
+
+def upright_shell(points):
+    """An upright shell over a polygon of straight walls in the plane z = 0, and its section, one curve from the first point."""
+    last = len(points)-1
+    surface = NurbsSurface(1, 1, (0., 0., *(i/last for i in range(1, last)), 1., 1.), (0., 0., 1., 1.),
+                           tuple(((x, y, -50.), (x, y, 50.)) for x, y in points))
+    section = PlaneNurbsCurve.from_plane(Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.)), surface, 0)
+    if np.linalg.norm(section.evaluate(0.)[:2]-np.array(points[0])) > 1e-9:
+        section = section.subcurve(1., 0.)
+    return surface, section
+
+
+def around(degrees, length=300.):
+    return np.array([math.cos(math.radians(degrees)), math.sin(math.radians(degrees))])*length
+
+
+@pytest.mark.parametrize('corner', [90., 165., 167., 180., 270., 330.])
+@pytest.mark.parametrize('side', [14.6, None, -14.6, 13.])
+def test_a_section_leaving_a_plate_corner_touches_it_only_near_the_vertex(corner, side):
+    """The contract at plate corners (owner decision 336): the plate is between the directions 0 and ``corner``, 180 is a
+    T-joint and more a notch. The section leaves in between, or 14.6 or 13 degrees from a side. Lengths are in tolerances."""
+    from anygeometry.section_audit import JOINT_BALL, Work, edge_face
+    unit = 1e-9
+    direction = .5*(corner+360.) if side is None else corner+side if side > 0. else 360.+side
+    ring = [(0., 0.), *(around(corner*k/4, 600.) for k in range(5))]
+    model = GeometryModel()
+    vertices = [model.add_point(*(unit*np.array(p)), 0.) for p in ring]
+    plate = model.add_plate(vertices)
+    x, y = unit*around(direction)
+    surface = NurbsSurface(1, 1, (0., 0., 1., 1.), (0., 0., 1., 1.),
+                           (((0., 0., -unit), (0., 0., unit)), ((x, y, -unit), (x, y, unit))))
+    section = PlaneNurbsCurve.from_plane(Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.)), surface, 0)
+    points = section.evaluate(np.array([0., 1.]))
+    ends = [vertices[0] if np.linalg.norm(point) < unit else model.add_point(*point) for point in points]
+    clean = edge_face(model, model.add_curve(*ends, section), plate, unit, Work()) is True
+    assert clean is (side != 13.)
+    if clean:                                                   # the distance to the plate is that to its two sides at the corner
+        away = np.linspace(0., 300., 30001)
+        turn = np.radians([360.-direction, direction-corner])
+        apart = np.min([away if angle >= math.pi/2 else away*math.sin(angle) for angle in turn], axis=0)
+        assert away[apart < 1.].max() < JOINT_BALL
+
+
+def test_a_plate_on_one_wall_of_a_tube_whose_section_closes_is_clean():
+    """The section goes round a square tube from the seam to the seam. Plate and shell share its first wall, which starts there,
+    and the rest of the section ends there."""
+    from anygeometry.section_audit import Work, face_face
+    surface, section = upright_shell(((0., 0.), (100., 0.), (100., 100.), (0., 100.), (0., 0.)))
+    builder = Builder(surface)
+    model = builder.model
+    joint = section.subcurve(0., .25)
+    start, end = map(tuple, joint.chart([0., 1.]))
+    edge = builder.section(joint, start, end)
+    middle = model.add_point(50., 40., 0.)
+    plate = model.add_face([edge, model.add_line(builder.vertex(end), middle), model.add_line(middle, builder.vertex(start))],
+                           surface=Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.)))
+    chain = [end, (end[0], 1.), (start[0], 1.), start]
+    shell = model.add_face([edge, *(builder.segment(i, k) for i, k in zip(chain, chain[1:]))], surface=surface)
+    assert face_face(model, plate, shell, 1e-9, Work()) is True
+
+
+@pytest.mark.parametrize('last, clean', [((-30., 30.), True), ((-10., 30.), True), ((-.05, 30.), True), ((2., 30.), False), ((60., 30.), False)])
+def test_a_shell_that_comes_back_through_its_own_joint_is_not_clean(last, clean):
+    """The first wall is the joint, along x = 0. The others lead round to the height y = 30 and end before
+    the joint, beside it (all contacts are within the tolerance of the shared edge), or 2 or 60 inside the plate at x > 0. The
+    tolerance is 0.1."""
+    from anygeometry.section_audit import Work, face_face
+    surface, section = upright_shell(((0., 0.), (0., 100.), (-60., 100.), (-60., 30.), last))
+    joint = section.subcurve(0., .25)
+    builder = Builder(surface)
+    model = builder.model
+    start, end = map(tuple, joint.chart([0., 1.]))
+    edge = builder.section(joint, start, end)
+    ring = [builder.vertex(end), *(model.add_point(*p, 0.) for p in ((0., 200.), (200., 200.), (200., -100.), (0., -100.))),
+            builder.vertex(start)]
+    plate = model.add_face([edge, *(model.add_line(i, k) for i, k in zip(ring, ring[1:]))],
+                           surface=Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.)))
+    chain = [end, (end[0], .25), (1., .25), (1., .4996), (end[0], .75), (start[0], .75), start]
+    shell = model.add_face([edge, *(builder.segment(i, k) for i, k in zip(chain, chain[1:]))], surface=surface)
+    assert (face_face(model, plate, shell, .1, Work()) is True) is clean

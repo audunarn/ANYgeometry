@@ -1,6 +1,6 @@
 """Strict-audit certificates for pieces of one support: two faces, or an edge and a face, on one plane or one NURBS surface.
 
-The contract is that of ``section_audit``, unchanged. Two faces: points closer than the tolerance lie within ``JOINT_BALL``
+The contract is that of ``section_audit``, without its exception for a section in the plane of a plate. Two faces: points closer than the tolerance lie within ``JOINT_BALL``
 tolerances of a shared vertex or edge. An edge and a face: such points of the edge lie in its certified departure from a shared
 vertex, within ``JOINT_BALL`` tolerances; after it the edge is farther than the tolerance from the whole face.
 
