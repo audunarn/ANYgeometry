@@ -390,7 +390,41 @@ def test_connecting_a_fold_of_one_sheet_again_changes_nothing(split):
         new = model.add_member([model.add_line(model.add_point(0, 0, 0), model.add_point(5, 0, -5))])
         second = connect()
         assert first[0].items() <= second[0].items() and first[1].items() <= second[1].items() and connect() == second
-        assert {item.member_id for key, item in second[0].items() if key not in first[0]} == {new}
+        assert new in {item.member_id for item in second[0].values()}            # its joint is made as on main, with who is there
+
+
+def test_a_brace_connected_to_the_wall_first_is_attached_to_the_deck_as_without_it():
+    """The deck is the plate that the joint attaches to; an earlier record to the wall of the same sheet is not that."""
+    model, brace = GeometryModel(), None
+    a, b, c, d, e, f = model.add_points([(0, 0, 0), (10, 0, 0), (10, 10, 0), (0, 10, 0), (10, 0, 10), (0, 0, 10)])
+    fold = model.add_line(a, b)
+    deck = model.add_face([fold, model.add_line(b, c), model.add_line(c, d), model.add_line(d, a)])
+    wall = model.add_face([fold, model.add_line(b, e), model.add_line(e, f), model.add_line(f, a)])
+    model.add_sheet([deck, wall], orientations=[1, -1])
+    brace = model.add_member([model.add_line(model.add_point(5, 0, 0), model.add_point(5, 0, -5))])
+    for faces in ((wall,), (deck, wall)):
+        handles = [model.handle("face", face) for face in faces] + [model.handle("member", brace)]
+        apply_intersections(model, plan_intersections(model, handles, policy=POLICY), policy=POLICY)
+    assert deck in {face for item in model.attachments.values() for face in item.metadata.get("face_sequence", ())}
+
+
+def test_a_record_that_no_longer_fits_the_plate_is_made_again():
+    """A post on a plate's side, then the plate is made longer and a beam in its plane is added at the same place."""
+    model = GeometryModel()
+    ring = model.add_points([(0, 0, 0), (10, 0, 0), (10, 10, 0), (0, 10, 0)])
+    model.add_face(model.add_polyline(ring, close=True))
+    post = model.add_member([model.add_line(model.add_point(10, 5, 0), model.add_point(10, 5, -5))])
+    policy = replace(POLICY, face_connections=False, member_connections=False)
+    apply_intersections(model, plan_intersections(model, operands(model), policy=policy), policy=policy)
+    for vertex, x in ((ring[2], 10), (ring[3], 0)):
+        model.move_point(vertex, x, 20, 0)
+    model.add_member([model.add_line(model.add_point(10, 5, 0), model.add_point(15, 5, 0))])
+    apply_intersections(model, plan_intersections(model, operands(model), policy=policy), policy=policy)
+    joint = max(model.junctions.values(), key=lambda item: item.id)
+    records = [model.attachments[key] for key in joint.attachment_ids]
+    assert len(records) == 2 and post in {item.member_id for item in records}
+    for item in records:
+        assert math.dist(model.face_point(item.target_id, *(value.start for value in item.target_parameters)), (10, 5, 0)) < 1e-9
 
 
 def test_the_place_beside_a_relief_slot_is_found():

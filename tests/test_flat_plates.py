@@ -7,9 +7,9 @@ import pytest
 
 from anygeometry import GeometryError, GeometryModel, OrientedEdge
 from anygeometry.exact_curves import EllipticArc
-from anygeometry.flat_plates import flat_plate
+from anygeometry.flat_plates import flat_plate, support_distance
 from anygeometry.nurbs import NurbsCurve
-from anygeometry.surfaces import CoonsSurface
+from anygeometry.surfaces import Cone, CoonsSurface, Cylinder, Plane
 
 
 def frame(seed):
@@ -125,6 +125,62 @@ def test_other_curves_are_measured_as_they_are(seed):
     with pytest.raises(GeometryError, match="straight sides"):
         plate.first_contact(place(0, 0, 1), place(0, 0, -1))
     assert not plate.exact
+
+
+def polygon_distance(ring, point):
+    """The distance from the region in a closed polyline, by itself."""
+    a, b = ring, np.roll(ring, -1, axis=0)
+    way = b - a
+    keep = (way ** 2).sum(axis=1) > 0
+    a, b, way = a[keep], b[keep], way[keep]
+    along = np.clip(((point - a) * way).sum(axis=1) / (way ** 2).sum(axis=1), 0, 1)
+    away = np.linalg.norm(a + along[:, None] * way - point, axis=1).min()
+    crosses = (a[:, 1] > point[1]) != (b[:, 1] > point[1])
+    at = a[crosses, 0] + (point[1] - a[crosses, 1]) * way[crosses, 0] / way[crosses, 1]
+    return 0.0 if (point[0] < at).sum() % 2 else away
+
+
+def notched():
+    """A 4 m square with a relief notch 40 mm wide in its top side, all in one spline; the notch is 1e-5 of its parameters."""
+    x, low, high = 2.0, .50045, .50046
+    knots = (0, 0, 0, low, low, high, high, 1, 1, 1)
+    controls = ((4, 4, 0), (3, 4, 0), (x + .02, 4, 0), (x, 3.9, 0), (x - .02, 4, 0), (1, 4, 0), (0, 4, 0))
+    return NurbsCurve(2, knots, controls)
+
+
+@pytest.mark.parametrize("shape", ["corner", "notch", "wave"])
+def test_places_all_around_a_spline_side(shape):
+    """Against a polygon of many points: near the curve, near its ends and corners, and further off."""
+    random, model = np.random.default_rng(5), GeometryModel()
+    curve, (start, end), rest = {
+        "corner": (NurbsCurve(2, (0, 0, 0, 1, 1, 1), ((4, 3, 0), (4, 4, 0), (3, 4, 0))), ((4, 3), (3, 4)), [(0, 4), (0, 0), (4, 0)]),
+        "notch": (notched(), ((4, 4), (0, 4)), [(0, 0), (4, 0)]),
+        "wave": (NurbsCurve(3, (0, 0, 0, 0, .3, .3, .3, 1, 1, 1, 1), ((4, 4, 0), (3.5, 5, 0), (3, 3, 0), (2.5, 4, 0), (2, 3, 0), (1, 6, 0), (0, 4, 0))),
+                 ((4, 4), (0, 4)), [(0, 0), (4, 0)])}[shape]
+    a, b = model.add_point(*start, 0), model.add_point(*end, 0)
+    corners = [b, *(model.add_point(*corner, 0) for corner in rest), a]
+    face = model.add_face([model.add_curve(a, b, curve), *(model.add_line(c, d) for c, d in zip(corners, corners[1:]))])
+    breaks = [0.0, *curve.breakpoints(), 1.0]
+    fine = np.concatenate([np.linspace(low, high, 20001) for low, high in zip(breaks, breaks[1:])])
+    ring = np.concatenate([np.asarray(curve.evaluate(fine))[:, :2], np.array(rest, dtype=float)])
+    near = ring[random.integers(0, len(fine), 150)] + random.normal(size=(150, 2)) * 10.0 ** random.uniform(-6, -1, (150, 1))
+    at_ends = np.array([start, end])[random.integers(0, 2, 60)] + random.normal(size=(60, 2)) * 10.0 ** random.uniform(-6, -1, (60, 1))
+    places = np.concatenate([near, at_ends, random.uniform(-1, 5, (60, 2)), [(4.000005, 2.996), (2, 3.9504), (2, 3.9496)]])
+    found = flat_plate(model, face).nearest(np.column_stack([places, np.zeros(len(places))]))[1]
+    assert np.allclose(found, [polygon_distance(ring, place) for place in places], atol=2e-8, rtol=0)
+
+
+def test_the_distance_from_a_surface_without_end():
+    random = np.random.default_rng(1)
+    points = random.uniform(-3, 3, (50, 3))
+    axis = np.array((1.0, 2.0, 2.0)) / 3
+    along = points @ axis
+    off = np.linalg.norm(points - along[:, None] * axis, axis=1)
+    assert np.allclose(support_distance(Plane((0, 0, 1), (2, 0, 0), (0, 3, 0)), points), abs(points[:, 2] - 1))
+    assert np.allclose(support_distance(Cylinder((0, 0, 0), axis, (2, -2, 1), 1.5, 4.0), points), abs(off - 1.5))
+    cone = support_distance(Cone((0, 0, 0), axis, (2, -2, 1), 1.0, 4.0, 4.0), points)
+    assert np.allclose(cone, abs(off - 1 - .75 * along) * .8)
+    assert support_distance(CoonsSurface(), points) is None
 
 
 def test_a_surface_of_its_own_is_not_taken_for_flat():
