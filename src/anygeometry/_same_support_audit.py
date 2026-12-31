@@ -23,8 +23,8 @@ also for the two heights (``2 g``).
 3. *Sides.* At each shared edge the two faces lie on opposite sides (signed chart areas of their loops with the closures).
 
 *An edge and a face.* Let ``p`` on the edge and ``q`` in the face be closer than the tolerance. All boundary edges at a shared vertex ``X``
-take the same unit direction ``w`` (``_direction``). Heights are measured along ``w`` from ``X``; ``o`` bounds the heights of the edges' ends
-at ``X`` (``offsets`` in ``_departs``). In a departure the edge rises from ``-o`` or above and the boundary falls from ``o`` or below.
+take the same direction ``w`` (``_direction``). Heights are ``w . (P - X)/|w|``; ``o`` bounds the heights of the edges' ends at ``X`` (``_departs``
+has ``|w|`` in all of them: ``offsets`` is ``o |w|`` and ``limit`` is ``(o + near) |w|``). In a departure the edge rises from ``-o`` or above and the boundary falls from ``o`` or below.
 
 - ``p`` is outside the face. The path from ``p`` to ``q``, at most ``STRETCH`` long, first meets the boundary at ``c``. ``c`` or, on a closure, the
   edge's end beside it is within ``near`` of ``p``, so by 2 both are in a departure, and the height of ``c`` is at most ``o + STRETCH g``. ``c`` is no
@@ -34,7 +34,7 @@ at ``X`` (``offsets`` in ``_departs``). In a departure the edge rises from ``-o`
 
 So ``p`` is in the stretch, within ``ball`` of ``X``, and ``p`` and ``q`` both lie before the planes at height ``-(o + near)`` and ``o + near`` that end
 the two stretches. A point of the edge beyond its plane is farther than the tolerance from the whole face, and a point of the
-face beyond its plane from the edge: the contract, with ``E = o + near``, and an intrusion of the face of about a tolerance as for a
+face beyond its plane from the edge: the contract, with ``E = (o + near) |w|``, and an intrusion of the face of about a tolerance as for a
 patch.
 
 *Two faces.* For a boundary point ``c`` let ``c'`` be ``c`` itself, or on a closure the end of an edge within ``STRETCH g`` of it. Let ``U``

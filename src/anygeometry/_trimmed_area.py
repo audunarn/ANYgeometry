@@ -37,6 +37,9 @@ def outside_face(model, face, rect, tolerance, work) -> bool:
             curve = model.edges[item.edge].curve
             if not isinstance(curve, PlaneNurbsCurve) and not _is_segment_pcurve(curve):
                 return False
+            own = curve.surface if isinstance(curve, PlaneNurbsCurve) else curve.support
+            if own is not face.surface and own != face.surface:
+                return False
             end, start = _ends(model, item, chart)[1], _ends(model, after, chart)[0]
             joint = tuple((min(p[0], q[0]), max(p[1], q[1])) for p, q in zip(end, start))
             if not work.take() or _rect_gap2(joint, rect) <= 0:
