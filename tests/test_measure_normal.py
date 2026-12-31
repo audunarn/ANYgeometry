@@ -334,7 +334,7 @@ def test_a_plane_for_display_that_is_not_the_stored_one_leaves_no_exact_normal(s
     np.testing.assert_allclose(made.value, (0, 0, 1), atol=1e-12)
 
 
-@pytest.mark.parametrize("width, rise, accuracy", [(1e-5, 3e-11, "approximate"), (1e-3, 9e-11, "exact"), (1., 0., "exact")])
+@pytest.mark.parametrize("width, rise, accuracy", [(1e-5, 3e-11, "approximate"), (1e-3, 9e-11, "approximate"), (1e-3, 1e-11, "exact"), (1., 0., "exact")])
 def test_a_plane_a_face_is_only_shown_on_is_not_the_face(width, rise, accuracy):
     """The edges are the face where no surface is stored: 3e-6 rad off, and called exact."""
 
@@ -344,8 +344,42 @@ def test_a_plane_a_face_is_only_shown_on_is_not_the_face(width, rise, accuracy):
     model.set_face_parameterization(face, Plane((0, 0, 0), (1, 0, 0), (0, width, rise)))
     made = measure(model, EntityRef("face", face), quantity="normal")
     assert made.accuracy == accuracy
-    if accuracy == "exact":
-        assert np.linalg.norm(np.cross(made.value, (0, 0, 1))) <= 1e-6
+    assert np.linalg.norm(np.cross(made.value, (0, 0, 1))) <= (1e-6 if accuracy == "exact" else 1e-12)      # that of the edges
+
+
+@pytest.mark.parametrize("shown", [True, False])
+def test_the_narrow_end_of_a_nearly_flat_face_is_steeper_than_the_rest(shown):
+    """5.6e-6 rad off: a corner 1e-10 off the plane, beside an edge 1e-5 long."""
+
+    w, dz, u, v = 1e-5, 1e-10, 1e-5, .5
+    model = GeometryModel()
+    ids = model.add_points(((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, w, dz)))
+    face = model.add_face([model.add_line(a, b) for a, b in zip(ids, ids[1:] + ids[:1])])
+    if shown:                       # its middle is in the narrow end
+        model.set_face_parameterization(face, Plane((0, 0, 0), (2 * u, 0, 0), (0, 2 * v * (w + (1 - w) * u), 0)))
+    made = measure(model, EntityRef("face", face), quantity="normal")
+    assert made.accuracy == "approximate" and "could be proved" in made.note
+
+
+@pytest.mark.parametrize("stored, shown", [
+    (Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1e-6, 1, -.5, 1), Cylinder((0, 1e-10, 0), (0, 0, 1), (1, 0, 0), 1e-6, 1, -.5, 1)),
+    (Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 2, 1e-3, -.5, 1), Cone((0, 0, 0), (0, 1e-8, 1), (1, 0, 0), 1, 2, 1e-3, -.5, 1)),
+])
+def test_a_cylinder_or_cone_for_display_beside_the_stored_one_is_seen(stored, shown):
+    """1e-4 rad off on the thin cylinder; the rim of the shallow cone 7.4e-9 off its surface."""
+
+    model = GeometryModel()
+    a, b, c, d, e, f = model.add_points(tuple(stored.evaluate(t, z)) for z in (0, 1) for t in (0, .5, 1))
+    face = model.add_face((model.add_arc(a, b, c), model.add_line(c, f), model.add_arc(d, e, f), model.add_line(d, a)), surface=stored)
+    ref = EntityRef("face", face)
+    assert measure(model, ref, quantity="normal").accuracy == "exact"
+    model.set_face_parameterization(face, shown)
+    try:
+        made = measure(model, ref, quantity="normal")
+    except GeometryError as error:
+        assert "cannot measure the normal" in str(error)
+    else:
+        assert made.accuracy == "approximate" and "display map" in made.note
 
 
 def test_a_cylinder_that_only_touches_the_stored_one_at_the_samples_is_seen():

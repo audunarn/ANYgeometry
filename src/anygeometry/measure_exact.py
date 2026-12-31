@@ -329,6 +329,7 @@ class FlatRegion(_Region):
         super().__init__(uses, e, pad)
         self.origin, self.normal = origin, normal
         self.tilt = 0.0         # how far, in radians, the normal of the edges or the stored plane may be off this one
+        self.slack = 0.0        # how far a face that is its edges alone may leave the plane between them
         self.mapped = False     # on a stored map near a plane: its slope can be anything between its data points
         self.e1, self.e2 = first, np.cross(normal, first)
 
@@ -577,6 +578,7 @@ def exact_region(geometry, face_id, curves, e, pad):
     if shape is None or shape is not face.surface:      # the edges are the face, not a plane it is only shown on
         if isinstance(shape, Plane):
             spread = np.linalg.svd(points - points.mean(axis=0), compute_uv=False)
+        region.slack = off + pad
         region.tilt += (2.0 * math.sqrt(len(points)) * off / float(spread[1]) if spread[1] > 0.0 else np.inf) + 8.0 * _EPS
     if shape is not None and not isinstance(shape, Plane):
         hull, factor = _shape_points(face_id, shape)
@@ -770,16 +772,23 @@ def _same_surface(stored, shown, near) -> bool:
         return ((float(item.radius_start), float(item.radius_end)) if isinstance(item, Cone)
                 else (float(item.radius), float(item.radius)))
 
-    axis = np.asarray(stored.axis, dtype=float)
-    height, (r0, r1) = float(stored.height), radii(stored)
+    axis, along = (np.asarray(item.axis, dtype=float) for item in (stored, shown))
+    height, length = float(stored.height), float(shown.height)
+    (r0, r1), rim = radii(stored), radii(shown)
+    if np.array_equal(origin, base) and np.array_equal(axis, along) and height == length and rim == (r0, r1):
+        return True                         # the same one, whatever part of the turn is shown
     slope = (r1 - r0) / height
-    ends = origin - base + np.asarray((0.0, float(shown.height)))[:, None] * np.asarray(shown.axis, dtype=float)
-    along = ends @ axis
-    beside = float(np.max(np.linalg.norm(ends - along[:, None] * axis, axis=1)))
-    other = float(np.max(np.abs(np.asarray(radii(shown)) - (r0 + slope * along))))
-    # The axes nearly one line, the radii nearly equal at both ends: so is all between them. The directions follow.
-    turned = (2.0 * beside + 2.0 * other) / abs(float(shown.height))
-    return beside + other <= near and turned <= 0.25 * _DIRECTION
+    ends = origin - base + np.asarray((0.0, length))[:, None] * along
+    station = ends @ axis
+    beside = float(np.max(np.linalg.norm(ends - station[:, None] * axis, axis=1)))
+    other = float(np.max(np.abs(np.asarray(rim) - (r0 + slope * station))))
+    facing = math.copysign(1.0, float(along @ axis))
+    tilt = float(np.linalg.norm(along - facing * axis))
+    # Beside the axis a direction turns by the offset over the radius: at the tip of a cone nothing may be off.
+    turned = tilt + abs(facing * (rim[1] - rim[0]) / length - slope)
+    if beside > 0.0:
+        turned += beside / min(rim) if min(rim) > 0.0 else np.inf
+    return beside + other + tilt * max(rim) <= near and turned <= 0.25 * _DIRECTION
 
 
 def exact_normal(geometry, face_id):
@@ -826,10 +835,20 @@ def exact_normal(geometry, face_id):
         shown = true
     if float(np.linalg.norm(true - shown)) <= 1e-9:
         true = shown
-    if height <= 0.125 * tol and region.inside(foot):
+    if flat and region.slack:   # between two edges, or along one, that lie so far off it the surface has this slope
+        shortest = min(curve.r * abs(curve.sweep) if isinstance(curve, Arc) else float(np.linalg.norm(curve.b - curve.a))
+                       for curve in region.uses)
+
+        def level(point):
+            return 8.0 * region.slack <= _DIRECTION * min(region.clearance(point), shortest)
+    else:
+        def level(_point):
+            return True
+
+    if height <= 0.125 * tol and region.inside(foot) and level(foot):
         return true, (middle if height <= pad else foot)
     for point in _between_crossings(region) if flat else _between_rings(region):
-        if regular(point) and region.inside(point):
+        if regular(point) and region.inside(point) and level(point):
             return (true if flat else sign * region.outward(point)), point
     raise NotExact(f"no point of face {face_id} could be proved to be inside it")
 

@@ -799,6 +799,13 @@ def test_samples_that_share_a_large_coordinate_are_told_apart():
     assert made.accuracy == "approximate" and made.value == pytest.approx(1., abs=1e-9)
 
 
+def test_samples_whose_distances_have_no_square_are_told_apart():
+    model = GeometryModel(tolerance=TolerancePolicy(length=1e-170))
+    a, b, p = model.add_points(((0, 0, 0), (0, 2e-161, 0), (0, 1.25e-162, 1e-163)))
+    made = measure(model, (EntityRef("edge", model.add_line(a, b)), EntityRef("vertex", p)))
+    assert made.accuracy == "approximate" and made.value == pytest.approx(1e-163, rel=1e-6, abs=0.)
+
+
 def test_an_intersection_curve_is_not_exact():
     """Finding 2: a raw curve point over 100 m off its own surfaces was taken as proof of a distance of 0.
 

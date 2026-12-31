@@ -276,10 +276,14 @@ def _in_plane(geometry, face_id):
     every = np.vstack(loops)
     origin = every.mean(axis=0)
     size = float(np.linalg.norm(np.ptp(every, axis=0)))
-    if not isinstance(shape, Plane):
+    if not isinstance(shape, Plane) or shape is not face.surface:       # the edges are the face
         axes = np.linalg.svd(every - origin, full_matrices=False)[2]
         off = float(np.max(np.abs((every - origin) @ axes[2])))
-        if shape is not None:           # as good as flat, or not at all
+        if isinstance(shape, Plane):    # a plane it is only shown on must be near, and gives no more than that
+            normal = np.cross(shape.u_vector, shape.v_vector)
+            if not np.max(np.abs((every - np.asarray(shape.origin, dtype=float)) @ (normal / np.linalg.norm(normal)))) <= _FLAT * size:
+                return None
+        elif shape is not None:         # as good as flat, or not at all
             try:
                 hull, factor = _shape_points(face_id, shape)
             except NotExact:
@@ -415,11 +419,13 @@ def _parts(geometry, reference):
 
 
 def _apart(a, b, large):
-    """The distances from each of ``a`` to each of ``b``; where their squares can overflow, in parts of the largest."""
+    """The distances from each of ``a`` to each of ``b``; where a square is too large or too small, in parts of the largest."""
 
     away = a[:, None, :] - b[None, :, :]
     if not large:
-        return np.linalg.norm(away, axis=2)
+        plain = np.linalg.norm(away, axis=2)
+        if not np.min(plain) < 1e-150:
+            return plain
     size = np.max(np.abs(away), axis=2)
     return np.linalg.norm(away / np.where(size > 0.0, size, 1.0)[..., None], axis=2) * size
 
