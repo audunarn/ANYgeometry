@@ -57,7 +57,7 @@ _FLAT = 1e-6        # of a face's size: edges as near a plane as this can be sam
 _CLOSE = 1e-9       # the model's own normal is kept, bit for bit, where it is as near as this to the surface's
 _DEFINED = (Straight, LineRange, Arc, Spline, EllipticArc, RationalConicSpan, NurbsCurve)      # curves that are what they evaluate to
 _AROUND = 0.25      # of its size: a display map that turns over as near a point, and
-_LEVEL = 1e-3       # as little above or below it, leaves the side of the face uncertain there
+_LEVEL = 1e-5       # as little above or below it, leaves the side of the face uncertain there
 _TRUE = 1e-6        # of an entity's size: how near its own surfaces a sample must be
 
 
@@ -122,6 +122,7 @@ class _Inside:
 
     surface, limit = None, 0.0      # the stored surface, where a display map stands in for it
     shown = None                    # the model with the face's display map, where that was taken away
+    outline = None                  # the same face in its plane, where its map lies over a notch too
 
     def __init__(self, geometry, face_id):
         self.geometry, self.face_id = geometry, face_id
@@ -151,15 +152,20 @@ class _Inside:
     def _kept(self, uv):
         """The points inside the polygons, without those between a side and the edge it stands for."""
 
+        uv = uv[self._holds(uv)]
+        if self.outline is not None and len(uv):
+            uv = uv[self.outline._holds(self.outline.chart(self.points(uv)))]  # noqa: SLF001
+        return uv
+
+    def _holds(self, uv):
         inside = _within(uv, self.loops[0])
         for hole in self.loops[1:]:
             inside &= ~_within(uv, hole)
-        uv = uv[inside]
         for loop, band in zip(self.loops, self.bands):
-            bent = band > 1e-12
-            if len(uv) and np.any(bent):
-                uv = uv[_to_sides(uv / self.unit, loop / self.unit, bent, band[bent]) > 0.0]
-        return uv
+            bent, left = band > 1e-12, np.flatnonzero(inside)
+            if len(left) and np.any(bent):
+                inside[left] = _to_sides(uv[left] / self.unit, loop / self.unit, bent, band[bent]) > 0.0
+        return inside
 
     def grid(self):
         for count in (_GRID, 5 * _GRID):            # the finer one for a trim that is narrow in its own box
@@ -207,12 +213,13 @@ class _Inside:
         if self.surface is not None and not _off_surface(self.surface, self.points(at.reshape(-1, 2)), self.limit) <= self.limit:
             raise GeometryError(f"the display map of face {self.face_id} could not be shown to follow its surface")
 
-    def require_no_fold(self, normal):
+    def keep_to(self, plane):
         """The map between the edges of a notched plate can lie over the notch, and turn over to come back."""
 
-        turned = np.cross(*self.geometry.face_derivatives_many(self.face_id, self.grid())) @ normal
+        turned = np.cross(*self.geometry.face_derivatives_many(self.face_id, self.grid())) @ np.cross(*plane.axes)
         if not (np.all(turned >= 0.0) or np.all(turned <= 0.0)):
-            raise GeometryError(f"the (u, v) map of face {self.face_id} folds")
+            self.outline = plane
+            self.grid()
 
     def doubts(self):
         """What is to be said of the points: with a stored surface and a display map of its own, they are evaluated by that."""
@@ -228,7 +235,8 @@ class _Inside:
         if self.surface is None:
             return self._facing(shown, at)
         self.confirm(at)
-        return self._towards(shown, _surface_normal(self.surface, self.points(at[None]), self.limit))
+        normal, doubts = self._towards(shown, _surface_normal(self.surface, self.points(at[None]), self.limit))
+        return normal, doubts or self._sided()
 
     def _read_normal(self, at):
         u, v = map(float, at)
@@ -265,8 +273,7 @@ class _Inside:
         beside = ((np.linalg.norm(away, axis=1) <= _AROUND * extent + nearest[0].distance)
                   & (np.abs(away @ normal) <= _LEVEL * extent + nearest[0].distance))
         sure = sure and bool(np.all(side * self._turned(samples[0][beside], normal) >= -_CLOSE))
-        read = [f"its side is that of the display map of face {self.face_id} as far as that was sampled"]
-        return side * normal, read if sure else self._unsided()
+        return side * normal, self._sided() if sure else self._unsided()
 
     def _turned(self, uv, normal):
         """How far the display map is turned to a direction: 1 along it, -1 against it. Left out where it has no normal."""
@@ -277,6 +284,9 @@ class _Inside:
             return np.full(len(uv), np.nan)
         length = np.linalg.norm(own, axis=1)
         return own[length > 0.0] @ normal / length[length > 0.0]
+
+    def _sided(self):
+        return [f"its side is that of the display map of face {self.face_id} as far as that was sampled"]
 
     def _unsided(self):
         shown = self.geometry if self.shown is None else self.shown
@@ -519,11 +529,11 @@ def _face_parts(geometry, face_id):
         inside.require_loops_on([edge.sample()[1] for edge in edges])
         inside.require_map_on_surface()
         if plane is not None:
-            inside.require_no_fold(np.cross(*plane[0].axes))
+            inside.keep_to(plane[0])
     except GeometryError:
         if plane is None:
             raise
-        inside = plane[0]           # a slight warp, and no map of the model's follows the edges, or it folds between them
+        inside = plane[0]           # a slight warp, and no map of the model's follows the edges
     return [inside, *edges]
 
 
@@ -661,6 +671,7 @@ def sampled_normal(geometry, face_id):
     if flat:
         at = inside.chart(np.asarray(geometry.face_point(face_id, 0.5, 0.5), dtype=float))
     if not len(inside._kept(at[None])):  # noqa: SLF001
+        inside = inside.outline or inside       # its map can have the other side up there
         at = _deepest(inside)
     normal, doubts = inside.normal(at)
     known = "the point it is taken at is inside the trim only as far as the trim was sampled"
