@@ -2966,15 +2966,10 @@ def _read_from_tip(plane, cone, tolerance):
     """A cone stored from its rim to its tip as the same cone from its tip to its rim; any other cone as it is.
 
     A section close to the tip is lost in the rounding of a radius that is counted down from the rim: 1e-4 m from the tip
-    the two faces no longer share its edges, a few nanometres from it the section ends on no edge. A plane through the tip,
-    to a rounding, cuts straight rulings: those are found on the cone as it is stored. Not so a plane flatter than the
-    wall: it cuts a ring round the tip, which on a shallow cone is wider than the tolerance."""
+    the two faces no longer share its edges, a few nanometres from it the section ends on no edge. A plane exactly through
+    the tip has its rulings from exact arithmetic on the cone as it is stored (``quadric_supports._plane_through_apex``)."""
     section = _end_tip_section(plane, cone, tolerance)
-    if section is None:
-        return cone
-    beside, flatter = abs(float(section.c)), abs(float(section.b0)) - math.sqrt(float(section.a2))
-    ring = flatter > 0. and beside * section.lean > tolerance * flatter
-    if not ring and beside <= section.rounding * float(np.linalg.norm(plane.normal)):
+    if section is None or not section.c:
         return cone
     full = abs(cone.sweep_angle) == math.tau
     return Cone(cone.origin + cone.height * cone.axis, -cone.axis, cone.radial_direction, 0., cone.radius_start,
@@ -2982,12 +2977,16 @@ def _read_from_tip(plane, cone, tolerance):
 
 
 def _beside_end_tip(plane, cone, tolerance):
-    """Whether a plane passes the tip of a cone stored from its rim to its tip within reach, but not exactly through it.
+    """Whether a plane passes the tip of a cone stored from its rim to its tip within reach, but not exactly through it:
+    None, or whether it is as steep as the wall or steeper (decided in exact numbers).
 
-    The ordinary route can then find the tip alone and miss the two arms. A plane exactly through the tip has its rulings
-    from exact arithmetic (``quadric_supports._plane_through_apex``)."""
+    A steep plane cuts two arms there. The ordinary route can find the tip alone and miss them, or answer with a curve that
+    is off by more than the tolerance: only :func:`_steep_curves` answers, which proves its cuts or refuses. A flatter
+    plane cuts a ring round the tip, which is the business of the ordinary route."""
     section = _end_tip_section(plane, cone, tolerance)
-    return section is not None and 0 < abs(section.c) <= 4 * tolerance * float(np.linalg.norm(plane.normal))
+    if section is None or not 0 < abs(section.c) <= 4 * tolerance * float(np.linalg.norm(plane.normal)):
+        return None
+    return section.a2 >= section.b0 * section.b0
 
 
 def _steep_curves(first, second, clip, candidates, tolerance, check, shared=()):
@@ -3433,10 +3432,16 @@ def _pair_paths_exact(first, second, model, tolerance, check, *, point_contacts=
         paths = (*result.curves, *(LinePath(start, end) for start, end in result.segments))
     elif isinstance(a, Cone) or isinstance(b, Cone):
         from .quadric_supports import SupportIntersection, cone_support
+        plane, cone = (a, b) if isinstance(a, Plane) else (b, a)
+        beside_tip = _beside_end_tip(plane, cone, tolerance) if isinstance(plane, Plane) else None
         try:
-            sides = ((a, _read_from_tip(a, b, tolerance)) if isinstance(a, Plane) else
-                     (_read_from_tip(b, a, tolerance), b) if isinstance(b, Plane) else (a, b))
-            result = cone_support(*sides, tolerance=tolerance, cancellation_check=lambda: (check() or False))
+            if beside_tip and point_contacts is not None:
+                result = SupportIntersection()              # ``_steep_curves`` alone answers
+            elif isinstance(plane, Plane):
+                result = cone_support(plane, _read_from_tip(plane, cone, tolerance), tolerance=tolerance,
+                                      cancellation_check=lambda: (check() or False))
+            else:
+                result = cone_support(a, b, tolerance=tolerance, cancellation_check=lambda: (check() or False))
         except (np.linalg.LinAlgError, ZeroDivisionError):
             if not isinstance(a, Plane) and not isinstance(b, Plane):
                 raise
@@ -3564,10 +3569,8 @@ def _pair_paths_exact(first, second, model, tolerance, check, *, point_contacts=
                     point_contacts.append(tuple(point))
         return held
     # (without a list for contacts the ordinary answer stands: a contact in it could not be told)
-    # (beside the tip of a cone the ordinary route can find the tip and miss the two arms: what it found is no answer)
     pointed = not curves and point_contacts is not None and {type(a), type(b)} == {Plane, Cone}
-    if pointed and _beside_end_tip(*((a, b) if isinstance(a, Plane) else (b, a)), tolerance) or (
-            not record() and pointed):
+    if pointed and beside_tip is not None or not record() and pointed:
         candidates.clear()
         with _timed_phase('intersection_clipping'):
             used=[{vertex for loop in face.boundaries for path in loop if path.source_edge is not None
