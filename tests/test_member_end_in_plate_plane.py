@@ -10,6 +10,7 @@ import pytest
 from anygeometry import (AttachmentStationMismatch, GeometryError, GeometryModel, IntersectionBatchPolicy, IntersectionReuse, apply_intersections,
                          plan_intersections, survey_intersections)
 from anygeometry.entities import EntityRef, OrientedEdge
+from anygeometry.exact_curves import EllipticArc
 from anygeometry.intersections import apply_imprint, plan_imprint
 from anygeometry.nurbs import NurbsSurface
 from anygeometry.surfaces import CoonsSurface, Plane
@@ -415,6 +416,26 @@ def test_a_brace_connected_to_the_wall_first_is_attached_to_the_deck_as_without_
     assert deck in {face for item in model.attachments.values() for face in item.metadata.get("face_sequence", ())}
 
 
+@pytest.mark.parametrize("sheet", [False, True])
+@pytest.mark.parametrize("single_first", [True, False])
+def test_an_attachment_from_a_single_connect_is_not_made_twice(single_first, sheet):
+    """``apply_imprint`` and the batch route describe the same attachment in other words."""
+    model = GeometryModel()
+    face = model.add_face(model.add_polyline(model.add_points([(0, 0, 0), (10, 0, 0), (10, 4.25, 0), (10, 10, 0), (0, 10, 0)]), close=True))
+    if sheet:
+        model.add_sheet([face])
+    start = next(number for number in model.vertices if tuple(model.vertex_position(number)) == (10, 4.25, 0))
+    member = model.add_member([model.add_line(start, model.add_point(14, 4.25, 0))])
+
+    def single():
+        apply_imprint(model, plan_imprint(model, model.handle("member", member), model.handle("face", face), policy="connect"), policy="connect")
+
+    for connect_once in (single, lambda: connect(model), lambda: connect(model)) if single_first else (lambda: connect(model), single, lambda: connect(model)):
+        connect_once()
+        assert len(model.attachments) == 1
+    assert len(model.junctions) == 1
+
+
 def test_a_record_that_no_longer_fits_the_plate_is_made_again():
     """A post on a plate's side, then the plate is made longer and a beam in its plane is added at the same place."""
     model = GeometryModel()
@@ -637,12 +658,24 @@ def test_no_member_near_a_side_is_ruled_out_early():
             end = start + random.normal(size=2) * 5
             ends = [tuple(map(float, place((*p, 0)))) for p in ((start, end) if number % 2 else (end, start))]
             laid.append((number, LinePath(*ends), face + 100 * seed, domain, (), 1e-9))
+        support = Plane((0, 0, 0), (1, 0, 0), (0, 1, 0))                                    # beside a cover: arcs, then a spline
+        ring = model.add_points([(3 * math.cos(k * math.pi / 2) + 50, 2 * math.sin(k * math.pi / 2), 0) for k in range(4)])
+        cover = model.add_face([model.add_curve(ring[k], ring[(k + 1) % 4], EllipticArc((50., 0., 0.), (3., 0., 0.), (0., 2., 0.), k * math.pi / 2, math.pi / 2))
+                                if k else model.add_spline(ring[0], [model.add_point(53, 1.1, 0), model.add_point(51.7, 2, 0)], ring[1]) for k in range(4)], surface=support)
+        domain = model._material_domain(cover)
+        for number in range(80):
+            t = random.uniform(0, 1)
+            on = (np.array((math.cos(a := (1 + 3 * t) * math.pi / 2) * 3 + 50, math.sin(a) * 2)) if number % 2 else
+                  np.array([[53, 0], [53, 1.1], [51.7, 2], [50, 2]]).T @ [(1 - t) ** 3, 3 * t * (1 - t) ** 2, 3 * t ** 2 * (1 - t), t ** 3])
+            way = random.normal(size=2)
+            start = on + way / np.linalg.norm(way) * random.choice([0, 5e-10, 3e-9, 1e-6, .3])
+            laid.append((number, LinePath(*(tuple(map(float, (*p, 0))) for p in (start, start + way * 3))), cover + 100 * seed, domain, (), 1e-9))
     near = {id(item) for item in with_an_end_near_a_side(laid)}
     for item in laid:
         found = touching_ends(item[1], item[3], (), 1e-9)
         touched += len(found)
         assert id(item) in near or not found
-    assert touched > 200 and len(near) < .8 * len(laid)
+    assert touched > 500 and len(near) < .85 * len(laid)
 
 
 def test_a_bent_member_on_an_inclined_plate_has_one_contact():

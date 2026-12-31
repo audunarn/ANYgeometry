@@ -82,16 +82,17 @@ def _sides(model, face):
 def _stations(sample, breaks=()):
     """Parameters along a curve, the points there, and the curve: steps of the parameter, of each part of a spline, and no
     long ones."""
-    breaks = np.array([0.0, *breaks, 1.0])
-    breaks = np.unique(breaks[(breaks >= 0.0) & (breaks <= 1.0)])
-    parts = [np.linspace(low, high, 17) for low, high in zip(breaks, breaks[1:])]
-    stations = np.unique(np.concatenate([np.linspace(0.0, 1.0, CURVE_POINTS), *parts]))
+    stations = np.linspace(0.0, 1.0, CURVE_POINTS)
+    if len(breaks):
+        breaks = np.array([0.0, *breaks, 1.0])
+        breaks = np.unique(breaks[(breaks >= 0.0) & (breaks <= 1.0)])
+        stations = np.unique(np.concatenate([stations, *(np.linspace(low, high, 17) for low, high in zip(breaks, breaks[1:]))]))
     for _ in range(12):
         points = np.asarray(sample(stations), dtype=float)
         steps = np.linalg.norm(np.diff(points, axis=0), axis=1)
         long = np.flatnonzero(steps > 4.0 * steps.sum() / CURVE_POINTS)
         if not len(long):
-            break
+            return stations, points, sample
         stations = np.unique(np.concatenate([stations, (stations[long] + stations[long + 1]) / 2]))
     return stations, np.asarray(sample(stations), dtype=float), sample
 

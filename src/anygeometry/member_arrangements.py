@@ -593,9 +593,11 @@ def with_an_end_near_a_side(laid):
         faces.setdefault(item[2], []).append(number)
     for numbers in faces.values():
         sides = [path.curve for loop in laid[numbers[0]][3].boundaries for path in loop]
-        # A side that is no line is clear of what is off its box. Not a number for a line without length: that one counts as near.
+        # A side that is no line is clear of what is off all boxes of its pieces, or off its ellipse. Not a number for a line without
+        # length: that one counts as near.
         curved = [number for number, side in enumerate(sides) if type(side) is not LinePath]
-        boxes = np.array([sides[number].bounds() for number in curved], dtype=float).reshape(-1, 2, 3)
+        boxes = [np.array([piece.bounds() for piece in _pieces(sides[number])], dtype=float) for number in curved]
+        ellipses = [_around_ellipse(sides[number]) if type(sides[number]) is EllipticArc else None for number in curved]
         lines = np.array([(*side.start, *side.end) if type(side) is LinePath else (np.nan,)*6 for side in sides], dtype=float).reshape(-1, 2, 3)
         ways, room = lines[:, 1]-lines[:, 0], max(1, 100_000//max(1, len(sides)))
         sizes, scales = (ways**2).sum(axis=1), np.abs(lines).sum(axis=(1, 2))
@@ -611,10 +613,29 @@ def with_an_end_near_a_side(laid):
                 off = ends-lines[:, 0]
                 off -= np.clip((off*ways).sum(axis=3)/sizes, 0., 1.)[..., None]*ways
                 clear = (off**2).sum(axis=3) > (wide+1e-12*scales)**2
-            wide = (wide+1e-12*np.abs(boxes).sum(axis=(1, 2)))[..., None]
-            clear[:, :, curved] = ((ends < boxes[:, 0]-wide) | (ends > boxes[:, 1]+wide)).any(axis=3)
+            for number, box, ellipse in zip(curved, boxes, ellipses):
+                near = wide+1e-12*np.abs(box).sum(axis=(1, 2)).max()
+                clear[:, :, number] = ((ends < box[:, 0]-near[..., None]) | (ends > box[:, 1]+near[..., None])).any(axis=3).all(axis=2)
+                if ellipse is not None:
+                    centre, back, least = ellipse
+                    clear[:, :, number] |= abs(np.linalg.norm((ends[:, :, 0]-centre) @ back, axis=2)-1.)*least > near[:, :, 0]
             kept += [number for number, all_clear in zip(some, clear.all(axis=(1, 2))) if not all_clear]
     return [laid[number] for number in sorted(kept)]
+
+
+def _pieces(curve):
+    """A Bezier curve in eight pieces, whose boxes lie closer around it; another curve as it is."""
+    pieces = [curve]
+    for _ in range(3 if type(curve) is BezierPath else 0):
+        pieces = [half for piece in pieces for half in piece._split(.5)]
+    return pieces
+
+
+def _around_ellipse(curve):
+    """The centre of an ellipse, the matrix that makes it the unit circle, and its least half axis: a point that this puts
+    ``off`` that circle is ``off`` times that half axis from the ellipse, at least."""
+    axes = np.column_stack((curve.u_vector, curve.v_vector)).astype(float)
+    return np.asarray(curve.center, dtype=float), np.linalg.pinv(axes).T, float(np.linalg.svd(axes, compute_uv=False)[-1])
 
 
 def member_runs(on_outline, traces):

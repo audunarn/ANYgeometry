@@ -124,6 +124,18 @@ def declare_member_contacts(model,contacts,check,*,sheet_target_ids=(), intent=C
                     provenance={'contract':'ANYGEOMETRY_ANALYTIC_MEMBER_JOINT_V1'}))
         return parameters,sheets,attachments,attached
 
+    def recorded(member,parameter,sheet,face,uv):
+        """An attachment like the one of :func:`through` that the member has at that station already, for example from
+        ``apply_imprint``; or None."""
+        near=lambda ranges,values: len(ranges)==len(values) and all(
+            max(abs(item.start-value),abs(item.end-value))<=model.tolerance.parameter for item,value in zip(ranges,values))
+        kind,target=((AttachmentKind.MEMBER_ENDPOINT_ON_SHEET,(AttachmentTargetKind.SHEET,sheet)) if sheet in sheet_target_ids
+                     else (AttachmentKind.MEMBER_THROUGH_FACE,(AttachmentTargetKind.FACE,face)))
+        return next((item.id for item in map(model.attachments.get,sorted(model._member_attachments.get(member,())))
+                     if item.kind is kind and (item.target_kind,item.target_id)==target and item.connection_intent==intent
+                     and item.member_range is not None and near((item.member_range,),(parameter,))
+                     and near(item.target_parameters,uv)),None)
+
     def touch(vertex,contact,attached):
         """The attachments of a contact that only touches, for the members without one there."""
         position=model.vertex_position(vertex)
@@ -140,8 +152,10 @@ def declare_member_contacts(model,contacts,check,*,sheet_target_ids=(), intent=C
                     model,face,vertex,contact.world_tolerance,searched)) is not None),None)
                 if found is not None:
                     attached.append((member,parameter,target))
-                    yield (member,parameter),target,through(member,parameter,target[1] if target[0]=='sheet' else None,
-                                                            *found,residual,contact.world_tolerance)
+                    sheet=target[1] if target[0]=='sheet' else None
+                    known=recorded(member,parameter,sheet,*found)
+                    yield (member,parameter),target,(known if known is not None else through(
+                        member,parameter,sheet,*found,residual,contact.world_tolerance))
 
     def junction(parameters,sheets,attachments):
         uses=tuple(JunctionMemberUse(member,ParameterRange(parameter,parameter)) for member,parameter in sorted(parameters))
