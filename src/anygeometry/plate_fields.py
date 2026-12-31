@@ -1526,10 +1526,17 @@ def _parts(line, curves, axes, middle):
     degree, knots, controls, spans = _in_frame(spline, np.array(axes), middle if spline is curve else np.zeros(3))
     if not controls[:, 3].min() > 0.:
         return None
-    places = controls[:, :3] / controls[:, 3:]; sizes = float(np.linalg.norm(places[:, :2], axis=1).max()), float(np.abs(places[:, 2]).max())
-    mixed = _ROUNDING * math.hypot(*sizes) + _unsure(curve)
-    wrong = tuple((mixed + _ROUNDING * (degree + 1) ** 2 * size, _ROUNDING * (degree + 1) * size) for size in sizes)
-    return [(_part(controls, knots, degree, *span, exact=True), wrong, 0) for span in spans]
+
+    def sizes(rows):
+        """The largest distance from the axis, and the largest height, of control values."""
+        places = rows[:, :3] / rows[:, 3:]; return float(np.linalg.norm(places[:, :2], axis=1).max()), float(np.abs(places[:, 2]).max())
+
+    found, unsure = [], _unsure(curve)
+    for low, high, span in spans:
+        values = _part(controls, knots, degree, low, high, span, exact=True); whole = sizes(controls[span - degree:span + 1])
+        mixed, more = unsure + _ROUNDING * math.hypot(*whole), _ROUNDING * (degree + 1)             # each value takes 2 roundings per degree
+        found.append((values, tuple((mixed + more * one, more * two) for one, two in zip(whole, sizes(values))), 0))
+    return found
 
 
 def _halves(values):

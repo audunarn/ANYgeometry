@@ -508,3 +508,13 @@ def test_a_large_radius_does_not_make_the_heights_uncertain(radius, half, degree
     curve = raised(NurbsCurve(2, (0.,) * 3 + (1.,) * 3, [ends[0], middle, ends[1]], (1., math.cos(half), 1.)), degree)
     line = SimpleNamespace(face=0, number=0, points=(ends[0], ends[1])); low, high = _heights(line, {0: {0: curve}}, (0., 0., 1.), (0., 0., 2.), 1e-9)
     assert high == pytest.approx(2., abs=5e-10) and high >= 2. and low == pytest.approx(ends[0][2] - 2., abs=5e-10)
+
+
+@pytest.mark.parametrize("degree", [2, 7])
+def test_what_is_cut_off_a_spline_does_not_make_its_heights_uncertain(degree):
+    """Review: 6.6 m of an ellipse of 2 km by 10 km, kept as a small part of a long spline; a place of 1e-9 m."""
+    radius, turn = 2000., math.pi / 4; height = lambda at: -9996. + 1e4 * math.cos(at); one, two = ((radius * math.cos(at), radius * math.sin(at), height(at)) for at in (-turn, turn))
+    curve = raised(NurbsCurve(2, (0.,) * 3 + (1.,) * 3, [one, (radius / math.cos(turn), 0., -9996. + 1e4 / math.cos(turn)), two], (1., math.cos(turn), 1.)), degree)
+    curve = replace(curve, domain=(.499, .501)); ends = tuple(tuple(map(float, curve.evaluate(at))) for at in (0., 1.))
+    low, high = _heights(SimpleNamespace(face=0, number=0, points=ends), {0: {0: curve}}, (0., 0., 1.), (0., 0., 2.), 1e-9)
+    assert high == pytest.approx(2., abs=5e-10) and high >= 2. - 4e-12 and low == pytest.approx(ends[0][2] - 2., abs=5e-10)
