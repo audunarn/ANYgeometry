@@ -11,7 +11,7 @@ import math
 
 import numpy as np
 
-from .curves import Arc, Straight
+from .curves import Arc, Spline, Straight, sample_spline
 from .errors import GeometryError
 from .surfaces import Cone, CoonsSurface, Cylinder, Plane
 
@@ -21,7 +21,7 @@ CURVE_POINTS = 257
 
 
 def flat_plate(model, face_id):
-    """The :class:`FlatPlate` of a face as the model is now, or None where it is not flat."""
+    """The :class:`FlatPlate` of a face as the model is now, or None where it is not flat. A later edit does not change it."""
     face = model.faces[face_id]
     model._require_ordinary_trims(face, "the distance from the face")
     # A surface of its own can leave the plane of its outline; one that is made from the outline cannot.
@@ -40,42 +40,64 @@ def flat_plate(model, face_id):
     axes = np.linalg.svd(corners - origin, full_matrices=False)[2]
     if np.abs((corners - origin) @ axes[2]).max() > model.tolerance.length:
         return None
-    return FlatPlate(origin, axes, ends, arcs, model.tolerance.length,
-                     [None if curve is None else (*curve, lambda places, edge=side.id: model.sample_edge(edge, places))
-                      for side, curve in zip(sides, curves)])
+    return FlatPlate(origin, axes, ends, arcs, model.tolerance.length, curves)
 
 
 def _stations(model, side):
-    """Parameters along a curve and the points there: steps of the parameter, of each part of a spline, and no long ones."""
-    breaks = np.array([0.0, *getattr(side.curve, "breakpoints", tuple)(), 1.0])
+    """Parameters along a curve, the points there, and the curve: steps of the parameter, of each part of a spline, and no
+    long ones."""
+    curve = side.curve
+    if isinstance(curve, Spline):
+        controls = np.array([model.vertex_position(vertex) for vertex in (side.start, *curve.control_vertices, side.end)], dtype=float)
+
+    def sample(places):
+        return np.asarray(sample_spline(controls, places) if isinstance(curve, Spline) else curve.evaluate(places), dtype=float)
+
+    breaks = np.array([0.0, *getattr(curve, "breakpoints", tuple)(), 1.0])
     breaks = np.unique(breaks[(breaks >= 0.0) & (breaks <= 1.0)])
     parts = [np.linspace(low, high, 17) for low, high in zip(breaks, breaks[1:])]
     stations = np.unique(np.concatenate([np.linspace(0.0, 1.0, CURVE_POINTS), *parts]))
     for _ in range(12):
-        points = np.asarray(model.sample_edge(side.id, stations), dtype=float)
+        points = sample(stations)
         steps = np.linalg.norm(np.diff(points, axis=0), axis=1)
         long = np.flatnonzero(steps > 4.0 * steps.sum() / CURVE_POINTS)
         if not len(long):
             break
         stations = np.unique(np.concatenate([stations, (stations[long] + stations[long + 1]) / 2]))
-    return stations, np.asarray(model.sample_edge(side.id, stations), dtype=float)
+    return stations, sample(stations), sample
 
 
-def support_distance(surface, points):
-    """The distances of points from a ``Plane``, ``Cylinder`` or ``Cone`` that goes on without an end, else None.
-
-    A face on the surface is nowhere nearer than that."""
-    points = np.asarray(points, dtype=float).reshape(-1, 3)
+def support_distance(model, face_id, points):
+    """Distances that points at least have from a face, at once: from its ``Plane``, ``Cylinder`` or ``Cone`` without an end,
+    and for the last two from the heights between which its outline lies, where that is of straight lines and arcs. Else None."""
+    face = model.faces[face_id]
+    model._require_ordinary_trims(face, "the distance from the face")
+    points, surface = np.asarray(points, dtype=float).reshape(-1, 3), face.surface
     if isinstance(surface, Plane):
         return np.abs((points - surface.origin) @ surface.normal)
     if not isinstance(surface, (Cylinder, Cone)):
         return None
     heights = (points - surface.origin) @ surface.axis
     from_axis = np.linalg.norm(points - surface.origin - heights[:, None] * surface.axis, axis=1)
+    # On a cylinder or cone no height has a highest or lowest point inside the face.
+    lowest, highest = [], []
+    for use in (use for loop in (face.loop, *face.holes) for use in loop):
+        side = model.edges[use.edge]
+        if isinstance(side.curve, Arc):
+            frame = model.arc_frame(side.id)
+            middle, half = (frame.center - surface.origin) @ surface.axis, frame.radius * math.hypot(frame.e1 @ surface.axis, frame.e2 @ surface.axis)
+        elif isinstance(side.curve, Straight):
+            low, high = ((np.asarray(model.vertex_position(vertex), dtype=float) - surface.origin) @ surface.axis for vertex in (side.start, side.end))
+            middle, half = (low + high) / 2, abs(high - low) / 2
+        else:
+            middle, half = 0.0, math.inf
+        lowest.append(middle - half)
+        highest.append(middle + half)
+    beyond = np.maximum(np.maximum(min(lowest) - heights, heights - max(highest)), 0.0)
     if isinstance(surface, Cylinder):
-        return np.abs(from_axis - surface.radius)
+        return np.hypot(from_axis - surface.radius, beyond)
     slope = (surface.radius_end - surface.radius_start) / surface.height
-    return np.abs(from_axis - surface.radius_start - slope * heights) / math.hypot(1.0, slope)
+    return np.maximum(np.abs(from_axis - surface.radius_start - slope * heights) / math.hypot(1.0, slope), beyond)
 
 
 class FlatPlate:
@@ -227,7 +249,9 @@ class FlatPlate:
                 center, radius = arc[:2]
                 middle = float(np.divide((center - a) @ flat_way, size))
                 off = np.linalg.norm(a + middle * flat_way - center)
-                half = float(np.divide(math.sqrt(max(radius ** 2 - off ** 2, 0.0)), math.sqrt(size))) if off == off else math.nan
+                # Rounding divides the one place where a line touches the circle into two that are far apart.
+                inside = radius - off > 1.0e-14 * (radius + np.linalg.norm(center - a) + abs(middle))
+                half = float(np.divide(math.sqrt(radius ** 2 - off ** 2), math.sqrt(size))) if inside else 0.0
                 places += [middle, middle - half, middle + half]
         places = np.array(sorted(place for place in places if 0.0 <= place <= length))
         on_plate = np.flatnonzero(self.nearest(start + places[:, None] * way)[1] <= self.tolerance)

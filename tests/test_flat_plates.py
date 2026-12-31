@@ -89,7 +89,7 @@ def test_it_agrees_with_the_projection_where_that_has_parameters():
 def test_the_first_contact(rings, start, end, length, seed):
     model, face, place = plate(rings, seed=seed)
     found = flat_plate(model, face).first_contact(place(*start), place(*end))
-    assert found is None if length is None else found == pytest.approx(length, abs=2e-7)
+    assert found is None if length is None else found == pytest.approx(length, abs=1e-9)
 
 
 def spline_corner(seed):
@@ -176,11 +176,69 @@ def test_the_distance_from_a_surface_without_end():
     axis = np.array((1.0, 2.0, 2.0)) / 3
     along = points @ axis
     off = np.linalg.norm(points - along[:, None] * axis, axis=1)
-    assert np.allclose(support_distance(Plane((0, 0, 1), (2, 0, 0), (0, 3, 0)), points), abs(points[:, 2] - 1))
-    assert np.allclose(support_distance(Cylinder((0, 0, 0), axis, (2, -2, 1), 1.5, 4.0), points), abs(off - 1.5))
-    cone = support_distance(Cone((0, 0, 0), axis, (2, -2, 1), 1.0, 4.0, 4.0), points)
-    assert np.allclose(cone, abs(off - 1 - .75 * along) * .8)
-    assert support_distance(CoonsSurface(), points) is None
+    model, across = GeometryModel(), np.array((2.0, -2.0, 1.0)) / 3
+
+    def measured(surface, radii=(1, 1), curve=None):
+        """On a panel of a quarter turn between the heights 0.5 and 2.5."""
+        other, ring = np.cross(axis, across), []
+        for height, radius, turns in ((.5, radii[0], (0, 45, 90)), (2.5, radii[1], (90, 45, 0))):
+            ring.append([model.add_point(*(height * axis + radius * (math.cos(math.radians(t)) * across + math.sin(math.radians(t)) * other)))
+                         for t in turns])
+        (a, b, c), (d, e, f) = ring
+        side = model.add_line(c, d) if curve is None else model.add_curve(c, d, curve(model.vertex_position(c), model.vertex_position(d)))
+        return support_distance(model, model.add_face([model.add_arc(a, b, c), side, model.add_arc(d, e, f), model.add_line(f, a)],
+                                                      surface=surface), points)
+
+    flat = model.add_plate(model.add_points([(0, 0, 1), (2, 0, 1), (2, 3, 1), (0, 3, 1)]))
+    assert np.allclose(support_distance(model, flat, points), abs(points[:, 2] - 1))
+    beyond = np.maximum(np.maximum(.5 - along, along - 2.5), 0)
+    cylinder = Cylinder((0, 0, 0), axis, (2, -2, 1), 1.5, 4.0)
+    assert np.allclose(measured(cylinder, (1.5, 1.5)), np.hypot(off - 1.5, beyond))
+    assert np.allclose(measured(Cone((0, 0, 0), axis, (2, -2, 1), 1.0, 4.0, 4.0), (1.375, 2.875)),
+                       np.maximum(abs(off - 1 - .75 * along) * .8, beyond))
+    line = lambda a, b: NurbsCurve(1, (0, 0, 1, 1), (tuple(a), tuple(b)))
+    assert np.allclose(measured(cylinder, (1.5, 1.5), line), abs(off - 1.5))     # a side of another kind says nothing of the heights
+    bare = model.add_face(model.add_polyline(model.add_points([(0, 0, 0), (4, 0, 0), (4, 4, 1), (0, 4, 0)]), close=True))
+    assert support_distance(model, bare, points) is None
+
+
+def test_no_place_of_a_panel_is_nearer_than_the_quick_distance():
+    """A panel with slanted ends on a turned cylinder; the quick distance is never more than the measured one."""
+    axes, shift = frame(4)
+    model, random = GeometryModel(), np.random.default_rng(4)
+
+    def place(turn, height, radius=5.0):
+        return axes @ (radius * math.cos(turn), radius * math.sin(turn), height) + shift
+
+    a, b, c, d = (model.add_point(*place(*corner)) for corner in ((0, 0), (1, 0), (1, 3), (0, 3)))
+    face = model.add_face([model.add_arc(a, model.add_point(*place(.5, 0)), b), model.add_line(b, c),
+                           model.add_arc(c, model.add_point(*place(.5, 3)), d), model.add_line(d, a)],
+                          surface=Cylinder(shift, axes[:, 2], axes[:, 0], 5.0, 3.0, 0.0, 1.0))
+    points = [place(*item) for item in random.uniform((-.2, -1, 4), (1.2, 4, 6), (60, 3))]
+    quick, exact = support_distance(model, face, points), model.project_to_face_many(face, points)[2]
+    assert (quick <= exact + 1e-9).all() and (quick > .9 * exact).sum() > 20
+
+
+def test_an_edit_of_the_model_does_not_change_a_plate():
+    """The corner of a 4 m square rounded by a spline, whose control point is moved."""
+    model = GeometryModel()
+    a, b, c, d, e, control = (model.add_point(x, y, 0) for x, y in ((0, 0), (4, 0), (4, 3), (3, 4), (0, 4), (4, 4)))
+    face = model.add_face([model.add_line(a, b), model.add_line(b, c), model.add_spline(c, (control,), d), model.add_line(d, e), model.add_line(e, a)])
+    points = [(3.65, 3.65, 0), (3.9, 3.9, 0)]
+    kept, inside = flat_plate(model, face), flat_plate(model, face).nearest(points)[1]
+    model.move_point(control, 3, 3, 0)
+    assert np.array_equal(kept.nearest(points)[1], inside)
+    assert flat_plate(model, face).nearest(points)[1] == pytest.approx([.4 * math.sqrt(2), .894427], abs=1e-6)
+
+
+def test_a_line_that_touches_an_arc_does_so_once():
+    """A quarter disc and the line that touches its arc 5 m along at (3, 4), and lines a little to either side."""
+    model, face, _place = plate([[(0, 0), (5, 0), ((3, 4), (0, 5))]])
+    for turn in range(5):
+        off = np.array((.6, .8, 0)) * (0, 1e-6, -1e-6, 1e-3, -1e-3)[turn]
+        found = flat_plate(model, face).first_contact(off + (7, 1, 0), off + (-1, 7, 0))
+        expected = 5 if not turn else None if turn % 2 else 5 - math.sqrt(25 - (5 - np.linalg.norm(off)) ** 2)
+        assert found is None if expected is None else found == pytest.approx(expected, abs=1e-9)
 
 
 def test_a_surface_of_its_own_is_not_taken_for_flat():

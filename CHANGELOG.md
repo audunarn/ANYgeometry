@@ -13,7 +13,7 @@ All notable user-visible changes to ANYgeometry are documented here.
   stays where it is, and no end is moved farther than that. Such an end gets the attachment that a member at an angle gets there, one for a sheet and
   one for every plate without a sheet when all is connected in one go, and a junction; the side gets a vertex there, and an end with a point of its
   own on a corner and the corner become one point. The survey lists the same contacts. The records of the other members there stay as they were; one
-  junction has them all. **Changed results** also at such a place: members with end points of their own there get a common point; connecting pair by
+  junction has them all. Such members share a point afterwards, so connecting the model again can add a record of their joint; it takes none away. **Changed results** also at such a place: members with end points of their own there get a common point; connecting pair by
   pair can attach a member that runs over one plate up to a shared side to the plate on the other side too, as plates without a stored plane had it. A
   few models that ended in the error `no vertex N` are now answered. **Same as before:** a member that runs over the plate, or over one joined to it,
   up to that place; in a folded sheet, a member that meets another plate of the sheet at an angle there; curved members and curved plates; a member

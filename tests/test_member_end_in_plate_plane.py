@@ -367,8 +367,10 @@ def test_members_attached_to_each_other_stay_so_where_plates_get_a_common_point(
 
 
 @pytest.mark.parametrize("split", [False, True])
-def test_connecting_a_fold_of_one_sheet_again_changes_nothing(split):
-    """Deck and wall in one sheet that share only half of the fold; also with a third member that comes later."""
+def test_connecting_a_fold_of_one_sheet_again_loses_nothing(split):
+    """Deck and wall in one sheet that share only half of the fold; also with a third member that comes later.
+
+    The two members share a point after the first time, so main's joint adds a record; a third time adds none."""
     model = GeometryModel()
     a, b, c, d = model.add_points([(0, 0, 0), (5, 0, 0), (10, 0, 0), (0, 0, 0)])
     e, f, g, h = model.add_points([(10, 10, 0), (0, 10, 0), (10, 0, 10), (0, 0, 10)])
@@ -384,12 +386,16 @@ def test_connecting_a_fold_of_one_sheet_again_changes_nothing(split):
         apply_intersections(model, plan_intersections(model, operands(model), policy=policy), policy=policy)
         return dict(model.attachments), dict(model.junctions)
 
+    def holds(before, after):
+        return all(old.items() <= new.items() for old, new in zip(before, after))
+
     first = connect()
-    assert first[0] and connect() == first
+    again = connect()
+    assert first[0] and holds(first, again) and len(again[0]) <= len(first[0]) + 2 and connect() == again
     if split:
         new = model.add_member([model.add_line(model.add_point(0, 0, 0), model.add_point(5, 0, -5))])
         second = connect()
-        assert first[0].items() <= second[0].items() and first[1].items() <= second[1].items() and connect() == second
+        assert holds(again, second) and holds(second, last := connect()) and connect() == last
         assert new in {item.member_id for item in second[0].values()}            # its joint is made as on main, with who is there
 
 
@@ -440,13 +446,75 @@ def test_the_place_beside_a_relief_slot_is_found():
     assert math.dist(model.face_point(record.target_id, *uv), (.05, 10, 0)) < 1e-12
 
 
-def test_connecting_a_fold_again_changes_nothing():
+def test_connecting_a_fold_again_loses_nothing():
+    """The members share a point then, so there is one more junction; no more records, and a third time adds nothing."""
     model, _faces = fold(False)
     only_to_faces(model, [(0, 0, -5), (5, 0, -5), (0, -5, 0)])
-    before = dict(model.attachments), dict(model.junctions)
     policy = replace(POLICY, face_connections=False, member_connections=False)
-    apply_intersections(model, plan_intersections(model, operands(model), policy=policy), policy=policy)
+    states = [(dict(model.attachments), dict(model.junctions))]
+    for _ in range(2):
+        apply_intersections(model, plan_intersections(model, operands(model), policy=policy), policy=policy)
+        states.append((dict(model.attachments), dict(model.junctions)))
+    assert states[1] == states[2] and states[1][0] == states[0][0] and states[0][1].items() <= states[1][1].items()
+
+
+def test_connecting_again_makes_no_junction_that_is_part_of_another():
+    """Two members with a point each are joined to each other and the plate; their common point later gives no smaller junction."""
+    model, face, _sheet = deck_in_a_sheet()
+    members = [model.add_member([model.add_line(model.add_point(10, 5, 0), model.add_point(*end))]) for end in ((15, 5, 0), (15, 8, 0))]
+    everything = [("face", face), *(("member", member) for member in members)]
+    connect_these(model, *everything)
+    before = dict(model.attachments), dict(model.junctions)
+    connect_these(model, *everything)
     assert (dict(model.attachments), dict(model.junctions)) == before
+    parts = [(set(item.member_uses), set(item.attachment_ids)) for item in model.junctions.values()]
+    assert not [1 for k, a in enumerate(parts) for n, b in enumerate(parts) if k != n and a[0] <= b[0] and a[1] <= b[1]]
+
+
+def connect_these(model, *handles):
+    apply_intersections(model, plan_intersections(model, [model.handle(*item) for item in handles], policy=POLICY), policy=POLICY)
+    return {(item.source_id, item.kind.value, item.target_id) for item in model.attachments.values() if item.source_kind == "member"}
+
+
+def deck_in_a_sheet():
+    model = GeometryModel()
+    face = model.add_face(model.add_polyline(model.add_points([(0, 0, 0), (10, 0, 0), (10, 10, 0), (0, 10, 0)]), close=True))
+    return model, face, model.add_sheet([face])
+
+
+def test_a_plate_connected_before_its_sheet_does_not_stand_for_it():
+    model, face, sheet = deck_in_a_sheet()
+    post = model.add_member([model.add_line(model.add_point(10, 5, 0), model.add_point(10, 5, -5))])
+    connect_these(model, ("face", face), ("member", post))
+    first = model.member_edge_uses[model.members[post].edge_use_ids[0]]
+    beam = model.add_member([model.add_line(model.edges[first.edge_id].start, model.add_point(15, 5, 0))])
+    records = connect_these(model, ("sheet", sheet), ("member", post), ("member", beam))
+    assert {(post, "member_through_face", face), (post, "member_endpoint_on_sheet", sheet), (beam, "member_endpoint_on_sheet", sheet)} <= records
+
+
+def test_a_fold_connected_one_plate_at_a_time_gets_the_joint_of_both():
+    model, (deck, wall) = fold(True)
+    model.add_sheet([deck, wall], orientations=[1, -1])
+    down, out = (model.add_member([model.add_line(model.add_point(0, 0, 0), model.add_point(*end))]) for end in ((0, 0, -5), (0, -5, 0)))
+    connect_these(model, ("face", deck), ("member", down))
+    connect_these(model, ("face", wall), ("member", out))
+    everything = [("face", deck), ("face", wall), ("member", down), ("member", out)]
+    records = connect_these(model, *everything)
+    assert {(out, "member_through_face", deck), (down, "member_endpoint_on_member", out)} <= records
+    assert connect_these(model, *everything) == records
+
+
+def test_members_connected_one_at_a_time_get_a_common_junction():
+    model, _face, sheet = deck_in_a_sheet()
+    members = []
+    for end in ((10, 5, -5), (15, 5, 0)):
+        members.append(model.add_member([model.add_line(model.add_point(10, 5, 0), model.add_point(*end))]))
+        connect_these(model, ("sheet", sheet), ("member", members[-1]))
+    everything = [("sheet", sheet), *(("member", member) for member in members)]
+    records = connect_these(model, *everything)
+    assert set(members) in [{use.member_id for use in item.member_uses} for item in model.junctions.values()]
+    count = len(model.junctions)
+    assert connect_these(model, *everything) == records and len(model.junctions) == count
 
 
 @pytest.mark.parametrize("gap", [2e-9, 5e-9, 9e-9])
