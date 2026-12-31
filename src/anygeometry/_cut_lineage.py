@@ -898,16 +898,20 @@ def move_owners(geometry, working, leads, lines):
     """
     from ._opening_over_edge import renew_sheets
     from .edge_attachment_remapping import _capture_member_ranges, _remap_member_ranges
-    for line in lines:
-        if len(line.first.parts) < 2 and len(line.second.parts) < 2:
-            continue
-        old_ids = [ref.id for ref in line.first.refs]
-        members = sorted({member for edge in old_ids if edge in working.edges for member in working.members_using_edge(edge)})
-        if not members:
-            continue
-        snapshots = _capture_member_ranges(working, members, lambda: None)
-        for identifier in members:
+    divided = [line for line in lines if len(line.first.parts) > 1 or len(line.second.parts) > 1]
+    members = sorted({member for line in divided for ref in line.first.refs if ref.id in working.edges
+                      for member in working.members_using_edge(ref.id)})
+    snapshots = _capture_member_ranges(working, members, lambda: None) if members else {}
+    for identifier in members:
+        left = list(divided)
+        while left:                                                 # an edge can be on two lines: first the one that has most of the member
+            on = {working.member_edge_uses[use].edge_id for use in working.members[identifier].edge_use_ids}
+            line = max(left, key=lambda line: sum(ref.id in on for ref in line.first.refs))
+            if not any(ref.id in on for ref in line.first.refs):
+                break
+            left.remove(line)
             _divide_member(working, working.members[identifier], line)
+    if members:
         _remap_member_ranges(working, snapshots, {}, working.tolerance.length, lambda: None)
     children = []
     for old in sorted((ref for ref in leads if ref.kind == "face"), key=lambda ref: ref.id):

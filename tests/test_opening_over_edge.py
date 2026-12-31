@@ -1281,6 +1281,15 @@ def test_a_beam_keeps_its_direction(at, boxes, moves):
         assert axis().tolist() == before.tolist()
 
 
+def test_a_beam_along_a_side_that_two_openings_share_keeps_its_shares_of_the_length():
+    model, sketches = box_cuts(((5, 2.5, 8, 6.5), (2.5, 1.5, 6, 6.5)))                     # both end at y=6.5
+    beam = model.add_member((edge_there(model, (5.5, 6.5)).id, edge_there(model, (3.75, 6.5)).id), name="top")
+    redraw_box(model, sketches[1], (2.5, 1.5, 7, 6.5))
+    uses = [model.member_edge_uses[use] for use in model.members[beam].edge_use_ids]
+    assert [model.edge_length(use.edge_id) for use in uses] == pytest.approx([2, 2.5])
+    assert [use.parent_range.length for use in uses] == pytest.approx([2/4.5, 2.5/4.5])
+
+
 def test_a_point_where_an_opening_crosses_the_edge_goes_along_or_the_edit_is_refused():
     model, sketches = box_cuts(((2, -1, 4, 1),))
     crossing, = (ref for ref in (EntityRef("vertex", vertex) for vertex in model.vertices)
