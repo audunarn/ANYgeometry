@@ -566,9 +566,11 @@ def touching_ends(curve, domain, parts, tolerance):
     ``parts`` on the face: the axis only touches a side or a corner there, and has no crossing and no stretch."""
     if type(curve) is not LinePath or type(domain.support) is not Plane:
         return ()
+    # A parameter past the end of a side counts as its end; the place itself must be so near.
     return tuple(end for end in (0., 1.)
-                 if any(point_parameters(path.curve, curve.evaluate(end), tolerance=tolerance)
-                        for loop in domain.boundaries for path in loop)
+                 if any(np.linalg.norm(np.subtract(path.curve.evaluate(value), curve.evaluate(end))) <= tolerance
+                        for loop in domain.boundaries for path in loop
+                        for value in point_parameters(path.curve, curve.evaluate(end), tolerance=tolerance))
                  and not any(point_parameters(part, curve.evaluate(end), tolerance=tolerance) for part in parts))
 
 

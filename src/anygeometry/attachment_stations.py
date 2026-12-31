@@ -93,27 +93,25 @@ def outline_station(model, face_id, point, tolerance, searched):
 
     The joint is the vertex that member and outline share; the record needs parameters as well. A stored ``Plane`` that
     does not reach the place, and a face without four sides and a plane, have none. ``face_local_uv`` finds them by
-    iteration on a face without a plane, and beside a notch can end at another place: looked for in the whole chart then;
-    ``searched`` keeps the points of the charts for the next one."""
+    iteration on a face without a plane, slowly, and beside a notch can end at another place: they are looked for from the
+    nearest of some places all over the chart. ``searched`` keeps those for the next point of the face."""
     model._require_ordinary_trims(model.faces[face_id], "a point on the outline of the face")
     point = np.asarray(point, dtype=float)
 
     def off(uv):
         return float(np.linalg.norm(np.asarray(model.face_point(face_id, *uv), dtype=float) - point))
 
-    try:
-        uv = model.face_local_uv(face_id, point)
-        if off(uv) <= tolerance:
-            return uv
-    except GeometryError:
-        return None
     if _chart(model, face_id) is not None:
-        return None
+        uv = model.face_local_uv(face_id, point)
+        return uv if off(uv) <= tolerance else None
     for count in (9, 33):
         places = np.linspace(0.0, 1.0, count)
         if (face_id, count) not in searched:
             grid = np.stack(np.meshgrid(places, places, indexing="ij"), axis=-1).reshape(-1, 2)
-            searched[face_id, count] = np.asarray(model.evaluate_face_many(face_id, grid))
+            try:
+                searched[face_id, count] = np.asarray(model.evaluate_face_many(face_id, grid))
+            except GeometryError:                                    # no four sides: no parameters
+                return None
         far = np.linalg.norm(searched[face_id, count] - point, axis=1).reshape(count, count)
         around = np.pad(far, 1, constant_values=np.inf)
         lowest = np.min([around[1 + a:count + 1 + a, 1 + b:count + 1 + b] for a in (-1, 0, 1) for b in (-1, 0, 1)], axis=0)

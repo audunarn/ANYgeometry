@@ -139,6 +139,11 @@ def declare_member_contacts(model,contacts,check,*,sheet_target_ids=(), intent=C
         kind=(JunctionKind.MULTI_WAY if len(parameters)+len(sheets)>2 else
               JunctionKind.ENDPOINT if all(parameter in (0.,1.) for _member,parameter in parameters)
               else JunctionKind.CROSSING)
+        # The same joint with more records, from an earlier time: members that had a vertex of their own share one since.
+        if any({use.sort_key for use in item.member_uses}=={use.sort_key for use in uses} and set(item.sheet_ids)==set(sheets)
+               and set(item.attachment_ids)>set(attachments) and item.connection_intent==intent
+               for item in map(model.junctions.get,sorted(model._member_junctions.get(uses[0].member_id,()) if uses else ()))):
+            return
         if len(uses)+len(sheets)>=2:
             model.ensure_junction(kind,
                 uses,sheet_ids=tuple(sorted(sheets)),attachment_ids=tuple(attachments),

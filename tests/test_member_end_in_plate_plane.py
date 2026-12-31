@@ -366,6 +366,23 @@ def test_members_attached_to_each_other_stay_so_where_plates_get_a_common_point(
         (member, face) for member in members for face in faces}
 
 
+def test_connecting_a_fold_again_changes_nothing():
+    model, _faces = fold(False)
+    only_to_faces(model, [(0, 0, -5), (5, 0, -5), (0, -5, 0)])
+    before = dict(model.attachments), dict(model.junctions)
+    policy = replace(POLICY, face_connections=False, member_connections=False)
+    apply_intersections(model, plan_intersections(model, operands(model), policy=policy), policy=policy)
+    assert (dict(model.attachments), dict(model.junctions)) == before
+
+
+@pytest.mark.parametrize("gap", [2e-9, 5e-9, 9e-9])
+def test_a_brace_just_clear_of_a_corner_is_no_contact(gap):
+    """The corner is within the parameter tolerance of a long side, but not within the length tolerance of the model."""
+    model, _faces, _members, _place = build([DECK], [[(10 + gap, 10, 0), (8, 15, 0)]])
+    plan = plan_intersections(model, operands(model), policy=POLICY)
+    assert not plan.contacts and not survey_intersections(model, operands(model), policy=POLICY).contacts
+
+
 def test_the_station_on_an_opening_of_a_notched_plate_names_the_place():
     ring = [(0, 0, 0), (10, 0, 0), (10, 10, 0), (7, 10, 0), (7, 6, 0), (3, 6, 0), (3, 10, 0), (0, 10, 0)]
     model, (deck,), (member,), _place = build([ring], [[(7.15, 8, 0), (8, 8, 0)]], stored=False,
