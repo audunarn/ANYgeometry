@@ -27,10 +27,12 @@ class CallNote:
     It is handed on as an argument and asks nothing itself. It is closed for good when a question to the caller raises, is
     answered with *stop*, or leaves another object in a field of the policy."""
 
-    __slots__ = ('policy', 'open', 'revision', 'source', 'counts', 'work', 'stored', '_fields', '_before')
+    __slots__ = ('policy', 'open', 'revision', 'source', 'counts', 'work', 'stored', 'handles', 'copy', '_fields', '_before')
 
-    def __init__(self, model, policy):
+    def __init__(self, model, policy, handles):
         self.policy, self.open, self.revision = policy, True, model.revision
+        # The second try reads copies of its own, made before any question to the caller.
+        self.handles, self.copy = tuple(replace(handle) for handle in handles), replace(policy)
         self.source, self.counts, self.work, self.stored, self._before = None, lambda: (0, 0), None, False, True
         self._fields = tuple(getattr(policy, f.name) for f in fields(policy))
 
@@ -71,10 +73,11 @@ def call_note(model, operands, handles, policy, mode, seam):
     if (policy.intent is not ConnectionIntent.CONNECT or policy.face_connections is not True or mode != 'exact' or seam != 'baseline'
             or any(type(value) is not bool for value in (policy.member_connections, policy.member_face_connections))
             or any(value is not None and (type(value) is not int or value < 1)
-                   for value in (policy.max_predicates, policy.max_candidate_pairs))):
+                   for value in (policy.max_predicates, policy.max_candidate_pairs))
+            or policy.cancellation_check is not None and not callable(policy.cancellation_check)):
         return None
-    if not all(type(value) in (EntityHandle, EntityRef, int) or type(value) is tuple and list(map(type, value)) == [str, int]
-               for value in operands):
+    if not all(type(value) is EntityHandle or type(value) is EntityRef or type(value) is int or (
+            type(value) is tuple and len(value) == 2 and type(value[0]) is str and type(value[1]) is int) for value in operands):
         return None
     if any(type(handle.kind) is not str for handle in handles) or any(
             handle.kind not in ('face', 'sheet', 'member') for handle in handles):
@@ -89,7 +92,7 @@ def call_note(model, operands, handles, policy, mode, seam):
         return None
     if model._transaction_journal is not None or CURRENT_WORK.get() is not None or _epoch_plan_required(model):
         return None
-    return CallNote(model, policy)
+    return CallNote(model, policy, handles)
 
 
 def handles_bounded(model, handles):

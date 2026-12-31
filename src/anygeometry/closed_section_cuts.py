@@ -9,7 +9,7 @@ refuse. It asks its own question from the beginning, and main's refusal is no ev
 2. The general planner plans everything else. It passes over exactly those pairs.
 3. **Each ring is put into the one piece that holds it**, on the plate and on the NURBS face (:meth:`RingPlan.insert`).
 4. Apply makes every edge of a ring once, with vertices of its own, and hands it to both faces. The edges of the NURBS face
-   are passed on by their number. Then the finished candidate is compared with the plan (:class:`Application`).
+   are passed on by their number. Then the finished candidate is compared with the plan (:class:`_Application`).
 
 How the questions are decided:
 
@@ -784,8 +784,36 @@ class RingPlan(IntersectionPlan):
     closed_cuts: tuple[ClosedCut, ...] = field(default=(), repr=False, metadata={"definition": False})
 
 
-#: id(plan) -> (weak reference to it, (its model, its signature, what it shows, its :class:`RingCuts`)), as for the bounded plans.
+#: id(plan) -> (weak reference to it, (its model, its signature, its :class:`RingCuts`)), as for the bounded plans. Code that reaches
+#: into this module, or that rewrites the frozen plan while it is applied, is trusted here as it is for every plan.
 _PLANS = {}
+
+
+def _signed(plan):
+    from .bounded_nurbs import _signature
+    if type(plan) is not RingPlan or type(plan.closed_cuts) is not tuple or any(type(cut) is not ClosedCut for cut in plan.closed_cuts):
+        return None
+    return _signature(plan), [(cut.plate, cut.shell, id(cut.curve), id(cut.parameters)) for cut in plan.closed_cuts]
+
+
+def _issue(model, plan, cuts):
+    """Enters the plan in the register: it, and no copy of it, can be applied to this model."""
+    cuts._reach, key = None, id(plan)
+    _PLANS[key] = ref(plan, lambda _weak: _PLANS.pop(key, None)), (ref(model), _signed(plan), cuts)
+    return plan
+
+
+def _apply_plan(model, plan, policy, run):
+    """``run(application)``, for exactly the plan that was given out; each face is checked once meanwhile."""
+    found = _PLANS.get(id(plan))
+    if found is None or found[0]() is not plan or found[1][0]() is not model or found[1][1] != _signed(plan):
+        raise GeometryError("a plan with closed cuts was copied, changed or belongs to another model")
+    if model._transaction_journal is not None:
+        raise GeometryError("a plan with closed cuts is applied only through the committed owner path")
+    cuts = found[1][2]
+    faces = [model.handle("face", face) for face in sorted(cuts.faces) if face in model.faces]
+    with checking_faces_once(model, faces, policy):
+        return run(_Application(cuts, plan))
 
 
 class RingCuts:
@@ -917,29 +945,6 @@ class RingCuts:
                 [[ring.whole(side, outward is along)], *(boundary.loops[1 + k] for k in inner)])))
         return replace(arrangement, paths=tuple(paths), cells=tuple(cell for cell, _ in cells), certified=False)
 
-    def issue(self, model, plan):
-        """Enters the plan in the register: it, and no copy of it, can be applied to this model."""
-        from .bounded_nurbs import _signature
-        self._reach, key = None, id(plan)
-        _PLANS[key] = ref(plan, lambda _weak: _PLANS.pop(key, None)), (ref(model), _signature(plan), plan.closed_cuts, self)
-        return plan
-
-
-def apply_plan(model, plan, policy, run):
-    """``run(application)``, for exactly the plan that was given out; each face is checked once meanwhile."""
-    from .bounded_nurbs import _signature
-    found = _PLANS.get(id(plan))
-    if found is None or found[0]() is not plan or type(plan) is not RingPlan:
-        raise GeometryError("a plan with closed cuts was copied, changed or belongs to another model")
-    owner, signature, shown, cuts = found[1]
-    if owner() is not model or plan.closed_cuts is not shown or _signature(plan) != signature:
-        raise GeometryError("a plan with closed cuts was copied, changed or belongs to another model")
-    if model._transaction_journal is not None:
-        raise GeometryError("a plan with closed cuts is applied only through the committed owner path")
-    faces = [model.handle("face", face) for face in sorted(cuts.faces) if face in model.faces]
-    with checking_faces_once(model, faces, policy):
-        return run(Application(cuts, plan))
-
 
 class _Holder:
     """The loops of a piece beside a ring. Every ring is proved clear of all of them before the first one is put in."""
@@ -951,7 +956,7 @@ class _Holder:
 # ------------------------------------------------------------------------------------------------ apply
 
 
-class Application:
+class _Application:
     """One application of a plan with rings to a copy of the model."""
 
     def __init__(self, cuts, plan):
@@ -1009,7 +1014,7 @@ class Application:
         if type(model.faces[children[0]].surface) is not Plane:
             raise GeometryError("a point on a curved face with a closed cut is not carried")
         point = tuple(map(float, point))
-        frame = ExactPlane.from_plane(model.faces[children[0]].surface)
+        frame = self.cuts._frames[face_id]                  # the rings are in the frame of the whole plate; a piece can have another
         at = frame.uv(point)
         rings = [ring for ring in self.cuts.rings if ring.plate == face_id]
         found = []
@@ -1155,7 +1160,7 @@ def plan_after_refusal(model, handles, policy, note, refusal, plan_rest):
             cuts.asked(model, note)
             if not note.same_policy():
                 raise GeometryError("the policy changed during intersection planning")
-            return cuts.issue(model, plan)
+            return _issue(model, plan, cuts)
         except GeometryError as reason:
             if not note.open:
                 raise

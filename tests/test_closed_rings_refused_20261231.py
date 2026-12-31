@@ -417,6 +417,21 @@ def test_a_change_that_is_taken_back_ends_the_second_try(entered):
     assert seen
 
 
+def test_an_operand_that_is_exchanged_for_a_while_is_read_as_it_was_given(entered):
+    """Review 2: the pillar through the cut stood in the list of operands, and the far beam was planned in its place."""
+    x = 2 + math.sqrt(2.)
+    model = build(round_dome, lambda model: deck(model, 1.5), lambda model: beam(model, (x, 2., 1.), (x, 2., 2.)), far_beam)
+    pillar = model.handle("member", 1)
+    values = [model.handle("face", 1), model.handle("face", 2), pillar]
+    for first in (2, 15, 40, 80):
+        caller = Caller(lambda caller, count: count in (first, 230) and object.__setattr__(pillar, "id", 2 if count == first else 1))
+        try:
+            with pytest.raises(GeometryError):
+                plan_intersections(model, values, policy=policy(cancellation_check=caller))
+        finally:
+            object.__setattr__(pillar, "id", 1)
+
+
 def test_a_transaction_that_is_opened_by_the_callback_ends_the_second_try(entered):
     held = []
 
@@ -457,6 +472,37 @@ def test_a_kind_of_the_callers_own_class_is_compared_as_often_as_today(today):
     assert counts[0] == counts[1] and counts[0][0]
 
 
+def test_a_class_of_the_callers_own_is_not_compared(today):
+    """Review 2: ``type(x) in (...)`` asks the class of the class."""
+    from anygeometry.identity import EntityHandle
+
+    class Meta(type):
+        __hash__ = type.__hash__
+
+        def __eq__(self, other):
+            raise RuntimeError("compared")
+
+    class Handle(EntityHandle, metaclass=Meta):
+        pass
+
+    class Number(int, metaclass=Meta):
+        pass
+
+    class Word(str, metaclass=Meta):
+        pass
+    model = build(*ALONE)
+    for first in (Handle(model.model_id, "face", 1), ("face", Number(1)), (Word("face"), 1)):
+        try:
+            old = today(lambda: plan_intersections(model, [first, ("face", 2)], policy=POLICY).content_checksum)
+        except (GeometryError, RuntimeError) as error:
+            old = str(error)
+        try:
+            new = plan_intersections(model, [first, ("face", 2)], policy=POLICY).content_checksum
+        except (GeometryError, RuntimeError) as error:
+            new = str(error)
+        assert new == old
+
+
 def test_the_limit_of_pairs_of_the_bounded_route_ends_the_call(today, entered):
     makes = dome, deck, lambda model: deck(model, 3.)
     few = policy(max_candidate_pairs=2)
@@ -490,7 +536,8 @@ def test_an_invalid_request_or_policy_keeps_the_answer_of_today(today, entered):
                 run(lambda: plan_intersections(model, odd, policy=policy(cancellation_check=signal)))
             rows.append(str(error.value))
         assert rows[0] == rows[1]
-    for name, value in (("member_face_connections", 0), ("member_connections", 1), ("max_predicates", 10. ** 9)):
+    for name, value in (("member_face_connections", 0), ("member_connections", 1), ("max_predicates", 10. ** 9),
+                        ("cancellation_check", 42)):
         broken = policy()
         broken.__setstate__([value if item.name == name else getattr(broken, item.name) for item in fields(broken)])
         assert refused(*WITH_BEAM, policy=broken) == today(lambda: refused(*WITH_BEAM, policy=broken))
@@ -658,10 +705,15 @@ def test_what_a_plan_shows_of_its_cuts_decides_nothing():
     assert (shown.plate, shown.shell, len(shown.parameters)) == (2, 1, 13) and not hasattr(shown, "issue")
     with pytest.raises(AttributeError):
         shown.plate = 7
+    kept = plan.closed_cuts
     for changed in ((), (shown, shown), (replace(shown, plate=1, shell=2),)):
         object.__setattr__(plan, "closed_cuts", changed)
         with pytest.raises(GeometryError, match="was copied, changed"):
             apply_intersections(model, plan, policy=POLICY)
+    object.__setattr__(plan, "closed_cuts", kept)
+    object.__setattr__(shown, "plate", 99)
+    with pytest.raises(GeometryError, match="was copied, changed"):
+        apply_intersections(model, plan, policy=POLICY)
     assert to_dict(model) == before
 
 
@@ -670,12 +722,12 @@ def _apply_damaged(monkeypatch, damage):
     from anygeometry import closed_section_cuts
     model = build(*WITH_BEAM)
     plan = plan_intersections(model, operands(model), policy=POLICY)
-    before, last = to_dict(model), closed_section_cuts.Application.verify
+    before, last = to_dict(model), closed_section_cuts._Application.verify
 
     def verify(self, candidate, check):
         damage(self, candidate)
         return last(self, candidate, check)
-    monkeypatch.setattr(closed_section_cuts.Application, "verify", verify)
+    monkeypatch.setattr(closed_section_cuts._Application, "verify", verify)
     with pytest.raises(GeometryError) as error:
         apply_intersections(model, plan, policy=POLICY)
     assert to_dict(model) == before

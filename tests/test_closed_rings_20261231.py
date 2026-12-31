@@ -243,11 +243,13 @@ def test_an_uneven_dome_in_any_position():
 
 # ------------------------------------------------------------------------------------------------ what the faces carry
 
-def test_what_the_faces_carry_goes_to_their_pieces():
+@pytest.mark.parametrize("bulkhead", [None, -.5, 4.5])
+def test_what_the_faces_carry_goes_to_their_pieces(bulkhead):
     """Sheets, metadata, tags and groups go to every piece; a pillar's foot on the deck stays on the piece it stands on."""
     model = GeometryModel()
     faces = dict(dome=dome(model), deck=deck(model))
-    far_beam(model)
+    # Review 2: with a bulkhead on the left the first piece of the deck is a rectangle with a plane of its own
+    far_beam(model) if bulkhead is None else plate(model, *upright(bulkhead, -2., 6., -1., 3.))
     chart = model.faces[faces["deck"]].surface
     for spot in ((2., 2., .6), (4.8, 4.8, .6)):                                  # inside the ring, and beside it
         u, v = (spot[0] + 1.) / 6., (spot[1] + 1.) / 6.
@@ -266,7 +268,7 @@ def test_what_the_faces_carry_goes_to_their_pieces():
     cut(model)
     children = {name: [item.id for item in model.resolve_ref(EntityRef("face", face))] for name, face in faces.items()}
     for name, items in children.items():
-        assert len(items) == 2
+        assert len(items) == 2 + (name == "deck" and bulkhead is not None)
         for item in items:
             assert model.faces[item].metadata.to_dict() == {"thickness": .012, "name": name}
             assert model.tags_for(EntityRef("face", item)) == (name,)
@@ -277,6 +279,8 @@ def test_what_the_faces_carry_goes_to_their_pieces():
     where = {round(float(model.vertex_position(source)[0]), 6): item for source, item in after.items()}
     assert where[2.].target_id == disc and where[4.8].target_id != disc
     for source, item in after.items():
+        x = [model.vertex_position(model.oriented_start_vertex(use))[0] for use in model.faces[item.target_id].loop]
+        assert min(x) < model.vertex_position(source)[0] < max(x)
         spot = model.faces[item.target_id].surface.evaluate(*(part.start for part in item.target_parameters))
         assert np.linalg.norm(np.asarray(spot) - model.vertex_position(source)) < 1e-9
     assert model.validate_topology() == () and not model._validate_structural()

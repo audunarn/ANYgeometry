@@ -3864,18 +3864,18 @@ def plan_intersections(model, operands, *, policy, reuse=None, _parallel_control
     try:
         return _plan_by_route(model, operands, handles, policy, effective, mode, seam, reuse, _parallel_control, note)
     except GeometryError as refusal:
-        plan = None if note is None or not note.open else _closed_cut_plan(model, handles, effective, note, refusal, reuse)
+        plan = None if note is None or not note.open else _closed_cut_plan(model, note, refusal, reuse)
         if plan is None:
             raise
         return plan
 
 
-def _closed_cut_plan(model, handles, policy, note, refusal, reuse):
-    """After a refusal: the plan with closed cuts of NURBS faces, or ``None``. The module is loaded here and nowhere else."""
+def _closed_cut_plan(model, note, refusal, reuse):
+    """After a refusal: the plan with closed cuts of NURBS faces, or ``None``. The module is loaded here and in apply only."""
     from importlib import import_module
     plan = import_module('.closed_section_cuts', __package__).plan_after_refusal(
-        model, handles, policy, note, refusal, lambda cuts: _plan_intersections(
-            model, handles, policy=policy, _note=note, _rings=cuts))
+        model, note.handles, note.copy, note, refusal, lambda cuts: _plan_intersections(
+            model, note.handles, policy=note.copy, _note=note, _rings=cuts))
     if plan is not None and reuse is not None and not note.stored:
         reuse._decline("the route for closed cuts")
     return plan
@@ -4864,7 +4864,7 @@ def _face_contact_residual(model, face, point, uv):
 
 
 def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=None, _accept=None, _rings=None):
-    """Atomically apply a model/revision-bound material arrangement. ``_rings``: ``closed_section_cuts.Application``."""
+    """Atomically apply a model/revision-bound material arrangement. ``_rings``: ``closed_section_cuts._Application``."""
     from .intersections import _merge_vertex
     from .attachment_remapping import capture_face_attachments, remap_face_attachments
     from .edge_attachment_remapping import split_edge_attachments, _member_parameter
@@ -5788,7 +5788,7 @@ def _apply_intersections(model, plan, *, policy, _accept=None, _rings=None):
         raise TypeError("apply_intersections needs an IntersectionPlan")
     if plan.closed_cuts is not None and _rings is None:
         from importlib import import_module
-        return import_module('.closed_section_cuts', __package__).apply_plan(
+        return import_module('.closed_section_cuts', __package__)._apply_plan(
             model, plan, _policy(policy), lambda rings: _apply_intersections(
                 model, plan, policy=policy, _accept=_accept, _rings=rings))
     effective = _policy(policy)
