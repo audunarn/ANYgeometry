@@ -7,6 +7,9 @@ from .errors import GeometryError
 from .attachment_stations import outline_station, require_route_station
 
 
+CONTRACT='ANYGEOMETRY_ANALYTIC_MEMBER_JOINT_V1'
+
+
 def _member_point(model,member_id,parameter):
     for identifier in model.members[member_id].edge_use_ids:
         use=model.member_edge_uses[identifier]
@@ -24,11 +27,53 @@ def declare_member_contacts(model,contacts,check,*,sheet_target_ids=(), intent=C
     ``touching`` are the contacts of members that lie in the plane of the plate and only touch it, with their stations. The
     others get their records as without them, one joint for each station that they had by themselves: ``contacts`` can
     give it as a third item. Then a member that touches a plate gets a record of its own, unless it has one to that
-    plate, or to another of its sheet, there; one junction has them all."""
+    plate, or to another of its sheet, there; one junction has them all. Members that had a vertex each share one after
+    that, so at such a vertex a contact that has its records from an earlier time keeps them and is in no joint again."""
     from .member_arrangements import MemberRootContact
 
+    def recorded(vertex,contact):
+        """The records that a contact has: for each member and plate, or sheet, the attachment; None if one is missing."""
+        found={}
+        if contact.face_id is None:
+            uses={member:parameter for member,parameter in contact.member_parameters}
+            first=next(iter(uses))
+            return found if len(uses)==len(contact.member_parameters) and any(
+                item.connection_intent==intent and item.provenance.get('contract')==CONTRACT
+                and all(any(use.member_id==member and at(use.member_range,parameter) for use in item.member_uses)
+                        for member,parameter in uses.items())
+                for item in map(model.junctions.get,model._member_junctions.get(first,()))) else None
+        for member,parameter in contact.member_parameters:
+            for target in plates(vertex,contact.face_id):
+                key=next((item.id for item in map(model.attachments.get,sorted(model._member_attachments.get(member,())))
+                          if item.connection_intent==intent and item.provenance.get('contract')==CONTRACT
+                          and item.kind in (AttachmentKind.MEMBER_THROUGH_FACE,AttachmentKind.MEMBER_ENDPOINT_ON_SHEET,
+                                            AttachmentKind.MEMBER_CROSS_SHEET) and at(item.member_range,parameter)
+                          and target==(('sheet',item.sheet_id) if item.sheet_id is not None else ('face',item.target_id))),None)
+                if key is None:
+                    return None
+                found[member,parameter,target]=key
+        return found
+
+    def at(place,parameter):
+        return max(abs(place.start-parameter),abs(place.end-parameter))<=model.tolerance.parameter
+
+    def plates(vertex,face_id):
+        """The faces of a contact at a vertex, by their sheet or by themselves."""
+        incident={face for edge in model.edges_using_vertex(vertex) for face in model.faces_using_edge(edge)}
+        found={}
+        for face in sorted({ref.id for ref in model.resolve_ref(EntityRef('face',face_id))}&incident):
+            for sheet in {model.face_uses[use].sheet_id for use in model._face_structural_uses.get(face,())} or {None}:
+                found.setdefault(('sheet',sheet) if sheet is not None else ('face',face),[]).append(face)
+        return found
+
+    searched,touched,kept={},{},{}
+    for contact,vertex in touching:
+        touched.setdefault(vertex,[]).append(contact)
     grouped={}
     for contact,vertex,*own in contacts:
+        if vertex in touched and (found:=recorded(vertex,contact)) is not None:
+            kept.setdefault(vertex,[]).append((contact,found))
+            continue
         members,faces,authored_faces,tolerance=grouped.setdefault(
             (vertex,*(own or (vertex,))),(set(),set(),set(),contact.world_tolerance))
         members.update(contact.member_parameters)
@@ -113,22 +158,17 @@ def declare_member_contacts(model,contacts,check,*,sheet_target_ids=(), intent=C
     def touch(vertex,contact,attached):
         """The attachments of a contact that only touches, for the members without one there."""
         position=model.vertex_position(vertex)
-        incident={face for edge in model.edges_using_vertex(vertex) for face in model.faces_using_edge(edge)}
-        plates={}
-        for face in sorted({ref.id for ref in model.resolve_ref(EntityRef('face',contact.face_id))}&incident):
-            for sheet in {model.face_uses[use].sheet_id for use in model._face_structural_uses.get(face,())} or {None}:
-                plates.setdefault(('sheet',sheet) if sheet is not None else ('face',face),[]).append(face)
         for member,parameter in sorted(contact.member_parameters):
             residual=float(np.linalg.norm(_member_point(model,member,parameter)-position))
             if residual>contact.world_tolerance:
                 raise GeometryError('canonical member contact exceeds its qualified tolerance')
-            for target,options in sorted(plates.items()):
+            for target,options in sorted(plates(vertex,contact.face_id).items()):
                 if any(other==member and to==target and abs(value-parameter)<=model.tolerance.parameter
                        for other,value,to in attached):
                     continue
                 # The common vertex is the joint; without parameters of the plate there is no record of it.
                 found=next(((face,uv) for face in options if (uv:=outline_station(
-                    model,face,position,contact.world_tolerance,searched)) is not None),None)
+                    model,face,vertex,contact.world_tolerance,searched)) is not None),None)
                 if found is not None:
                     attached.append((member,parameter,target))
                     yield (member,parameter),target,through(member,parameter,target[1] if target[0]=='sheet' else None,
@@ -139,20 +179,12 @@ def declare_member_contacts(model,contacts,check,*,sheet_target_ids=(), intent=C
         kind=(JunctionKind.MULTI_WAY if len(parameters)+len(sheets)>2 else
               JunctionKind.ENDPOINT if all(parameter in (0.,1.) for _member,parameter in parameters)
               else JunctionKind.CROSSING)
-        # The same joint with more records, from an earlier time: members that had a vertex of their own share one since.
-        if any({use.sort_key for use in item.member_uses}=={use.sort_key for use in uses} and set(item.sheet_ids)==set(sheets)
-               and set(item.attachment_ids)>set(attachments) and item.connection_intent==intent
-               for item in map(model.junctions.get,sorted(model._member_junctions.get(uses[0].member_id,()) if uses else ()))):
-            return
         if len(uses)+len(sheets)>=2:
             model.ensure_junction(kind,
                 uses,sheet_ids=tuple(sorted(sheets)),attachment_ids=tuple(attachments),
                 connection_intent=intent,
                 provenance={'contract':'ANYGEOMETRY_ANALYTIC_MEMBER_JOINT_V1'})
 
-    searched,touched={},{}
-    for contact,vertex in touching:
-        touched.setdefault(vertex,[]).append(contact)
     stations={}
     for (vertex,own),group in sorted(grouped.items(),key=lambda item: item[0]):
         stations.setdefault(vertex,[]).append(group)
@@ -169,13 +201,22 @@ def declare_member_contacts(model,contacts,check,*,sheet_target_ids=(), intent=C
             members.update(dict.fromkeys(found[0]));sheets|=found[1];attachments+=found[2];attached+=found[3]
         for contact in touched.get(vertex,()):
             check()
+            if (found:=recorded(vertex,contact)) is not None:
+                kept.setdefault(vertex,[]).append((contact,found))
+                continue
             for (member,parameter),(kind,target),attachment in touch(vertex,contact,attached):
                 if not any(other==member and abs(value-parameter)<=model.tolerance.parameter for other,value in members):
                     members[member,parameter]=None
                 attachments.append(attachment)
                 if kind=='sheet':
                     sheets.add(target)
-        if vertex in touched:
+        if members and vertex in touched:
+            for contact,found in kept.get(vertex,()):
+                for member,parameter in contact.member_parameters:
+                    if not any(other==member and abs(value-parameter)<=model.tolerance.parameter for other,value in members):
+                        members[member,parameter]=None
+                sheets.update(target[1] for _member,_parameter,target in found if target[0]=='sheet')
+                attachments+=[key for key in found.values() if key not in attachments]
             junction(members,sheets,attachments)
 
 

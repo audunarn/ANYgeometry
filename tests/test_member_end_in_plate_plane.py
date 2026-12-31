@@ -366,6 +366,46 @@ def test_members_attached_to_each_other_stay_so_where_plates_get_a_common_point(
         (member, face) for member in members for face in faces}
 
 
+@pytest.mark.parametrize("split", [False, True])
+def test_connecting_a_fold_of_one_sheet_again_changes_nothing(split):
+    """Deck and wall in one sheet that share only half of the fold; also with a third member that comes later."""
+    model = GeometryModel()
+    a, b, c, d = model.add_points([(0, 0, 0), (5, 0, 0), (10, 0, 0), (0, 0, 0)])
+    e, f, g, h = model.add_points([(10, 10, 0), (0, 10, 0), (10, 0, 10), (0, 0, 10)])
+    shared = model.add_line(b, c)
+    deck = model.add_face([model.add_line(a, b), shared, model.add_line(c, e), model.add_line(e, f), model.add_line(f, a)])
+    wall = model.add_face([model.add_line(d, b), shared, model.add_line(c, g), model.add_line(g, h), model.add_line(h, d)])
+    model.add_sheet([deck, wall], orientations=[1, -1])
+    for end in ((0, 0, -5), (0, -5, 0)):
+        model.add_member([model.add_line(model.add_point(0, 0, 0), model.add_point(*end))])
+    policy = replace(POLICY, face_connections=False, member_connections=False)
+
+    def connect():
+        apply_intersections(model, plan_intersections(model, operands(model), policy=policy), policy=policy)
+        return dict(model.attachments), dict(model.junctions)
+
+    first = connect()
+    assert first[0] and connect() == first
+    if split:
+        new = model.add_member([model.add_line(model.add_point(0, 0, 0), model.add_point(5, 0, -5))])
+        second = connect()
+        assert first[0].items() <= second[0].items() and first[1].items() <= second[1].items() and connect() == second
+        assert {item.member_id for key, item in second[0].items() if key not in first[0]} == {new}
+
+
+def test_the_place_beside_a_relief_slot_is_found():
+    """A plate from its lines with a slot 0.1 m from its corner; a member lands on the strip beside it."""
+    model = GeometryModel()
+    corners = [(0, 0), (10, 0), (10, 10), (.3, 10), (.3, .25), (.1, .25), (.1, 10), (0, 10)]
+    face = model.add_face(model.add_polyline(model.add_points([(x, y, 0) for x, y in corners]), close=True))
+    member = model.add_member([model.add_line(model.add_point(.05, 10, 0), model.add_point(.05, 11, 0))])
+    apply_intersections(model, plan_intersections(model, operands(model), policy=POLICY), policy=POLICY)
+    record, = model.attachments.values()
+    assert record.member_id == member and len(model.faces) == 1
+    uv = [item.start for item in record.target_parameters]
+    assert math.dist(model.face_point(record.target_id, *uv), (.05, 10, 0)) < 1e-12
+
+
 def test_connecting_a_fold_again_changes_nothing():
     model, _faces = fold(False)
     only_to_faces(model, [(0, 0, -5), (5, 0, -5), (0, -5, 0)])

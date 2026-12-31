@@ -88,15 +88,16 @@ def require_route_station(model, face_id, point, stored_uv, tolerance, *, member
 
 
 
-def outline_station(model, face_id, point, tolerance, searched):
-    """The face parameters of a point on the outline of a flat face, or None where the face has none for it.
+def outline_station(model, face_id, vertex, tolerance, searched):
+    """The face parameters of a vertex on the outline of a flat face, or None where the face has none for it.
 
     The joint is the vertex that member and outline share; the record needs parameters as well. A stored ``Plane`` that
-    does not reach the place, and a face without four sides and a plane, have none. ``face_local_uv`` finds them by
-    iteration on a face without a plane, slowly, and beside a notch can end at another place: they are looked for from the
-    nearest of some places all over the chart. ``searched`` keeps those for the next point of the face."""
-    model._require_ordinary_trims(model.faces[face_id], "a point on the outline of the face")
-    point = np.asarray(point, dtype=float)
+    does not reach the place, and a face without four sides and a plane, have none. On a face without a plane the sides
+    of the outline are those of the chart, and a place on them is its share of the length of the side; on an opening
+    the parameters are found from the nearest of some places all over the chart. ``searched`` keeps both for the next vertex."""
+    face = model.faces[face_id]
+    model._require_ordinary_trims(face, "a point on the outline of the face")
+    point = np.asarray(model.vertex_position(vertex), dtype=float)
 
     def off(uv):
         return float(np.linalg.norm(np.asarray(model.face_point(face_id, *uv), dtype=float) - point))
@@ -104,14 +105,30 @@ def outline_station(model, face_id, point, tolerance, searched):
     if _chart(model, face_id) is not None:
         uv = model.face_local_uv(face_id, point)
         return uv if off(uv) <= tolerance else None
+    from .surfaces import CoonsSurface
+
+    if face.parameterization is not None or not (
+            face.surface is None or isinstance(face.surface, CoonsSurface) and not face.surface.has_boundaries):
+        uv = model.face_local_uv(face_id, point)
+        return uv if off(uv) <= tolerance else None
+    if len(face.corners) != 4:
+        return None
+    if face_id not in searched:
+        searched[face_id] = {}
+        for number, side in enumerate(face.sides()):
+            chain, _lengths, total, starts, _edges = model._chain_data(side)
+            for use, start in zip(chain, starts):
+                share = float(start / total)
+                searched[face_id].setdefault(model.oriented_start_vertex(use), (
+                    (share, 0.0), (1.0, share), (1.0 - share, 1.0), (0.0, 1.0 - share))[number])
+    if vertex in searched[face_id]:
+        uv = searched[face_id][vertex]
+        return uv if off(uv) <= tolerance else None
     for count in (9, 33):
         places = np.linspace(0.0, 1.0, count)
         if (face_id, count) not in searched:
             grid = np.stack(np.meshgrid(places, places, indexing="ij"), axis=-1).reshape(-1, 2)
-            try:
-                searched[face_id, count] = np.asarray(model.evaluate_face_many(face_id, grid))
-            except GeometryError:                                    # no four sides: no parameters
-                return None
+            searched[face_id, count] = np.asarray(model.evaluate_face_many(face_id, grid))
         far = np.linalg.norm(searched[face_id, count] - point, axis=1).reshape(count, count)
         around = np.pad(far, 1, constant_values=np.inf)
         lowest = np.min([around[1 + a:count + 1 + a, 1 + b:count + 1 + b] for a in (-1, 0, 1) for b in (-1, 0, 1)], axis=0)

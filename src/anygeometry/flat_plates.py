@@ -1,8 +1,9 @@
 """How far points are from a flat plate, and where a straight line first comes onto it. Read-only.
 
-:func:`flat_plate` gives a :class:`FlatPlate` for a face in one plane whose sides and openings are straight lines and
-circular arcs, whether or not it has a stored plane. The outline itself is measured, not a polygon in it and not the
-parameters of the face, so an arc counts as an arc, a notch is a notch, and the stored axes need not cover the plate.
+:func:`flat_plate` gives a :class:`FlatPlate` for a face in one plane, whether or not it has a stored plane. The outline
+itself is measured, not a polygon in it and not the parameters of the face, so an arc counts as an arc, a notch is a
+notch, and the stored axes need not cover the plate. Straight sides and arcs are exact; other curves are read in
+``CURVE_POINTS`` steps, and those again in finer ones at the place that is nearest.
 ``GeometryModel.project_to_face_many`` takes any face, but divides arcs into chords and needs parameters."""
 from __future__ import annotations
 
@@ -14,38 +15,47 @@ from .curves import Arc, Straight
 from .errors import GeometryError
 from .surfaces import CoonsSurface, Plane
 
-__all__ = ["FlatPlate", "flat_plate"]
+__all__ = ["CURVE_POINTS", "FlatPlate", "flat_plate"]
+
+CURVE_POINTS = 257
 
 
 def flat_plate(model, face_id):
-    """The :class:`FlatPlate` of a face, or None where it is not flat or has other sides."""
+    """The :class:`FlatPlate` of a face as the model is now, or None where it is not flat."""
     face = model.faces[face_id]
     model._require_ordinary_trims(face, "the distance from the face")
-    if face.surface is not None and not isinstance(face.surface, (Plane, CoonsSurface)):
+    # A surface of its own can leave the plane of its outline; one that is made from the outline cannot.
+    if not (face.surface is None or isinstance(face.surface, Plane)
+            or isinstance(face.surface, CoonsSurface) and not face.surface.has_boundaries):
         return None
     sides = [model.edges[use.edge] for loop in (face.loop, *face.holes) for use in loop]
-    if not all(isinstance(side.curve, (Straight, Arc)) for side in sides):
-        return None
     ends = [tuple(np.asarray(model.vertex_position(vertex), dtype=float) for vertex in (side.start, side.end)) for side in sides]
     arcs = [model.arc_frame(side.id) if isinstance(side.curve, Arc) else None for side in sides]
-    corners = [point for pair in ends for point in pair]
+    curves = [None if isinstance(side.curve, (Straight, Arc)) else
+              np.asarray(model.sample_edge(side.id, np.linspace(0.0, 1.0, CURVE_POINTS)), dtype=float) for side in sides]
+    corners = [point for pair in ends for point in pair] + [point for curve in curves if curve is not None for point in curve]
     corners += [frame.center + frame.radius * (math.cos(turn) * frame.e1 + math.sin(turn) * frame.e2)
                 for frame in arcs if frame is not None for turn in (frame.sweep / 3, frame.sweep * 2 / 3)]
     corners = np.array(corners)
     origin = corners.mean(axis=0)
-    axes = np.linalg.svd(corners - origin, full_matrices=True)[2]
+    axes = np.linalg.svd(corners - origin, full_matrices=False)[2]
     if np.abs((corners - origin) @ axes[2]).max() > model.tolerance.length:
         return None
-    return FlatPlate(origin, axes, ends, arcs, model.tolerance.length)
+    return FlatPlate(origin, axes, ends, arcs, model.tolerance.length,
+                     [None if curve is None else (curve, lambda places, edge=side.id: model.sample_edge(edge, places))
+                      for side, curve in zip(sides, curves)])
 
 
 class FlatPlate:
     """The region of a flat plate: inside its outline and outside its openings, with their sides."""
 
-    def __init__(self, origin, axes, ends, arcs, tolerance):
+    def __init__(self, origin, axes, ends, arcs, tolerance, curves=()):
         self.origin, self.axes, self.tolerance = origin, axes, tolerance
-        self._sides = []
-        for (start, end), frame in zip(ends, arcs):
+        self._sides, self._curves = [], []
+        for (start, end), frame, curve in zip(ends, arcs, curves or [None] * len(ends)):
+            if curve is not None:
+                self._curves.append((self._flat(curve[0]), curve[1]))
+                continue
             a, b = self._flat(start), self._flat(end)
             if frame is None:
                 self._sides.append((a, b, None))
@@ -62,7 +72,7 @@ class FlatPlate:
             self._sides.append((a, b, (center, frame.radius, e1, e2, frame.sweep, pieces)))
 
     def _flat(self, point):
-        return self.axes[:2] @ (np.asarray(point, dtype=float) - self.origin)
+        return (np.asarray(point, dtype=float) - self.origin) @ self.axes[:2].T
 
     def _inside(self, places):
         x, y = places.T
@@ -78,7 +88,41 @@ class FlatPlate:
             half = np.sqrt(np.maximum(radius ** 2 - (y - center[1]) ** 2, 0.0))
             for low, high, side in pieces:
                 inside ^= ((low > y) != (high > y)) & (x < center[0] + side * half)
+        for points, _sample in self._curves:
+            a, b = points[:-1], points[1:]
+            crosses = (a[:, 1] > y[:, None]) != (b[:, 1] > y[:, None])
+            with np.errstate(divide="ignore", invalid="ignore"):
+                at = a[:, 0] + (y[:, None] - a[:, 1]) * (b[:, 0] - a[:, 0]) / (b[:, 1] - a[:, 1])
+            inside ^= (crosses & (x[:, None] < at)).sum(axis=1) % 2 == 1
         return inside
+
+    @staticmethod
+    def _on_chords(places, points):
+        """For each place its nearest chord of its own row of ``points``, how far along, and the nearest point."""
+        a, way = points[:, :-1], np.diff(points, axis=1)
+        size = (way ** 2).sum(axis=2)
+        along = np.clip(((places[:, None] - a) * way).sum(axis=2) / np.where(size > 0, size, 1.0), 0.0, 1.0)
+        near = a + along[..., None] * way
+        chord = np.argmin(np.linalg.norm(near - places[:, None], axis=2), axis=1)
+        rows = np.arange(len(places))
+        return chord, along[rows, chord], near[rows, chord], way[rows, chord]
+
+    def _on_curve(self, places, points, sample):
+        """The nearest points of a side that is another curve, and whether a place is between it and its chord."""
+        steps = len(points) - 1
+        chord, along, near, way = self._on_chords(places, np.broadcast_to(points, (len(places), *points.shape)))
+        low, high = np.maximum(chord - 1, 0) / steps, np.minimum(chord + 2, steps) / steps
+        for _ in range(5):
+            at = low[:, None] + (high - low)[:, None] * np.linspace(0.0, 1.0, 13)
+            finer = self._flat(np.asarray(sample(at.ravel()), dtype=float)).reshape(len(places), 13, 2)
+            chord, along, near, way = self._on_chords(places, finer)
+            rows = np.arange(len(places))
+            place = at[rows, chord] + along * (at[rows, chord + 1] - at[rows, chord])
+            low, high = at[rows, np.maximum(chord - 1, 0)], at[rows, np.minimum(chord + 2, 12)]
+        piece = np.minimum((place * steps).astype(int), steps - 1)
+        coarse, off, side = points[piece + 1] - points[piece], places - points[piece], places - near
+        return near, ((coarse[:, 0] * off[:, 1] > coarse[:, 1] * off[:, 0]) != (way[:, 0] * side[:, 1] > way[:, 1] * side[:, 0])) & (
+            np.linalg.norm(side, axis=1) <= np.linalg.norm(coarse, axis=1))
 
     @staticmethod
     def _on_side(places, a, b, arc):
@@ -96,6 +140,11 @@ class FlatPlate:
         nearer = np.linalg.norm(places - a, axis=1) <= np.linalg.norm(places - b, axis=1)
         return np.where(((turn <= abs(sweep)) & (size > 0))[:, None], on_arc, np.where(nearer[:, None], a, b))
 
+    @property
+    def exact(self):
+        """Whether all sides are straight or arcs."""
+        return not self._curves
+
     def nearest(self, points):
         """The nearest points of the plate to ``points``, and the distances."""
         points = np.asarray(points, dtype=float).reshape(-1, 3)
@@ -103,11 +152,14 @@ class FlatPlate:
             raise GeometryError("the points must be finite")
         relative = points - self.origin
         places, heights = relative @ self.axes[:2].T, relative @ self.axes[2]
-        inside = self._inside(places)
+        inside, on_curves = self._inside(places), []
+        for points, sample in self._curves if len(places) else ():
+            found, between = self._on_curve(places, points, sample)
+            on_curves.append(found)
+            inside ^= between
         best, away = places.copy(), np.where(inside, 0.0, np.inf)
         rest = np.flatnonzero(~inside)
-        for side in self._sides if len(rest) else ():
-            found = self._on_side(places[rest], *side)
+        for found in (*(self._on_side(places[rest], *side) for side in self._sides if len(rest)), *(found[rest] for found in on_curves)):
             distance = np.linalg.norm(found - places[rest], axis=1)
             nearer = distance < away[rest]
             best[rest[nearer]], away[rest[nearer]] = found[nearer], distance[nearer]
@@ -115,7 +167,9 @@ class FlatPlate:
 
     def first_contact(self, start, end):
         """The length along the line from ``start`` to ``end`` at which it first is on the plate, within the length
-        tolerance of the model; or None."""
+        tolerance of the model; or None. For a plate with straight sides and arcs only."""
+        if self._curves:
+            raise GeometryError("the first contact needs straight sides and arcs")
         start, end = np.asarray(start, dtype=float), np.asarray(end, dtype=float)
         length = float(np.linalg.norm(end - start))
         if not length:

@@ -6,7 +6,10 @@ import numpy as np
 import pytest
 
 from anygeometry import GeometryError, GeometryModel, OrientedEdge
+from anygeometry.exact_curves import EllipticArc
 from anygeometry.flat_plates import flat_plate
+from anygeometry.nurbs import NurbsCurve
+from anygeometry.surfaces import CoonsSurface
 
 
 def frame(seed):
@@ -87,6 +90,56 @@ def test_the_first_contact(rings, start, end, length, seed):
     model, face, place = plate(rings, seed=seed)
     found = flat_plate(model, face).first_contact(place(*start), place(*end))
     assert found is None if length is None else found == pytest.approx(length, abs=2e-7)
+
+
+def spline_corner(seed):
+    """A 4 m square whose corner at (4, 4) is cut by the parabola from (4, 3) to (3, 4), and a round opening of two ellipses."""
+    model, (axes, shift) = GeometryModel(), frame(seed)
+
+    def place(x, y, z=0.0):
+        return axes @ (x, y, z) + shift
+
+    a, b, c, d, e = (model.add_point(*place(*corner)) for corner in ((0, 0), (4, 0), (4, 3), (3, 4), (0, 4)))
+    bow = NurbsCurve(2, (0, 0, 0, 1, 1, 1), tuple(tuple(place(*point)) for point in ((4, 3), (4, 4), (3, 4))))
+    face = model.add_face([model.add_line(a, b), model.add_line(b, c), model.add_curve(c, d, bow), model.add_line(d, e), model.add_line(e, a)])
+    left, right = model.add_point(*place(.5, 1)), model.add_point(*place(1.5, 1))
+    halves = [EllipticArc(tuple(place(1, 1)), tuple(axes @ (.5, 0, 0)), tuple(axes @ (0, .3, 0)), turn, math.pi) for turn in (0.0, math.pi)]
+    hole = (OrientedEdge(model.add_curve(right, left, halves[0]), True), OrientedEdge(model.add_curve(left, right, halves[1]), True))
+    model._put_entity("face", replace(model.faces[face], holes=(hole,)))
+    return model, face, place
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_other_curves_are_measured_as_they_are(seed):
+    model, face, place = spline_corner(seed)
+    plate = flat_plate(model, face)
+    for t in np.linspace(.003, .997, 41):
+        foot, way = np.array((4 - t * t, 3 + 2 * t - t * t)), np.array((1 - t, t)) / math.hypot(t, 1 - t)
+        turn = 2 * math.pi * t
+        rim, into = np.array((1 + .5 * math.cos(turn), 1 + .3 * math.sin(turn))), -np.array((.3 * math.cos(turn), .5 * math.sin(turn)))
+        into /= np.linalg.norm(into)
+        for point, off in ((foot, way), (rim, into)):
+            for gap in (0.0, 1e-8, 1e-6, 4e-4, 1e-2):
+                inside, outside = plate.nearest([place(*(point - gap * off)), place(*(point + gap * off))])[1]
+                assert inside < 1e-9 and outside == pytest.approx(gap, abs=1e-9)
+    with pytest.raises(GeometryError, match="straight sides"):
+        plate.first_contact(place(0, 0, 1), place(0, 0, -1))
+    assert not plate.exact
+
+
+def test_a_surface_of_its_own_is_not_taken_for_flat():
+    """A level rim on a surface that dips 0.25 m inside it, z = (|x - 2| + |y - 2| - 1) / 4; without the surface it is flat."""
+    model, way = GeometryModel(), np.linspace(0, 4, 5)
+
+    def height(x, y):
+        return np.column_stack([x, y, (abs(x - 2) + abs(y - 2) - 1) / 4])
+
+    support = CoonsSurface(height(way, 0 * way), height(0 * way + 4, way), height(way, 0 * way + 4), height(0 * way, way))
+    rim = model.add_polyline(model.add_points([(2, 1, 0), (3, 2, 0), (2, 3, 0), (1, 2, 0)]), close=True)
+    face = model.add_face(rim, surface=support)
+    assert flat_plate(model, face) is None
+    model._put_entity("face", replace(model.faces[face], surface=None))
+    assert flat_plate(model, face) is not None
 
 
 def test_what_is_not_flat_or_has_other_sides_is_none():
