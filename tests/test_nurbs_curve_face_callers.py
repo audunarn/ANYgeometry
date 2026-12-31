@@ -878,6 +878,7 @@ MODULE_KNOWN = names("""
     nurbs_pair_imprint.query_pair nurbs_runtime_binding.validate_model_curve_runtimes
     nurbs_section_faces.has_section_edges nurbs_section_faces.validate_nurbs_section_face
     nurbs_sweep_chart.source_sweep_chart_model plane_section_plate.validate_complete_path_face
+    plate_joint_memory.proven_joint
     section_audit.edge_edge section_audit.edge_face section_audit.face_face section_audit.plane_faces
     section_audit.shell_faces section_audit.vertex_face section_faces.has_section_edges section_faces.loop_area
     section_faces.validate_plane_section_face solid_regions.validate_regions
