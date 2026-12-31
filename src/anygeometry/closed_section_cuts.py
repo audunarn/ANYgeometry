@@ -56,7 +56,7 @@ from .nurbs_section_faces import _Chart, _is_segment_pcurve, _piece_rect
 from .planar_exact import ExactPlane
 from .plane_nurbs import charge_box, charge_split
 from .section_audit import _charging
-from .structural import ParameterRange
+from .structural import AttachmentTargetKind, ParameterRange
 from .support_curves import PlaneNurbsCurve
 from .surfaces import CoonsSurface, Plane
 
@@ -692,7 +692,6 @@ def _require_carried_plate(model, face_id):
         raise _Definite(f"the plate face:{face_id} of a closed cut has multiple structural owners")
     if model.interior_edges_for_face(face_id):
         raise _Definite(f"interior edges of the plate face:{face_id} are not carried to the pieces of a closed cut")
-    from .structural import AttachmentTargetKind
     for identifier in sorted(model._target_attachments.get(("face", face_id), ())):
         if any(value.start != value.end for value in model.attachments[identifier].target_parameters):
             raise _Definite(f"an attachment along a line on the plate face:{face_id} is not carried by a closed cut")
@@ -985,6 +984,22 @@ class _Holder:
 # ------------------------------------------------------------------------------------------------ apply
 
 
+def _own_coordinates(model, face_id):
+    """The parameterization of a plate for its pieces. One that is read from the four sides of the face itself (a
+    ``CoonsSurface`` without boundaries) ends with the face: as a plane when it is one, else the pieces have none."""
+    own = model.faces[face_id].parameterization
+    if not isinstance(own, CoonsSurface) or own.has_boundaries:
+        return own
+    first, along, far, up = (np.asarray(model.face_point(face_id, u, v)) for u, v in ((0., 0.), (1., 0.), (1., 1.), (0., 1.)))
+    if np.linalg.norm(first + far - along - up) > 32 * _EPS * _size(first, along, far, up):
+        return None
+    return Plane(tuple(first), tuple(along - first), tuple(up - first))
+
+
+def _size(*points):
+    return 1. + max(abs(float(x)) for point in points for x in point)
+
+
 def _distance(point, first, last):
     """From a point to a straight edge, in metres."""
     point, first, along = np.asarray(point), np.asarray(first), np.subtract(last, first)
@@ -997,7 +1012,8 @@ class _Application:
 
     def __init__(self, cuts, plan):
         self.cuts, self.plan = cuts, plan
-        self.edges, self.kept, self.before, self.made, self.points = {}, {}, {}, {}, {}
+        self.edges, self.kept, self.before, self.made = {}, {}, {}, {}
+        self.points, self.charts = {}, {}
         self.arrangements = {item.face_id: item for item in plan.arrangements if item.face_id in cuts.faces}
 
     def prepare(self, model):
@@ -1007,7 +1023,8 @@ class _Application:
             for k, curve in enumerate(ring.pieces):
                 self.edges[ring.key, k] = model.add_curve(vertices[k], vertices[(k + 1) % len(vertices)], curve)
         for plate in sorted({ring.plate for ring in self.cuts.rings}):
-            self.points[plate] = [(item.id, point, item.tolerance_used) for item, point in _on_sheet(model, plate)]
+            self.charts[plate] = _own_coordinates(model, plate)
+            self.points[plate] = [(item.id, point) for item, point in _on_sheet(model, plate)]
         for shell in {ring.shell for ring in self.cuts.rings}:
             for path in self.arrangements[shell].paths:
                 if path.source_edge is not None:
@@ -1023,12 +1040,9 @@ class _Application:
     def has(self, face_id):
         return face_id in self.arrangements
 
-    @staticmethod
-    def coordinates(face):
-        """The coordinates that a piece of a plate with the plate's own plane takes over. Those that are read from the four
-        sides of the face itself end with it: the piece then has those of the plane."""
-        own = face.parameterization
-        return None if isinstance(own, CoonsSurface) and not own.has_boundaries else own
+    def coordinates(self, face_id):
+        """The coordinates that a piece of a plate with the plate's own plane takes over."""
+        return self.charts.get(face_id)
 
     def is_shell(self, face_id):
         return any(ring.shell == face_id for ring in self.cuts.rings)
@@ -1054,55 +1068,73 @@ class _Application:
     def record(self, model, face_id, loops, children, check):
         """The pieces of a face are stored. The points of its sheet that were on it go to the piece that holds them."""
         self.made[face_id] = tuple(loops), tuple(children)
-        for identifier, point, tolerance in self.points.get(face_id, ()):
+        for identifier, point in self.points.get(face_id, ()):
             if point is None:
                 raise GeometryError(f"an attachment to the sheet of face:{face_id} is not carried by a closed cut")
-            child, uv = self.locate(model, face_id, children, point, tolerance, check)[0]
-            item = model.attachments[identifier]
-            model._put_structural("attachment", replace(
-                item, target_parameters=tuple(ParameterRange(value, value) for value in uv),
-                metadata={**item.metadata, "face_sequence": [child]}))
+            child, item = self.locate(model, face_id, children, point, check)[0], model.attachments[identifier]
+            model._put_structural("attachment", replace(item, **self.station(model, child, item, point)))
 
-    def locate(self, model, face_id, children, point, tolerance, check):
-        """The pieces of a cut plate that hold a stored point, as ``(face, its coordinates)``: by the same proofs as for a ring
-        the one piece it lies in, or every piece with an edge through the point, as main has it. Refused when not decided.
-        A point is on an edge only when rounding cannot tell them apart; the tolerance of the joint moves it nowhere. Where the
-        coordinates are so large that rounding alone is more than that ``tolerance``, it is refused."""
+    def locate(self, model, face_id, children, point, check):
+        """The pieces of a cut plate that hold a stored point: decided in exact numbers, with nothing moved and no tolerance.
+
+        The straight edges of the pieces join without gaps, and the rings are proved clear of the point. So the point is
+        exactly on an edge, and every piece with that edge has it; or it lies in one piece by the winding numbers; or it is
+        outside the plate, where rounding put a point of its outline: then the nearest pieces have it."""
         if type(model.faces[children[0]].surface) is not Plane:
             raise GeometryError("a point on a curved face with a closed cut is not carried")
         point = tuple(map(float, point))
         frame = self.cuts._frames[face_id]                  # the rings are in the frame of the whole plate; a piece can have another
         at = frame.uv(point)
         rings = [ring for ring in self.cuts.rings if ring.plate == face_id]
-        near = 8 * _EPS * (1. + max(map(abs, point)))
-        inside, beside, sure = [], [], True
+        limit = min(ring.limit for ring in rings)
+        found, near = [], {}
         for child in children:
             check()
-            holds, touched, face = True, False, model.faces[child]
+            holds, on_edge, face = True, False, model.faces[child]
             for number, loop in enumerate((face.loop, *face.holes)):
                 ring = next((ring for ring in rings if loop[0].edge in (self.edges[ring.key, k] for k in range(len(ring.pieces)))), None)
                 if ring is not None:
                     turns = _turns([ring.items[PLATE]], (at, at), check)
-                    sure = sure and _clear([_Piece(_segment_box(point, point), 0., 1.)], ring.world, ring.limit, check)
+                    if turns is None or not _clear([_Piece(_segment_box(point, point), 0., 1.)], ring.world, ring.limit, check):
+                        raise GeometryError(f"the piece of face:{face_id} that holds an attachment is not certified")
                 else:
                     ends = [[model.vertex_position(v) for v in (model.oriented_start_vertex(use), model.oriented_end_vertex(use))]
                             for use in loop]
-                    if any(_distance(point, *pair) <= near for pair in ends):
-                        touched = True
+                    near[child] = min(near.get(child, math.inf), *(_distance(point, *pair) for pair in ends))
+                    lines = [tuple(map(frame.uv, pair)) for pair in ends]
+                    if not all(_segment_misses(*line, (at, at)) for line in lines):
+                        on_edge = True
                         continue
-                    turns = _turns([_line_item(*map(frame.uv, pair)) for pair in ends], (at, at), check)
-                sure = sure and turns is not None
+                    turns = _winding([first for first, _last in lines], at)
                 holds = holds and bool(turns) is (number == 0)
-            if holds:
-                (beside if touched else inside).append(child)
-        found = []
-        for child in inside or beside:
-            uv = model.face_local_uv(child, point)
-            if np.linalg.norm(np.asarray(model.face_point(child, *uv)) - point) <= near:
-                found.append((child, uv))
-        if not sure or 0. < tolerance < near or not found or len(found) != len(inside or beside) or len(inside) > 1 or inside and beside:
+            if holds or on_edge:
+                found.append(child)
+        if not found and near and min(near.values()) <= limit:
+            found = [child for child in children if near.get(child, math.inf) <= min(near.values()) + 16 * _EPS * _size(point)]
+        if not found:
             raise GeometryError(f"the piece of face:{face_id} that holds an attachment is not certified")
         return found
+
+    def station(self, model, child, item, point):
+        """What changes in an attachment that a piece takes over: the coordinates of the same point on the piece. Those of
+        before stay when the piece has them. Rounding that moves the point is added to the stored residual; where that is
+        more than the tolerance of the joint, nothing is applied. A joint without a tolerance gets that of its residual."""
+        def moved(uv):
+            return float(np.linalg.norm(np.subtract(model.face_point(child, *uv), point)))
+        ways = [tuple(value.start for value in item.target_parameters), tuple(map(float, model.face_local_uv(child, point)))]
+        uv = min(ways, key=moved)
+        by, face = moved(uv), model.faces[child]
+        chart = face.surface if face.parameterization is None else face.parameterization
+        size = _size(point) + (_size(chart.origin, chart.u_vector, chart.v_vector) if type(chart) is Plane else 0.)
+        residual = item.max_residual + by
+        if by > 32 * _EPS * size or by and item.tolerance_used and residual > item.tolerance_used:
+            raise GeometryError(f"an attachment does not keep its place on the piece face:{child} of a closed cut")
+        changes = dict(target_parameters=tuple(ParameterRange(value, value) for value in uv))
+        if item.target_kind is AttachmentTargetKind.SHEET or tuple(item.metadata.get("face_sequence", ())) == (item.target_id,):
+            changes["metadata"] = {**item.metadata, "face_sequence": [child]}
+        if by:
+            changes.update(max_residual=residual, tolerance_used=item.tolerance_used or residual)
+        return changes
 
     def verify(self, model, check):
         """Rows 5 and 8 to 10 on the finished copy. Anything else than what was planned: nothing is applied."""

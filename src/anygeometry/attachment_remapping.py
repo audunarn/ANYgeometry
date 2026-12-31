@@ -201,8 +201,9 @@ def _projected_domain_box(domain):
                            np.max([box[1] for box in boxes], axis=0)))
 
 
-def remap_face_attachments(model,old_face,descendants,snapshots,check,*,locate=None):
-    # ``locate(point, tolerance)`` -> [(face, target parameters), ..]: for a face with closed cuts, which has points only.
+def remap_face_attachments(model,old_face,descendants,snapshots,check,*,locate=None,station=None):
+    # For a face with closed cuts, which has points only: ``locate(point)`` -> [face, ..] and ``station(model, face,
+    # attachment, point)`` -> what changes in the attachment.
     # Descendant material domains and their effective tolerances are fixed
     # once the geometry modifications are complete, so each descendant face
     # is analyzed once per invocation. No cache survives this call.
@@ -229,8 +230,7 @@ def remap_face_attachments(model,old_face,descendants,snapshots,check,*,locate=N
         candidates=[]
         if locate is not None:
             for _curve,point,source_interval in paths:
-                candidates.extend((face_id,source_interval,tuple(ParameterRange(value,value) for value in uv))
-                                  for face_id,uv in locate(point,attachment.tolerance_used))
+                candidates.extend((face_id,source_interval,point) for face_id in locate(point))
         for face_id in sorted(descendants) if locate is None else ():
             domain,tolerance,domain_box,point_domain_box=descendant_domain(face_id)
             for curve,point,source_interval in paths:
@@ -283,8 +283,8 @@ def remap_face_attachments(model,old_face,descendants,snapshots,check,*,locate=N
             changes={'lineage':lineage}
             if role=='target':
                 changes.update(target_id=face_id,target_parameters=parameters,member_range=interval)
-                if locate is not None and tuple(attachment.metadata.get('face_sequence',()))==(old_face.id,):
-                    changes['metadata']={**attachment.metadata,'face_sequence':[face_id]}
+                if station is not None:
+                    changes.update(station(model,face_id,attachment,parameters))
             else:
                 changes.update(source_id=face_id)
                 if attachment.target_kind is AttachmentTargetKind.EDGE:

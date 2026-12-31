@@ -5537,7 +5537,7 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
                 else:
                     outer,support,parameterization,corners=_child_support(model,child_definition,outer,holes,tolerance)
                     if _rings is not None and _rings.has(face.id) and support is face.surface:
-                        parameterization=_rings.coordinates(face)
+                        parameterization=_rings.coordinates(face.id)
                 if corners is not None and len(corners)!=4:
                     corners=None
                 child = model.add_face_from_loop(outer, corners, surface=support)
@@ -5563,7 +5563,7 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
             if _rings is not None:
                 _rings.record(model, face.id, loops, children, check)
             remap_face_attachments(model, face, children, snapshots,check,**({} if _rings is None or not _rings.has(face.id)
-                else dict(locate=lambda *point: _rings.locate(model, face.id, children, *point, check))))
+                else dict(locate=lambda point: _rings.locate(model, face.id, children, point, check), station=_rings.station)))
             model.record_replacement(face.ref, tuple(EntityRef("face", child) for child in children))
             cone_contact = cone_interiors.pop(face.id,None)
             if cone_contact is not None:

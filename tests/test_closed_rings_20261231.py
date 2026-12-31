@@ -349,10 +349,12 @@ def test_a_point_on_a_deck_with_coordinates_of_its_own_is_carried():
 
 
 @pytest.mark.parametrize("target", ["sheet", "face"])
-@pytest.mark.parametrize("beside, above, away", [(5e-9, 0., 0.), (8e-10, 8e-10, 0.), (1.8e-9, 0., 300000.)])
+@pytest.mark.parametrize("beside, above, away", [(5e-9, 0., 0.), (8e-10, 8e-10, 0.), (1.8e-9, 0., 300000.),
+                                                 (5e-10, 9e-10, 300000.)])
 def test_a_foot_just_beside_a_bulkhead_stays_on_its_side(target, beside, above, away):
     """Review 4: 5 nm to the right of the bulkhead, with a joint that is good to 1 nm; it went to the left piece. Review 5: so
-    did 0.8 nm, which with the 0.8 nm above the deck is more than 1 nm, and 1.8 nm where the coordinates are large."""
+    did 0.8 nm, which with the 0.8 nm above the deck is more than 1 nm, and 1.8 nm where the coordinates are large; review 6: so
+    did 0.5 nm there."""
     from anygeometry import apply_imprint, plan_imprint
     model = GeometryModel()
     dome(model, corner=(0., away))
@@ -397,12 +399,66 @@ def test_the_piece_inside_the_ring_keeps_the_coordinates_of_the_deck():
     assert item.target_parameters == (middle, middle) and is_ring(model, model.faces[item.target_id].loop)
 
 
-def test_coordinates_read_from_the_four_sides_of_the_deck_end_with_it():
-    """Review 5: the pieces took over the mark for them, but they have no four sides, and no point of them could be asked."""
+def fasten(model, floor, u, v, tolerance=1e-8):
+    """A vertex of its own, exactly on the deck at these coordinates."""
+    return model.ensure_attachment(
+        None, AttachmentKind.VERTEX_ON_FACE, AttachmentTargetKind.FACE, floor, ParameterRange(0., 0.),
+        (ParameterRange(u, u), ParameterRange(v, v)), source_kind="vertex", source_id=model.add_point(*model.face_point(floor, u, v)),
+        connection_intent=ConnectionIntent.CONNECT, evidence=AttachmentEvidence.EXACT, max_residual=0., tolerance_used=tolerance)
+
+
+def fastened(model, floor):
+    """The joints on the pieces of the deck; each is as good as it says and within its tolerance."""
+    pieces = {item.id for item in model.resolve_ref(EntityRef("face", floor))}
+    found = [item for item in model.attachments.values() if item.target_kind is AttachmentTargetKind.FACE]
+    for item in found:
+        spot = model.face_point(item.target_id, *(part.start for part in item.target_parameters))
+        assert item.target_id in pieces and item.max_residual <= item.tolerance_used
+        assert np.linalg.norm(np.subtract(spot, model.vertex_position(item.source_id))) <= item.max_residual
+    return found
+
+
+@pytest.mark.parametrize("away", [0., 300000.])
+def test_a_joint_without_a_tolerance_keeps_its_place(away):
+    """Review 6: 0.47 nm beside the bulkhead; with large coordinates it went to both sides."""
+    model = GeometryModel()
+    dome(model, corner=(0., away))
+    points = model.add_points([(-1., away - 1., .5), (7., away - 1., .5), (7., away + 7., .5), (-1., away + 7., .5)])
+    floor = model.add_face([model.add_line(points[i], points[(i + 1) % 4]) for i in range(4)],
+                           surface=Plane((-1., away - 1., .5), (8., 0., 0.), (0., 8., 0.)))
+    plate(model, *upright(-.5, away - 2., away + 8., -1., 3.))
+    u = (.5 + 2. ** -31) / 8.
+    fasten(model, floor, u, .25, tolerance=0.)
+    assert model.face_point(floor, u, .25)[0] == -.5 + 2. ** -31
+    cut(model)
+    item, = fastened(model, floor)
+    assert max(model.vertex_position(model.oriented_start_vertex(use))[0] for use in model.faces[item.target_id].loop) == 7.
+
+
+@pytest.mark.parametrize("u, v", [(.88, .88), (.37, .91), (1., .3), (.1, 1.), (0., 0.)])
+def test_a_joint_on_a_large_deck_keeps_its_coordinates(u, v):
+    """Review 6: coordinates calculated anew differed by rounding, more than was allowed, and the cut was refused."""
+    model = GeometryModel()
+    dome(model)
+    floor = deck(model, low=(-40., -40.))
+    far_beam(model)
+    fasten(model, floor, u, v)
+    cut(model)
+    item, = fastened(model, floor)
+    assert tuple(part.start for part in item.target_parameters) == (u, v) and item.max_residual == 0.
+
+
+@pytest.mark.parametrize("small", [False, True])
+def test_coordinates_read_from_the_four_sides_of_the_deck_end_with_it(small):
+    """Review 5: the pieces took over the mark for them, but they have no four sides, and no point of them could be asked.
+    Review 6: the plane of the deck need not cover it, so the pieces get the same coordinates as a plane."""
     from anygeometry.surfaces import CoonsSurface
     model = GeometryModel()
     dome(model)
-    floor = deck(model)
+    points = model.add_points(flat(.6))
+    floor = model.add_face([model.add_line(points[i], points[(i + 1) % 4]) for i in range(4)],
+                           surface=Plane((0., 0., .6), (1., 0., 0.), (0., 1., 0.)) if small else
+                           Plane((-1., -1., .6), (6., 0., 0.), (0., 6., 0.)))
     far_beam(model)
     model.set_face_parameterization(floor, CoonsSurface())
     middle = ParameterRange(.5, .5)
