@@ -67,7 +67,8 @@ A field on one cylinder with two straight sides along the axis and two arcs acro
   towards_axis = -np.array(division.normal(at))            # = -out / field.radius
   ```
 - **Tolerances** are those of flat rectangles: right angles within 1e-7 radians, that is 1e-7 of the length of each line; opposite sides within
-  1e-4 of the shorter one, in metres and in radians. Arcs of any kind of curve count, in any number of pieces.
+  1e-4 of the shorter one, in metres and in radians. An arc can be a circle, an ellipse or a spline, in any number of pieces;
+  other curves (the general lines between two curved surfaces, and curves in the parameters of a surface) do not count.
   A bow within the place tolerance does not count, as on a flat plate. A spline is judged by its control points, not by points on it.
 - **Nearly flat.** The surface decides: a plate on a cylinder is curved however shallow it is, and a plate on a plane never is.
 - **Not a curved rectangle:** cones, slanted ends, steps, openings, bands all round the axis, and fields with a doubt. They are `curved`, and
