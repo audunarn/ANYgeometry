@@ -1320,6 +1320,7 @@ def _rolled(loop, cells, plates, surfaces, curves, size):
     return length, first.radius * angle, angle, (middle, along)
 
 
+@lru_cache(maxsize=32)
 def _frame(along):
     """Two directions across this one, and itself."""
     least = min(range(3), key=lambda axis: abs(along[axis]))
@@ -1336,24 +1337,22 @@ def _around(line, curves, axes, plate, rounding):
     curve, start, own, tolerance = curves[line.face][line.number], line.points[0], plate._facts, plate.tolerance + rounding
     if not isinstance(curve, (EllipticArc, NurbsCurve, BezierPath)):
         return None
-    if own.axis != axes[2]:
-        axes = _frame(own.axis if _dot(own.axis, axes[2]) > 0. else tuple(-a for a in own.axis))
-    centre = tuple(a - b for a, b in zip(start, own._radial(start)))
     if isinstance(curve, EllipticArc):
-        begin, sweep = curve.start_angle, curve.sweep_angle
-        u, v, away = ([_dot(vector, axis) for axis in axes] for vector in (curve.u_vector, curve.v_vector, _step(centre, curve.center)))
-        at = lambda turn, size=1.: tuple(a + size * (math.cos(turn) * b + math.sin(turn) * c)
-                                         for a, b, c in zip(curve.center, curve.u_vector, curve.v_vector))
-        if (max(math.hypot(*away[:2]), 2 * math.hypot(u[2], v[2]), abs(math.hypot(*u[:2]) - own.radius), abs(math.hypot(*v[:2]) - own.radius),
-                abs(u[0] * v[0] + u[1] * v[1]) / own.radius) <= tolerance < own.radius / 100):       # a circle round the axis
-            angle = math.copysign(sweep, sweep * (u[0] * v[1] - u[1] * v[0]))
+        u, v, begin, sweep = curve.u_vector, curve.v_vector, curve.start_angle, curve.sweep_angle
+        at = lambda turn, size=1.: [a + size * (math.cos(turn) * b + math.sin(turn) * c) for a, b, c in zip(curve.center, u, v)]
+        if (max(math.hypot(*own._radial(curve.center)), 2 * math.hypot(_dot(u, own.axis), _dot(v, own.axis)), abs(math.hypot(*u) - own.radius),
+                abs(math.hypot(*v) - own.radius), abs(_dot(u, v)) / own.radius) <= tolerance < own.radius / 100):       # a circle round the axis
+            angle = math.copysign(sweep, sweep * _dot(_cross(u, v), axes[2]))
             return angle if math.dist(start, at(begin)) <= math.dist(start, at(begin + sweep)) else -angle
         # On a slanted plane, or a short arc with a centre from three rounded points: as the spline that it is.
         count = math.ceil(abs(sweep) / (math.pi / 2)); half = sweep / count / 2
         curve = NurbsCurve(2, (0., 0., 0., *(float(k) for k in range(1, count) for _twice in range(2)), *(float(count),) * 3),
                            tuple(at(begin + k * half, 1. / math.cos(half) if k % 2 else 1.) for k in range(2 * count + 1)),
                            tuple(math.cos(half) if k % 2 else 1. for k in range(2 * count + 1)))
-    return _spline_around(curve, np.array(axes), np.array(centre), own.radius, tolerance, start)
+    if own.axis != axes[2]:
+        axes = _frame(own.axis if _dot(own.axis, axes[2]) > 0. else tuple(-a for a in own.axis))
+    centre = np.array(start) - own._radial(start)
+    return _spline_around(curve, np.array(axes), centre, own.radius, tolerance, start)
 
 
 def _spline_around(curve, axes, centre, radius, tolerance, start):
