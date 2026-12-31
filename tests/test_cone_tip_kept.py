@@ -16,13 +16,13 @@ import pytest
 
 from anygeometry import ConnectionIntent, GeometryModel, IntersectionBatchPolicy, apply_intersections, plan_intersections
 from anygeometry.arrangement_geometry import LinePath
-from anygeometry.batch_intersections import _coincident_beside_tip
+from anygeometry.batch_intersections import _coincident_beside_tip, _side_crossings
 from anygeometry.curves import EllipticArc
 from anygeometry.entities import OrientedEdge
 from anygeometry.errors import GeometryError
 from anygeometry.generators import cone
 from anygeometry.material_arrangement import ArrangementPath, MaterialDomain, arrange_material
-from anygeometry.surfaces import Cone, Plane
+from anygeometry.surfaces import Cone, Cylinder, Plane
 
 POLICY = IntersectionBatchPolicy(ConnectionIntent.CONNECT)
 RADIUS = HEIGHT = 2.
@@ -296,6 +296,59 @@ def test_a_small_ring_round_the_point_is_on_every_panel_and_the_plate_or_refused
     users = [sorted(type(model.faces[face].surface).__name__ for face in model.faces_using_edge(edge)) for edge in model.edges]
     assert users.count(["Cone", "Cone", "Plane", "Plane"]) == panels
     assert len(_pieces(model)) == 2 * panels
+
+
+def _round_wall(model, foot, axis, first, last, length, panels):
+    """The wall of a pipe (one radius) or of a cone, panel by panel."""
+    foot, axis = np.array(foot, float), np.array(axis, float)
+    across = np.cross(axis, (0., 1., 0.))
+    up, step = np.cross(axis, across), math.tau/panels
+    def ring(centre, radius):
+        if not radius:
+            return [model.add_point(*centre)]*panels
+        return [model.add_point(*(centre + radius*(math.cos(k*step)*across + math.sin(k*step)*up))) for k in range(panels)]
+    ends = ((foot, first, ring(foot, first)), (foot + length*axis, last, ring(foot + length*axis, last)))
+    sides = [model.add_line(*pair) for pair in zip(ends[0][2], ends[1][2])]
+    for k in range(panels):
+        arcs = [model.add_curve(points[k], points[(k+1) % panels], EllipticArc(centre, radius*across, radius*up, k*step, step))
+                if radius else None for centre, radius, points in ends]
+        loop = [OrientedEdge(arcs[0], True), OrientedEdge(sides[(k+1) % panels], True)]
+        loop += ([OrientedEdge(arcs[1], False)] if last else []) + [OrientedEdge(sides[k], False)]
+        support = (Cylinder(foot, axis, across, first, length, k*step, step) if first == last else
+                   Cone(foot, axis, across, first, last, length, k*step, step))
+        model.add_face_from_loop(loop, surface=support)
+
+
+def test_a_lying_pipe_that_just_dips_the_point_is_not_missed():
+    """Review 9: the ring round the point, 1.3e-9 m below it, was dropped without a message; the plates had a check for it, the pipes had none."""
+    model = cone(2., 0., 2., circumferential_segments=8)
+    _round_wall(model, (-3., 0., 2. - 1.3e-9 - 20.), (1., 0., 0.), 20., 20., 6., 3)
+    with pytest.raises(GeometryError, match="passes close to the apex"):
+        _connect(model)
+
+
+@pytest.mark.parametrize("first,last", ((1e-6, 1e-6), (.02, .02), (.5, .5), (.3, .9), (.02, 0.)))
+@pytest.mark.parametrize("panels", (4, 8))
+def test_a_pipe_or_a_cone_round_the_point_shares_its_cut(first, last, panels):
+    model = cone(2., 0., 2., circumferential_segments=panels)
+    _round_wall(model, (0., 0., 1.), (0., 0., 1.), first, last, 2., 4)
+    whole = sum(MaterialDomain.from_model(model, face).original_world_area(1e-10) for face in model.faces)
+    _connect(model)
+    users = Counter(len(model.faces_using_edge(edge)) for edge in model.edges)
+    assert set(users) == {1, 2, 4} and users[4] == panels and not model.validate_topology()
+    assert sum(MaterialDomain.from_model(model, face).original_world_area(1e-10) for face in model.faces) == pytest.approx(
+        whole, abs=1e-8)
+
+
+def test_where_a_side_passes_through_a_plate_a_pipe_or_a_cone():
+    side = LinePath((-2., 0., .5), (2., 0., .5))
+    pipe = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 1., 0., math.tau)
+    funnel = Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 2., 1., 0., math.tau)
+    plate = Plane((.25, 0., 0.), (0., 1., 0.), (0., 0., 1.))
+    for support, stations in ((pipe, (-1., 1.)), (funnel, (-1.5, 1.5)), (plate, (.25,))):
+        assert sorted(_side_crossings(support, side, 1e-9)) == pytest.approx([(x, 0., .5) for x in stations], abs=1e-12)
+    for height, count in ((1. - 1e-10, 0), (1. - 1e-7, 2), (1. + 1e-7, 0)):      # a touch, a chord, past the pipe
+        assert len(list(_side_crossings(pipe, LinePath((-2., height, .5), (2., height, .5)), 1e-9))) == count
 
 
 def test_a_plate_along_the_wall_beside_the_point_is_not_answered_with_a_coarse_curve():
