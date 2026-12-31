@@ -32,6 +32,7 @@ import math
 import numpy as np
 
 from .curves import Straight
+from .errors import GeometryError
 from .plane_nurbs import CURRENT_WORK, PlaneNurbsNotCertified, plane_nurbs_section
 from .support_curves import PlaneNurbsCurve
 
@@ -285,6 +286,8 @@ def _stretch_box(curve, a, b, at_start, x, w, limit, side, work):
     still be at most ``limit`` (bisection: the rest is certified beyond ``limit``). Callers certify
     ``side * w . P`` strictly increasing away from the joint on ``curve[a, b]``, so the enclosure of
     the cut point alone decides the rest (B1-P5 round 3: tight cuts for the fixed joint ball)."""
+    if type(curve).__name__ == 'SharedCurve':
+        return curve.stretch(a, b, at_start, x, w, limit, side)
     lo, hi = (a, b) if at_start else (b, a)                    # lo: the joint end
     near, far = lo, hi
     for _ in range(work.max_depth):
@@ -515,9 +518,17 @@ def _joint_plane(curve, piece, vertex, n, d, norm_n, tol, angular, work) -> bool
 
 
 def _undecided(model, *faces) -> bool:
-    """Whether a face is trimmed by surface intersection curves: its pairs are not decided here yet."""
+    """Whether a face is trimmed by surface intersection curves: its pairs with plates are not decided here yet."""
     from .nurbs_intersection_faces import is_curve_trimmed_face
     return any(is_curve_trimmed_face(model, face) for face in faces)
+
+
+def _unknown(model, *faces) -> bool:
+    """Whether a face has surface intersection curves that ``_shared_curve_audit`` does not know."""
+    if not _undecided(model, *faces):
+        return False
+    from ._shared_curve_audit import known_faces
+    return not known_faces(model, *faces)
 
 
 def _face_chart_box(model, face):
@@ -525,6 +536,13 @@ def _face_chart_box(model, face):
     for loop in (face.loop,) + tuple(face.holes):
         for item in loop:
             curve = model.edges[item.edge].curve
+            if type(curve).__name__ == 'NurbsSurfaceIntersectionCurve':
+                from ._shared_curve_audit import shared_curve
+                own = shared_curve(model, item.edge, getattr(CURRENT_WORK.get(), 'memory', None))
+                low, high = zip(*own.charts(0., 1., own.support(face.surface)))
+                lows.append(low)
+                highs.append(high)
+                continue
             low, high = curve.chart_bounds() if isinstance(curve, PlaneNurbsCurve) else curve.pcurve.bounds()
             lows.append(low)
             highs.append(high)
@@ -695,8 +713,9 @@ def edge_edge(model, first_id: int, second_id: int, tolerance: float, work: Work
     """Edge pairs with a section edge or a straight chart segment (two chart segments on one support
     stay with A3b's exact chart certificate: ``None`` here means "not this route")."""
     work = work or Work()
-    first, second = _curve_of(model, first_id), _curve_of(model, second_id)
-    if first is None or second is None:
+    from ._shared_curve_audit import curve_of, ends_coincide
+    first, second = curve_of(model, first_id, work.memory), curve_of(model, second_id, work.memory)
+    if first is None or second is None or ends_coincide(first, second, tolerance):
         return None
     shared = sorted({first.start, first.end} & {second.start, second.end})
     try:
@@ -722,6 +741,13 @@ def edge_face(model, edge_id: int, face_id: int, tolerance: float, work: Work | 
     work = work or Work()
     edge, face = model.edges[edge_id], model.faces[face_id]
     curve = _curve_of(model, edge_id)
+    if isinstance(face.surface, NurbsSurface) and _undecided(model, face):
+        from ._shared_curve_audit import edge_face_clean
+        try:
+            with _charging(work):
+                return True if edge_face_clean(model, edge_id, face, tolerance, work) else None
+        except (PlaneNurbsNotCertified, GeometryError):
+            return None
     if curve is None or _undecided(model, face):
         return None
     face_vertices = {model.oriented_start_vertex(item) for loop in (face.loop,) + tuple(face.holes) for item in loop}
@@ -780,7 +806,7 @@ def vertex_face(model, vertex_id: int, face_id: int, tolerance: float, work: Wor
     the face's chart box (exact sub-patch hulls), or over the part of it that the face may reach, else ``None``."""
     work = work or Work()
     face = model.faces[face_id]
-    if _undecided(model, face):
+    if _unknown(model, face):
         return None
     try:
         return True if _within_trim(lambda outside: _vertex_face_clean(
@@ -795,7 +821,8 @@ def _vertex_face_clean(model, vertex_id, face, tolerance, work, outside) -> bool
     point = _ex(model.vertices[vertex_id].position)
     tol2 = Fraction(float(tolerance)) ** 2
     net = surface.exact_net()
-    pending = [(_face_chart_box(model, face), 0)]
+    with _charging(work):
+        pending = [(_face_chart_box(model, face), 0)]
     while pending:
         rect, depth = pending.pop()
         if not work.take():
@@ -1092,11 +1119,21 @@ def plane_faces(model, first_id: int, second_id: int, tolerance: float, work: Wo
 
 
 def shell_faces(model, first_id: int, second_id: int, tolerance: float, work: Work | None = None):
-    """Two faces on one NURBS surface (``_same_support_audit``); ``None``: not certified, or not such a pair."""
+    """Two faces on one NURBS surface (``_same_support_audit``), or on two that share a curve (``_shared_curve_audit``);
+    ``None``: not certified, or not such a pair."""
     work = work or Work()
     first, second = model.faces[first_id], model.faces[second_id]
-    if first.surface != second.surface or _undecided(model, first, second):
+    if _unknown(model, first, second):
         return None
+    if first.surface != second.surface:
+        if not (_undecided(model, first) and _undecided(model, second)):
+            return None
+        from ._shared_curve_audit import faces_clean as shared_faces_clean
+        try:
+            with _charging(work):
+                return True if shared_faces_clean(model, first, second, tolerance, work) else None
+        except (PlaneNurbsNotCertified, GeometryError):
+            return None
     from ._same_support_audit import faces_clean
     try:
         with _charging(work):
