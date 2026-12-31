@@ -681,7 +681,7 @@ def test_a_joint_beside_the_plane_of_the_deck_is_refused_in_time(target, off):
     parts = [*(model.handle("face", face) for face in sorted(model.faces)), model.handle("member", far)]
     before = to_dict(model)
     if off:
-        with pytest.raises(GeometryError, match="is not in the plane of the plate face:"):
+        with pytest.raises(GeometryError, match="is not in the plane of the plate face:" if target == "face" else "is further from what it fastens"):
             plan_intersections(model, parts, policy=POLICY)
         assert to_dict(model) == before
     else:
@@ -704,6 +704,25 @@ def test_a_joint_that_is_not_on_its_place_before_the_call_is_refused_in_time(wid
         return
     with pytest.raises(GeometryError, match="is further from what it fastens than its tolerance"):
         plan_intersections(model, operands(model), policy=POLICY)
+    assert to_dict(model) == before
+
+
+@pytest.mark.parametrize("target", ["sheet", "face"])
+def test_a_beam_that_lies_on_the_deck_is_not_carried_as_a_point(target):
+    """Review 15: the coordinates of the deck end at x = 1, so the whole beam beside them has one place in them, inside the ring."""
+    from anygeometry import apply_imprint, plan_imprint
+    model = GeometryModel()
+    patch(model, paraboloid()[0])
+    floor = deck(model, z=1.5)
+    sheet = model.add_sheet((floor,))
+    model.set_face_parameterization(floor, Plane((1., -1., 1.5), (4., 0., 0.), (0., 6., 0.)))
+    only = ConnectionIntent.CONTACT_ONLY
+    parts = ("member", beam(model, (.1, 2., 1.5), (.5, 2., 1.5))), (target, sheet if target == "sheet" else floor)
+    apply_imprint(model, plan_imprint(model, *parts, policy=only), policy=only)
+    plate(model, *upright(-.5, -2., 6., 0., 3.))
+    before = to_dict(model)
+    with pytest.raises(GeometryError, match="fastens more than one point, which a closed cut does not carry"):
+        plan_intersections(model, [model.handle("face", face) for face in sorted(model.faces)], policy=POLICY)
     assert to_dict(model) == before
 
 

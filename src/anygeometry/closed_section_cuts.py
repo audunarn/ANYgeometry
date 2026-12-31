@@ -872,6 +872,8 @@ class RingCuts:
         for identifier, (source, stated) in sorted(self.sources.items()):
             # One that is not as good as it says before the call, as after a change of the coordinates of its plate, has no right piece.
             place = self.places[identifier]
+            if source is None and model.attachments[identifier].kind is not AttachmentKind.INTENTIONALLY_DISCONNECTED:
+                raise _Definite(f"attachment:{identifier} fastens more than one point, which a closed cut does not carry")
             if source is not None and not math.dist(source, place) <= (stated or 28 * _EPS * _size(place)) + 4 * _EPS * _size(place):
                 raise _Definite(f"attachment:{identifier} is further from what it fastens than its tolerance")
         for plate in plates:                    # coordinates of its own can lie beside a plate; then its joints are not on its pieces
