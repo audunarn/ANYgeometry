@@ -15,6 +15,7 @@ All notable user-visible changes to ANYgeometry are documented here.
   Such a part is followed where its edge, or side of the opening, was one part, has the same parts in openings of the same cuts, or where the part has not moved;
   what is on all parts stays on all. An edit that makes the plate again from its first state is refused when it would lose something that was given or added later. A cut over an edge cannot get another plate.
   A cut over an edge stores a checksum of the shape of its plates (`shape`); an edit is refused when a plate was changed without a feature since (a moved point, a hole, a divided edge), which the replay would undo. The same holds for other plates that the replay makes again.
+  Copies, mirrors and patterns of the plate, and what later features make of them, are made again with it; an edit is refused when a later feature is made from a part that is gone.
   What is on a wall that is made from the parts of a divided edge stays on its part, or the edit is refused. A cut that has divided the plate stores in its parameters (`pieces`) what each piece lies beside.
   An opening inside the plate gives the same model as before, byte for byte. A slot in some directions, whose smooth corner was taken for a crossing, is no longer refused.
 - **Changed result (now refused):** `trim_face` refuses a hole that reaches over the outline of a flat plate by more than the length tolerance (`hole 0 is not
