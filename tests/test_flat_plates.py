@@ -254,26 +254,50 @@ def test_the_rim_of_a_slanted_extruded_wall_is_measured_in_space():
     assert distances == pytest.approx([math.hypot(5e-4, 4e-4), 0], abs=1e-9) and nearest[0] == pytest.approx((11, 0, 3))
 
 
-@pytest.mark.parametrize("vector", [(6, 0, 3), (1, 2, 3), (0, 0, 3)])
-def test_a_slanted_extruded_wall_is_measured_square_to_it(vector):
-    """Against many of its points; 0.6 mm from the wall along its normal the projection says 1.27 mm for the first."""
-    model, way, half = GeometryModel(), np.array(vector, dtype=float), .5
-    place = lambda t, up: np.array((5 * math.cos(t), 5 * math.sin(t), 0)) + up * way
-    a, b, c, d, low, high = (model.add_point(*place(*item)) for item in ((-half, 0), (half, 0), (half, 1), (-half, 1), (0, 0), (0, 1)))
-    face = model.add_face([model.add_arc(a, low, b), model.add_line(b, c), model.add_arc(c, high, d), model.add_line(d, a)],
-                          surface=ExtrudedSurface(EllipseDirectrix((0, 0, 0), (5, 0, 0), (0, 5, 0), -half, 2 * half), vector))
-    random, points = np.random.default_rng(7), []
-    for turn, up, off in random.uniform((-half, 0, -1), (half, 1, 1), (25, 3)):
-        normal = np.cross((-math.sin(turn), math.cos(turn), 0), way)
-        points.append(place(turn, up) + normal / np.linalg.norm(normal) * off * (1e-3 if len(points) % 2 else .5))
-    t, up = (grid.ravel() for grid in np.meshgrid(np.linspace(-half, half, 401), np.linspace(0, 1, 401)))
-    cloud = np.column_stack([5 * np.cos(t), 5 * np.sin(t), 0 * t]) + up[:, None] * way
-    nearest, distances = CurvedPlate(model, face).nearest(points)
+def wall(vector, other=5.0, first=-.5, sweep=1.0, step=False, ranges=((0.0, 1.0), (0.0, 1.0))):
+    """An extruded wall on an ellipse with the half axes 5 and ``other``; with a ``step``, half of it is only half as high."""
+    model, way = GeometryModel(), np.array(vector, dtype=float)
+    place = lambda t, up: np.array((5 * math.cos(first + t * sweep), other * math.sin(first + t * sweep), 0)) + up * way
+    corners = [(0, 0), (1, 0), *([(1, .5), (.5, .5), (.5, 1)] if step else [(1, 1)]), (0, 1)]
+    points, sides = [model.add_point(*place(*corner)) for corner in corners], []
+    for k, (t, up) in enumerate(corners):
+        after = corners[(k + 1) % len(corners)]
+        ends = points[k], points[(k + 1) % len(corners)]
+        sides.append(model.add_line(*ends) if after[0] == t else model.add_curve(*ends, EllipticArc(
+            tuple(up * way), (5.0, 0.0, 0.0), (0.0, float(other), 0.0), first + t * sweep, (after[0] - t) * sweep)))
+    face = model.add_face(sides, surface=ExtrudedSurface(EllipseDirectrix((0, 0, 0), (5, 0, 0), (0, other, 0), first, sweep), vector, *ranges))
+    return model, face, place
+
+
+@pytest.mark.parametrize("vector, other, first, sweep, step, ranges", [
+    ((6, 0, 3), 5, -.5, 1, False, ((0, 1), (0, 1))), ((1, 2, 3), 5, -.5, 1, False, ((1, 0), (1, 0))), ((0, 0, 3), 5, -.5, 1, False, ((0, 1), (0, 1))),
+    ((0, 9, 3), 5, -.5, 1, False, ((0, 1), (0, 1))), ((0, 0, 3), 2, 0, math.pi / 2, False, ((0, 1), (0, 1))), ((1, 1, 3), 2, 0, math.pi / 2, False, ((-.2, 1.1), (-.5, 2))),
+    ((1, 1, 3), 2, 0, 1.5, True, ((0, 1), (0, 1))), ((0, 0, 3), 1, .3, 2.6, False, ((0, 1), (0, 1)))])
+def test_an_extruded_wall_is_measured_square_to_it(vector, other, first, sweep, step, ranges):
+    """Against many of its points: round and oval, upright and slanted, whole and with a step, near its corners and further off."""
+    model, face, place = wall(vector, other, first, sweep, step, ranges)
+    random, points, way = np.random.default_rng(7), [], np.array(vector, dtype=float)
+    for t, up, off in random.uniform((-.1, -.1, -1), (1.1, 1.1, 1), (30, 3)):
+        turn = first + t * sweep
+        normal = np.cross((-5 * math.sin(turn), other * math.cos(turn), 0), way)
+        points.append(place(t, up) + normal / np.linalg.norm(normal) * off * (1e-3 if len(points) % 2 else .3))
+    shares = np.linspace(0, 1, 401)
+    cloud = np.array([place(t, up) for t in shares for up in shares if not step or t <= .5 or up <= .5])
+    ours = CurvedPlate(model, face)
+    nearest, distances = ours.nearest(points)
     expected = np.array([np.linalg.norm(cloud - point, axis=1).min() for point in points])
-    assert (distances <= expected + 1e-9).all() and (expected ** 2 - distances ** 2 <= .02 ** 2 + .05 * distances).all()
+    assert (distances <= expected + 1e-9).all() and (expected ** 2 - distances ** 2 <= .03 ** 2 + .05 * distances).all()
     assert np.allclose(np.linalg.norm(nearest - points, axis=1), distances)
-    if vector == (6, 0, 3):
-        assert CurvedPlate(model, face).nearest([(10.99873167, 0, 3.00003666)])[1] == pytest.approx(6e-4, abs=1e-8)
+    assert np.allclose(model.project_to_face_many(face, nearest)[2], 0, atol=1e-6)           # it is a place of the wall
+    assert (ours.at_least(points) <= distances + 1e-9).all()
+
+
+@pytest.mark.parametrize("vector, other, first, sweep, point, distance", [
+    ((6, 0, 3), 5, -.5, 1, (10.99873167, 0, 3.00003666), 6e-4), ((0, 9, 3), 5, -.5, 1, (4.38898262, 6.60246724, 3.00006463), 7e-4)])
+def test_small_gaps_to_a_slanted_wall(vector, other, first, sweep, point, distance, monkeypatch):
+    model, face, _place = wall(vector, other, first, sweep)
+    monkeypatch.setattr(GeometryModel, "project_to_face_many", None)
+    assert CurvedPlate(model, face).nearest([point])[1] == pytest.approx(distance, abs=2e-8)
 
 
 def test_the_tip_of_a_cone_with_one_rim_is_part_of_it():

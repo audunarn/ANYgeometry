@@ -567,7 +567,7 @@ def _straight(curve, tolerance):
         start, *others, end = np.asarray(curve.controls, dtype=float)
         size = np.linalg.norm(end-start)
         way = (end-start)/size if size else end-start
-        return all(-tolerance <= (at := (point-start) @ way) <= size+tolerance and np.linalg.norm(point-start-at*way) <= tolerance for point in others)
+        return all(np.linalg.norm(point-start-(point-start) @ way*way) <= tolerance for point in others)
     return type(curve) is LinePath
 
 

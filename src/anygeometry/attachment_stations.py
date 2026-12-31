@@ -94,7 +94,7 @@ def outline_station(model, face_id, vertex, tolerance, searched):
     The joint is the vertex that member and outline share; the record needs parameters as well. A stored ``Plane`` that
     does not reach the place, and a face without four sides and a plane, have none. On a face without a plane the sides
     of the outline are those of the chart, and a place on them is its share of the length of the side; on an opening,
-    and in a chart that gives points but no parameters (a NURBS surface), they are found from the nearest of some places all over the chart. ``searched`` keeps both for the next vertex."""
+    and in a chart of its own that gives other or no parameters for a point (NURBS, Coons), they are found from the nearest of some places all over the chart. ``searched`` keeps both for the next vertex."""
     face = model.faces[face_id]
     model._require_ordinary_trims(face, "a point on the outline of the face")
     point = np.asarray(model.vertex_position(vertex), dtype=float)
@@ -111,9 +111,11 @@ def outline_station(model, face_id, vertex, tolerance, searched):
             face.surface is None or isinstance(face.surface, CoonsSurface) and not face.surface.has_boundaries):
         try:
             uv = model.face_local_uv(face_id, point)
-            return uv if off(uv) <= tolerance else None
+            if off(uv) <= tolerance:
+                return uv
         except GeometryError:
-            searched.setdefault(face_id, {})
+            pass
+        searched.setdefault(face_id, {})
     elif len(face.corners) != 4:
         return None
     if face_id not in searched:

@@ -12,7 +12,7 @@ from anygeometry import (AttachmentStationMismatch, GeometryError, GeometryModel
 from anygeometry.entities import EntityRef, OrientedEdge
 from anygeometry.intersections import apply_imprint, plan_imprint
 from anygeometry.nurbs import NurbsSurface
-from anygeometry.surfaces import Plane
+from anygeometry.surfaces import CoonsSurface, Plane
 
 POLICY = IntersectionBatchPolicy()
 DECK = [(0, 0, 0), (10, 0, 0), (10, 10, 0), (0, 10, 0)]
@@ -519,14 +519,15 @@ def test_members_connected_one_at_a_time_get_a_common_junction():
 
 
 @pytest.mark.parametrize("seed", [0, 3])
-@pytest.mark.parametrize("kind", ["straight", "end twice", "bowed"])
+@pytest.mark.parametrize("kind", ["straight", "end twice", "long handle", "bowed"])
 def test_a_straight_member_that_is_stored_as_a_spline_is_attached(kind, seed):
     """Its control points are on the line; a bowed one is not straight, and still out of scope."""
     place, model = turn(seed), GeometryModel()
     face = model.add_face(model.add_polyline(model.add_points([place(p) for p in ((0, 0, 0), (10, 0, 0), (10, 10, 0), (0, 10, 0))]), close=True))
     end = (13, 8, 0) if kind == "end twice" else (15, 5, 0)
     a, b = (model.add_point(*place(p)) for p in ((10, 5, 0), end))
-    member = model.add_member([model.add_spline(a, (model.add_point(*place(end if kind == "end twice" else (12, 5 + (kind == "bowed"), 0))),), b)])
+    between = {"straight": [(12, 5, 0)], "end twice": [end], "long handle": [(15.1, 5, 0), (13.6, 5, 0)], "bowed": [(12, 6, 0)]}[kind]
+    member = model.add_member([model.add_spline(a, [model.add_point(*place(p)) for p in between], b)])
     survey = survey_intersections(model, operands(model), policy=POLICY)
     connect(model)
     found = [(item.source_id, item.target_id) for item in model.attachments.values() if item.kind.value == "member_through_face"]
@@ -583,6 +584,31 @@ def test_the_station_in_a_notch_names_the_place(start, end, seed):
     assert (item.source_id, item.target_id) == (member, deck)
     station = model.face_point(deck, *(span.start for span in item.target_parameters))
     assert np.linalg.norm(station - place(start)) <= 1e-9
+
+
+def test_a_notched_plate_with_its_sides_stored_as_a_coons_chart():
+    """The nearest-point search of that chart ends 1.46 m away."""
+    model = GeometryModel()
+    corners = [(0, 0), (10, 0), (10, 10), (7, 10), (7, 6), (3, 6), (3, 10), (0, 10)]
+    ring = model.add_points([(*p, 0) for p in corners])
+    deck = model.add_face([model.add_line(a, b) for a, b in zip(ring, ring[1:] + ring[:1])])
+
+    def along(side):                                                                 # a point for each metre: the lengths are whole
+        points = [model.vertex_position(model.oriented_start_vertex(side[0]))]
+        for use in side:
+            end = np.asarray(model.vertex_position(model.oriented_end_vertex(use)))
+            points += list(np.linspace(points[-1], end, round(np.linalg.norm(end - points[-1])) + 1)[1:])
+        return np.array(points)
+
+    bottom, right, top, left = map(along, model.faces[deck].sides())
+    chart = CoonsSurface(bottom, right, top[::-1], left[::-1])
+    model._put_entity("face", replace(model.faces[deck], parameterization=chart))
+    member = model.add_member([model.add_line(*model.add_points([(7, 8, 0), (6, 8, 0)]))])
+    assert model.validate_topology() == ()
+    connect(model)
+    item, = [item for item in model.attachments.values() if item.kind.value == "member_through_face"]
+    assert item.source_id == member
+    assert np.linalg.norm(model.face_point(deck, *(span.start for span in item.target_parameters)) - (7, 8, 0)) <= 1e-9
 
 
 def test_a_bent_member_on_an_inclined_plate_has_one_contact():
