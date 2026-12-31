@@ -2954,6 +2954,17 @@ def _witnessed_pair(first, second, model, tolerance, check, plan, point_contacts
         raise _WitnessRefusal() from error
 
 
+def _tip_alone(plane, cone, points, tolerance):
+    """Whether all that was found of a plate and a cone patch is the tip, and the plane passes it at a rounding.
+
+    A plane exactly through the tip has its rulings from exact arithmetic (``quadric_supports._plane_through_apex``)."""
+    if not points or not all(cone.at_apex(point) for point in points):
+        return False
+    from .quadric_supports import steep_section
+    section = steep_section(plane.support, cone.support, tolerance)
+    return section is not None and 0 < abs(section.c) <= section.rounding
+
+
 def _steep_curves(first, second, clip, candidates, tolerance, check, shared=()):
     """The curves of a plate and a cone patch for which the ordinary route found nothing at all.
 
@@ -3526,7 +3537,10 @@ def _pair_paths_exact(first, second, model, tolerance, check, *, point_contacts=
                     point_contacts.append(tuple(point))
         return held
     # (without a list for contacts the ordinary answer stands: a contact in it could not be told)
-    if not record() and not curves and point_contacts is not None and {type(a), type(b)} == {Plane, Cone}:
+    # A plane past the tip of a cone at a rounding is met there in the tip alone, and its two rulings are not found.
+    pointed = not curves and point_contacts is not None and {type(a), type(b)} == {Plane, Cone}
+    if pointed and _tip_alone(*((first, second) if isinstance(a, Plane) else (second, first)), candidates, tolerance) or (
+            not record() and pointed):
         candidates.clear()
         with _timed_phase('intersection_clipping'):
             used=[{vertex for loop in face.boundaries for path in loop if path.source_edge is not None

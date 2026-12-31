@@ -2405,8 +2405,12 @@ class MaterialDomain:
         slant = math.hypot(support.height, support.radius_end-support.radius_start)
         delta_radius = support.radius_end-support.radius_start
 
-        def antiderivative(v):
-            return support.radius_start*v+.5*delta_radius*v*v
+        if self._tip_at_end(loop):
+            def antiderivative(v):                        # zero at the tip, where the angle jumps
+                return -.5*support.radius_start*(1.-v)*(1.-v)
+        else:
+            def antiderivative(v):
+                return support.radius_start*v+.5*delta_radius*v*v
 
         scale = abs(support.sweep_angle)*slant
 
@@ -3216,12 +3220,17 @@ class MaterialDomain:
             hole_ordering = (self._r4_cylinder_ordering(material_holes=True)
                              if type(trim) is _r4_trim.CylinderTrim and trim.holes else None)
 
+            # Heights are measured from the tip of a cone where the chart collapses: the angle jumps there.
+            base = 1. if self._tip_at_end(loop) else 0.
+
             def integrand(curve, parameters):
                 world = curve.evaluate(parameters)
                 direction = curve.derivative(parameters)
                 offset = world-support.origin
                 if isinstance(support, Cone):
                     v = offset @ support.axis/support.height              # the axial fraction, as Cone.local_uv
+                    if base:
+                        v = v-base
                 elif certified_cylinder:
                     v = np.asarray([float(point @ support.axis)/support.height for point in offset])
                 else:
@@ -3243,10 +3252,12 @@ class MaterialDomain:
                                    for box in _r4_order.lifted_coordinates(hole_ordering, curve, t)) for t in (0, 1))
 
             lifted = {}
-            seam = self._seam_area(loop, ends, lifted)
+            seam = self._seam_area(loop, ends, lifted, base)
 
             def boundary(curve):
                 first, last = lifted[id(curve)]
+                if base:
+                    return .5*(last[0]*(last[1]-base)-first[0]*(first[1]-base))
                 return .5*(last[0]*last[1]-first[0]*first[1])
             # Design section 13 (F3): on an angular support a reversed path contributes the negated integral of its
             # authored curve.
@@ -3265,7 +3276,13 @@ class MaterialDomain:
                 return 0.
         return _integrate_loop(loop, boundary, integrand, tolerance)
 
-    def _seam_area(self, loop, ends, lifted):
+    def _tip_at_end(self, loop):
+        """Whether ``loop`` has a corner in the tip of a cone stored with the tip at its end (``v = 1``)."""
+        support = self.support
+        return (isinstance(support, Cone) and support.radius_end == 0. and support.radius_start > 0.
+                and any(self.at_apex(path.curve.evaluate(t)) for path in loop for t in (0., 1.)))
+
+    def _seam_area(self, loop, ends, lifted, base=0.):
         """What ``area_loop`` must add for a loop across the seam of its chart: 0. when no joint changes chart copy.
 
         ``ends(curve)``: the chart points of a curve's two ends, kept in ``lifted`` by the curve's identity. Every
@@ -3287,7 +3304,7 @@ class MaterialDomain:
             gap = float(first[0]-last[0])
             count = round(gap/turn) if math.isfinite(gap) else math.nan
             turns.append(count if abs(gap-count*turn) < .25*turn else None)
-            heights.append(float(last[1]))
+            heights.append(float(last[1])-base)
         if not any(count != 0 for count in turns):
             return 0.
         free = None
@@ -6253,7 +6270,8 @@ def _outgoing_entries(domain, chart_exact, edge_segments, index, path):
             # Every edge leaves the collapsed apex edge upward; the plane embedding around it is the
             # order of the azimuths (counterclockwise in the chart: decreasing u).
             u = float(domain.uv(path.curve, end_parameter)[0])
-            result.append((.5*math.pi+.25*math.pi*(1-2*u), None, index, forward))
+            result.append((.5*math.pi+.25*math.pi*(1-2*u), None, index, forward) if domain.support.radius_start == 0.
+                          else (1.5*math.pi-.25*math.pi*(1-2*u), None, index, forward))
             continue
         if index in edge_segments:
             # A straight edge's chart direction is its exact station difference (non-zero: its

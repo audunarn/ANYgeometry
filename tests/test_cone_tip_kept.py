@@ -1,0 +1,204 @@
+"""A cut through a pointed cone keeps every tip, whichever end of the cone the point is stored at.
+
+``cone(2, 0, 2)`` stores its panels from the rim to the point. The chart collapses there, at ``v = 1``, and the angle jumps
+from one edge to the next. The area of a loop left that jump out: a tip piece got the area 0 or a wrong sign and was dropped,
+and the check that no material is lost used the same sum. The expected areas are those of the unrolled cone.
+"""
+
+from __future__ import annotations
+
+import math
+from collections import Counter
+
+import numpy as np
+import pytest
+
+from anygeometry import ConnectionIntent, IntersectionBatchPolicy, apply_intersections, plan_intersections
+from anygeometry.arrangement_geometry import LinePath
+from anygeometry.generators import cone
+from anygeometry.material_arrangement import ArrangementPath, MaterialDomain, arrange_material
+from anygeometry.surfaces import Cone
+
+POLICY = IntersectionBatchPolicy(ConnectionIntent.CONNECT)
+RADIUS = HEIGHT = 2.
+SLANT = math.hypot(RADIUS, HEIGHT)
+TIP = np.array((0., 0., HEIGHT))
+RIM, POINT = "stored from the rim", "stored from the point"
+
+
+def _cone(stored, panels):
+    """The same cone in space, rim at z = 0 and point at z = 2."""
+    if stored == RIM:
+        return cone(RADIUS, 0., HEIGHT, circumferential_segments=panels)
+    return cone(0., RADIUS, HEIGHT, circumferential_segments=panels, origin=TIP, axis=(0., 0., -1.))
+
+
+def _plate(model, *corners):
+    return model.add_plate(model.add_points(corners))
+
+
+def _deck(model, height, rise=0.):
+    return _plate(model, (-3., -3., height-rise), (3., -3., height+rise), (3., 3., height+rise), (-3., 3., height-rise))
+
+
+def _connect(model):
+    apply_intersections(model, plan_intersections(
+        model, [model.handle("face", face) for face in sorted(model.faces)], policy=POLICY), policy=POLICY)
+    assert model.validate_topology() == ()
+
+
+def _pieces(model):
+    """``(area, whether the piece ends in the point)`` of every piece of the cone, from its edges alone."""
+    result = []
+    for face in model.faces.values():
+        if type(face.surface) is not Cone:
+            continue
+        assert not face.holes
+        area, tip = 0., False
+        for use in face.loop:
+            points = np.asarray(model.sample_edge(use.edge, np.linspace(0., 1., 2001))) - TIP
+            points = points if use.forward else points[::-1]
+            tip = tip or min(np.linalg.norm(points[0]), np.linalg.norm(points[-1])) < 1e-9
+            x, y = points[:, 0], points[:, 1]
+            area += .5*float(np.sum(x[:-1]*y[1:]-x[1:]*y[:-1]))      # in plan view, where the slope is one factor
+        result.append((abs(area)*SLANT/RADIUS, tip))
+    return sorted(result)
+
+
+def _true(model):
+    return pytest.approx(sum(area for area, _ in _pieces(model)), abs=1e-5)
+
+
+CASES = [(4, 1.)] + [(panels, height) for panels in (3, 4, 6, 8) for height in (.3, .6, .9, 1., 1.1, 1.4, 1.7)
+                     if (panels, height) != (4, 1.)] + [(12, .6), (12, 1.), (16, 1.4)]
+
+
+@pytest.mark.parametrize("panels, height", CASES)
+def test_a_deck_keeps_both_pieces_of_every_panel(panels, height):
+    model = _cone(RIM, panels)
+    _deck(model, height)
+    _connect(model)
+
+    pieces = _pieces(model)
+    radius = RADIUS*(1.-height/HEIGHT)
+    slant = SLANT*radius/RADIUS
+    # A chord sum of an arc of angle ``step`` is sin(step)/step of the sector; the sampled areas are corrected by it.
+    step = math.tau/panels/2000
+    chord = math.sin(step)/step
+    tips = [area/chord for area, tip in pieces if tip]
+    rings = [area/chord for area, tip in pieces if not tip]
+    assert tips == pytest.approx([math.pi*radius*slant/panels]*panels, abs=1e-9)
+    assert rings == pytest.approx([math.pi*(RADIUS+radius)*(SLANT-slant)/panels]*panels, abs=1e-9)
+    users = Counter(len(model.faces_using_edge(edge)) for edge in model.edges)
+    assert users[4] == panels                                         # two pieces of the cone and two of the deck
+    assert all(face.surface.radius_end < face.surface.radius_start and face.surface.axis[2] == 1.
+               for face in model.faces.values() if type(face.surface) is Cone)      # stored as before, from the rim
+
+
+def _bracket(model):
+    _plate(model, (.9, .1, .5), (3., .1, .5), (3., .1, 1.2), (.9, .1, 1.2))
+
+
+def _through_the_point(model):
+    _plate(model, (-3., 0., -1.), (3., 0., -1.), (3., 0., 3.), (-3., 0., 3.))
+
+
+def _two_through_the_point(model):
+    for x, y in ((3., 0.), (0., 3.)):
+        _plate(model, (-x, -y, -1.), (x, y, -1.), (x, y, 3.), (-x, -y, 3.))
+
+
+NEIGHBOURS = {
+    "deck": lambda model: _deck(model, 1.),
+    "two decks": lambda model: (_deck(model, .7), _deck(model, 1.3)),
+    "sloping deck": lambda model: _deck(model, 1., .3),
+    "small deck": lambda model: _plate(model, (.4, -.5, 1.1), (2.5, -.5, 1.1), (2.5, .5, 1.1), (.4, .5, 1.1)),
+    "bracket": _bracket,
+    "bulkhead": lambda model: _plate(model, (-3., .31, -1.), (3., .31, -1.), (3., .31, 3.), (-3., .31, 3.)),
+    "bulkhead through the point": _through_the_point,
+    "two bulkheads through the point": _two_through_the_point,
+}
+
+
+@pytest.mark.parametrize("neighbour", NEIGHBOURS)
+def test_both_ways_of_storing_give_the_same_faces_and_joints(neighbour):
+    answers = []
+    for stored in (RIM, POINT):
+        model = _cone(stored, 6)
+        whole = _true(model)
+        NEIGHBOURS[neighbour](model)
+        _connect(model)
+        pieces = _pieces(model)
+        assert sum(area for area, _ in pieces) == whole
+        users = Counter(len(model.faces_using_edge(edge)) for edge in model.edges)
+        answers.append((len(model.faces), users, [tip for _, tip in pieces], [area for area, _ in pieces]))
+    assert answers[0][:3] == answers[1][:3]
+    assert answers[0][3] == pytest.approx(answers[1][3], abs=1e-9)
+
+
+@pytest.mark.parametrize("panels", (3, 4, 12))
+def test_the_area_of_a_panel_counts_the_jump_at_the_point(panels):
+    exact = math.pi*RADIUS*SLANT/panels
+    for stored in (RIM, POINT):
+        model = _cone(stored, panels)
+        for face in model.faces:
+            domain = MaterialDomain.from_model(model, face)
+            assert abs(domain.area_loop(domain.boundaries[0], 1e-11)) == pytest.approx(1., abs=1e-10)
+            assert abs(domain.world_area_loop(domain.boundaries[0], 1e-11)) == pytest.approx(exact, abs=1e-9)
+            assert domain.original_world_area(1e-11) == pytest.approx(exact, abs=1e-9)
+
+
+@pytest.mark.parametrize("stored", (RIM, POINT))
+def test_rulings_to_the_point_cut_a_panel_in_order(stored):
+    model = _cone(stored, 6)
+    domain = MaterialDomain.from_model(model, min(model.faces))
+    cuts = (.2, .45, .85)
+    traces = [ArrangementPath(LinePath(tuple(domain.support.evaluate(u, 0.)), tuple(domain.support.evaluate(u, 1.))))
+              for u in cuts]
+    arrangement = arrange_material(domain, traces, tolerance=1e-9)
+    assert len(arrangement.cells) == 4 and arrangement.area == pytest.approx(1., abs=1e-10)
+    areas = []
+    for cell in arrangement.cells:
+        assert len(cell.outer) == 3 and not cell.holes
+        loop = tuple(ArrangementPath(arrangement.paths[edge].curve if forward
+                                     else arrangement.paths[edge].curve.subcurve(1., 0.)) for edge, forward in cell.outer)
+        areas.append(abs(domain.area_loop(loop, 1e-11)))
+    assert sorted(areas) == pytest.approx(sorted((.2, .25, .4, .15)), abs=1e-9)
+
+
+def _across(model, normal, off=0.):
+    """A large square plate at the distance ``off`` from the point of the cone, to the rounding of its corners."""
+    normal = np.asarray(normal, dtype=float)/np.linalg.norm(normal)
+    first = np.cross(normal, (1., 0., 0.) if abs(normal[0]) < .7 else (0., 1., 0.))
+    first /= np.linalg.norm(first)
+    second = np.cross(normal, first)
+    return _plate(model, *(tuple(map(float, TIP+off*normal+5.*(i*first+j*second)))
+                           for i, j in ((-1, -1), (1, -1), (1, 1), (-1, 1))))
+
+
+@pytest.mark.parametrize("panels", (4, 5, 6))
+@pytest.mark.parametrize("seed", range(6))
+def test_a_plate_past_the_point_at_a_rounding_is_never_missed(panels, seed):
+    """The plane was found to meet the cone in its point alone, and the two rulings it cuts were dropped without a message."""
+    draw = np.random.default_rng(seed)
+    angle, lean = draw.uniform(0., math.tau), draw.uniform(-.6, .6)
+    normal = np.array((math.cos(angle), math.sin(angle), lean))       # flatter than a ruling: two rulings are cut
+    model = _cone(RIM, panels)
+    whole = _true(model)
+    _across(model, normal)
+    try:
+        _connect(model)
+    except Exception as refusal:
+        assert "refused" in str(refusal) or "arrangement" in str(refusal)
+        return
+    pieces = _pieces(model)
+    assert len(pieces) == panels+2 and all(tip for _, tip in pieces)
+    assert sum(area for area, _ in pieces) == whole
+
+
+def test_a_deck_on_the_point_only_touches_it():
+    model = _cone(RIM, 4)
+    _deck(model, HEIGHT)
+    plan = plan_intersections(model, [model.handle("face", face) for face in sorted(model.faces)], policy=POLICY)
+    assert not any(path.source_edge is None for item in plan.arrangements for path in item.paths
+                   if type(item.support) is Cone)

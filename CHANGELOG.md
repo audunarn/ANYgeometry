@@ -4,6 +4,12 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Fixed (wrong result):** a flat plate through a cone that ends in a point could lose cone tips without a message, when the cone is stored from its
+  rim to its point, as `generators.cone(2, 0, 2)` makes it. With four panels and a deck at half height 15.55 of 17.77 m2 were left; with 3, 6, 12 or
+  16 panels the cut was refused. The angle jumps at the point, and the area of a piece left that jump out. Such cones are now cut like those stored from
+  the point.
+- **Fixed (wrong result):** a plate whose plane passes the point of a cone at a rounding (about 1e-16 m) could leave the cone uncut without a message. Its
+  two straight cuts are now looked for, as they were already where the point itself was not found.
 - **Fixed (error):** a flat plate against a cylinder, where the distance to the curve could not be bounded next to a fold, ended in a
   `TypeError` (`multiple values for argument 'reason'`). It is now the refusal that was meant, `unproved_evaluation`, with
   `cause: fold_distance_unproved` in its details.
