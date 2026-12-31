@@ -130,7 +130,9 @@ def quadratic_quad_bound(support, uv, xyz, orientation):
     result = polynomial._quad_residual_from_table(table, boxes, xyz, orientation, integers=True)
     # No callbacks occur in this pure calculation. Recheck literal/context
     # bindings before storing, so an unsupported implementation never seeds it.
-    if (type(result) is Fraction and result >= 0 and _context(support)
+    # Only a bound in lowest terms is made again from its parts just as it was.
+    if (type(result) is Fraction and result >= 0 and type(result.numerator) is type(result.denominator) is int
+            and math.gcd(result.numerator, result.denominator) == 1 and _context(support)
             and _key(support, uv, xyz, orientation) == key):
         with state['lock']:
             if state['open']:                               # not after the owner closed it

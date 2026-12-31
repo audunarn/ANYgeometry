@@ -5,8 +5,6 @@ alone grant no whole-cell material coverage authority.
 """
 from dataclasses import dataclass, fields, is_dataclass
 from fractions import Fraction as Q
-from itertools import chain as _chain, compress as _compress, repeat as _repeat
-from operator import attrgetter as _attrgetter, is_ as _is
 from itertools import product
 from weakref import WeakKeyDictionary, ref
 from uuid import UUID
@@ -15,6 +13,7 @@ import math
 
 import numpy as np
 
+from ._anchor_watch import watch as _anchor_watch
 from ._class_metadata import class_entries
 from .errors import GeometryError
 from .identity import EntityHandle
@@ -1111,7 +1110,7 @@ def _cell_reference_calculator_context():
         (plane, ('project','source_node','source_side','derivative_intervals','add','mul')),
         (maps._SideMemo, ('__init__','__getattr__','_ranges','box','derivative')),
         (maps, ('_source_box','_float_down','_float_up')),
-        (enclosure, ('source_enclosure','_context','_canonical_literals','_checked_literals','_is_net_of','_keywords')),
+        (enclosure, ('source_enclosure','_context','_canonical_literals','_checked_literals','_same_fields','_all_of','_is_net_of','_keywords')),
         (planar.ExactPlane, ('__init__','__post_init__','world','uv','uv_direction','offset')),
         (planar, ('_add','_sub','_scale','exact','exact_vector','exact_cross','exact_dot')),
         (metric, ('derivative_intervals','_homogeneous','_rect','_range',
@@ -1372,18 +1371,27 @@ def _new_sampling_arithmetic():
     # namespace. Generic caller scratch cannot seed this producer's keys.
     rows, sources = {}, {}
     expected = _sampling_arithmetic_context()
+    # A look at everything the anchor context reads, which may only find that nothing at all has changed since a
+    # reading that passed; after any change, and with anything unusual in place, the context itself decides.
+    look_again,read_anchor = _anchor_watch,_sampling_anchor_context
+    unchanged = look_again(read_anchor)
     expected_anchor = _sampling_anchor_context()
+    if not unchanged():
+        unchanged = None
     anchor_used = False
     closed = False
     def guard(*,anchor=False,final=False):
-        nonlocal anchor_used
+        nonlocal anchor_used,unchanged
         if type(anchor) is not bool or type(final) is not bool:
             raise GeometryError('boundary sampling arithmetic guard selection changed')
         if closed:
             raise GeometryError('boundary sampling operation arithmetic context changed')
         if anchor or (final and anchor_used):
-            if _sampling_anchor_context() != expected_anchor:
-                raise GeometryError('boundary sampling anchor calculator context changed')
+            if unchanged is None or not unchanged():
+                fresh = look_again(read_anchor)
+                if _sampling_anchor_context() != expected_anchor:
+                    raise GeometryError('boundary sampling anchor calculator context changed')
+                unchanged = fresh if fresh() else None
         if _sampling_arithmetic_context() != expected:
             raise GeometryError('boundary sampling operation arithmetic context changed')
         if anchor:
@@ -1658,52 +1666,7 @@ def _sampling_anchor_eligible(chart):
             and path.curve.surface == chart.support for path in loop) for loop in chart.boundaries))
 
 
-_STRINGS, _DEFAULTS, _KEYWORDS = frozenset({str}), frozenset({tuple, type(None)}), frozenset({dict, type(None)})
-
-
-class _SameObjects(tuple):
-    """Objects compared by identity only: no comparison of a held default, keyword or binding can run."""
-    __slots__ = ()
-    __hash__ = None
-
-    def __eq__(self, other):
-        return type(other) is _SameObjects and len(self) == len(other) and all(map(_is, self, other))
-
-    def __ne__(self, other):
-        return not self == other
-
-
-_FUNCTION_FIELDS = _attrgetter('__code__', '__defaults__', '__kwdefaults__', '__globals__')
-_ANCHOR_LOOKUPS = ((), (), ((), ()))
-
-
-def _anchor_lookups(codes, namespaces):
-    """What these functions ask their namespaces for, ``(names of each code, ((namespace, names), ...))``, or ``None``.
-
-    A code object with an exact tuple of exact strings as its names cannot change, so the names of the very same code
-    objects over the very same namespaces are kept. ``None`` for any other names or for a namespace with other keys.
-    """
-    global _ANCHOR_LOOKUPS
-    held_codes, held_namespaces, lookups = _ANCHOR_LOOKUPS
-    if (len(held_codes) != len(codes) or not all(map(_is, held_codes, codes))
-            or not all(map(_is, held_namespaces, namespaces))):
-        grouped = []
-        for code, namespace in zip(codes, namespaces):
-            if type(code.co_names) is not tuple or not _STRINGS.issuperset(map(type, code.co_names)):
-                return None
-            for held, names in grouped:
-                if held is namespace:
-                    break
-            else:
-                names = {}
-                grouped.append((namespace, names))
-            names.update(dict.fromkeys(code.co_names))
-        lookups = tuple(code.co_names for code in codes), tuple((namespace, tuple(names)) for namespace, names in grouped)
-        _ANCHOR_LOOKUPS = codes, namespaces, lookups
-    return lookups if all(_STRINGS.issuperset(map(type, namespace)) for namespace, _names in lookups[1]) else None
-
-
-def _sampling_anchor_context_one_by_one():
+def _sampling_anchor_context():
     """Finite owner numerical slice, including actual global dispatch bindings."""
     from types import FunctionType, ModuleType
     import sys
@@ -1784,113 +1747,13 @@ def _sampling_anchor_context_one_by_one():
     rows = []
     for owner,name,function in (*functions,*methods):
         rows.append((id(owner),owner,name,pin(function)))
-    own = (_sampling_anchor_arithmetic,_sampling_anchor_eligible,_sampling_anchor_context,
-           _sampling_anchor_context_one_by_one)
+    own = (_sampling_anchor_arithmetic,_sampling_anchor_eligible,_sampling_anchor_context)
     properties = tuple((cls,name,id(value),tuple(None if f is None else
         pin(f)
         for f in (value.fget,value.fset,value.fdel)))
         for cls in classes for name,value in vars(cls).items() if type(value) is property)
     return (tuple(namespaces),tuple(rows),tuple((id(cls),cls) for cls in classes),
             tuple(pin(f) for f in own),properties)
-
-
-def _sampling_anchor_context():
-    """The bindings of ``_sampling_anchor_context_one_by_one``, read in bulk while all names are ordinary strings.
-
-    With any other name it is that reading itself. The two never compare equal, so a change from one to the other is
-    a changed context.
-    """
-    from types import FunctionType, ModuleType
-    import sys
-    # Reject unknown loaded metadata providers before import/from attribute reads.
-    names = ('nurbs_domain','nurbs_section_faces','branch_predicates','support_curves',
-             'surface_capabilities','material_arrangement','section_chart','trimmed_charts')
-    registered = sys.modules
-    if type(registered) is not dict or any(
-            type(dict.__getitem__(registered,__package__+'.'+name)) is not ModuleType
-            for name in names if dict.__contains__(registered,__package__+'.'+name)):
-        raise GeometryError('boundary sampling anchor calculator context changed')
-    from . import nurbs_domain, nurbs_section_faces, branch_predicates, support_curves
-    from . import surface_capabilities, material_arrangement, section_chart, trimmed_charts
-    owners = (nurbs_domain,nurbs_section_faces,branch_predicates,support_curves,
-              surface_capabilities,material_arrangement,section_chart,trimmed_charts)
-    if any(type(owner) is not ModuleType for owner in owners):
-        raise GeometryError('boundary sampling anchor calculator context changed')
-    owner_namespaces = tuple(ModuleType.__getattribute__(owner,'__dict__') for owner in owners)
-    if any(type(namespace) is not dict or any(type(name) is not str
-            for name in dict.keys(namespace)) for namespace in owner_namespaces):
-        raise GeometryError('boundary sampling anchor calculator context changed')
-    # Every binding below is read on every call. The reads are made in bulk and kept as one row of objects that is
-    # compared by identity, with their names and places beside it.
-    places, functions = [], []
-    for index,namespace in enumerate(owner_namespaces[:5]):
-        values = tuple(dict.values(namespace))
-        for name,value in _compress(zip(dict.keys(namespace),values), map(_is,map(type,values),_repeat(FunctionType))):
-            if value.__globals__ is namespace:
-                places.append((index,name))
-                functions.append(value)
-    classes = (dict.__getitem__(owner_namespaces[5],'MaterialDomain'),
-               dict.__getitem__(owner_namespaces[1],'_Chart'),
-               dict.__getitem__(owner_namespaces[2],'_Arc'),PlaneNurbsCurve,
-               dict.__getitem__(owner_namespaces[6],'SectionChart'),
-               dict.__getitem__(owner_namespaces[4],'SurfaceCapabilities'),
-               dict.__getitem__(owner_namespaces[4],'JacobianBounds'),
-               dict.__getitem__(owner_namespaces[7],'TrimmedSurfaceChart'))
-    if any(type(cls) is not type for cls in classes):
-        raise GeometryError('boundary sampling anchor calculator context changed')
-    # A new descriptor is not invoked, and its __eq__ cannot participate.
-    objects = [*owners[:5],*classes]
-    properties,accessors = [],[]
-    for index,cls in enumerate(classes):
-        namespace = type.__getattribute__(cls,'__dict__')
-        if not _STRINGS.issuperset(map(type,namespace)):
-            raise GeometryError('boundary sampling anchor calculator context changed')
-        entries = dict(class_entries(cls))
-        names = tuple(sorted(entries))
-        places.append((index,names))
-        objects.extend(map(entries.__getitem__,names))
-        for name,value in namespace.items():
-            kind = type(value)
-            if kind is FunctionType:
-                pass
-            elif kind is staticmethod or kind is classmethod:
-                value = value.__func__
-            elif kind is property:
-                row = value.fget,value.fset,value.fdel
-                properties.append((index,name,tuple(f is None for f in row)))
-                accessors.extend(f for f in row if f is not None)
-                continue
-            else:
-                continue
-            places.append((index,name))
-            functions.append(value)
-    places.append(tuple(properties))
-    functions.extend((_sampling_anchor_arithmetic,_sampling_anchor_eligible,_sampling_anchor_context,
-                      _sampling_anchor_context_one_by_one,*accessors))
-    if not {FunctionType}.issuperset(map(type,functions)):
-        raise GeometryError('boundary sampling anchor calculator context changed')
-    codes,defaults,keywords,namespaces = zip(*map(_FUNCTION_FIELDS,functions))
-    if (not _DEFAULTS.issuperset(map(type,defaults)) or not _KEYWORDS.issuperset(map(type,keywords))
-            or not {dict}.issuperset(map(type,namespaces))):
-        raise GeometryError('boundary sampling anchor calculator context changed')
-    for values in keywords:
-        if values is not None:
-            if not _STRINGS.issuperset(map(type,dict.keys(values))):
-                raise GeometryError('boundary sampling anchor calculator context changed')
-            names = tuple(sorted(values))
-            places.append(names)
-            objects.extend(map(values.__getitem__,names))
-    objects.extend(_chain(functions,codes,defaults,keywords,namespaces))
-    known = _anchor_lookups(codes,namespaces)
-    if known is None:
-        return _sampling_anchor_context_one_by_one()
-    rows,lookups = known
-    places.append(rows)
-    for namespace,names in lookups:
-        # whether a name is there is kept beside its value, so no value can pass for a missing name
-        places.append(tuple(map(namespace.__contains__,names)))
-        objects.extend(map(namespace.get,names))
-    return tuple(places),_SameObjects(objects)
 
 
 _sampling_anchor_choice = _sampling_arithmetic_producer(_sampling_anchor_arithmetic,anchor_choice=True)

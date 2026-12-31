@@ -1,11 +1,13 @@
 """Faster proofs of NURBS cells and faster guards of the station query: same values, refusals, charges and noticed changes."""
+import builtins
 from contextvars import copy_context
+import dis
 from fractions import Fraction as Q
 from math import ceil, isqrt
 import random
 import sys
 import threading
-from types import FunctionType
+from types import CodeType, FunctionType, ModuleType
 
 import pytest
 
@@ -14,6 +16,7 @@ import anygeometry.polynomial_cell_bounds as polynomial
 import anygeometry.prepared_material_curvilinear as prepared
 from anygeometry import _quad_bound_reuse as reuse, _source_box_hull as hull, surface_capabilities as caps
 from anygeometry import GeometryError, _class_metadata
+from anygeometry.nurbs import NurbsSurface
 from test_source_box_hull import surface
 
 
@@ -75,6 +78,18 @@ def test_a_kept_bound_is_the_one_that_was_calculated():
         whole = ((_raw(float(whole[0][0].numerator), whole[0][0].denominator), *whole[0][1:]), *whole[1:])
         assert _result(reuse.quadratic_quad_bound, support, boxes, whole, 1) == _result(polynomial.quad_residual_bound, support, boxes, whole, 1)
         assert state['hits'] == 3
+
+
+def test_a_bound_with_other_parts_is_not_made_again_from_them():
+    """A sum of zeros and an unreduced number keeps the parts of that number; made again from them it would be reduced."""
+    flat = NurbsSurface(1, 1, (0., 0., 1., 1.), (0., 0., 1., 1.), ((((0.,)*3,)*2,)*2)[0:2])
+    half = _raw(2, 4)
+    xyz = ((half, Q(0), Q(0)),)*4
+    boxes = tuple(tuple((x, x) for x in p) for p in UV)
+    expected = [polynomial.quad_residual_bound(flat, boxes, xyz, 1) for _ in range(2)]
+    with reuse.quad_bound_operation():
+        actual = [reuse.quadratic_quad_bound(flat, boxes, xyz, 1) for _ in range(2)]
+    assert [(x.numerator, x.denominator) for x in actual] == [(x.numerator, x.denominator) for x in expected] == [(2, 4)]*2
 
 
 def test_a_calculation_that_outlives_its_operation_leaves_nothing_behind(monkeypatch):
@@ -202,111 +217,19 @@ def test_a_replaced_function_is_used_and_not_bypassed(name, monkeypatch):
     assert _result(_scoped, support, boxes, xyz, 1) == expected
 
 
-# --- the anchor context: the same bindings, read in bulk ---------------------------------------------------------
+# --- the anchor guard: the reading is not repeated while nothing it reads has changed ----------------------------
+
+READING = prepared._sampling_anchor_context
+
 
 def _entries_before(cls):
-    known, = _class_metadata.class_entries.__defaults__
+    """``class_entries`` before its shortcut for ordinary names."""
     return tuple((name, value) for name, value in _class_metadata._NAMESPACE(cls).items()
-                 if name in known or not _class_metadata.python_entry(cls, name, value))
-
-
-def _reader_before():
-    """The anchor context as it was read before, binding by binding (ANYgeometry c780322b)."""
-    GeometryError, PlaneNurbsCurve, __package__ = prepared.GeometryError, prepared.PlaneNurbsCurve, 'anygeometry'
-    from types import FunctionType, ModuleType
-    import sys
-    # Reject unknown loaded metadata providers before import/from attribute reads.
-    names = ('nurbs_domain','nurbs_section_faces','branch_predicates','support_curves',
-             'surface_capabilities','material_arrangement','section_chart','trimmed_charts')
-    registered = sys.modules
-    if type(registered) is not dict or any(
-            type(dict.__getitem__(registered,__package__+'.'+name)) is not ModuleType
-            for name in names if dict.__contains__(registered,__package__+'.'+name)):
-        raise GeometryError('boundary sampling anchor calculator context changed')
-    from anygeometry import nurbs_domain, nurbs_section_faces, branch_predicates, support_curves
-    from anygeometry import surface_capabilities, material_arrangement, section_chart, trimmed_charts
-    owners = (nurbs_domain,nurbs_section_faces,branch_predicates,support_curves,
-              surface_capabilities,material_arrangement,section_chart,trimmed_charts)
-    if any(type(owner) is not ModuleType for owner in owners):
-        raise GeometryError('boundary sampling anchor calculator context changed')
-    owner_namespaces = tuple(ModuleType.__getattribute__(owner,'__dict__') for owner in owners)
-    if any(type(namespace) is not dict or any(type(name) is not str
-            for name in dict.keys(namespace)) for namespace in owner_namespaces):
-        raise GeometryError('boundary sampling anchor calculator context changed')
-    modules = (nurbs_domain,nurbs_section_faces,branch_predicates,support_curves,surface_capabilities)
-    functions = []
-    for owner in modules:
-        namespace = ModuleType.__getattribute__(owner,'__dict__')
-        if type(namespace) is not dict or any(type(name) is not str for name in dict.keys(namespace)):
-            raise GeometryError('boundary sampling anchor calculator context changed')
-        functions.extend((owner,name,value) for name,value in dict.items(namespace)
-                         if type(value) is FunctionType and value.__globals__ is namespace)
-
-    def pin(function):
-        # Identity-first pairs retain the old objects without comparing any
-        # default/keyword/global payload, including signed-zero tuples.
-        if type(function) is not FunctionType:
-            raise GeometryError('boundary sampling anchor calculator context changed')
-        code,defaults,keywords,namespace = (function.__code__,function.__defaults__,
-            function.__kwdefaults__,function.__globals__)
-        if ((defaults is not None and type(defaults) is not tuple)
-                or (keywords is not None and type(keywords) is not dict)
-                or type(namespace) is not dict or any(type(key) is not str for key in code.co_names)):
-            raise GeometryError('boundary sampling anchor calculator context changed')
-        if keywords is not None and any(type(key) is not str for key in dict.keys(keywords)):
-            raise GeometryError('boundary sampling anchor calculator context changed')
-        items = (() if keywords is None else tuple((key,id(dict.__getitem__(keywords,key)),
-            dict.__getitem__(keywords,key)) for key in sorted(dict.keys(keywords))))
-        bindings = tuple((key,id(dict.__getitem__(namespace,key)),dict.__getitem__(namespace,key))
-            for key in code.co_names if dict.__contains__(namespace,key))
-        return (id(function),function,id(code),code,id(defaults),defaults,
-                id(keywords),keywords,items,id(namespace),namespace,bindings)
-    classes = (dict.__getitem__(owner_namespaces[5],'MaterialDomain'),
-               dict.__getitem__(owner_namespaces[1],'_Chart'),
-               dict.__getitem__(owner_namespaces[2],'_Arc'),PlaneNurbsCurve,
-               dict.__getitem__(owner_namespaces[6],'SectionChart'),
-               dict.__getitem__(owner_namespaces[4],'SurfaceCapabilities'),
-               dict.__getitem__(owner_namespaces[4],'JacobianBounds'),
-               dict.__getitem__(owner_namespaces[7],'TrimmedSurfaceChart'))
-    if any(type(cls) is not type for cls in classes):
-        raise GeometryError('boundary sampling anchor calculator context changed')
-    # Keep the raw bindings alive and compare identity BEFORE the object.
-    # A new descriptor is not invoked, and its __eq__ cannot participate.
-    namespaces = []
-    for cls in classes:
-        namespace = type.__getattribute__(cls,'__dict__')
-        if any(type(name) is not str for name in namespace):
-            raise GeometryError('boundary sampling anchor calculator context changed')
-        namespaces.append((id(cls),cls,tuple((name,id(value),value)
-            for name,value in sorted(_entries_before(cls),key=lambda entry: entry[0]))))
-    methods = []
-    for cls in classes:
-        for name,value in type.__getattribute__(cls,'__dict__').items():
-            if type(value) in (staticmethod,classmethod):
-                value = value.__func__
-                if type(value) is not FunctionType:
-                    raise GeometryError('boundary sampling anchor calculator context changed')
-            elif type(value) is not FunctionType:
-                continue
-            methods.append((cls,name,value))
-    rows = []
-    for owner,name,function in (*functions,*methods):
-        rows.append((id(owner),owner,name,pin(function)))
-    own = (prepared._sampling_anchor_arithmetic,prepared._sampling_anchor_eligible,_reader_as_owned)
-    properties = tuple((cls,name,id(value),tuple(None if f is None else
-        pin(f)
-        for f in (value.fget,value.fset,value.fdel)))
-        for cls in classes for name,value in vars(cls).items() if type(value) is property)
-    return (tuple(namespaces),tuple(rows),tuple((id(cls),cls) for cls in classes),
-            tuple(pin(f) for f in own),properties)
-
-
-# The reader watched its own names as well, in the module it stood in.
-_reader_as_owned = FunctionType(_reader_before.__code__, vars(prepared))
+                 if not _class_metadata.python_entry(cls, name, value))
 
 
 def _held(rows):
-    """The functions and classes in such a reading."""
+    """The functions and classes in a reading."""
     found, stack = {}, [rows]
     while stack:
         value = stack.pop()
@@ -317,22 +240,24 @@ def _held(rows):
     return list(found.values())
 
 
+def _other(*_arguments, **_keywords):
+    return None
+
+
 def _watched():
-    """Every place such a binding stands in, as ``(label, change, undo)``."""
-    held = _held(_reader_before())
-    functions = [f for f in held if type(f) is FunctionType and f.__module__.startswith('anygeometry')]
-    assert _reader_as_owned in functions
-    other = lambda *a, **k: None
+    """Every place a binding of the reading stands in, as ``(label, change, undo)``."""
+    held = _held(READING())
+    functions = [f for f in held if type(f) is FunctionType]
+    functions += [f for f in vars(_class_metadata).values() if type(f) is FunctionType and f not in functions]
+    assert READING in functions
     for space in {id(f.__globals__): f.__globals__ for f in functions}.values():
         for name in sorted({key for f in functions if f.__globals__ is space for key in f.__code__.co_names}):
             if name in space:
-                yield (f"{space['__name__']}.{name}", lambda s=space, n=name: s.__setitem__(n, other),
+                yield (f"{space['__name__']}.{name}", lambda s=space, n=name: s.__setitem__(n, _other),
                        lambda s=space, n=name, v=space[name]: s.__setitem__(n, v))
             else:                                               # a new name that hides a builtin or an attribute name
-                yield (f"{space['__name__']}+{name}", lambda s=space, n=name: s.__setitem__(n, other), lambda s=space, n=name: s.pop(n))
+                yield (f"{space['__name__']}+{name}", lambda s=space, n=name: s.__setitem__(n, _other), lambda s=space, n=name: s.pop(n))
     for f in functions:
-        if f is _reader_as_owned:
-            continue
         name, code, defaults, keywords = f.__qualname__, f.__code__, f.__defaults__, f.__kwdefaults__
         yield name+' code', lambda f=f: setattr(f, '__code__', f.__code__.replace()), lambda f=f, v=code: setattr(f, '__code__', v)
         yield (name+' defaults', lambda f=f: setattr(f, '__defaults__', (*(f.__defaults__ or ()), None)),
@@ -342,158 +267,214 @@ def _watched():
         if keywords is not None:
             yield name+' added keyword', lambda k=keywords: k.__setitem__('_added', 1), lambda k=keywords: k.pop('_added')
             for key in keywords:
-                yield (f'{name} {key}', lambda k=keywords, n=key: k.__setitem__(n, other),
+                yield (f'{name} {key}', lambda k=keywords, n=key: k.__setitem__(n, _other),
                        lambda k=keywords, n=key, v=keywords[key]: k.__setitem__(n, v))
     for cls in [c for c in held if type(c) is type]:
         yield cls.__name__+' new entry', lambda c=cls: setattr(c, '_added', 1), lambda c=cls: delattr(c, '_added')
         for name, value in list(vars(cls).items()):
             if type(value) in (FunctionType, property, staticmethod, classmethod):
-                yield f'{cls.__name__}.{name}', lambda c=cls, n=name: setattr(c, n, other), lambda c=cls, n=name, v=value: setattr(c, n, v)
+                yield f'{cls.__name__}.{name}', lambda c=cls, n=name: setattr(c, n, _other), lambda c=cls, n=name, v=value: setattr(c, n, v)
+                if type(value) is property:                     # another getter in the same object
+                    yield (f'{cls.__name__}.{name} fget', lambda v=value: v.__init__(_other, v.fset, v.fdel),
+                           lambda v=value, row=(value.fget, value.fset, value.fdel): v.__init__(*row))
+                elif type(value) is not FunctionType:
+                    yield f'{cls.__name__}.{name} func', lambda v=value: v.__init__(_other), lambda v=value, f=value.__func__: v.__init__(f)
+    for name in ('nurbs_domain', 'support_curves', 'trimmed_charts'):
+        for space, key in ((sys.modules, 'anygeometry.'+name), (vars(sys.modules['anygeometry']), name)):
+            yield 'module '+key, lambda s=space, k=key: s.__setitem__(k, ModuleType(k)), lambda s=space, k=key, v=space[key]: s.__setitem__(k, v)
+    for name in ('sorted', 'vars', 'id', 'type'):
+        yield ('builtin '+name, lambda s=vars(builtins), n=name: s.__setitem__(n, _other),
+               lambda s=vars(builtins), n=name, v=getattr(builtins, name): s.__setitem__(n, v))
 
 
-def _outcome(read, base):
-    try:
-        return read() != base
-    except Exception:                                           # refused: the change was noticed
-        return True
-
-
-def test_the_anchor_context_notices_every_watched_binding():
-    """A sample of 700 watched places, each changed once: the context tells it exactly when reading one by one does."""
-    context, reference = prepared._sampling_anchor_context(), _reader_before()
-    assert prepared._sampling_anchor_context() == context and not prepared._sampling_anchor_context() != context
-    # the memory of the names and the row of objects are the new code's own, and were not there to be watched before
-    noticed, places = 0, [place for place in _watched() if '_ANCHOR_LOOKUPS' not in place[0] and '_SameObjects' not in place[0]
-                              and place[0].split('+')[-1] not in ('_entries_before', '_reader_as_owned', 'prepared')]
-    assert len(places) > 2000
-    for label, change, undo in random.Random(3).sample(places, 700):
+def test_every_change_of_what_the_reading_reads_is_seen():
+    """All places, each changed once: never a claim that nothing has changed where the reading differs."""
+    context, seen = _result(READING), 0
+    unchanged, places = prepared._anchor_watch(READING), list(_watched())
+    assert unchanged() is True and len(places) > 2500
+    for label, change, undo in places:
         change()
         try:
-            actual, expected = _outcome(prepared._sampling_anchor_context, context), _outcome(_reader_before, reference)
+            said = unchanged()
+            assert not said or _result(READING) == context, label               # a place the reading does not ask for
+            seen += not said
         finally:
             undo()
-        assert actual or not expected, label
-        assert actual == expected, label
-        noticed += actual
-    assert noticed > 400
-    assert prepared._sampling_anchor_context() == context
+        assert unchanged() is True, label
+    assert seen > 2000
 
 
-def test_the_anchor_context_reads_names_after_the_code_of_a_function_changed():
-    """The names asked for belong to the code objects; other code is asked for its own names at once."""
-    from anygeometry import nurbs_domain
-    function, original = nurbs_domain.contains_loop, nurbs_domain.contains_loop.__code__
-    context, space = prepared._sampling_anchor_context(), vars(nurbs_domain)
-    function.__code__ = original.replace(co_names=(*original.co_names, '_only_in_new_code'))
+def test_the_kind_of_a_module_and_the_contents_of_a_cache_count():
+    from anygeometry import nurbs_domain, section_chart
+    READING()
+    unchanged = prepared._anchor_watch(READING)
+    nurbs_domain.__class__ = type('Other', (ModuleType,), {})
     try:
-        changed = prepared._sampling_anchor_context()
-        assert changed != context
-        space['_only_in_new_code'] = 1
-        assert prepared._sampling_anchor_context() != changed
+        assert not unchanged() and prepared._anchor_watch(READING)() is False
     finally:
-        function.__code__ = original
-        space.pop('_only_in_new_code', None)
-    assert prepared._sampling_anchor_context() == context
+        nurbs_domain.__class__ = ModuleType
+    assert unchanged()
+    cls = section_chart.SectionChart                            # an empty cache is Python's own entry, a filled one is not
+    held = vars(cls).get('__annotations_cache__')
+    try:
+        cache = {}
+        type.__setattr__(cls, '__annotations_cache__', cache)
+        unchanged = prepared._anchor_watch(READING)
+        assert unchanged()
+        cache['x'] = 1
+        assert not unchanged()
+    finally:
+        if held is None:
+            type.__delattr__(cls, '__annotations_cache__')
+        else:
+            type.__setattr__(cls, '__annotations_cache__', held)
 
 
-def _refusal(strict=True):
-    """What the guard of the sampling says, warmed: the context it expects is the one of now."""
-    expected = prepared._sampling_anchor_context(), _reader_before()
+def test_the_look_asks_for_no_names():
+    """A name asked for in a namespace could meet an unusual key there before the reading does."""
+    def names(code):
+        found = {step.argval for step in dis.get_instructions(code) if step.opname in ('LOAD_GLOBAL', 'LOAD_NAME', 'IMPORT_NAME')}
+        return found.union(*(names(c) for c in code.co_consts if type(c) is CodeType))
+    READING()
+    assert names(prepared._anchor_watch.__code__) == names(prepared._anchor_watch(READING).__code__) == set()
 
-    def ask():
-        answers = []
-        for read, held in zip((prepared._sampling_anchor_context, _reader_before), expected):
+
+def _asked(steps, look):
+    """What a guard says at every step, with this look before its reading, and how often it read."""
+    count, answers = [0], []
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(prepared, '_anchor_watch', look)
+        (_access, guard, _close, _pins), cleanup = prepared._new_sampling_arithmetic()
+
+    def seen(frame, event, _argument):
+        count[0] += event == 'call' and frame.f_code is READING.__code__
+    undo = []
+    try:
+        for step in steps:
+            undo.append(step())
+            sys.setprofile(seen)
             try:
-                answers.append(read() == held)
-            except GeometryError:
-                answers.append(False)
-        assert answers[0] == answers[1] or not strict and not answers[0]
-        return not answers[0]
-    return ask
-
-
-@pytest.mark.parametrize('name', ('id', 'sorted', 'tuple', 'GeometryError', 'zip', 'property'))
-def test_the_reader_watches_its_own_names_as_before(name, monkeypatch):
-    import builtins
-    refused = _refusal(strict=name not in ('zip', 'property'))
-    assert not refused()
-    monkeypatch.setitem(vars(prepared), name, getattr(builtins, name, None))
-    assert name in ('zip', 'property') or refused()             # these two the reader has only now
-
-
-class _EverySecond(tuple):
-    """Names of which one shows up in every second reading only."""
-    count, now_and_then = 0, '_now_and_then'
-
-    def __iter__(self):
-        self.count += 1
-        return iter((*tuple.__iter__(self), *(() if self.count % 2 else (self.now_and_then,))))
-
-
-def test_names_are_checked_and_read_in_two_readings():
-    from anygeometry import nurbs_domain
-    function, original, space = nurbs_domain.contains_loop, nurbs_domain.contains_loop.__code__, vars(nurbs_domain)
-    names = _EverySecond(original.co_names)
-    assert names.now_and_then not in space
-    function.__code__ = original.replace(co_names=names)
-    try:
-        refused = _refusal()
-        assert not refused()
-        space[names.now_and_then] = 1
-        assert refused()
+                answer = _result(lambda: guard(anchor=True))
+            finally:
+                sys.setprofile(None)
+            answers.append(answer)
     finally:
-        function.__code__ = original
-        space.pop(names.now_and_then, None)
+        for back in reversed(undo):
+            if back is not None:
+                back()
+        cleanup()
+    return answers, count[0]
 
 
-class _Armed(str):
-    """A name that raises when it is compared or hashed for the given time after arming."""
-    left = None
+def _same_answers(*steps):
+    """The guard with its look and the guard that always reads: the same answers. Returns them and the two counts."""
+    READING()
+    answers, read = _asked(steps, prepared._anchor_watch)
+    expected, always = _asked(steps, lambda reading: lambda: False)
+    assert answers == expected
+    return answers, read, always
 
-    def _count(self):
+
+def _nothing():
+    return None
+
+
+def test_an_unchanged_context_is_read_once():
+    answers, read, always = _same_answers(*[_nothing]*5)
+    assert answers == [PASSED]*5 and (read, always) == (0, 5)
+
+
+def _put(space, key, value):
+    def step():
+        space[key] = value
+
+        def back():
+            for held in list(space):
+                if held is key or type(held) is type(key) is str and held == key:
+                    del space[held]
+        return back
+    return step
+
+
+def _replace(owner, name, value):
+    def step():
+        held = getattr(owner, name)
+        setattr(owner, name, value)
+        return lambda: setattr(owner, name, held)
+    return step
+
+
+PASSED = type(None), None
+REFUSED = GeometryError, 'boundary sampling anchor calculator context changed'
+
+
+@pytest.mark.parametrize('key', (1, 'issuperset', 'map', '_only_here'))
+def test_a_new_name_that_was_not_watched_is_no_change(key):
+    """The look sees it and the reading decides; the look goes on from there where all names are ordinary."""
+    answers, read, always = _same_answers(_nothing, _put(vars(prepared), key, None), _nothing, _nothing)
+    assert answers == [PASSED]*4 and read == (3 if key == 1 else 1) and always == 4
+
+
+@pytest.mark.parametrize('name', ('id', 'sorted', 'GeometryError'))
+def test_a_watched_name_that_hides_or_replaces_is_refused(name):
+    assert _same_answers(_nothing, _put(vars(prepared), name, getattr(builtins, name)) if hasattr(builtins, name)
+                         else _replace(prepared, name, type('Other', (GeometryError,), {})), _nothing)[0][1][1] == REFUSED[1]
+
+
+class _Meets(str):
+    """A key with the hash of a name that acts when it is compared after arming."""
+    act = left = None
+
+    def __new__(cls, text, act):
+        self = str.__new__(cls, text)
+        self.act = act
+        return self
+
+    __hash__ = str.__hash__
+
+    def __eq__(self, other):
         if self.left is not None:
             self.left -= 1
             if self.left == 0:
-                raise RuntimeError('read again')
-
-    def __hash__(self):
-        self._count()
-        return str.__hash__(self)
-
-    def __eq__(self, other):
-        self._count()
-        return str.__eq__(self, other)
+                self.act()
+        return self is other
 
 
-@pytest.mark.parametrize('time', (1, 2, 3, 4, 9))
-def test_an_unusual_key_is_read_as_often_as_before(time):
-    """Never passed where the original reading refuses; the same readings of the key as long as it is there."""
-    space, name = vars(prepared), 'world_tolerance'
-    assert name not in space
-    key = _Armed(name)
-    try:
-        space[key] = 1
-        held = prepared._sampling_anchor_context(), _reader_before()
-        results = []
-        for read, expected in zip((prepared._sampling_anchor_context, _reader_before), held):
-            key.left = time
-            results.append(_result(lambda: read() == expected))
-            key.left = None
-        assert results[0] == results[1]
-    finally:
-        key.left = None
-        for k in list(space):
-            if k is key:
-                del space[k]
-
-
-def test_a_replaced_id_does_not_join_the_modules(monkeypatch):
+@pytest.mark.parametrize('name', ('map', 'all', 'id', 'type', 'len', 'world_tolerance', '_anchor_watch', 'watch'))
+@pytest.mark.parametrize('time', (1, 2, 3))
+def test_an_unusual_key_meets_nothing_before_the_reading(name, time):
+    """The key puts a changed binding back when it is met. What the reading asks for counts, and nothing else."""
     from anygeometry import branch_predicates
-    monkeypatch.setitem(vars(prepared), 'id', lambda _: 0)
-    context = prepared._sampling_anchor_context()
-    assert prepared._sampling_anchor_context() == context
-    monkeypatch.setattr(branch_predicates, 'Fraction', object())
-    assert prepared._sampling_anchor_context() != context
+    outcomes = []
+    for look in (prepared._anchor_watch, lambda reading: lambda: False):
+        held, space = branch_predicates.Fraction, vars(prepared)
+        key = _Meets(name, lambda: setattr(branch_predicates, 'Fraction', held))
+
+        def change():
+            branch_predicates.Fraction, key.left = object(), time
+
+            def back():
+                branch_predicates.Fraction, key.left = held, None
+            return back
+        outcomes.append(_asked([_put(space, key, None), change, _nothing], look)[0])
+    assert outcomes[0] == outcomes[1]
+
+
+def test_a_type_that_claims_to_be_another_is_refused():
+    class Claims(type):
+        def __eq__(cls, other):
+            return True
+
+        def __hash__(cls):
+            return hash(FunctionType)
+    fake = Claims('Fake', (), {name: getattr(READING, name) for name in ('__code__', '__defaults__', '__kwdefaults__', '__globals__')})()
+    cls = prepared.PlaneNurbsCurve
+
+    def step():
+        cls._fake = staticmethod(fake)
+        return lambda: delattr(cls, '_fake')
+    answers, *_ = _same_answers(_nothing, step, _nothing)
+    assert answers == [PASSED, REFUSED, REFUSED]
 
 
 class _Names(tuple):
@@ -503,55 +484,35 @@ class _Names(tuple):
         return iter((*tuple.__iter__(self), *self.hidden))
 
 
-def test_names_that_can_change_are_read_every_time():
+def test_names_of_a_code_that_can_change_are_read_every_time():
     """A code object accepts a subclass of tuple for its names, and that can answer differently later."""
     from anygeometry import nurbs_domain
     function, original = nurbs_domain.contains_loop, nurbs_domain.contains_loop.__code__
-    names = _Names(original.co_names)
-    function.__code__ = original.replace(co_names=names)
-    try:
-        assert type(function.__code__.co_names) is _Names
-        context, before = prepared._sampling_anchor_context(), _reader_before()
-        assert prepared._sampling_anchor_context() == context
-        names.hidden = ('Fraction', 'math', 'GeometryError')
-        assert _reader_before() != before and prepared._sampling_anchor_context() != context
-    finally:
-        function.__code__ = original
-
-
-def test_no_value_passes_for_a_missing_name():
-    """Every object the module holds, put at a watched name that was missing, is a change."""
-    from anygeometry import nurbs_domain
-    space = vars(nurbs_domain)
-    name = next(n for n in nurbs_domain.contains_loop.__code__.co_names if n not in space)
-    context, before = prepared._sampling_anchor_context(), _reader_before()
-    try:
-        for value in (None, *vars(prepared).values()):
-            space[name] = value
-            assert _reader_before() != before and prepared._sampling_anchor_context() != context
-    finally:
-        del space[name]
-    assert prepared._sampling_anchor_context() == context
-
-
-def test_the_order_of_a_class_counts_as_before():
-    """A method or property taken out and put back stands last: the same context for the last of its kind, else another."""
-    cls, moved = prepared.PlaneNurbsCurve, (FunctionType, property, staticmethod, classmethod)
-    entries = {n: v for n, v in vars(cls).items() if type(v) in moved}
-    context, before, answers = prepared._sampling_anchor_context(), _reader_before(), set()
-    for name, value in entries.items():
+    outcomes = []
+    for look in (prepared._anchor_watch, lambda reading: lambda: False):
+        names = _Names(original.co_names)
+        function.__code__ = original.replace(co_names=names)
         try:
+            outcomes.append(_asked([_nothing, lambda: setattr(names, 'hidden', ('Fraction', 'math')), _nothing], look)[0])
+        finally:
+            function.__code__ = original
+    assert outcomes[0] == outcomes[1] == [PASSED, REFUSED, REFUSED]
+
+
+def test_a_class_with_its_entries_in_another_order_is_read_again():
+    cls = prepared.PlaneNurbsCurve
+    entries = {n: v for n, v in vars(cls).items() if type(v) in (FunctionType, property)}
+    for name in [next(n for n, v in entries.items() if type(v) is kind) for kind in (FunctionType, property)]:
+        def step():
             delattr(cls, name)
-            setattr(cls, name, value)
-            same = _reader_before() == before
-            assert (prepared._sampling_anchor_context() == context) is same, name
-            answers.add((type(value) is property, same))
-        finally:                                                # the original order again
-            for n in list(entries)[list(entries).index(name)+1:]:
-                delattr(cls, n)
-                setattr(cls, n, entries[n])
-        assert prepared._sampling_anchor_context() == context
-    assert {(True, True), (True, False), (False, False)} <= answers
+            setattr(cls, name, entries[name])
+
+            def back():                                         # the original order again
+                for n in list(entries)[list(entries).index(name)+1:]:
+                    delattr(cls, n)
+                    setattr(cls, n, entries[n])
+            return back
+        assert _same_answers(_nothing, step, _nothing)[0] == [PASSED, REFUSED, REFUSED]
 
 
 def test_an_unusual_key_is_asked_the_long_way():
@@ -636,6 +597,44 @@ def test_a_surface_that_changes_or_lacks_fields_is_refused_as_before():
     assert refused[0] is not AttributeError and refused == _result(lambda: caps.capabilities(item).enclosure(box))
     object.__setattr__(item, 'controls', controls)
     assert _result(hull.source_enclosure, item, box)[0] is AttributeError
+
+
+def test_the_first_refusal_after_the_box_is_that_of_the_net():
+    """What the box changed is not checked again by the comparison: the numbers of the net are asked first, as before."""
+    caps._NETS.clear()                                          # no equal surface of another test
+    item, box = surface(rational=True), ((.25, .5), (.125, .75))
+    hull.source_enclosure(item, box)
+    number = caps._nurbs_net(item)[0][0][0]
+    held, knots, weights, reading = number._numerator, item.knots_u, item.weights, _Box(box)
+
+    class Weight(float):                                        # hashed with the surface, by the look for its net
+        def __hash__(self):
+            object.__setattr__(item, 'weights', weights)
+            object.__delattr__(item, 'knots_u')
+            return hash(weights[0][0])
+    reading.act = lambda: object.__setattr__(item, 'weights', ((Weight(weights[0][0]), *weights[0][1:]), *weights[1:]))
+    del number._numerator
+    try:
+        refused = _result(hull.source_enclosure, item, reading)
+        assert refused[0] is AttributeError and '_numerator' in refused[1]
+    finally:
+        number._numerator = held
+        object.__setattr__(item, 'knots_u', knots)
+        object.__setattr__(item, 'weights', weights)
+
+
+def test_a_row_of_an_unusual_type_is_no_error():
+    class Unhashable(type):
+        __hash__ = None
+    row = Unhashable('Row', (tuple,), {})
+    item, box = surface(), ((.25, .5), (.125, .75))
+    first, net = hull.source_enclosure(item, box), caps._nurbs_net(item)
+    held = caps._NETS[item]
+    caps._NETS[item] = (row(net[0]), *net[1:])
+    try:
+        assert hull.source_enclosure(item, box) == first
+    finally:
+        caps._NETS[item] = held
 
 
 @pytest.mark.parametrize('rational', (False, True))

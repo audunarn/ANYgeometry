@@ -5,6 +5,7 @@ original capability path, including its exceptions and override behaviour.
 """
 from types import MethodType, SimpleNamespace
 from fractions import Fraction
+from itertools import repeat
 from operator import is_
 import math
 
@@ -105,7 +106,7 @@ _CHECKED = {}                                    # id of a control net -> its la
 
 
 def _checked_literals(surface):
-    """``(row lengths, numerators, denominators)`` of the exact net of a surface with canonical literals, else None.
+    """``(fields, (row lengths, numerators, denominators))`` of a surface with canonical literals and its exact net, else None.
 
     Every checked field is a number or a tuple of tuples of numbers, by exact type, so it cannot change. What the
     walk found is kept for the very same objects, which are held here, and is found again for any other. The walk
@@ -121,7 +122,7 @@ def _checked_literals(surface):
     controls, weights = fields[2:4]
     held = _CHECKED.get(id(controls))
     if held is not None and all(map(is_, held[0], fields)):
-        return held[1]
+        return held
     if not _canonical_literals(SimpleNamespace(degree_u=fields[0], degree_v=fields[1], controls=controls, weights=weights,
             knots_u=fields[4], knots_v=fields[5], u_range=fields[6], v_range=fields[7])):
         return None
@@ -131,34 +132,50 @@ def _checked_literals(surface):
             weight = Fraction(1) if weights is None else Fraction(weights[i][j])
             exact.extend([Fraction(x)*weight for x in point])
             exact.append(weight)
-    result = list(map(len, controls)), [x.numerator for x in exact], [x.denominator for x in exact]
+    held = fields, (list(map(len, controls)), [x.numerator for x in exact], [x.denominator for x in exact])
     if len(_CHECKED) >= 16:
         _CHECKED.clear()
-    _CHECKED[id(controls)] = fields, result
-    return result
+    _CHECKED[id(controls)] = held
+    return held
 
 
-def _is_net_of(net, literals):
-    """Whether a remembered net is, part for part, the exact net with these ``_checked_literals``: sufficient only."""
-    if literals is None or type(net) is not tuple or not {tuple}.issuperset(map(type, net)):
+def _same_fields(surface, fields):
+    """Whether the surface still has these very objects. No check is repeated and nothing is refused here."""
+    try:
+        now = (surface.degree_u, surface.degree_v, surface.controls, surface.weights, surface.knots_u,
+               surface.knots_v, surface.u_range, surface.v_range)
+    except AttributeError:
+        return False
+    return all(map(is_, now, fields))
+
+
+def _all_of(values, kind):
+    """Whether each value is exactly of this type: by identity, so no comparison or hash of a type can run."""
+    return all(map(is_, map(type, values), repeat(kind)))
+
+
+def _is_net_of(net, parts):
+    """Whether a remembered net has exactly these parts of ``_checked_literals``: sufficient only."""
+    if type(net) is not tuple or not _all_of(net, tuple):
         return False
     points = [point for row in net for point in row]
-    if not {tuple}.issuperset(map(type, points)) or not {4}.issuperset(map(len, points)):
+    if not _all_of(points, tuple) or any(len(point) != 4 for point in points):
         return False
     entries = [x for point in points for x in point]
-    if not {Fraction}.issuperset(map(type, entries)):
+    if not _all_of(entries, Fraction):
         return False
     try:
         numerators, denominators = [x._numerator for x in entries], [x._denominator for x in entries]
     except AttributeError:
         return False
-    return ({int}.issuperset(map(type, numerators)) and {int}.issuperset(map(type, denominators))
-            and (list(map(len, net)), numerators, denominators) == literals)
+    return (_all_of(numerators, int) and _all_of(denominators, int)
+            and (list(map(len, net)), numerators, denominators) == parts)
 
 
 def source_enclosure(surface, box):
     """Return the original Enclosure exactly, or call the original path."""
-    if not _context(surface) or _checked_literals(surface) is None:
+    literals = _checked_literals(surface) if _context(surface) else None
+    if literals is None:
         return caps.capabilities(surface).enclosure(box)
     # Same order and operations as _nurbs_capabilities, including NumPy's
     # floating margin, followed by the same interval mapping as patch_bounds.
@@ -176,7 +193,7 @@ def source_enclosure(surface, box):
     # decided from the live literals without building that net: the doubles are
     # dyadic, and equal Fractions have equal parts.
     # Almost always it has the parts found for these same literals; if not, it is compared with the surface in full.
-    matches = _is_net_of(net, _checked_literals(surface))
+    matches = _same_fields(surface, literals[0]) and _is_net_of(net, literals[1])
     if not matches:
         matches = (type(net) is tuple and all(type(row) is tuple for row in net) and all(
             type(point) is tuple and all(type(x) is Fraction for x in point) for row in net for point in row))
