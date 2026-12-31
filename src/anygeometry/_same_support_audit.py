@@ -30,14 +30,16 @@ also for the two heights (``2 g``).
 - ``p`` is outside the face. The path from ``p`` to ``q`` first meets the boundary at ``c``, by 1 less than 1 from ``p``. ``c`` or, on a closure, the
   edge's end beside it is within ``near`` of ``p``, so by 2 both are in a departure, and the height of ``c`` is at most ``o + STRETCH g``. ``c`` is no
   farther from ``q`` than ``p`` is, by 1, so the height of ``q`` is less than ``o + STRETCH g + 1``.
-- ``p`` is in the face. By 2 the edge is outside but for its departures, so ``p`` is in one, and going up it from ``p`` one leaves the face at some
-  ``c`` on the boundary: ``p`` is not higher than ``c``, and the height of ``q`` is again less than ``o + STRETCH g + 1``.
+- ``p`` is in the face. By 2 the edge is outside but for its departures, so ``p`` is in one. The departure rises strictly and the edge is
+  outside after it, so above ``p`` it leaves the face at some ``c`` on the boundary: ``p`` is not higher than ``c``, and the height of ``q`` is again less than ``o + STRETCH g + 1``.
 
 So ``p`` is in the departure, within ``ball`` of ``X``, and the height of ``q``, and as ``c`` lies between them also that of ``p``, is at most
 ``o + 1 + STRETCH g``; ``p`` is not below ``-o``, so ``q`` not below ``-(o + 1)``. ``section_audit`` puts the planes that end the two
 stretches at ``E``, the offsets and one tolerance; here they are farther out by ``STRETCH g``, which pays for a closure. So contacts lie before
 these planes. The contract also wants the stretches before them to lie in the joint ball, however far apart the edges are
-there: a flat departure is refused. ``_ends_in_ball`` certifies that for the edge and for each boundary edge at ``X``.
+there: a flat departure is refused. ``_ends_in_ball`` certifies that for the edge and for each boundary edge at ``X``. (The rules of
+``section_audit`` for an edge and a face, ``_joint_plane`` and ``_joint_line_patch``, bound the stretch of the edge alone. As there, ``p`` is within
+``JOINT_BALL`` of ``X``, and ``q`` within the tolerance of ``p``.)
 
 *Two faces.* For a boundary point ``c`` let ``c'`` be ``c`` itself, or on a closure the end of an edge within ``STRETCH g`` of it. Let ``U``
 be the interior of the common part of ``F`` and ``G``. No point of a shared edge away from its ends is on the boundary of ``U`` by 3, so by 2
@@ -347,6 +349,8 @@ def _ends_in_ball(leaving, others, vertex, w, reach, ball, work) -> bool:
             sign = curve.monotone(a, b, exact)
             if sign is not None and (sign if at_start else -sign) == side:
                 break
+            if not work.take():
+                return False
             work.subdivisions += 1
         else:
             return False
@@ -492,7 +496,8 @@ class _Support:
         return None if None in steps else GAPS[max(steps)]
 
     def outside(self, curve, parameter, face) -> bool:
-        """Whether the edge's point, known to be farther than ``near`` from the face's boundary, is outside the face."""
+        """Whether the edge's point, known to be farther than ``near`` from the face's boundary, is outside the face. On a plane this is
+        asked of the point's projection, and too near the boundary there is no answer: ``False``."""
         loops = (face.loop,) + tuple(face.holes)
         if self.flat:
             from .section_faces import _Frame, _inside
