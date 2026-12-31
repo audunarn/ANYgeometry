@@ -12,10 +12,8 @@ from .arrangement_geometry import (LinePath, BezierPath, freeze_edge, plane_root
 from .exact_curves import EllipticArc, CylinderIntersectionCurve
 from .branch_curves import BezierQuadricCurve
 from .quadric_curves import QuadricIntersectionCurve
-from .curves import LineRange
 from .errors import GeometryError
-from .exact_predicates import exact_dot, exact_vector
-from .planar_exact import ExactPlane
+from .exact_predicates import exact_vector
 from .nurbs import NurbsSurface
 from .material_arrangement import (ArrangementPath, ArrangementPoint, _beside, _chord_bound, _clear_of, _clip, _closest,
                                    on_face, segment_on_support)
@@ -188,9 +186,6 @@ def _support_roots(curve, support, tolerance, check, *, certify_roots=True):
             if _same_plane(support, curve):
                 return None
             raise GeometryError('implicit section has a different declared generating plane')
-        if type(curve) is LineRange:
-            check()
-            return _line_range_roots(curve, support, tolerance)
         return plane_roots(curve, support.normal, float(support.normal @ support.origin),
                            tolerance=tolerance, cancellation_check=lambda: (check() or False))
     if isinstance(support, Cone) or isinstance(curve, (QuadricIntersectionCurve, BezierQuadricCurve)):
@@ -218,59 +213,6 @@ def _support_roots(curve, support, tolerance, check, *, certify_roots=True):
         return certify_cylinder_support(curve, support, tolerance, published, check,
                                         certify_roots=certify_roots)
     return published
-
-
-def _line_range_roots(curve, plane, tolerance):
-    """The parameters of ``_line_range_places``."""
-    places = _line_range_places(curve, plane, tolerance)
-    return None if places is None else tuple(root for root, _stored, _place in places)
-
-
-def _line_range_places(curve, plane, tolerance):
-    """Where a retained piece of a straight line meets the plane, from the exact distances of its exact ends: the stored
-    parameter, the stored point and the exact place.
-
-    ``None``: both ends, and so the whole piece, lie within the tolerance of the plane. Otherwise the crossing, or the
-    end that comes within the tolerance without crossing. Neither the ends nor the normal may be rounded: far from the
-    origin a rounding of either is larger than the tolerance. The place that is published is rounded all the same, so
-    it is refused where that takes it further than the tolerance from the plane or from the exact place."""
-    chart = ExactPlane.from_plane(plane)
-    band2 = Fraction(tolerance)**2*exact_dot(chart.normal, chart.normal)
-    away = lambda point: exact_dot(chart.normal, point)-chart.offset()
-    start, end = (away(curve.exact_point(t)) for t in (0, 1))
-    if max(start*start, end*end) <= band2:
-        return None
-    if start*end <= 0:
-        place = start/(start-end)
-    elif min(start*start, end*end) > band2:
-        return ()
-    else:
-        place = Fraction(0 if abs(start) < abs(end) else 1)
-    root = float(place)
-    exact = curve.exact_point(place)
-    stored = [Fraction(float(x)) for x in curve.evaluate(root)]
-    moved = [a-b for a, b in zip(stored, exact)]
-    if away(stored)**2 > band2 or exact_dot(moved, moved) > Fraction(tolerance)**2:
-        raise GeometryError('the meeting point of a straight line and a plane cannot be stored within the tolerance')
-    return ((root, tuple(map(float, stored)), exact),)
-
-
-def _line_range_hits(curve, domain, tolerance):
-    """``_face_hits`` for a retained piece of a straight line and a planar face.
-
-    A face of straight edges, arcs and section edges has an exact test, which gets the exact place, as for a line whose
-    ends are stored. The other faces have a float test, which gets the stored point, as for every other curve."""
-    from .support_curves import PlaneNurbsCurve
-    places = _line_range_places(curve, domain.support, tolerance)
-    if places is None:
-        return None
-    edges = [path.curve for loop in domain.boundaries for path in loop]
-    exact = (all(type(edge) in (LinePath, EllipticArc) for edge in edges)
-             or any(isinstance(edge, PlaneNurbsCurve) for edge in edges))
-    chart = ExactPlane.from_plane(domain.support)
-    return [(root, tuple(curve.evaluate(root))) for root, stored, place in places
-            if (domain.contains_uv(chart.uv(place), tolerance) if exact
-                else domain.contains(LinePath(stored, stored), 0., tolerance))]
 
 
 def _legacy_cylinder_roots(curve, support, tolerance, check):
@@ -355,9 +297,6 @@ def _face_hits(curve, domain, tolerance, check, *, arc_vertices=None):
         if type(curve) is BezierPath:
             from .r4_support_events import bezier_member_face_hits
             return bezier_member_face_hits(curve, domain, tolerance, check)
-    if type(curve) is LineRange and isinstance(domain.support, Plane):
-        check()
-        return _line_range_hits(curve, domain, tolerance)
     roots = _support_roots(curve, domain.support, tolerance, check)
     if roots is None:
         return None

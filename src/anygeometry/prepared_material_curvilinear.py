@@ -1856,6 +1856,8 @@ class _SamplingWork:
             return None
         own = Work(spare, self.max_depth)
         own.max_newton_iterations, own.is_attempt, own.counts_errors = self.max_newton_iterations, True, True
+        from .plate_joint_memory import forget_since, remembered
+        before = remembered()
         token = CURRENT_WORK.set(own)
         free = True
         try:
@@ -1864,6 +1866,7 @@ class _SamplingWork:
         except PlaneNurbsNotCertified:
             result = None
         except BaseException:                   # another refusal goes on to the caller, and is a failed attempt too
+            forget_since(before)
             for account in accounts:
                 account.extra_boxes = getattr(account, 'extra_boxes', 0)+spare-own.max_boxes+min(own.boxes, own.max_boxes)
             raise
@@ -1877,6 +1880,7 @@ class _SamplingWork:
         for account in accounts:
             account.extra_boxes = getattr(account, 'extra_boxes', 0)+extra
         if failed:
+            forget_since(before)
             return None
         if not free:
             self._charge(own.boxes, own.subdivisions)

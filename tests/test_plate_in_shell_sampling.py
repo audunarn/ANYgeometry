@@ -4,7 +4,6 @@ The cut itself is right, but the queries that follow it refused: the finer retry
 under their work account, a plate outline of straight and section edges had no containment, the straight edges of a
 leaning plate (``LineRange``) were unknown, and the joint's root was too wide for the cells at its end.
 """
-import math
 from fractions import Fraction as Q
 from types import SimpleNamespace
 
@@ -15,7 +14,6 @@ from anygeometry._canonical_plate_joint import joints_for_cells
 from anygeometry.arrangement_geometry import LinePath
 from anygeometry.curves import LineRange
 from anygeometry.errors import GeometryError
-from anygeometry.member_arrangements import _support_roots
 from anygeometry.nurbs import NurbsSurface
 from anygeometry.plane_nurbs import CURRENT_WORK, charge_box, charge_split
 from anygeometry.plane_source_reference import PlaneReference, contains_section_loop
@@ -265,99 +263,28 @@ def test_other_edge_families_are_still_refused_in_such_an_outline():
 # ---------------------------------------------------------------- the straight edges of a leaning plate
 
 
-def test_a_retained_line_meets_a_plane_where_the_line_between_its_ends_does():
-    plane = Plane((0., 0., .25), (1., 0., 0.), (0., 1., 0.))
-    for a, b, domain, expected in (((0., 0., 0.), (1., 2., 1.), (Q(0), Q(1)), (.25,)),
-                                   ((0., 0., 0.), (1., 2., 1.), (Q(1, 8), Q(5, 8)), (.25,)),
-                                   ((0., 0., 0.), (1., 2., 1.), (Q(5, 8), Q(1, 8)), (.75,)),
-                                   ((0., 0., 0.), (1., 2., 1.), (Q(1, 2), Q(1)), ()),
-                                   ((0., 0., .25), (1., 2., .25), (Q(1, 8), Q(5, 8)), None)):
-        curve = LineRange(a, b, domain)
-        ends = [tuple(float(x) for x in curve.exact_point(t)) for t in (0, 1)]
-        roots = _support_roots(curve, plane, 1e-9, lambda: None)
-        assert roots == _support_roots(LinePath(*ends), plane, 1e-9, lambda: None)
-        assert roots is None and expected is None or roots == pytest.approx(expected)
-
-
-def test_a_retained_line_far_from_the_origin_is_not_rounded_onto_the_plane():
+def test_whether_an_outline_edge_lies_in_the_plane_is_decided_by_its_exact_ends():
+    from anygeometry.trimmed_charts import _on_plane
     far, step = 2.**30, Q(1, 2**26)             # the ends are 3e-8 from the plane, a rounding there is 2.4e-7
-    plane = Plane((0., 0., far), (1., 0., 0.), (0., 1., 0.))
+    level = Plane((0., 0., far), (1., 0., 0.), (0., 1., 0.))
     line = lambda *domain: LineRange((0., 0., far-1), (2., 0., far+1), domain)
     half = Q(1, 2)
-    assert _support_roots(line(half-step, half+step), plane, 1e-9, lambda: None) == (.5,)
-    assert _support_roots(line(half+step, half+2*step), plane, 1e-9, lambda: None) == ()
-    assert _support_roots(line(half-step/64, half+step/64), plane, 1e-9, lambda: None) is None
-
-
-def test_the_normal_of_the_plane_is_not_rounded_either():
-    plane = Plane((0., 0., 0.), (2., -1., 0.), (5., 0., -1.))                   # x + 2y + 5z = 0
+    for a, b, expected in ((-step, step, False), (step, 2*step, False), (-step/64, step/64, True), (0, step, False), (step, 0, False)):
+        assert _on_plane(line(half+a, half+b), level, 1e-9) is expected
+    skew = Plane((0., 0., 0.), (2., -1., 0.), (5., 0., -1.))                    # x + 2y + 5z = 0
     line = LineRange((5e9, 2e-7, -1e9), (5e9, 4e-7, -1e9))                      # 7.3e-8 to 1.5e-7 above it
-    assert _support_roots(line, plane, 1e-9, lambda: None) == ()
-    assert _support_roots(line, plane, 1e-7, lambda: None) == (0.,)
-    assert _support_roots(line.subcurve(1, 0), plane, 1e-7, lambda: None) == (1.,)
-    assert _support_roots(line, plane, 2e-7, lambda: None) is None
+    assert [_on_plane(line, skew, limit) for limit in (1e-9, 1e-7, 2e-7)] == [False, False, True]
 
 
-def test_a_meeting_point_that_rounds_away_from_the_plane_is_refused():
-    level = Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.))
-    ends = LineRange((0., 0., -1e16), (0., 0., .1))                             # the root 1-1e-17 rounds to the end
-    assert _support_roots(ends, level, .2, lambda: None) == (1.,)
-    skew = Plane((0., 0., 0.), (3., -1., 0.), (0., 7., -3.))                    # 3x + 9y + 21z = 0
-    third = LineRange((1e9, 0., -1e9/7-1.), (1e9, 0., -1e9/7+1.))               # the place on it is no float
-    for line, plane in ((ends, level), (third, skew), (third.subcurve(1, 0), skew)):
-        with pytest.raises(GeometryError, match='cannot be stored within the tolerance'):
-            _support_roots(line, plane, 1e-9, lambda: None)
-    assert len(_support_roots(third, skew, 1e-6, lambda: None)) == 1
-    along = LineRange((-2.**54, 0., -1.), (2.**55, 0., 2.))                     # crosses at 0, the stored place is at x = -1
-    with pytest.raises(GeometryError, match='cannot be stored within the tolerance'):
-        _support_roots(along, level, 1e-9, lambda: None)
-    assert _support_roots(ends.subcurve(1, 0), level, 1e-9, lambda: None) == (pytest.approx(1e-17),)
-
-
-def on_a_plate(corners, line):
-    from anygeometry import GeometryModel
-    from anygeometry.arrangement_geometry import freeze_edge
+def test_a_beam_or_axis_along_a_retained_line_keeps_the_refusal_of_main():
+    from anygeometry.member_arrangements import _face_hits, _support_roots
     from anygeometry.batch_intersections import MaterialDomain
-    from anygeometry.member_arrangements import _face_hits
-    from anygeometry.material_arrangement import ArrangementPath
-    model = GeometryModel()
-    face = model.faces[model.add_plate(model.add_points(corners))]
-    side = lambda use: freeze_edge(model, use.edge) if use.forward else freeze_edge(model, use.edge).subcurve(1., 0.)
-    hits = _face_hits(line, MaterialDomain(face.id, face.surface, (tuple(ArrangementPath(side(use)) for use in face.loop),)),
-                      1e-9, lambda: None)
-    return hits if hits is None else list(hits)
-
-
-def test_a_retained_line_meets_a_face_where_the_line_between_its_ends_does():
-    plate = (0., 0., 0.), (4., 0., 0.), (4., 3., 0.), (0., 3., 0.)
-    for x, count in ((1., 1), (4., 1), (4.+5e-10, 1), (4.+2e-9, 0), (5., 0)):
-        line = LineRange((x, 1., -1.), (x, 2., 1.), (Q(1, 3), Q(5, 7)))
-        ends = LinePath(*(tuple(float(v) for v in line.exact_point(t)) for t in (0, 1)))
-        found = on_a_plate(plate, line)
-        assert len(found) == count and found == pytest.approx(on_a_plate(plate, ends))
-
-
-def test_the_exact_place_decides_whether_it_is_on_the_face():
-    m, u = 2.**22, 2.**-30
-    square = (m-20, -20., 0.), (m, -20., 0.), (m, 20., 0.), (m-20, 20., 0.)
-    for start, end, count in ((0., 2., 0), (0., 1., 1), (8., 10., 0), (-8., -6., 1)):     # 1.25 u is outside, stored at 1 u
-        assert len(on_a_plate(square, LineRange((m+start*u, 0., -5.), (m+end*u, 0., 3.)))) == count
-    t = 1e-180
-    level = Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.))
-    from anygeometry.member_arrangements import _line_range_places
-    (_root, stored, place), = _line_range_places(LineRange((.5, t, -1.), (.5, math.nextafter(t, 1.), 3.)), level, t)
-    assert stored[1] == t < place[1]                                            # nothing vanishes in the exact place
-
-
-def test_the_exact_place_decides_on_a_face_with_a_section_edge_too():
-    from anygeometry.batch_intersections import MaterialDomain
-    from anygeometry.member_arrangements import _face_hits
-    loop, _first, _last = half_disc(0., .5, LinePath)
-    domain = MaterialDomain(1, Plane((0., 2.**22, .5), (1., 0., 0.), (0., 1., 0.)), (loop,))
-    across = lambda a, b: list(_face_hits(LineRange((0., a, 0.), (0., b, 1.5)), domain, 1e-9, lambda: None))
-    side = 1. if across(-.2, -.2) == [] else -1.                                # on which side of the chord the disc lies
-    assert across(side*-1.45e-9, side*-1.47e-9) == across(side*-2e-9, side*-2e-9) == []
-    assert len(across(side*-.9e-9, side*-.9e-9)) == len(across(side*.2, side*.2)) == 1
+    loop, _first, _last = half_disc(.1, .55, LinePath)
+    for line in (LineRange((0., 0., -1.), (0., 0., 2.)), LineRange((0., 0., .5), (1., 0., .5))):
+        with pytest.raises(GeometryError, match='arrangement plane predicate is unsupported'):
+            list(_face_hits(line, MaterialDomain(1, LEVEL, (loop,)), 1e-9, lambda: None))
+        with pytest.raises(GeometryError, match='arrangement plane predicate is unsupported'):
+            _support_roots(line, LEVEL, 1e-9, lambda: None, certify_roots=False)
 
 
 def test_a_mixed_outline_is_not_decided_for_a_rounded_point():
@@ -371,12 +298,6 @@ def test_a_mixed_outline_is_not_decided_for_a_rounded_point():
     for y in (1.45e-9, -1.45e-9, .2, -.2):                                      # its chart point is rounded to 1.40e-9
         with pytest.raises(GeometryError, match='mixed planar implicit containment is not qualified'):
             list(_face_hits(LinePath((0., y, 0.), (0., y, 1.)), domain, 1e-9, lambda: None))
-
-
-def test_an_end_is_a_contact_by_its_distance_from_the_plane_and_not_by_the_parameter():
-    plane = Plane((0., 0., 0.), (1., 0., 1.), (0., 1., 0.))                     # z = x
-    for height, expected in ((5e-7, ()), (1.4e-9, (0.,)), (-5e-7, (pytest.approx(5e-10),)), (0., (0.,))):
-        assert _support_roots(LineRange((0., 0., height), (0., 0., 1000.)), plane, 1e-9, lambda: None) == expected
 
 
 # ---------------------------------------------------------------- the joint's root at the end of a cell
@@ -560,6 +481,29 @@ def deck():
     joint = next(edge for edge in model.edges.values() if isinstance(edge.curve, PlaneNurbsCurve)
                  and len(model.faces_using_edge(edge.id)) == 4)
     return model, joint.start, joint.id
+
+
+def test_what_a_failed_attempt_has_proven_is_forgotten(proofs):
+    from anygeometry.branch_predicates import attempt
+    from anygeometry._canonical_plate_joint import source_joint
+    model, vertex, edge = deck()
+
+    def failing(error):
+        source_joint(model, vertex, edge)
+        if error:
+            raise KeyError('stop')
+    with prepared_material_boundary_sampling_operation():
+        work = CURRENT_WORK.get()
+        for i, (action, nested) in enumerate(((0, 0), (0, 1), (1, 0), (1, 1))):
+            run = lambda: attempt(lambda: failing(action))
+            try:
+                assert (attempt(lambda: run() or True) if nested else run()) is (True if nested else None)
+            except KeyError:
+                assert action
+            assert len(proofs) == i+1
+        assert work.boxes == 0
+        kept = attempt(lambda: source_joint(model, vertex, edge))
+        assert source_joint(model, vertex, edge) is kept is not None and len(proofs) == 5 and work.boxes > 0
 
 
 def test_a_station_operation_proves_a_joint_once_and_charges_it_once(proofs):

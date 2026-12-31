@@ -1073,7 +1073,8 @@ def attempt(action, charged=lambda result: True):
     caches = "tight_x_cache", "chart_point_cache"
     for name in caches:
         setattr(own, name, ChainMap({}, getattr(work, name)))
-    counted, free = getattr(work, "counts_errors", False), True
+    from .plate_joint_memory import forget_since, remembered
+    counted, free, before = getattr(work, "counts_errors", False), True, remembered()
     token = CURRENT_WORK.set(own)
     try:
         try:
@@ -1087,6 +1088,7 @@ def attempt(action, charged=lambda result: True):
         failed = result is None or own.denied > 0
         free = failed or (free if counted else not charged(result))
     except BaseException:
+        forget_since(before)
         if counted:
             work.max_boxes -= spare - own.max_boxes + min(own.boxes, own.max_boxes)
         raise
@@ -1096,6 +1098,7 @@ def attempt(action, charged=lambda result: True):
     else:
         work.extra_boxes = getattr(work, "extra_boxes", 0) + extra
     if failed:
+        forget_since(before)
         return None
     if not free:
         work.boxes += own.boxes
