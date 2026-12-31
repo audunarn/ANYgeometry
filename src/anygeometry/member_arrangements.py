@@ -561,10 +561,20 @@ def _member_parameters(model, edge_id, parameter, selected):
     return tuple(sorted(values))
 
 
+def _straight(curve, tolerance):
+    """Whether an axis is straight, also one that is stored as a spline with its control points on a line."""
+    if type(curve) is BezierPath:
+        start, *others, end = np.asarray(curve.controls, dtype=float)
+        size = np.linalg.norm(end-start)
+        way = (end-start)/size if size else end-start
+        return all(0. <= (at := (point-start) @ way) <= size and np.linalg.norm(point-start-at*way) <= tolerance for point in others)
+    return type(curve) is LinePath
+
+
 def touching_ends(curve, domain, parts, tolerance):
     """The ends (0. or 1.) of a straight axis in the plane of a flat face that lie on its outline, but on none of its
     ``parts`` on the face: the axis only touches a side or a corner there, and has no crossing and no stretch."""
-    if type(curve) is not LinePath or type(domain.support) is not Plane:
+    if type(domain.support) is not Plane or not _straight(curve, tolerance):
         return ()
     # A parameter past the end of a side counts as its end; the place itself must be so near.
     return tuple(end for end in (0., 1.)
@@ -641,7 +651,7 @@ def only_touches(contact, curves, supports, check):
     if contact.face_id is None or len(contact.edge_ids) != 1:
         return False
     curve, support = curves[contact.edge_ids[0]], supports[contact.face_id]
-    return (type(curve) is LinePath and type(support) is Plane
+    return (type(support) is Plane and _straight(curve, contact.world_tolerance)
             and _support_roots(curve, support, contact.world_tolerance, check) is None)
 
 

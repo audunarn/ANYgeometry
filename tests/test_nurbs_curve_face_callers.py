@@ -946,7 +946,7 @@ MODULE_OTHERS = names("""
     nurbs_plane_arrangement.fragment_nurbs_plane nurbs_section_faces.chart_loop_area
     nurbs_sweep_chart.authored_query_uv
     nurbs_sweep_chart.chart_model nurbs_sweep_chart.install_sweep_chart plan_adoption.adopt_intersection_plan
-    flat_plates.flat_plate flat_plates.support_distance plate_fields.plate_fields
+    flat_plates.flat_plate plate_fields.plate_fields
     plane_section_plate.certify_trace_embedding plane_section_plate.fragment_plate plane_section_plate.loop_area
     plane_section_plate.plate_loops plane_section_plate.trace_cycles plane_section_plate.trace_in_plate
     plane_source_reference.planar_spline_controls

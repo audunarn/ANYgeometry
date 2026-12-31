@@ -6,8 +6,9 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 - **New:** `anygeometry.flat_plates.flat_plate(model, face_id)` measures how far points are from a flat plate
   (`nearest`), and where a straight line first comes onto one with straight sides and arcs (`first_contact`). It reads the outline itself: an arc or a spline counts as it is, and the
-  plate needs no stored plane and no face parameters. `project_to_face_many` is unchanged; it divides arcs into chords. Read-only; not in the package root.
-- **Fixed (missed joint):** a straight member that lies in the plane of a flat plate, and starts or ends exactly on a side or a corner of it without
+  plate needs no stored plane and no face parameters. `CurvedPlate(model, face_id)` does the same (`nearest`) for a face on any surface: never more than the distance from its sides, and without the slow
+  projection where a side, or on a cylinder or cone the foot of the perpendicular, decides. `project_to_face_many` is unchanged; it divides arcs into chords. Read-only; not in the package root.
+- **Fixed (missed joint):** a straight member (a line, or a spline with its control points on one) that lies in the plane of a flat plate, and starts or ends exactly on a side or a corner of it without
   running over it, is now attached to the plate (owner decision 339, 2026-12-31). It got no attachment and no message, while a member at an angle to
   the plate at the same place was attached. "Exactly" is the model's own length tolerance (1e-9 m unless the model sets another): an end farther off
   stays where it is, and no end is moved farther than that. Such an end gets the attachment that a member at an angle gets there, one for a sheet and

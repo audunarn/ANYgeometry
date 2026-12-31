@@ -517,6 +517,20 @@ def test_members_connected_one_at_a_time_get_a_common_junction():
     assert connect_these(model, *everything) == records and len(model.junctions) == count
 
 
+@pytest.mark.parametrize("seed", [0, 3])
+@pytest.mark.parametrize("kind", ["straight", "bowed"])
+def test_a_straight_member_that_is_stored_as_a_spline_is_attached(kind, seed):
+    """Its control points are on the line; a bowed one is not straight, and still out of scope."""
+    place, model = turn(seed), GeometryModel()
+    face = model.add_face(model.add_polyline(model.add_points([place(p) for p in ((0, 0, 0), (10, 0, 0), (10, 10, 0), (0, 10, 0))]), close=True))
+    a, b = (model.add_point(*place((x, 5, 0))) for x in (10, 15))
+    member = model.add_member([model.add_spline(a, (model.add_point(*place((12, 5 + (kind == "bowed"), 0))),), b)])
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    connect(model)
+    found = [(item.source_id, item.target_id) for item in model.attachments.values() if item.kind.value == "member_through_face"]
+    assert found == ([] if kind == "bowed" else [(member, face)]) and len(survey.contacts) == len(found)
+
+
 @pytest.mark.parametrize("gap", [2e-9, 5e-9, 9e-9])
 def test_a_brace_just_clear_of_a_corner_is_no_contact(gap):
     """The corner is within the parameter tolerance of a long side, but not within the length tolerance of the model."""
