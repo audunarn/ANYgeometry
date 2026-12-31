@@ -214,7 +214,20 @@ def test_a_deck_moved_by_a_millionth_is_not_clean():
     assert True not in answers
 
 
-def test_a_joint_that_is_not_declared_is_not_clean():
+def test_two_faces_with_a_common_edge_need_no_declaration():
+    """As for plates: a declaration says that three faces and more belong together."""
+    from anygeometry.joint_edges import query_joint_edge
+    model, _made, joint = sheet_and_wall(faces='ac', declared=False)
+    assert not query_joint_edge(model, joint).declared and strict_audit(model).clean
+    plates = GeometryModel()
+    v = [plates.add_point(*p) for p in ((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (1, 0, 1), (0, 0, 1))]
+    joint = plates.add_line(v[0], v[1])
+    for ring in (1, 2, 3, 0), (1, 4, 5, 0):
+        plates.add_sheet((plates.add_face([joint, *(plates.add_line(v[i], v[k]) for i, k in zip(ring, ring[1:]))]),))
+    assert not query_joint_edge(plates, joint).declared and strict_audit(plates).clean
+
+
+def test_a_joint_of_four_faces_that_is_not_declared_is_not_clean():
     model, _made, _joint = sheet_and_wall(declared=False)
     assert refused(model)
 
@@ -325,7 +338,52 @@ def test_a_vertex_beside_the_face_gets_an_answer():
         assert vertex_face(model, model.add_point(*point), made['a'], TOL) is answer
 
 
+def test_a_vertex_gets_an_answer_wherever_the_loop_of_the_face_starts():
+    on = Shared(SHEET)
+    p, q = ends(SHEET, parabola())
+    run = back(on.curve(parabola().for_support(SHEET), p, q))
+    rest = on.chain(p, (0., 0.), (1., 0.), q)
+    for loop in ([run, *rest], [*rest, run]):
+        face = on.face(loop)
+        for y, answer in (.3, None), (.9, True):
+            assert vertex_face(on.model, on.model.add_point(.5, y, 0.), face, TOL) is answer
+
+
+def test_two_segments_from_one_vertex_whose_other_ends_are_close_are_decided_as_before():
+    on = Builder(SHEET)
+    edges = [on.chain((0., 0.), tip)[0][0] for tip in ((0., 3e-9), (.4e-9, 3e-9))]
+    work = Work()
+    assert edge_edge(on.model, *edges, TOL, work) is True
+    assert work.boxes == 260
+
+
 # ------------------------------------------------------------------------------------------------- work, order and memory
+def test_two_curves_with_opposite_owners_cost_the_same_in_any_order():
+    """Between y = 1/4 and 3/4, a strip of the sheet and the tunnel's floor share both curves; the order of remembering is free."""
+    second = tunnel()
+    shapes = [next(c for c in (at_crossing(*pair, k) for k in (0, 1)) if (ends(SHEET, c)[0][1] < .5) is low)
+              for pair, low in (((SHEET, second), True), ((second, SHEET), False))]
+    model, faces, runs = GeometryModel(), [], []
+    for surface in SHEET, second:
+        on = Shared(surface, model)
+        places = [ends(surface, shape) for shape in shapes]
+        if not runs:
+            runs = [on.curve(shape.for_support(surface), *place)[0] for shape, place in zip(shapes, places)]
+        uses = [(run, model.edges[run].start == on.vertex(place[0])) for run, place in zip(runs, places)]
+        (a, b), (d, c) = places
+        faces.append(on.face([uses[0], *on.chain(b, c), back(uses[1]), *on.chain(d, a)]))
+    counts = set()
+    for order in runs, runs[::-1]:
+        work = Work()
+        work.memory = {}
+        with intersection_curve_operation():
+            for run in order:
+                shared.shared_curve(model, run, work.memory)
+            assert shell_faces(model, *faces, TOL, work) is True
+        counts.add((work.boxes, work.subdivisions))
+    assert len(counts) == 1
+
+
 def test_the_verdict_and_the_work_do_not_depend_on_what_was_remembered():
     model, made, _joint = sheet_and_wall()
     pairs = [(made[a], made[b]) for a in 'ab' for b in 'cd']+[(made['a'], made['b']), (made['c'], made['d'])]
@@ -346,7 +404,8 @@ def test_the_parallel_audit_gives_the_same_report():
     parallel = strict_audit_parallel(model, workers=2, min_candidates=1)
     parallel = getattr(parallel, 'report', parallel)
     assert serial.clean and parallel.clean
-    assert serial.metrics.boxes_examined == parallel.metrics.boxes_examined
+    first, second = ({k: v for k, v in report.to_dict().items() if k not in ('checksum', 'report_id')} for report in (serial, parallel))
+    assert first == second
 
 
 def test_a_budget_that_runs_out_refuses():
@@ -370,8 +429,8 @@ def polynomial(points):
 
 @pytest.mark.parametrize('seed', range(8))
 def test_points_closer_than_the_tolerance_are_within_the_certified_distance_of_the_curve(seed):
-    """z = f(x, y) and y = g(x, z). Where they cross at an angle a, points of the two that are 1 tolerance apart are up to
-    1 / (2 sin(a / 2)) tolerances from the curve: that is measured with own formulas at 400 points of the curve."""
+    """z = f(x, y) and y = g(x, z). Where they cross at an angle a, points of the one that are 1 tolerance from the other are
+    up to 1 / sin(a) tolerances from the curve: that is measured with own formulas at 400 points of the curve."""
     random = np.random.default_rng(seed)
     lean = random.uniform(-.8, .8)
     f = [[(i/2, j/2, .3*random.normal()) for j in range(3)] for i in range(3)]
@@ -393,7 +452,7 @@ def test_points_closer_than_the_tolerance_are_within_the_certified_distance_of_t
     ones = np.ones(400)
     first, second = (n/np.linalg.norm(n, axis=1)[:, None] for n in (np.stack([-fx, -fy, ones], 1), np.stack([-gx, ones, -gz], 1)))
     angle = np.arcsin(np.clip(np.linalg.norm(np.cross(first, second), axis=1), 0, 1))
-    far = (1/(2*np.sin(angle/2))).max()
+    far = (1/np.sin(angle)).max()
     if far > 7.5:
         assert bound is None
     else:

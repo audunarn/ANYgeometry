@@ -17,8 +17,8 @@ than 1 apart. Pairs of chart cells are halved until the hulls of each are farthe
    that a cell touches, ``s`` is large enough that no such step leaves the chart. Where ``h`` is not zero, the step for ``y = -t h`` with
    small ``t`` lowers ``|h|`` at the rate ``c = 1 - e (|L1| + |L2| + 2 s) > 0`` at least, over a way ``|Di di|`` of at most
    ``max|Li| + s``. By Ekeland's principle on the compact ``K`` there is a point with ``h = 0`` within ``r = (max|Li| + s)/c`` of ``(p, q)``,
-   measured by ``max |Di di|``: a point where ``|h| + (c/(max|Li| + s)) |.|`` is least from ``(p, q)`` on cannot have a step that lowers
-   it. The margin is longer than ``r`` in both charts, so the way does not end at it. In space the point is within ``(1 + e) r`` of both.
+   measured by ``max |Di di|``: a point where ``|h| + k |.|`` is least, with any ``k`` below ``c/(max|Li| + s)``, has ``h = 0``, as a step
+   would lower the sum (the code takes ``c`` smaller by 1e-6). The margin is longer than ``r`` in both charts, so the way does not end at it. In space the point is within ``(1 + e) r`` of both.
 2. *It is on the shared curves* (``_Joint.holds``). ``K`` is covered by boxes in which every common point within both charts is on a
    shared curve. They are the segments' boxes between their stations and somewhat past them (``Proof._over``), and own boxes around
    stations where these leave gaps (``Proof._station_boxes``).
@@ -31,7 +31,9 @@ that is outside the faces.
 of a shared curve, an edge of the face. The edge is farther than that from it (``_same_support_audit._apart``) but in departures from
 shared vertices: the edge and the curve leave along a separating direction, strictly monotone, within ``JOINT_BALL``.
 
-Everything is refused that is not certified. Work is charged as in ``_same_support_audit``.
+Everything is refused that is not certified. Work is charged as in ``_same_support_audit``. The boxes along a curve are made once in an
+audit, whole, also for a pair with little budget left: their number depends on the curve's segments only. Each pair that uses them is
+charged for them.
 """
 from __future__ import annotations
 
@@ -525,9 +527,11 @@ def curve_of(model, edge_id, memory):
 
 def ends_coincide(first, second, tolerance) -> bool:
     """Whether two edges, one of them shared or both on NURBS surfaces of their own, have different vertices at one place: refused at
-    once, as the boxes at such an end are slow and never decide."""
-    if not (isinstance(first, SharedCurve) or isinstance(second, SharedCurve) or getattr(first, 'surface', None) is not None
-            and getattr(second, 'surface', None) is not None):
+    once, as the boxes at such an end are slow and never decide. Two edges that are not shared curves may be so close within the
+    departure from a vertex that they have in common: that is left to the pair's own rule."""
+    if not (isinstance(first, SharedCurve) or isinstance(second, SharedCurve)) and (
+            getattr(first, 'surface', None) is None or getattr(second, 'surface', None) is None
+            or {first.start, first.end} & {second.start, second.end}):
         return False
     from .section_audit import _definitely_close
     return any(p != q and _definitely_close(first.model.vertices[p].position, second.model.vertices[q].position, tolerance)
@@ -735,11 +739,10 @@ def _near_the_joint(curves, face, box, tolerance, work):
     from ._same_support_audit import _cells, widened
     from .section_audit import _face_chart_box
     proofs = []
-    for _edge, curve in curves:
+    for _edge, curve in sorted(curves, key=lambda item: item[0]):       # not in the order in which they were remembered
         if curve.proof not in proofs:
             proofs.append(curve.proof)
     order = [made for _key, made in work.memory['proofs']]
-    proofs.sort(key=order.index)
     surfaces, numbers = proofs[0].surfaces, tuple(map(order.index, proofs))
     made = [_cells(surface, work)[0] for surface in surfaces]
     whole = ((0., 1.), (0., 1.))
