@@ -2180,6 +2180,12 @@ def test_what_is_on_a_wall_from_a_divided_edge_does_not_go_to_another_part_of_it
         assert dict(model.faces[wall.id].metadata) == {"thickness": 9}
     elif what == "group":
         assert model.resolve_ref(next(iter(model.groups["it"]))) == (wall,)
+    elif what == "sheet":
+        sheet, = (sheet for sheet in model.sheets.values() if sheet.name == "it")
+        assert [model.face_uses[use].face_id for use in sheet.face_use_ids] == [wall.id]
+    elif what == "member":
+        member, = model.members.values()
+        assert [model.sample_edge(model.member_edge_uses[use].edge_id, [.5])[0].tolist() for use in member.edge_use_ids] == [[8, 0, 2]]
 
 
 def test_an_edit_where_openings_cross_outside_the_plate_that_is_left():
@@ -2703,3 +2709,121 @@ def test_a_name_for_the_plate_holds_when_an_opening_goes_from_inside_to_across()
     for points, count in ((ACROSS, 2), (EDGE, 1), (ACROSS, 2), (INSIDE, 1)):
         assert redraw(model, sketch, points).success
         assert len(model.features.resolve(whole, model)) == count
+
+
+def four_corners(x0, y0, x1, y1):
+    return ((x0, y0), (x1, y0), (x1, y1), (x0, y1))
+
+
+def test_a_part_of_the_edge_that_goes_from_one_opening_to_the_next():
+    """Review round 17, finding 1: the border between two notches that touch moves a little, and with it a piece of the edge."""
+    model, (left, right, other) = box_cuts(((2, -1, 4, 2), (4, -1, 6, 3), (7, -1, 9, 1)))
+    for x in (3, 5):
+        model.tag(edge_there(model, (x, 0)), "watch")
+    model = reload(model)
+    for sketch, outline in ((left, four_corners(2, -1, 4.1, 2)), (right, four_corners(4.1, -1, 6, 3))):
+        parameters = model.features.get(sketch.feature_id).parameters
+        model.features.update(sketch.feature_id, parameters=dict(parameters) | {"points": {str(i): p for i, p in enumerate(outline)}})
+    refused(model, other, four_corners(7, .5, 9, 1.5), "it is not certain")
+
+
+@pytest.mark.parametrize("later", ["nothing", "hole in another plate"])
+def test_a_hole_by_hand_in_a_copy_is_not_filled(later):
+    """Review round 17, finding 2: whatever features come after the copy."""
+    from anygeometry.operations import punch_hole
+    model, sketch, copy = plates_with_a_copy("features", "copy")
+    if later != "nothing":
+        other, _points = far_plate(model)
+        model.features.append("geometry.trim_hole", inputs={"face": (FeatureOutputRef(other.feature_id, "face", "face"),)},
+                              parameters={"centre": [35, 5, 0], "radius": .5})
+        assert model.regenerate_features().success
+    face, = copied_faces(model, copy)
+    punch_hole(model, face, (7, 57, 40), .5)
+    refused(model, sketch, DEEPER, "without a feature")
+
+
+@pytest.mark.parametrize("over", [False, True])
+def test_a_cut_gets_another_sketch_and_the_old_one_is_deleted(over):
+    """Review round 17, finding 3."""
+    model, *_rest, base = authored(((8, 5), (9, 5), (9, 6), (8, 6)))
+    old, cut = second_cut(model, FeatureOutputRef(base.feature_id, "face", "face"), four_corners(2, -1 if over else 2, 4, 3))
+    points = {str(i): p for i, p in enumerate(four_corners(6, -1 if over else 2, 8, 3))}
+    new = model.features.append(old.kind, parameters=dict(old.parameters) | {"points": points})
+    model.features.move(new.feature_id, len(model.features.records)-2)
+    record = model.features.get(cut.feature_id)
+    model.features.update(cut.feature_id, inputs=dict(record.inputs) | {"profile": tuple(
+        FeatureOutputRef(new.feature_id, ref.output_key, ref.kind) for ref in record.inputs["profile"])},
+        parameters=dict(record.parameters) | {"sketch_feature_id": new.feature_id})
+    model.features.remove(old.feature_id)
+    model = reload(model)
+    report = model.regenerate_features()
+    assert report.success, report.diagnostic
+    piece, = now(model, cut)
+    assert area(model, piece) == pytest.approx(100-1-(6 if over else 2))
+
+
+def test_a_plate_with_stiffeners_that_are_attached_to_it():
+    """The cut divides the attachments of the stiffeners that it crosses, which is no change by hand."""
+    from anygeometry.structural import AttachmentKind, ParameterRange
+    model, face = plate()
+    for y in (.5, 5):
+        v = model.add_points(((0, y, 0), (10, y, 0)))
+        stiffener = model.add_member((model.add_line(*v),), name=f"stiffener {y}")
+        model.add_attachment(stiffener, AttachmentKind.MEMBER_ON_FACE, "face", face, ParameterRange(0, 1),
+                             (ParameterRange(0, 1), ParameterRange.point(y/10)))
+    model.features.capture_baseline(model)
+    sketch, _cut = second_cut(model, EntityRef("face", face), four_corners(2, -1, 4, 1))
+    report = model.regenerate_features()
+    assert report.success, report.diagnostic
+    assert redraw(model, sketch, four_corners(2, -1, 5, 2)).success
+    assert sum(areas_of(model)) == pytest.approx(94)
+    assert {item.member_id for item in model.attachments.values()} == set(model.members)
+
+
+@pytest.mark.parametrize("copied", [False, True])
+def test_a_corner_that_is_moved_by_hand_in_a_plate_beside_the_cut(copied):
+    """The plate is made of that point, also when it is made again, and keeps the change; a copy of it would move too, and is refused."""
+    model, sketch, copy = plates_with_a_copy("features", "copy", of="web")
+    if not copied:
+        model.features.remove(copy.feature_id)
+        assert model.regenerate_features().success
+    corner, = (point for point in model.vertices if np.allclose(model.vertex_position(point), (10, 0, -3)))
+    model.move_point(corner, 10, 0, -4)
+    if copied:
+        refused(model, sketch, DEEPER, "without a feature")
+        return
+    model = reload(model)
+    report = redraw(model, sketch, DEEPER)
+    assert report.success, report.diagnostic
+    assert np.allclose(model.vertex_position(corner), (10, 0, -4)) and any(
+        corner in (model.edges[use.edge].start, model.edges[use.edge].end) for face in model.faces.values() for use in face.loop)
+
+
+def test_only_a_model_with_a_cut_over_an_edge_remembers_what_the_features_have_made():
+    from anygeometry._cut_lineage import BEFORE, SHAPES
+    model, _face, sketch, cut = features(INSIDE)
+    assert model.regenerate_features().success
+    for outline, kept in ((EDGE, True), (ACROSS, True), (INSIDE, False)):
+        model = reload(model)
+        assert redraw(model, sketch, outline).success
+        parameters = model.features.get(cut.feature_id).parameters
+        assert (SHAPES in parameters) == kept and BEFORE not in parameters
+
+
+def test_a_feature_is_deleted_and_the_opening_goes_over_the_edge_in_one_edit():
+    """The features are run again as they were before both, and nothing was changed by hand."""
+    from anygeometry.operations import punch_hole
+    model, *_rest, base = authored(((8, 5), (9, 5), (9, 6), (8, 6)))
+    sketch, cut = second_cut(model, FeatureOutputRef(base.feature_id, "face", "face"), INSIDE)
+    other, _points = far_plate(model)
+    assert model.regenerate_features().success
+    for by_hand in (True, False):
+        edited = reload(model)
+        if by_hand:
+            punch_hole(edited, now(edited, cut)[0], (1, 9, 0), .3)
+        edited.features.remove(other.feature_id)
+        edited.features.update(sketch.feature_id, parameters=dict(edited.features.get(sketch.feature_id).parameters) | {
+            "points": {str(i): p for i, p in enumerate(EDGE)}})
+        edited = reload(edited)
+        report = edited.regenerate_features()
+        assert report.success != by_hand and (not by_hand or "without a feature" in report.diagnostic), report.diagnostic
