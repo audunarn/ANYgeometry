@@ -7,7 +7,7 @@ import math
 import numpy as np
 import pytest
 
-from anygeometry import (GeometryModel, IntersectionBatchPolicy, IntersectionReuse, apply_intersections, plan_intersections,
+from anygeometry import (AttachmentStationMismatch, GeometryModel, IntersectionBatchPolicy, IntersectionReuse, apply_intersections, plan_intersections,
                          survey_intersections)
 from anygeometry.entities import EntityRef, OrientedEdge
 from anygeometry.intersections import apply_imprint, plan_imprint
@@ -247,3 +247,24 @@ def test_a_member_with_a_point_on_the_corner_has_one_contact_there():
     connect(model)
     item, = model.attachments.values()
     assert (item.source_id, item.target_id, item.member_range.start) == (member, deck, .5)
+
+
+def test_a_bent_member_has_one_contact_where_both_its_edges_meet_the_side():
+    model, (deck,), (member,), _place = build([DECK], [[(10, 5, 5), (10, 5, 0), (15, 5, 0)]])
+    plan = plan_intersections(model, operands(model), policy=POLICY)
+    contact, = [item for item in plan.contacts if item.face_id is not None]
+    assert contact.face_id == deck and contact.member_parameters == ((member, .5),)
+    assert [item.face_id for item in survey_intersections(model, operands(model), policy=POLICY).contacts] == [deck]
+    connect(model)
+    assert len(model.attachments) == 1
+
+
+@pytest.mark.parametrize("other", [(10, 2, 0), (6, 2, 3)])
+def test_a_place_past_the_stored_axes_is_refused_by_name_as_for_a_column(other):
+    """``add_plate`` stores the parallelogram of three corners; it does not reach (6, 2, 0) of this tapered plate."""
+    model = GeometryModel()
+    deck = model.add_plate(model.add_points([(0, 0, 0), (4, 0, 0), (8, 4, 0), (0, 4, 0)]))
+    member = model.add_member([model.add_line(*model.add_points([(6, 2, 0), other]))])
+    with pytest.raises(AttachmentStationMismatch, match=rf"member {member} station \(6.0, 2.0, 0.0\) on face {deck} lies outside"):
+        connect(model)
+    assert not model.attachments

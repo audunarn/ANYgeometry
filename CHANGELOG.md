@@ -6,14 +6,17 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 - **Fixed (missed joint):** a straight member that lies in the plane of a flat plate, and starts or ends exactly on a side or a corner of it without
   running over it, is now attached to the plate (owner decision 339, 2026-12-31). It got no attachment and no message, while a member at an angle to
-  the plate at the same place was attached. "Exactly" is the model's own length tolerance: an end 5 nanometres off stays where it is, and no end
-  is moved farther than 1e-9 m. Such an end gets a `MEMBER_THROUGH_FACE` attachment and a junction for every selected plate it touches, the side gets a vertex there,
-  and an end with a point of its own on a corner and the corner become one point. The survey lists the same contacts. **Changed results** also at such a
-  place: a joint of three or more members can now include the member in the plane; a member at an angle and one in the plane, each with
-  an end point of its own there, are attached to each other as well; connecting pair by pair can attach a member
-  that runs over one plate up to a shared side to the plate on the other side too, as plates without a stored plane had it. A few models that ended in the error
-  `no vertex N` are now answered. **Same as before:** a member that runs over the plate, or over one joined to it, up to that place; curved members and curved plates; a member
-  whose edge goes on past a corner that it only touches; plans with the experimental source stations.
+  the plate at the same place was attached. "Exactly" is the model's own length tolerance: an end 5 nanometres off stays where it is, and no end is
+  moved farther than 1e-9 m. Such an end gets the attachment that a member at an angle gets there, one for a sheet and one for every plate without a
+  sheet, and a junction; the side gets a vertex there, and an end with a point of its own on a corner and the corner become one point. The survey
+  lists the same contacts. **Changed results** also at such a place: a joint of three or more members can now include the member in the plane; a
+  member at an angle and one in the plane, each with an end point of its own there, are attached to each other as well; connecting pair by pair can
+  attach a member that runs over one plate up to a shared side to the plate on the other side too, as plates without a stored plane had it. A few
+  models that ended in the error `no vertex N` are now answered. **Same as before:** a member that runs over the plate, or over one joined to it, up
+  to that place; in a folded sheet, a member that meets another plate of the sheet at an angle there; curved members and curved plates; a member whose
+  edge goes on past a corner that it only touches; plans with the experimental source stations. **Refused:** where the stored axes of the plate do not
+  reach the place (a tapered plate from `add_plate`, a SAT plate with unit axes), the plan cannot be applied and ends in `AttachmentStationMismatch`,
+  which names the member and the place, as for a member at an angle there. The member was left loose before.
 - **Fixed (wrong answer, missed joint):** short joints along an arc. A plate that dips a little past the end of a cylinder or cone wall, or whose
   side pokes a little through it, touches it along a short arc, and a member or a seam can end close to another cut. `apply_intersections` could
   leave wall and plate without a common edge there, or the wall loose from its neighbour on the rim, without a message (seen from 0.1 to 142 mm on

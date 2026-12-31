@@ -554,7 +554,8 @@ def _member_contacts(model, axes, domains, corners, outlines, boxes, lengths, be
             except _REFUSALS as error:
                 for member in owners:
                     refuse(error, ("member", member), ("face", face))
-    runs, done = member_runs(on_outline, traces) if touching else {}, set()
+    runs = member_runs(on_outline, traces) if touching else {}
+    done = {(contact.face_id, *item) for contact in contacts for item in contact.member_parameters} if touching else set()
     for item in touching:
         owners = axes[item[0]][0]
         try:

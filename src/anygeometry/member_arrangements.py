@@ -584,8 +584,8 @@ def member_runs(on_outline, traces):
 
 
 def touching_contacts(model, touching, runs, domains, traces, points, selected, check, done):
-    """A contact for each of ``touching``, the (edge, curve, face, end, tolerance) of :func:`touching_ends`; one for the
-    two edges of a member that meet there.
+    """A contact for each of ``touching``, the (edge, curve, face, end, tolerance) of :func:`touching_ends`; none for a
+    second edge of a member that meets the first there.
 
     None for a member that runs up to that place on this face, or on one that is joined to it there: that run connects
     it. ``runs`` are the :func:`member_runs`, ``done`` the set of those that have their contact. The tolerance is not more than the model's own length: a member end is not moved farther than that.
@@ -826,11 +826,13 @@ def plan_member_arrangements(model, selected, domains, traces, points, check, *,
                         shared_endpoint_contacts[key] = len(contacts),len(points[face_id])
                     contacts.append(contact)
                     points[face_id].append(point)
-    for contact in touching_contacts(model, touching, member_runs(on_outline, traces) if touching else {}, domains, traces,
-                                     points, selected, check, set()):
-        contacts.append(contact)
-        points[contact.face_id].append(ArrangementPoint(
-            contact.position, tuple(sorted({member for member, _value in contact.member_parameters}))))
+    if touching:
+        done = {(contact.face_id, *item) for contact in contacts for item in contact.member_parameters}
+        for contact in touching_contacts(model, touching, member_runs(on_outline, traces), domains, traces, points,
+                                         selected, check, done):
+            contacts.append(contact)
+            points[contact.face_id].append(ArrangementPoint(
+                contact.position, tuple(sorted({member for member, _value in contact.member_parameters}))))
     axis_table = (_BoxTable.of(bounds[edge_id] for edge_id in edge_ids)
                   if skipped is not None and include_axis_axis else None)
     if axis_table is not None:
