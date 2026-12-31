@@ -353,6 +353,29 @@ class CurvedPlate:
             return self._wall_feet(points, -np.inf, np.inf)[1]
         return self._chart(points)[3] if isinstance(surface, (Cylinder, Cone)) else np.zeros(len(points))
 
+    def off_line(self, start, end):
+        """Whether a straight line stays off the cylinder or cone, however far that goes on, by more than the length tolerance.
+
+        False where that is not known. Along the line, the square of its distance from the axis less that of the radius there is a
+        quadratic function; without a zero the line is on one side."""
+        surface = self._surface
+        if not isinstance(surface, (Cylinder, Cone)):
+            return False
+        ends = np.array([start, end], dtype=float) - surface.origin
+        heights = ends @ surface.axis
+        across = np.column_stack([ends @ surface.radial_direction, ends @ np.cross(surface.axis, surface.radial_direction)])
+        first, slope = ((surface.radius, 0.0) if isinstance(surface, Cylinder)
+                        else (surface.radius_start, (surface.radius_end - surface.radius_start) / surface.height))
+        radii = first + slope * heights
+        if radii.min() <= 0.0:
+            return False
+        way, change = across[1] - across[0], radii[1] - radii[0]
+        square, linear = way @ way - change ** 2, across[0] @ way - radii[0] * change
+        places = [0.0, 1.0] + ([-linear / square] if square and 0.0 < -linear / square < 1.0 else [])
+        values = np.array([np.sum((across[0] + at * way) ** 2) - (radii[0] + at * change) ** 2 for at in places])
+        least = np.abs(values).min() / (np.linalg.norm(across, axis=1).max() + radii.max()) / math.hypot(1.0, slope)
+        return bool((values > 0).all() or (values < 0).all()) and least > 2.0 * self._model.tolerance.length
+
     def nearest(self, points):
         """The nearest points of the face to ``points``, and the distances."""
         if self._plate is not None:

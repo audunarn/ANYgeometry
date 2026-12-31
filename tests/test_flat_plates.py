@@ -479,6 +479,7 @@ def test_a_narrow_panel_of_a_slanted_wall_gives_the_nearest_place():
         try:
             plate = CurvedPlate(model, model.add_face([rim(p, q, bottom), model.add_line(q, r), rim(s, r, top), model.add_line(s, p)], surface=wall))
         except GeometryError:
+            assert points is None                                  # the first panel is the one that was wrong
             continue
         if points is None:
             points = profile(random.uniform(low, high, 6)) + np.outer(random.uniform(bottom, top, 6), way) + random.normal(size=(6, 3)) * [[.01], [.01], [.3], [.3], [2], [2]]
@@ -496,6 +497,29 @@ def test_a_narrow_panel_of_a_slanted_wall_gives_the_nearest_place():
             assert plate.nearest(point)[1][0] == pytest.approx(best, abs=1e-8) and plate.at_least(point)[0] <= best + 1e-9
             checked += 1
     assert checked > 50
+
+
+def test_a_line_that_stays_off_a_cylinder_or_cone():
+    random, off = np.random.default_rng(4), 0
+    for surface in (Cylinder((1, 2, 3), (0, 0, 1), (1, 0, 0), 5.0, 6.0, 0.0, 1.5), Cone((1, 2, 3), (0, 0, 1), (1, 0, 0), 5.0, 3.0, 6.0, 0.0, 1.5)):
+        model = GeometryModel()
+        corners = model.add_points([tuple(surface.evaluate(*uv)) for uv in ((0, 0), (1, 0), (1, 1), (0, 1))])
+        a, b, c, d = corners
+        middle = [model.add_point(*surface.evaluate(.5, v)) for v in (0, 1)]
+        plate = CurvedPlate(model, model.add_face([model.add_arc(a, middle[0], b), model.add_line(b, c), model.add_arc(c, middle[1], d), model.add_line(d, a)],
+                                                  surface=surface))
+        for number in range(400):
+            ends = np.array([surface.evaluate(*random.uniform(0, 1, 2)) for _ in range(2)])
+            ends = ends + random.choice([0, 2e-9, 2e-5, .1, 3]) * random.normal(size=(2, 3)) if number % 2 else np.array(
+                [surface.evaluate(.3, v) for v in (.1, .9)]) + random.choice([-1, 1]) * random.choice([5e-10, 2e-5]) * np.array((math.cos(.45), math.sin(.45), 0))
+            places = ends[0] + np.linspace(0, 1, 2001)[:, None] * (ends[1] - ends[0])
+            distances, sides = plate._chart(places)[3], np.sign(np.hypot(*(places - surface.origin)[:, :2].T) - plate._chart(places)[4])
+            if plate.off_line(*ends):
+                off += 1
+                assert distances.min() > plate._model.tolerance.length and len(set(sides)) == 1
+            else:
+                assert distances.min() < 1e-2                      # near it, or through it
+    assert off > 200
 
 
 def test_other_openings_are_not_measured(monkeypatch):

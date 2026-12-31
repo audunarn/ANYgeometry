@@ -139,10 +139,10 @@ def declare_member_contacts(model,contacts,check,*,sheet_target_ids=(), intent=C
                         and any(np.linalg.norm(model.face_point(other,*uv)-position)<=tolerance for other in on if other in faces))
             except GeometryError:
                 return False
-        kind,target,targets=((AttachmentKind.MEMBER_ENDPOINT_ON_SHEET,AttachmentTargetKind.SHEET,{sheet}) if sheet in sheet_target_ids
-                             else (AttachmentKind.MEMBER_THROUGH_FACE,AttachmentTargetKind.FACE,faces))
+        kinds,target,targets=(((AttachmentKind.MEMBER_ENDPOINT_ON_SHEET,AttachmentKind.MEMBER_CROSS_SHEET),AttachmentTargetKind.SHEET,{sheet})
+                              if sheet in sheet_target_ids else ((AttachmentKind.MEMBER_THROUGH_FACE,),AttachmentTargetKind.FACE,faces))
         return next((item.id for item in map(model.attachments.get,sorted(model._member_attachments.get(member,())))
-                     if item.kind is kind and item.target_kind is target and item.target_id in targets and item.connection_intent==intent
+                     if item.kind in kinds and item.target_kind is target and item.target_id in targets and item.connection_intent==intent
                      and item.member_range is not None and there(item)),None)
 
     def touch(vertex,contact,attached):

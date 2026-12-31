@@ -467,6 +467,26 @@ def test_a_member_turned_into_the_plane_keeps_its_record_to_the_sheet(round_wall
         assert before == (1, 1) and (len(model.attachments), len(model.junctions)) == ((2, 2) if round_wall and deck_first else (1, 1))
 
 
+@pytest.mark.parametrize("as_sheet", [False, True])
+@pytest.mark.parametrize("points", [[(13, 2.25), (10, 4.25), (15, 6.25)], [(10, 4.25), (15, 6.25)]])
+def test_a_brace_with_a_bend_on_the_side_keeps_its_record(points, as_sheet):
+    """It was attached while its tips were off the plane; the station of a bend is inside the member."""
+    model = GeometryModel()
+    face = model.add_face(model.add_polyline(model.add_points([(0, 0, 0), (10, 0, 0), (10, 10, 0), (0, 10, 0)]), close=True))
+    sheet = model.add_sheet([face])
+    heights = [0 if x == 10 else 2 * (-1) ** number for number, (x, _y) in enumerate(points)]
+    made = model.add_points([(x, y, z) for (x, y), z in zip(points, heights)])
+    member = model.add_member([model.add_line(a, b) for a, b in zip(made, made[1:])])
+    handles = [("sheet", sheet) if as_sheet else ("face", face), ("member", member)]
+    connect_these(model, *handles)
+    assert (len(model.attachments), len(model.junctions)) == (1, 1)
+    for vertex, (x, y) in zip(made, points):
+        model.move_point(vertex, x, y, 0)
+    for _ in range(2):
+        connect_these(model, *handles)
+        assert (len(model.attachments), len(model.junctions)) == (1, 1)
+
+
 def test_a_record_that_no_longer_fits_the_plate_is_made_again():
     """A post on a plate's side, then the plate is made longer and a beam in its plane is added at the same place."""
     model = GeometryModel()
