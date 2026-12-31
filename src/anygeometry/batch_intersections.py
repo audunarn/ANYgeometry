@@ -5147,6 +5147,7 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
         from . import r3_source_stations as r3
         exact_identity=r3.enabled()
         generated_stations={}
+        merged_into={}
         def merge_existing_vertex(duplicate, chosen):
             vertex_sources[chosen].update(vertex_sources.get(duplicate, ()))
             prior_definitions = {}
@@ -5155,6 +5156,7 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
                 prior_definitions = {edge: _edge_ancestry_definition(model, edge)
                     for edge in model.edges_using_vertex(duplicate)}
             _merge_vertex(model, duplicate, chosen)
+            merged_into[duplicate] = chosen
             if _edge_preimage_draft is not None:
                 from .edge_subcurve_preimages import _rebind_edge_subcurve_incidence
                 _rebind_edge_subcurve_incidence(_edge_preimage_draft, prior_definitions, model=model)
@@ -5514,6 +5516,11 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
                 member_contacts.append((contact,exact_vertex))
             else:
                 member_contacts.append((contact,vertex(np.asarray(contact.position), sources)))
+        # A later contact at the same place can merge the vertex of an earlier one.
+        for row, (contact, station) in enumerate(member_contacts):
+            while station not in model.vertices and station in merged_into:
+                station = merged_into[station]
+            member_contacts[row] = (contact, station)
         _canonicalize_member_edges(model, edge_curves, plan.axes, joint_ids, check)
         # A later physical trace can coincide with a previously artificial
         # seam. Reconcile after all faces and member edges are canonicalized:

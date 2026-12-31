@@ -7,8 +7,8 @@ import math
 import numpy as np
 import pytest
 
-from anygeometry import (AttachmentStationMismatch, GeometryModel, IntersectionBatchPolicy, IntersectionReuse, apply_intersections, plan_intersections,
-                         survey_intersections)
+from anygeometry import (AttachmentStationMismatch, GeometryError, GeometryModel, IntersectionBatchPolicy, IntersectionReuse, apply_intersections,
+                         plan_intersections, survey_intersections)
 from anygeometry.entities import EntityRef, OrientedEdge
 from anygeometry.intersections import apply_imprint, plan_imprint
 from anygeometry.surfaces import Plane
@@ -259,15 +259,58 @@ def test_a_bent_member_has_one_contact_where_both_its_edges_meet_the_side():
     assert len(model.attachments) == 1
 
 
-@pytest.mark.parametrize("other", [(10, 2, 0), (6, 2, 3)])
-def test_a_place_past_the_stored_axes_is_refused_by_name_as_for_a_column(other):
-    """``add_plate`` stores the parallelogram of three corners; it does not reach (6, 2, 0) of this tapered plate."""
+def plate_without_parameters(kind):
+    """Plates whose side through (6, 2, 0) has no parameters: past the axes that ``add_plate`` takes from three corners,
+    and a triangle drawn from its lines."""
     model = GeometryModel()
-    deck = model.add_plate(model.add_points([(0, 0, 0), (4, 0, 0), (8, 4, 0), (0, 4, 0)]))
-    member = model.add_member([model.add_line(*model.add_points([(6, 2, 0), other]))])
-    with pytest.raises(AttachmentStationMismatch, match=rf"member {member} station \(6.0, 2.0, 0.0\) on face {deck} lies outside"):
+    if kind == "tapered":
+        return model, model.add_plate(model.add_points([(0, 0, 0), (4, 0, 0), (8, 4, 0), (0, 4, 0)]))
+    a, b, c = model.add_points([(4, 0, 0), (8, 4, 0), (0, 4, 0)])
+    return model, model.add_face([model.add_line(a, b), model.add_line(b, c), model.add_line(c, a)])
+
+
+@pytest.mark.parametrize("kind", ["tapered", "triangle"])
+@pytest.mark.parametrize("sheet", [False, True])
+def test_where_no_parameters_can_be_stored_the_common_point_is_the_joint(kind, sheet):
+    model, deck = plate_without_parameters(kind)
+    if sheet:
+        model.add_sheet([deck])
+    member = model.add_member([model.add_line(*model.add_points([(6, 2, 0), (10, 2, 0)]))])
+    connect(model)
+    start = model.edges[model.member_edge_uses[model.members[member].edge_use_ids[0]].edge_id].start
+    assert start in outline(model, deck) and model.vertex_position(start) == pytest.approx((6, 2, 0), abs=1e-9)
+    assert not model.attachments and not model.junctions
+    connect(model)                                                                          # and again: nothing more
+    assert not model.attachments and start in outline(model, deck)
+
+
+@pytest.mark.parametrize("kind, error", [("tapered", AttachmentStationMismatch), ("triangle", GeometryError)])
+def test_a_column_at_such_a_place_is_refused_as_before(kind, error):
+    model, _deck = plate_without_parameters(kind)
+    model.add_member([model.add_line(*model.add_points([(6, 2, 0), (6, 2, 3)]))])
+    with pytest.raises(error):
         connect(model)
-    assert not model.attachments
+
+
+def test_two_members_and_two_plates_that_are_not_joined():
+    """Each member is in the plane of one plate; the place of the first contact is merged by a later one."""
+    model, faces, members, _place = build([[(0, 0, 0), (10, 0, 0), (10, 10, 0), (0, 10, 0)]], [[(0, 0, 0), (0, 0, -5)], [(0, 0, 0), (0, -5, 0)]])
+    ring = model.add_points([(0, 0, 0), (10, 0, 0), (10, 0, 10), (0, 0, 10)])
+    faces.append(model.add_face([model.add_line(a, b) for a, b in zip(ring, ring[1:] + ring[:1])], surface=Plane((0, 0, 0), (10, 0, 0), (0, 0, 10))))
+    policy = replace(POLICY, face_connections=False, member_connections=False)
+    apply_intersections(model, plan_intersections(model, operands(model), policy=policy), policy=policy)
+    assert {(item.source_id, item.target_id) for item in model.attachments.values() if item.target_kind.value == "face"} == {
+        (member, face) for member in members for face in faces}
+
+
+def test_the_station_on_an_opening_of_a_notched_plate_names_the_place():
+    ring = [(0, 0, 0), (10, 0, 0), (10, 10, 0), (7, 10, 0), (7, 6, 0), (3, 6, 0), (3, 10, 0), (0, 10, 0)]
+    model, (deck,), (member,), _place = build([ring], [[(7.15, 8, 0), (8, 8, 0)]], stored=False,
+                                              hole=[(7.15, 7.5, 0), (9, 7.5, 0), (9, 8.5, 0), (7.15, 8.5, 0)])
+    connect(model)
+    item, = model.attachments.values()
+    assert (item.source_id, item.target_id) == (member, deck)
+    assert model.face_point(deck, *(span.start for span in item.target_parameters)) == pytest.approx((7.15, 8, 0), abs=1e-9)
 
 
 @pytest.mark.parametrize("seed", [0, 3])

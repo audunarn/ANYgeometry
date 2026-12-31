@@ -4,7 +4,7 @@ from .entities import EntityRef
 from .structural import (AttachmentKind, AttachmentTargetKind, AttachmentEvidence,
     ConnectionIntent, JunctionKind, JunctionMemberUse, ParameterRange, Orientation)
 from .errors import GeometryError
-from .attachment_stations import _chart, outline_station, require_route_station
+from .attachment_stations import outline_station, require_route_station
 
 
 def _member_point(model,member_id,parameter):
@@ -60,6 +60,8 @@ def declare_member_contacts(model,contacts,check,*,sheet_target_ids=(), intent=C
         for face in order:
             for use in model._face_structural_uses.get(face,()):
                 selected.setdefault(model.face_uses[use].sheet_id,face)
+        only_touched={face for face in faces if all(
+            only for only,faces_ in map(touched,meeting[vertex]) if face in faces_)}
         attachments=[]
         # A bend in one continuous axis is topology, not a structural joint.
         if len({member for member,_parameter in parameters}) == 1 and not faces:
@@ -83,11 +85,18 @@ def declare_member_contacts(model,contacts,check,*,sheet_target_ids=(), intent=C
                     uv, chart_residual = certified_angular_attachment_station(model, face, position, tolerance)
                     target_residual = max(residual, chart_residual)
                 else:
-                    uv=model.face_local_uv(face,position)
-                    if _chart(model,face) is None and any(
-                            only and face in faces_ for only,faces_ in map(touched,meeting[vertex])):
-                        uv=outline_station(model,face,position,uv,tolerance,member_id=member)
-                    require_route_station(model,face,position,uv,tolerance,member_id=member)
+                    if face in only_touched:
+                        # The shared vertex is the joint; without parameters there is no record of it.
+                        others=[other for other in order if other!=face and other in only_touched and any(
+                            model.face_uses[use].sheet_id==sheet for use in model._face_structural_uses.get(other,()))]
+                        face,uv=next(((option,uv) for option in (face,*others)
+                                      if (uv:=outline_station(model,option,position,tolerance)) is not None),(face,None))
+                        if uv is None:
+                            sheets.discard(sheet)
+                            continue
+                    else:
+                        uv=model.face_local_uv(face,position)
+                        require_route_station(model,face,position,uv,tolerance,member_id=member)
                 sheet_target=sheet in sheet_target_ids
                 at_endpoint=parameter in (0.,1.)
                 kind=(AttachmentKind.MEMBER_ENDPOINT_ON_SHEET if at_endpoint
