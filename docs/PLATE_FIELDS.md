@@ -14,6 +14,7 @@ for field in found.fields:
     field.cells                       # ((face, cell number), ...)
     field.shape, field.length, field.width, field.radius
     field.axial_length, field.arc_width, field.angle, field.axis       # of a curved rectangle
+    field.side_lengths, field.ends    # of a curved strip, with arc_width, angle and axis
     field.sides                       # straight sides, or curved lines, with their lines, length and ends
     field.loops                       # the outline, then the openings
     field.inside, field.contacts      # lines and points where something ends inside
@@ -71,11 +72,43 @@ A field on one cylinder with two straight sides along the axis and two arcs acro
   other curves (the general lines between two curved surfaces, and curves in the parameters of a surface) do not count.
   A bow within the place tolerance does not count, as on a flat plate. A spline is judged by its control points, not by points on it.
 - **Nearly flat.** The surface decides: a plate on a cylinder is curved however shallow it is, and a plate on a plane never is.
-- **Not a curved rectangle:** cones, slanted ends, steps, openings, bands all round the axis, and fields with a doubt. The shape is
-  `curved` as before, or `unknown` where the outline is not known, and the four numbers are `None`.
+- **Not a curved rectangle:** cones, steps, openings, bands all round the axis, and fields with a doubt. The shape is
+  `curved` as before, or `unknown` where the outline is not known, and the numbers are `None`. With slanted ends it is a `curved strip`.
 - **Which plates are joined** is for the planner to allow: it refuses many pairs of plates of one cylinder that are stored in different ways.
 
-A program that asks for `shape == "curved"` to find curved fields must also accept `"curved rectangle"`, or ask for `field.curved`.
+A program that asks for `shape == "curved"` to find curved fields must also accept `"curved rectangle"` and `"curved strip"`, or ask for
+`field.curved`.
+
+## Curved strips: panels with slanted ends
+
+A field on one cylinder with two straight sides along the axis, and ends that are cut in any other way, has the shape `curved strip`. A panel
+of a pipe with a mitre is one.
+
+| | |
+|---|---|
+| `arc_width`, `angle` | as for a curved rectangle |
+| `axis` | a point of the axis, halfway between the lowest and the highest place of the field, and a unit direction |
+| `side_lengths` | the lengths of the two straight sides |
+| `ends` | for each end its least and its greatest position along the axis, in metres from the point of `axis` in its direction |
+| `axial_length`, `length`, `width` | `None` |
+
+```python
+(low, below), (above, high) = field.ends                 # the first end is the one that the direction comes from
+high - low                                               # the greatest length of the panel, from end to end
+above - below                                            # the part that is square at both ends; 0 or less where they overlap
+```
+
+- **The order of `side_lengths`, and which way the axis points, have no meaning of their own.** `ends` goes with the direction of the axis.
+- **The whole end counts**, not only its corners: an end can be highest in its middle. The two positions are certain to hold the end, and are at most the place
+  tolerance of its plate (1e-8 m by default) too wide.
+- **Which ends.** Circles, ellipses (every flat cut), conic spans and splines, in any number of pieces, that go one way round the axis. The general line where two curved shells
+  meet does not count, so a panel of a column at a brace stays `curved`.
+- **Ends that overlap along the axis**, so that the upper one begins below the top of the other, get numbers only when it is certain that they do not meet:
+  at every angle more than a place apart along the axis. Where that is not shown the field stays `curved`. A gap below about a thousandth of the size of the ends may not be shown.
+- **A piece that is almost along the axis** is neither a side nor an end: a side is within 1e-7 radians of it, and a piece of an end goes round by at least a hundredth
+  of its rise, from end to end. Between the two the field stays `curved`.
+- **Beside the curved rectangle.** A field is a curved rectangle wherever it can be. With ends that lean by a little more than 1e-7 it is a strip with the same numbers but for that lean, so
+  one rule can serve both. Doubts, openings, steps, cones and bands give no numbers here either.
 
 ## Rectangles round openings
 

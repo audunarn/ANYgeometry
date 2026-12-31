@@ -4,10 +4,14 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Added:** `plate_fields` has the shape `curved strip`: a field on one cylinder with two straight sides along the axis and ends that are cut in
+  any other way, such as a panel at a mitre. It has `arc_width`, `angle` and `axis`, and the new `side_lengths` and `ends`: the least and the greatest
+  position of each end along the axis, which hold the whole end. **Changed result:** these fields had the shape `curved`. A program that compares with that
+  word must accept both new names, or ask for `field.curved`. All other fields are unchanged.
 - **Added:** `plate_fields` has the shape `curved rectangle`: a field on one cylinder with two straight sides along the axis and two arcs
   across it, also where an arc is divided in pieces or the field goes over several plates. Such a field has `axial_length`, `arc_width` (radius times
   angle), `angle` and `axis`. `length` and `width` stay empty on curved fields. **Changed result:** these fields had the shape `curved`. A program
-  that compares with that word must accept both, or ask for `field.curved`. Cones, slanted ends, openings, bands round the axis and fields
+  that compares with that word must accept both, or ask for `field.curved`. Cones, openings, bands round the axis and fields
   with a doubt stay `curved`. Flat fields are unchanged.
 - **Fixed (wrong answer, missed joint):** short joints along an arc. A plate that dips a little past the end of a cylinder or cone wall, or whose
   side pokes a little through it, touches it along a short arc, and a member or a seam can end close to another cut. `apply_intersections` could

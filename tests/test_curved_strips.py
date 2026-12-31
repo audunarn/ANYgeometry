@@ -1,0 +1,272 @@
+"""Fields on one cylinder with two straight sides along the axis and ends that are cut in any way (``anygeometry.plate_fields``)."""
+from dataclasses import replace
+import math
+
+import numpy as np
+import pytest
+
+import anygeometry as ag
+from anygeometry import survey_intersections
+from anygeometry.nurbs import NurbsCurve
+from anygeometry.plate_fields import _STRIP, _as_spline, plate_fields
+from anygeometry.rational_conic_span import RationalConicSpan
+from test_curved_rectangles import FAR, HERE, HIGH, KINDS, PITCH, R, Shell, assert_none, assert_rectangle, numbers, spline
+from test_intersection_survey import POLICY, operands
+from test_plate_fields import codes, fields, placed
+
+PLACE = 1e-8                                                # the tolerance of the plates here
+
+
+def cut(shell, one, two, level, slope=0., turned=0., stored="ellipse"):
+    """An end from one angle to another on the plane ``level + slope * R * cos(angle - turned)`` above the origin; the heights of its ends."""
+    height = lambda angle: level + slope * R * math.cos(angle - turned); ends = [shell.point(angle, height(angle)) for angle in (one, two)]
+    u = R * shell.side + slope * R * math.cos(turned) * shell.axis; v = R * shell.over + slope * R * math.sin(turned) * shell.axis
+    centre = shell.origin + level * shell.axis
+    if stored == "conic":
+        curve = RationalConicSpan(*(tuple(map(float, item)) for item in (centre, u, v)), (math.tan(one / 2), math.tan(two / 2)))
+    else:
+        curve = ag.EllipticArc(centre, u, v, one, two - one)
+    if stored == "spline":
+        found = _as_spline(curve, np.zeros(3)); curve = NurbsCurve(2, found.knots, [tuple(item) for item in found.controls], tuple(found.weights))
+    shell.edges[frozenset(ends)] = shell.model.add_curve(*ends, curve)
+    return (one, height(one)), (two, height(two))
+
+
+def strip(shell, lower, upper, **settings):
+    """The only field of a plate between ends of pieces ``(from, to, level, slope, turned)``; the lower ones go up in angle, as the upper ones."""
+    stored = settings.pop("stored", "ellipse"); corners = []
+    for pieces in (lower, upper):
+        found = [cut(shell, *piece, stored=stored) for piece in pieces]; places = [one for one, _two in found] + [found[-1][1]]
+        corners += places if pieces is lower else places[::-1]
+    shell.add(corners, **settings); field, = fields(shell.model).fields; return field
+
+
+def assert_strip(field, shell, sides, ends, angle, near=1e-9, proven=True):
+    """With the positions of the ends along the axis of the shell, from its origin."""
+    assert field.shape == _STRIP and field.curved and field.proven == proven and field.axial_length is field.length is field.width is None
+    assert field.radius == pytest.approx(R, rel=1e-14) and field.arc_width == field.radius * field.angle
+    assert field.angle == pytest.approx(angle, abs=near) and sorted(field.side_lengths) == pytest.approx(sorted(sides), abs=near)
+    point, along = map(np.array, field.axis); way = along @ shell.axis; start = (point - shell.origin) @ shell.axis
+    assert abs(way) == pytest.approx(1., abs=1e-15) and np.linalg.norm(point - shell.origin - start * shell.axis) <= near
+    assert min(map(min, field.ends)) == pytest.approx(-max(map(max, field.ends)), abs=near)
+    found = sorted(tuple(sorted(start + way * at for at in end)) for end in field.ends)
+    for (low, high), (least, most) in zip(found, sorted(ends)):
+        assert least - PLACE - near <= low <= least + near and most - near <= high <= most + PLACE + near
+
+
+# ---------------------------------------------------------------------- calculated by hand
+SIN, COS, SIXTH = math.pi / 2, 0., math.pi / 6              # a plane at 45 degrees goes up with 6 m times the sine, or cosine, of the angle
+CASES = {
+    "one cut": ([(0., SIXTH, 0.)], [(0., SIXTH, 4., 1., SIN)], (4., 7.), ((0., 0.), (4., 7.)), SIXTH),
+    "apart": ([(0., SIXTH, 0., -1., SIN)], [(0., SIXTH, 4., 1., SIN)], (4., 10.), ((-3., 0.), (4., 7.)), SIXTH),
+    "parallel": ([(0., SIXTH, 0., 1., SIN)], [(0., SIXTH, 4., 1., SIN)], (4., 4.), ((0., 3.), (4., 7.)), SIXTH),
+    "top inside": ([(-2 * SIXTH, 2 * SIXTH, 0.)], [(-2 * SIXTH, 2 * SIXTH, 1., 1., COS)], (4., 4.), ((0., 0.), (4., 7.)), 4 * SIXTH),
+    "top and bottom inside": ([(-2 * SIXTH, 2 * SIXTH, 0., -1., COS)], [(-2 * SIXTH, 2 * SIXTH, 1., 1., COS)], (7., 7.), ((-6., -3.), (4., 7.)), 4 * SIXTH),
+    "arc and cut": ([(0., 3 * SIXTH, 0.)], [(0., SIXTH, 4.), (SIXTH, 3 * SIXTH, 1., 1., SIN)], (4., 7.), ((0., 0.), (4., 7.)), 3 * SIXTH),
+    "cut, arc and cut": ([(0., 3 * SIXTH, 0.)], [(0., SIXTH, 7., -1., SIN), (SIXTH, 2 * SIXTH, 4.), (2 * SIXTH, 3 * SIXTH, 7., -1., COS)],
+                         (7., 7.), ((0., 0.), (4., 7.)), 3 * SIXTH),
+    "overlapping, parallel": ([(0., SIXTH, 0., 1., SIN)], [(0., SIXTH, 1., 1., SIN)], (1., 1.), ((0., 3.), (1., 4.)), SIXTH),
+}
+
+
+@pytest.mark.parametrize("place", [HERE, FAR])
+@pytest.mark.parametrize("stored", ["ellipse", "spline", "conic"])
+@pytest.mark.parametrize("case", CASES)
+def test_a_strip_has_its_sides_its_arc_and_where_its_ends_are(case, stored, place):
+    lower, upper, sides, ends, angle = CASES[case]
+    if stored == "conic" and min(piece[0] for piece in lower) < 0.:                 # its parameter is not below 0
+        lower, upper = ([(one + 2 * SIXTH, two + 2 * SIXTH, level, *([slant[0], slant[1] + 2 * SIXTH] if slant else [])) for one, two, level, *slant in end]
+                        for end in (lower, upper))
+    if stored == "spline" and place is FAR:
+        place = (300., -200., 100.), *FAR[1:]                # tens of kilometres away the model refuses some outlines with splines
+    shell = Shell(place); assert_strip(strip(shell, lower, upper, stored=stored), shell, sides, ends, angle, near=1e-9 if place is HERE else 5e-9)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_strip_may_be_on_a_cylinder_that_is_stored_in_any_way(kind):
+    lower, upper, sides, ends, angle = CASES["apart"]; shell = Shell(FAR); assert_strip(strip(shell, lower, upper, kind=kind), shell, sides, ends, angle, 5e-9)
+
+
+def test_the_first_end_is_the_one_that_the_axis_comes_from():
+    lower, upper, *_rest = CASES["apart"]
+    for kind in KINDS:
+        shell = Shell(); field = strip(shell, lower, upper, kind=kind); point, along = map(np.array, field.axis); (a, b), (c, d) = field.ends
+        assert a <= b < c <= d; places = [(np.array(item) - point) @ along for line in field.loops[0] for item in line.points]
+        assert min(places) >= a and max(places) <= d and a == pytest.approx(min(places), abs=1e-9) and d == pytest.approx(max(places), abs=1e-9)
+
+
+def test_a_strip_may_go_over_several_plates():
+    shell = Shell(); stops = [0., SIXTH, 2 * SIXTH, 3 * SIXTH]
+    for one, two in zip(stops, stops[1:]):
+        below, above = cut(shell, one, two, 0.), cut(shell, one, two, 4., 1., SIN)
+        shell.line(below[0], above[0]); shell.line(below[1], above[1]); shell.add([*below, *above[::-1]])
+    field, = fields(shell.model).fields; assert len(field.cells) == 3; assert_strip(field, shell, (4., 10.), ((0., 0.), (4., 10.)), 3 * SIXTH)
+
+
+def test_a_survey_gives_the_same_strip_without_proof():
+    shell = Shell(); lower, upper, sides, ends, angle = CASES["one cut"]; whole = strip(shell, lower, upper); model = shell.model
+    field, = plate_fields(model, survey_intersections(model, operands(model), policy=POLICY)).fields
+    assert_strip(field, shell, sides, ends, angle, proven=False); assert (field.ends, field.side_lengths) == (whole.ends, whole.side_lengths)
+
+
+def test_other_fields_have_none_of_the_numbers_of_a_strip():
+    shell = Shell(); shell.panel(); field, = fields(shell.model).fields; assert_rectangle(field, shell); assert field.side_lengths is None is field.ends
+    model = ag.GeometryModel(); model.add_plate(model.add_points([(0, 0, 0), (4, 0, 0), (4, 1, 0), (0, 1, 0)])); field, = fields(model).fields
+    assert field.shape == "rectangle" and field.side_lengths is None is field.ends
+
+
+# ---------------------------------------------------------------------- the whole end counts
+@pytest.mark.parametrize("bump", [1e-3, 1e-6, 3e-8, .3])
+def test_a_top_between_the_points_of_a_line_counts(bump):
+    """A spline end that is level but for a bump in a sixteenth of it, between two of the 17 points."""
+    shell = Shell(); stops = [k / 64 for k in (0, 32.4, 33, 33.6, 64)]; angles = [stop * PITCH for stop in stops]
+    curve = spline(shell, angles, HIGH, turns=stops); rises = [0., 0., 0., bump, 0., bump, 0., 0., 0.]
+    bent = NurbsCurve(2, curve.knots, [(*point[:2], point[2] + rise) for point, rise in zip(curve.controls, rises)], curve.weights, curve.domain)
+    ends = shell.point(0., HIGH), shell.point(PITCH, HIGH); shell.edges[frozenset(ends)] = shell.model.add_curve(*ends, bent)
+    shell.panel(); field, = fields(shell.model).fields; assert field.shape == _STRIP
+    top = max(bent.evaluate(np.linspace(*(bent.domain[0] + part * (bent.domain[1] - bent.domain[0]) for part in (.5, .54)), 200001))[:, 2])
+    assert top > HIGH + bump / 3 and all(point[2] <= HIGH + 1e-9 for line in field.loops[0] for point in line.points)
+    assert_strip(field, shell, (HIGH, HIGH), ((0., 0.), (HIGH, top)), PITCH, near=2e-9)
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_the_ends_hold_every_point_and_are_no_more_than_the_tolerance_too_wide(seed):
+    r = np.random.default_rng(seed); place = tuple(r.uniform(-50, 50, 3)), tuple(r.normal(size=3)), tuple(r.normal(size=3)); shell = Shell(place)
+    low = r.uniform(.1, 1.); high = low + r.uniform(.2, 1.9); stored = ("ellipse", "spline", "conic")[seed % 3]
+    lower, upper = ([(low, high, level, r.uniform(-.8, .8), r.uniform(-3, 3))] for level in (0., 25.)); field = strip(shell, lower, upper, stored=stored)
+    assert field.shape == _STRIP; point, along = map(np.array, field.axis); angles = np.linspace(low, high, 20001); found = []
+    for (_one, _two, level, slope, turned), in (lower, upper):
+        at = (shell.origin + (level + slope * R * np.cos(angles - turned))[:, None] * shell.axis - point) @ along; found.append((at.min(), at.max()))
+    for (least, most), (a, b) in zip(sorted(found), field.ends):
+        assert a <= least + 1e-12 and b >= most - 1e-12 and least - a <= 2 * PLACE and b - most <= 2 * PLACE
+
+
+# ---------------------------------------------------------------------- ends that overlap along the axis
+def facing(gap, turn=2 * SIXTH, size=math.sqrt(2.)):
+    """The lower end has its top, and the upper one its bottom, in the middle, ``gap`` apart, and both are on a slope: 6 cos + 6 sin of the angle is
+    6 sqrt(2) cos(angle - 45 degrees)."""
+    return [(-turn, turn, -6., size, math.pi / 4)], [(-turn, turn, 6. + gap, size, 3 * math.pi / 4)]
+
+
+@pytest.mark.parametrize("stored", ["ellipse", "spline"])
+@pytest.mark.parametrize("gap", [1., .1, 1e-2])
+def test_ends_that_overlap_along_the_axis_but_do_not_meet_are_given(gap, stored):
+    shell, turn, size = Shell(), 2 * SIXTH, math.sqrt(2.); field = strip(shell, *facing(gap), stored=stored); half = 6 * math.sin(turn); top = 6 * size - 6
+    assert_strip(field, shell, (6. + gap, 6. + gap), ((-3 - half, top), (gap - top, 3 + half + gap)), 2 * turn); assert field.ends[1][0] < field.ends[0][1]
+
+
+@pytest.mark.parametrize("stored", ["ellipse", "spline"])
+@pytest.mark.parametrize("gap, one", [(.5, True), (5e-7, False), (5e-8, False), (0., False), (-5e-8, False), (-1e-2, False), (-3., False)])
+def test_ends_that_touch_or_cross_or_are_too_near_for_a_proof_are_none(gap, one, stored, monkeypatch):
+    """The model refuses most of these outlines before; so the upper end of a good one is moved down in what the shape is read from."""
+    import anygeometry.plate_fields as module
+    given, real = [], module._rolled; monkeypatch.setattr(module, "_rolled", lambda *args, **more: given.append(args) or real(*args, **more))
+    shell = Shell(); field = strip(shell, *facing(1.), stored=stored); loop, cells, plates, surfaces, curves, size = given[0]; assert field.shape == _STRIP
+    down = lambda point, much: (point[0], point[1], point[2] + much * (gap - 1.)); moved, lines = {}, []
+    for line in loop:
+        curve, heights = curves[line.face][line.number], [point[2] for point in line.points]
+        if len(heights) == 2:
+            upper = [height == max(heights) for height in heights]
+        else:
+            upper = [heights[8] > .5] * len(heights)         # the middles are at 0 and 1
+        if len(heights) > 2 and upper[8]:
+            curve = replace(curve, center=down(curve.center, 1.), reversal_of=None) if stored == "ellipse" else replace(
+                curve, controls=tuple(down(item, 1.) for item in curve.controls))
+        moved[line.number] = curve; lines.append(replace(line, points=tuple(down(point, much) for point, much in zip(line.points, upper))))
+    found = real(tuple(lines), cells, plates, surfaces, {loop[0].face: moved}, size, square=False)
+    assert bool(found) == one and (not one or found[4] == pytest.approx((6.5, 6.5), abs=1e-9))
+
+
+def test_an_outline_with_ends_that_cross_is_refused_by_the_model():
+    with pytest.raises(ag.GeometryError, match="self-intersects"):
+        strip(Shell(), *facing(-1e-2))
+
+
+def test_ends_a_place_apart_that_do_not_overlap_need_no_proof_and_nearer_ones_get_none():
+    turn = 2 * SIXTH
+    for gap, one in ((3e-7, True), (5e-8, False)):
+        shell = Shell(); field = strip(shell, [(-turn, turn, -6., 1., COS)], [(-turn, turn, 6. + gap, -1., COS)]); assert (field.shape == _STRIP) == one
+
+
+# ---------------------------------------------------------------------- beside the curved rectangle
+@pytest.mark.parametrize("tilt, square", [(0., True), (5e-8, True), (9.9e-8, True), (1.01e-7, False), (3e-7, False), (1e-5, False)])
+def test_a_strip_with_almost_square_ends_has_the_numbers_of_the_rectangle(tilt, square):
+    shell = Shell(); rise = tilt * R * PITCH; shell.add([(0., 0.), (PITCH, 0.), (PITCH, HIGH + rise), (0., HIGH)]); field, = fields(shell.model).fields
+    if square:
+        assert_rectangle(field, shell, near=1e-7); assert field.axial_length == pytest.approx(HIGH + rise / 2, abs=1e-12); return
+    assert_strip(field, shell, (HIGH, HIGH + rise), ((0., 0.), (HIGH, HIGH + rise)), PITCH)
+    straight = Shell(); straight.panel(); other, = fields(straight.model).fields
+    assert field.arc_width == pytest.approx(other.arc_width, abs=1e-9) and sum(field.side_lengths) / 2 == pytest.approx(other.axial_length + rise / 2, abs=1e-12)
+    assert np.allclose(np.cross(field.axis[1], other.axis[1]), 0., atol=1e-15) and math.dist(field.axis[0], other.axis[0]) <= rise + 1e-9
+
+
+@pytest.mark.parametrize("slope", [0., .5])
+@pytest.mark.parametrize("piece, doubt", [(.3, []), (.0005, ["short_line"])])
+def test_a_doubt_gives_no_numbers_for_a_strip_either(piece, doubt, slope):
+    """An end with a piece that is larger, or smaller, than a place of 1 mm."""
+    shell = Shell(model=placed(1e-3)); stop = piece / R
+    field = strip(shell, [(0., stop, 0.), (stop, PITCH, 0.)], [(0., PITCH, HIGH, slope, SIN)]); assert codes(field) == doubt
+    assert_none(field) if doubt else None; assert field.shape == ("curved" if doubt else _STRIP if slope else "curved rectangle")
+    assert (field.ends is not None) == bool(slope and not doubt)
+
+
+def test_an_outline_that_is_not_closed_gives_no_numbers_for_a_strip_either(monkeypatch):
+    import anygeometry.plate_fields as module
+    shell = Shell(); lower, upper, *_rest = CASES["one cut"]; strip(shell, lower, upper); monkeypatch.setattr(module, "_loops", lambda lines: None)
+    field, = fields(shell.model).fields; assert field.shape == "unknown" and codes(field) == ["open_outline"] and numbers(field) == (None,) * 4
+    assert field.side_lengths is None is field.ends
+
+
+# ---------------------------------------------------------------------- what is none
+def assert_no_strip(field):
+    assert_none(field); assert field.side_lengths is None is field.ends
+
+
+@pytest.mark.parametrize("lean, one", [(0., True), (5e-8, True), (2e-7, False), (1e-5, False)])
+def test_a_side_that_is_not_along_the_axis_gives_no_strip(lean, one):
+    """``lean`` in radians."""
+    shell = Shell(); out = lean * HIGH / R; places = [(0., 0.), (PITCH, 0.), (PITCH + out, HIGH + .3), (0., HIGH)]
+    ends = shell.point(*places[1]), shell.point(*places[2]); shell.edges[frozenset(ends)] = shell.model.add_line(*ends)
+    shell.add(places); field, = fields(shell.model).fields; assert field.shape == _STRIP if one else assert_no_strip(field) is None
+
+
+@pytest.mark.parametrize("over, one", [(.5, True), (.0101, True), (.0099, False), (1e-3, False), (1e-6, False)])
+def test_a_piece_that_is_neither_along_the_axis_nor_clearly_across_it_gives_no_strip(over, one):
+    """The last piece of the upper end goes down by .1 m, and round by ``over`` of that."""
+    shell = Shell(); shell.add([(0., 0.), (PITCH, 0.), (PITCH, HIGH), (PITCH - .1 * over / R, HIGH + .1), (0., HIGH + .1)])
+    field, = fields(shell.model).fields; assert field.shape == _STRIP if one else assert_no_strip(field) is None
+
+
+def test_an_end_that_goes_back_or_has_a_step_gives_no_strip():
+    for corners in ([(0., 0.), (.3, 0.), (.3, 4.), (.2, 4.5), (.25, 5.), (0., 5.5)], [(0., 0.), (.3, 0.), (.3, 4.), (.2, 4.5), (.2, 5.), (0., 5.5)]):
+        shell = Shell(); shell.add(corners); field, = fields(shell.model).fields; assert_no_strip(field)
+
+
+def test_a_slanted_end_that_leaves_the_cylinder_between_its_points_gives_no_strip():
+    for out, one in ((0., True), (1e-5, False)):
+        shell = Shell(); turns = [0., .03125, .034375, 1.]; curve = spline(shell, [turn * PITCH for turn in turns], HIGH, ((1, out),), turns)
+        tilted = NurbsCurve(2, curve.knots, [(x, y, z + .5 * y) for x, y, z in curve.controls], curve.weights, curve.domain)
+        rise = .5 * R * math.sin(PITCH); ends = shell.point(0., HIGH), shell.point(PITCH, HIGH + rise)
+        shell.edges[frozenset(ends)] = shell.model.add_curve(*ends, tilted); shell.add([(0., 0.), (PITCH, 0.), (PITCH, HIGH + rise), (0., HIGH)])
+        field, = fields(shell.model).fields; assert field.shape == _STRIP if one else assert_no_strip(field) is None
+
+
+def test_the_line_where_two_pipes_meet_is_no_end_of_a_strip():
+    """A general curve, which would need a proof of its own."""
+    model = ag.GeometryModel(); a, b, c, d = model.add_points([(R * math.cos(t), R * math.sin(t), z) for t, z in ((-.3, 0.), (.3, 0.), (.3, 9.), (-.3, 9.))])
+    arc = lambda one, two, z, low, high: model.add_curve(one, two, ag.EllipticArc((0, 0, z), (R, 0, 0), (0, R, 0), low, high - low))
+    model.add_face([arc(a, b, 0., -.3, .3), model.add_line(b, c), arc(d, c, 9., -.3, .3), model.add_line(d, a)], surface=ag.Cylinder((0, 0, -1), (0, 0, 1), (1, 0, 0), R, 12., -1., 2.))
+    p, q = model.add_points([(0, 5, 5), (12, 5, 5)]); size = 5.; circle = [model.add_point(x, size * math.cos(t), 5 + size * math.sin(t)) for x in (3., 9.) for t in (-2., -1.2)]
+    ring = lambda one, two, x: model.add_curve(one, two, ag.EllipticArc((x, 0, 5), (0, size, 0), (0, 0, size), -2., .8))
+    model.add_face([ring(circle[0], circle[1], 3.), model.add_line(circle[1], circle[3]), ring(circle[2], circle[3], 9.), model.add_line(circle[2], circle[0])],
+                   surface=ag.Cylinder((2, 0, 5), (1, 0, 0), (0, 1, 0), size, 8., -2.5, 2.))
+    found = [field for field in fields(model).fields if field.radius == R]; assert len(found) == 3 and all(len(field.loops) == 1 for field in found)
+    above = max(found, key=lambda field: max(line.points[0][2] for line in field.loops[0])); assert sum(side.straight for side in above.sides) == 2
+    for field in found:
+        assert_no_strip(field)
+
+
+def test_a_strip_with_an_opening_and_a_mitred_pipe_are_none():
+    shell = Shell(); field = strip(shell, [(0., .5, 0.)], [(0., .5, 4., .5, SIN)]); assert field.shape == _STRIP; corners = [(.1, 1.), (.3, 1.), (.3, 3.), (.1, 3.)]
+    ag.trim_face(shell.model, field.cells[0][0], [[ag.OrientedEdge(shell.line(one, two), True) for one, two in zip(corners, corners[1:] + corners[:1])]])
+    field, = fields(shell.model).fields; assert len(field.loops) == 2; assert_no_strip(field)
