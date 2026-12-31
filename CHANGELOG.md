@@ -4,6 +4,9 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Worker processes for models with more members, same results:** the planner's record of the model's incidence has a bound of its own (120,000) and
+  is no longer counted with the planner's code. On a plate with straight members of one axis edge 3,085 members fit, instead of 785;
+  then the limit for sending the model comes first.
 - **Changed limit, same results:** the planner's record of its own code and of the model's incidence may hold up to 120,000 objects, and as many
   references between them, instead of 100,000 of each. When it needs more, a plan that was asked to use worker processes is made without them. Measured with a plate and straight
   members of one axis edge: up to 785 members fit, before up to 45. Owner decision 333, 2026-12-30.
