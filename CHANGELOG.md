@@ -25,6 +25,9 @@ All notable user-visible changes to ANYgeometry are documented here.
   whose trim cannot be sampled (such as a tube closed by rings without a seam against an edge) or whose display map cannot be shown to
   follow its stored surface; also for the distance to an intersection curve that evaluates off the two surfaces it is the cut of. Two
   vertices so far apart that the square of their distance overflows measured `inf` and now measure their distance.
+- **Fixed (error):** a flat plate against a cylinder, where the distance to the curve could not be bounded next to a fold, ended in a
+  `TypeError` (`multiple values for argument 'reason'`). It is now the refusal that was meant, `unproved_evaluation`, with
+  `cause: fold_distance_unproved` in its details.
 - **Changed limit, same results:** the planner's record of its own code and of the model's incidence may hold up to 120,000 objects, and as many
   references between them, instead of 100,000 of each. When it needs more, a plan that was asked to use worker processes is made without them. Measured with a plate and straight
   members of one axis edge: up to 785 members fit, before up to 45. Owner decision 333, 2026-12-30.
