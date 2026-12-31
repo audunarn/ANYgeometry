@@ -584,7 +584,7 @@ class _Followed:
     * one old part is all of the line, and leads to all of it;
     * the parts lead one to one when there are the same ones, in openings of the same cuts (``_same_row``);
     * what lies between two places where the line began, ended or was divided, and still does, has not moved.  One part there leads to
-      all that is there now, unless it was in one opening and is in another one.  Several do too, and what is on
+      all that is there now, unless it was in an opening and some of it is in another one.  Several do too, and what is on
       them has to be on all of them;
     * every other part is uncertain.  It leads to all parts of the line, and what is on it has to be on all parts of the old one.
 
@@ -614,12 +614,11 @@ class _Followed:
         self.before, self.after, self.tolerance = before, after, tolerance
 
     def _other_opening(self, run, before, after, own):
-        """The one part was in an opening, and the one there now is in the opening of another cut."""
+        """All was in openings, and some of it is in the openings of other cuts only now."""
         i, i_end, j, j_end = run
-        if (i_end-i, j_end-j) != (1, 1):
-            return False
-        then, now = before.row(self.first, own)[0][i][1], after.row(self.second, own)[0][j][1]
-        return bool(then and now and not then & now)
+        then = [cuts for _beside, cuts in before.row(self.first, own)[0][i:i_end]]
+        now = [cuts for _beside, cuts in after.row(self.second, own)[0][j:j_end]]
+        return all(then) and any(cuts and not cuts & set().union(*then) for cuts in now)
 
     def _in_place(self, tolerance):
         def near(a, b):
@@ -908,25 +907,35 @@ def _things(model):
         for member in model.members.values()}
 
 
-def _added_later(geometry, records, baseline):
-    """The plates, edges and points that neither were in the first state nor come from the features."""
+def _added_later(geometry, records, baseline, only_cuts):
+    """The plates, edges and points that neither were in the first state nor come from the features; with ``only_cuts``, where no
+    other feature changes a plate, also the edges of holes that no feature has made."""
     first = {EntityRef(kind, int(item["id"])) for kind, name in (("vertex", "vertices"), ("edge", "edges"), ("face", "faces"))
              for item in baseline.get(name, ())}
     known = first | {item for record in records for ref in record.outputs.values() for item in geometry.resolve_ref(ref)}
     known |= {ref for ref, tags in geometry.tags.items() if any(map(_is_mark, tags))}
     known |= {item for ref in first for item in geometry.resolve_ref(ref)}
-    known |= {EntityRef("edge", use.edge) for ref in known if ref.kind == "face" and ref.id in geometry.faces
+    around = {EntityRef("edge", use.edge) for ref in known if ref.kind == "face" and ref.id in geometry.faces
               for loop in (geometry.faces[ref.id].loop, *geometry.faces[ref.id].holes) for use in loop}
+    if only_cuts and not around <= known:
+        features = {record.feature_id: record for record in records}
+        drawn = [freeze_edge(geometry, edge) for edge in sorted({
+            edge for record in records if record.kind == CUT and record.outputs
+            for line in _drawn_lines(record, geometry, features).values() for edge in line})]
+        around = {ref for ref in around if ref in known or any(all(
+            point_parameters(curve, point, tolerance=4*geometry.tolerance.length) for point in geometry.sample_edge(ref.id, [.25, .5, .75]))
+            for curve in drawn)}
+    known |= around
     known |= {EntityRef("vertex", vertex) for ref in known if ref.kind == "edge" and ref.id in geometry.edges
               for vertex in (geometry.edges[ref.id].start, geometry.edges[ref.id].end)}
     known |= {EntityRef("vertex", vertex) for vertex in geometry.vertices           # the points that shape an arc
-              if vertex in geometry.construction_vertices or any(EntityRef("edge", edge) in known for edge in (
+              if any(EntityRef("edge", edge) in known for edge in (
                   *geometry.control_edges_using_vertex(vertex), *geometry.retired_controls.get(vertex, ())))}
     return [ref for kind, store in (("face", geometry.faces), ("edge", geometry.edges), ("vertex", geometry.vertices))
             for ref in (EntityRef(kind, identifier) for identifier in sorted(store)) if ref not in known]
 
 
-def refuse_not_as_it_was(geometry, working, records, replayed, baseline):
+def refuse_not_as_it_was(geometry, working, records, replayed, baseline, only_cuts):
     """Refuse a full replay of a cut over an edge that loses something, or puts a tag, group or member on more or on less than it was on.
 
     A full replay starts from the first state of the plate, and knows only what was given to it there.  An opening that lies inside
@@ -937,7 +946,12 @@ def refuse_not_as_it_was(geometry, working, records, replayed, baseline):
     def refuse(what):
         raise GeometryError(f"the edit makes the plate again from its first state, and {what} would not be as it is now; "
                             "take it away before the edit, and give it again after it")
-    for ref in _added_later(geometry, records, baseline):
+    for item in baseline.get("vertices", ()) if only_cuts else ():
+        vertex = int(item["id"])
+        if vertex in geometry.vertices and vertex in working.vertices and np.abs(
+                np.asarray(geometry.vertex_position(vertex))-working.vertex_position(vertex)).max() > working.tolerance.length:
+            refuse(f"point {vertex}, which was moved later,")
+    for ref in _added_later(geometry, records, baseline, only_cuts):
         if not working.resolve_ref(ref):
             refuse(f"{'point' if ref.kind == 'vertex' else 'plate' if ref.kind == 'face' else ref.kind} {ref.id}, which was added later,")
     for kind, name, own in (("member", "members", {"edge_use_ids"}), ("attachment", "attachments", {"target_id", "sheet_id", "target_parameters", "member_range"}),

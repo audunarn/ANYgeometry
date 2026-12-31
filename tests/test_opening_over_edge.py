@@ -1414,13 +1414,30 @@ def test_an_arc_that_is_bent_the_other_way_is_not_in_the_same_place(what):
     assert content(model) == before
 
 
-@pytest.mark.parametrize("what", ["tie", "point", "line", "plate", "sheet", "metadata"])
+@pytest.mark.parametrize("what", ["tag", "group", "beam"])
+@pytest.mark.parametrize("divided", [True, False])
+def test_what_is_in_an_opening_does_not_go_to_the_openings_that_come_there_instead(what, divided):
+    model, sketches = box_cuts(((2, -1, 6, 2), (.5, -1, 1.5, 3), (8, -1, 9, 2)))
+    attach(model, what, edge_there(model, (4, 0)))                  # in the first opening
+    for sketch, (a, b, top) in zip(sketches, ((8, 9, 2), (3, 4, 3) if divided else (.5, 1.5, 3), (2, 6, 2))):
+        model.features.update(sketch.feature_id, parameters=dict(model.features.get(sketch.feature_id).parameters) | {
+            "points": {str(i): p for i, p in enumerate(((a, -1), (b, -1), (b, top), (a, top)))}})
+    before = content(model)
+    report = model.regenerate_features()
+    assert not report.success and "it is not certain what" in report.diagnostic, report.diagnostic
+    assert content(model) == before
+
+
+@pytest.mark.parametrize("what", ["tie", "point", "line", "plate", "sheet", "metadata", "datum", "moved corner", "hole", "hole beside"])
 @pytest.mark.parametrize("feature", [True, False])
 def test_an_edit_that_makes_the_plate_again_does_not_lose_what_was_added_later(what, feature):
+    from anygeometry.operations import punch_hole
     from anygeometry.structural import AttachmentEvidence, AttachmentKind, ParameterRange
     model = GeometryModel()
     corners = [EntityRef("vertex", model.add_point(x, y, 0)) for x, y in ((0, 0), (10, 0), (10, 10), (0, 10))]
     plain = None if feature else EntityRef("face", model.add_plate([ref.id for ref in corners]))
+    beside = model.add_plate([model.add_point(x, y, 0) for x, y in ((20, 0), (30, 0), (30, 10), (20, 10))])
+    part = model.add_part(name="datums")
     model.features.capture_baseline(model)
     target = plain or FeatureOutputRef(
         model.features.append("geometry.plate", inputs={"vertices": tuple(corners)}).feature_id, "face", "face")
@@ -1435,7 +1452,13 @@ def test_an_edit_that_makes_the_plate_again_does_not_lose_what_was_added_later(w
     elif what == "line":
         model.add_line(model.add_point(20, 0, 0), model.add_point(20, 5, 0))
     elif what == "plate":
-        model.add_plate([model.add_point(x, y, 0) for x, y in ((20, 0), (30, 0), (30, 10), (20, 10))])
+        model.add_plate([model.add_point(x, y, 0) for x, y in ((40, 0), (50, 0), (50, 10), (40, 10))])
+    elif what == "datum":
+        model.mark_construction_vertices((model.add_point(20, 0, 5),), part_id=part)
+    elif what == "moved corner":
+        model.move_point(corners[2].id, 10, 12, 0)
+    elif what.startswith("hole"):
+        punch_hole(model, beside if what == "hole beside" else face.id, (25 if what == "hole beside" else 7, 7, 0), 1.)
     elif what == "sheet":
         model.add_sheet((face.id,), name="deck")
     else:

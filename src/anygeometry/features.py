@@ -2613,7 +2613,9 @@ class FeatureHistory:
         historical = [item for item in previous_history.items() if item[0] not in superseded]
         try:
             working.record_replacements_atomic((*historical, *transitions))
-            refuse_not_as_it_was(geometry, working, self._records, new_by_id, baseline)
+            refuse_not_as_it_was(geometry, working, self._records, new_by_id, baseline, only_cuts=all(
+                record.kind == "geometry.sketch.cut" or self._incremental_additive(record.kind) or registry.replay_mode(record.kind) == "additive"
+                for record in (*self._records, *replayed)) and not any(record.diagnostic == _FULL_REPLAY_DIAGNOSTIC for record in self._records))
         except GeometryError as error:
             return RegenerationReport(
                 False,
