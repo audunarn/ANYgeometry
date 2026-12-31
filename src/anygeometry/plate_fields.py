@@ -242,7 +242,7 @@ class PlateDivision:
 
         On a cylinder or cone it points away from the axis, whichever way the surface is stored: the hollow side is the other one. At
         a point on the axis, as the tip of a cone, it means nothing.
-        The normal of the plate itself (:func:`~anygeometry.face_normal`) can point to either side.
+        The normal of the plate itself (``GeometryModel.face_normal``) can point to either side.
         """
         return self._facts.normal(point)
 
@@ -1270,16 +1270,20 @@ def _rolled(loop, cells, plates, surfaces, curves, size):
     height = (min(heights) + max(heights)) / 2
     middle = tuple(a + height * b for a, b in zip(first.origin, along))
     far = [max(map(abs, values)) for values in zip(*ends)]
-    # What rounding can make of a distance in some direction: a large coordinate counts only with its share. Angles are
-    # taken without it, as short lines need that; a place tolerance is larger and has no allowance for it.
-    can = lambda way: _ROUNDING * sum(abs(a) * max(size, abs(at)) for a, size, at in zip(way, far, first.origin))
-    rounding, level = max(surface._rounding(far) for surface in surfaces), can(along)
+    rounding = max(surface._rounding(far) for surface in surfaces)          # of a distance from the axis; the other one is of a height
+    level = _ROUNDING * sum(abs(a) * max(most, abs(at)) for a, most, at in zip(along, far, first.origin))
     if rounding + level > min(plates[face].tolerance for face, _number in cells):
         return ()                                   # a radius so large, or a place so far away, that the numbers mean nothing
     axes = _frame(along)
     steps = [[_dot(step, axis) for axis in axes] for step in (_step(middle, point) for point in ends)]      # the last is the height
     turn = lambda one, two: math.atan2(one[0] * two[1] - one[1] * two[0], one[0] * two[0] + one[1] * two[1])
-    slack = lambda lean, much: math.copysign(max(0., abs(lean) - much), lean)
+
+    def goes(line, way):
+        """How far a line goes in a direction, from its ends alone, without what the rounding of their coordinates can make of that."""
+        start, end = line.points[0], line.points[-1]
+        found, much = _dot(_step(start, end), way), _ROUNDING * sum(abs(a) * max(abs(b), abs(c)) for a, b, c in zip(way, start, end))
+        return math.copysign(max(0., abs(found) - much), found)
+
     # Per side whether it is an arc, which way it goes, its angle, its first and last end, and how much each of its lines leans.
     sides = []
     for line, one, two in zip(loop, steps[::2], steps[1::2]):
@@ -1287,16 +1291,15 @@ def _rolled(loop, cells, plates, surfaces, curves, size):
         if len(line.points) == 2 and across <= DIRECTION_TOLERANCE * abs(rise) + rounding:
             arc, way, angle = False, rise > 0, 0.
             out = _unit(tuple(one[0] * a + one[1] * b for a, b in zip(*axes[:2])))
-            lean = (slack((one[0] * two[1] - one[1] * two[0]) / first.radius / rise, can(_cross(along, out)) / abs(rise)),     # round the axis
-                    slack((math.hypot(two[0], two[1]) - math.hypot(one[0], one[1])) / rise, can(out) / abs(rise)))              # and from it
-            if math.hypot(*lean) > DIRECTION_TOLERANCE:
-                return ()
+            lean = goes(line, _cross(along, out)) / rise, goes(line, out) / rise          # round the axis, and from it
         else:
             angle = _around(line, curves, axes, plates[line.face])        # also of a curve that looks straight
-            if not angle or abs(rise) > DIRECTION_TOLERANCE * first.radius * abs(angle) + level:
+            if not angle:
                 return ()
             arc, way = True, angle > 0
-            lean = slack(rise / first.radius / angle, level / first.radius / abs(angle)), 0.
+            lean = goes(line, along) / first.radius / angle, 0.
+        if math.hypot(*lean) > DIRECTION_TOLERANCE:
+            return ()
         if sides and sides[-1][:2] == [arc, way]:
             sides[-1][2:] = sides[-1][2] + angle, sides[-1][3], two, sides[-1][5] + [lean]
         else:

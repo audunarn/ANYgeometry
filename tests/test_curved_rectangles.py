@@ -260,6 +260,16 @@ def test_a_large_coordinate_away_from_the_axis_says_nothing_about_angles(far):
     shell.add([(0., 0.), (PITCH, 0.), (PITCH, HIGH), (0., HIGH), (0., 2.5e-4)]); field, = fields(shell.model).fields; assert_none(field)
 
 
+@pytest.mark.parametrize("low, high", [(-1., 3e5), (3e5, -1.), (-3e5, 9.)])
+@pytest.mark.parametrize("up, one", [(1e-10, False), (1e-11, True)])
+def test_where_a_cylinder_is_stored_from_says_nothing_about_its_lines(up, one, low, high):
+    """Review: a piece of .25 mm of the lower end leans by 4e-7, or by 4e-8, on a cylinder that starts far along its axis."""
+    shell = Shell(); piece = 2.5e-4 / R; shell.surface = lambda kind, start: ag.Cylinder((0., 0., low), (0., 0., 1.), (1., 0., 0.), R, high - low, start, math.tau)
+    shell.known[round(piece, 12), round(up, 12)] = shell.model.add_point(*shell.at(piece, up))
+    shell.add([(0., 0.), (piece, up), (PITCH, 0.), (PITCH, HIGH), (0., HIGH)]); field, = fields(shell.model).fields
+    assert (field.shape == "curved rectangle") == one
+
+
 @pytest.mark.parametrize("scale", [1e155, 1e-200])
 def test_only_the_ratios_of_the_weights_of_a_spline_count(scale):
     """Review: the squares of these are too large, or too small, for a number."""
