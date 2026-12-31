@@ -111,7 +111,8 @@ def entry_count(namespace, slot_names, known=()):
 def class_entries(cls, known=()):
     """The entries of ``cls`` as name / value pairs, without those Python added since the snapshot with names ``known``."""
     return tuple((name, value) for name, value in _NAMESPACE(cls).items()
-                 if name in known or name not in _PYTHON_ENTRIES or not python_entry(cls, name, value))
+                 if name in known or type(name) is str and name not in _PYTHON_ENTRIES
+                 or not python_entry(cls, name, value))
 
 
 def python_entry(cls, name, value):

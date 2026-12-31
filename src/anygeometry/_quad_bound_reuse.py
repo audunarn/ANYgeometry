@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from contextvars import ContextVar
 from fractions import Fraction
+from threading import Lock
 from types import FunctionType, MethodType
 import math
 
@@ -43,12 +44,13 @@ _KEYWORD_DEFAULTS = tuple(_keyword_defaults(row[2]) for row in _FUNCTIONS)
 def quad_bound_operation():
     # Nested public validations get their own storage and cannot poison an
     # outer operation. At most one complete literal bound is retained.
-    state = {'entry': None, 'hits': 0, 'calculations': 0, 'open': True}
+    state = {'entry': None, 'hits': 0, 'calculations': 0, 'open': True, 'lock': Lock()}
     token = _ACTIVE.set(state)
     try:
         yield state
     finally:
-        state['open'], state['entry'] = False, None         # a copied context may still hold this state
+        with state['lock']:                                 # a copied context may still hold this state
+            state['open'], state['entry'] = False, None
         _ACTIVE.reset(token)
 
 
@@ -120,10 +122,13 @@ def quadratic_quad_bound(support, uv, xyz, orientation):
     if table is None:
         return polynomial.quad_residual_bound(support, uv, xyz, orientation)
     state['calculations'] += 1
-    result = polynomial._quad_residual_from_table(table, boxes, xyz, orientation)
+    # ``_context`` has just found the original functions in their places, so whole numbers give their value.
+    result = polynomial._quad_residual_from_table(table, boxes, xyz, orientation, integers=True)
     # No callbacks occur in this pure calculation. Recheck literal/context
     # bindings before storing, so an unsupported implementation never seeds it.
     if (type(result) is Fraction and result >= 0 and _context(support)
             and _key(support, uv, xyz, orientation) == key):
-        state['entry'] = (key, result)
+        with state['lock']:
+            if state['open']:                               # not after the owner closed it
+                state['entry'] = (key, result)
     return result

@@ -14,7 +14,7 @@ itself: callers keep strict immersion, skeleton, node-precision, transport and c
 back to the general interval proof whenever a precondition is not proven here.
 """
 from fractions import Fraction as Q
-from math import isqrt, lcm
+from math import gcd, isqrt, lcm
 from operator import mul
 
 from .errors import GeometryError
@@ -294,8 +294,24 @@ def _norm_upper_of(vectors, whole):
     return Q(*best)
 
 
+def _in_lowest_terms(table, boxes, xyz):
+    """Whether these are the coefficients, exact chart corners and world corners of one quad, all of them ordinary
+    fractions: whole parts without a common factor and a positive denominator."""
+    if not (len(table) == 3 and len(boxes) == len(xyz) == 4 and all(len(p) == 3 for p in xyz)
+            and all(len(box) == 2 and all(len(pair) == 2 for pair in box) for box in boxes)):
+        return False
+    numbers = [x for c in table for row in c for x in row]
+    numbers += [x for box in boxes for pair in box for x in pair]
+    numbers += [x for p in xyz for x in p]
+    if not all(type(x) is Q for x in numbers):
+        return False
+    parts = [(x.numerator, x.denominator) for x in numbers]
+    return (all(type(n) is int and type(d) is int and d > 0 and gcd(n, d) == 1 for n, d in parts)
+            and all(lo == hi for box in boxes for lo, hi in box))
+
+
 def _quad_residual_in_integers(table, boxes, xyz):
-    """The bound of ``_quad_residual_from_table`` for exact corner points, over one common denominator.
+    """The bound of ``_quad_residual_from_table`` for one quad ``_in_lowest_terms``, over one common denominator.
 
     Same nine grid values, same Bernstein controls and hierarchical parts; every number is a whole number over
     ``whole`` (the controls over ``4*whole``), so nothing is reduced on the way and nothing is rounded."""
@@ -338,8 +354,11 @@ def _quad_residual_in_integers(table, boxes, xyz):
                + _norm_upper_of(b, whole)/4 + _norm_upper_of([c], whole)/16)
 
 
-def _quad_residual_from_table(table, boxes, xyz, orientation=None, method=None):
-    """Existing whole-Q4 algebra with an independently established exact table."""
+def _quad_residual_from_table(table, boxes, xyz, orientation=None, method=None, integers=False):
+    """Existing whole-Q4 algebra with an independently established exact table.
+
+    ``integers`` allows the same value in whole numbers; only a caller that has found this module's functions and the
+    ones they use unchanged may ask for it."""
     xyz = tuple(tuple(Q(x) for x in p) for p in xyz)
     if orientation is not None:
         for k in range(4):
@@ -353,8 +372,7 @@ def _quad_residual_from_table(table, boxes, xyz, orientation=None, method=None):
             return None
         from ._cubic_cell_bounds import residual_bound
         return residual_bound(table, boxes, xyz, True)
-    if (method is None and len(boxes) == len(xyz) == 4 and all(len(p) == 3 for p in xyz)
-            and all(len(box) == 2 and all(lo == hi for lo, hi in box) for box in boxes)):
+    if integers and method is None and _in_lowest_terms(table, boxes, xyz):
         return _quad_residual_in_integers(table, boxes, xyz)
     nodes = (Q(0), Q(1, 2), Q(1))
 

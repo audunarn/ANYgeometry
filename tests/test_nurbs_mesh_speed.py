@@ -4,20 +4,16 @@ from fractions import Fraction as Q
 from math import ceil, isqrt
 import random
 import sys
+import threading
 from types import FunctionType
 
 import pytest
 
-from anygeometry import GeometryError
 import anygeometry.curvilinear_reference_maps as maps
 import anygeometry.polynomial_cell_bounds as polynomial
 import anygeometry.prepared_material_curvilinear as prepared
 from anygeometry import _quad_bound_reuse as reuse, _source_box_hull as hull, surface_capabilities as caps
-from anygeometry._class_metadata import class_entries
-from anygeometry.nurbs import NurbsSurface
-from anygeometry.plane_nurbs import CURRENT_WORK
-from anygeometry.regular_source_reference import SourceNode, SourceSide
-from anygeometry.section_audit import Work
+from anygeometry import _class_metadata
 from test_source_box_hull import surface
 
 
@@ -25,18 +21,20 @@ from test_source_box_hull import surface
 
 def test_a_finished_patch_calculates_each_quad_bound_once(monkeypatch):
     """The scope of the reuse is the cell proof, not the naming of a failure: four fans, one calculation, three hits."""
-    states, original = [], reuse.quadratic_quad_bound
+    calls, original = {}, reuse.quadratic_quad_bound
 
-    def seen(*arguments):
-        states.append(reuse._ACTIVE.get())
-        return original(*arguments)
+    def seen(support, uv, xyz, orientation):
+        state = reuse._ACTIVE.get()
+        assert state is not None                                # every quad of the proof is asked for inside its scope
+        before = state['calculations'], state['hits']
+        result = original(support, uv, xyz, orientation)
+        calls.setdefault((id(state), uv, xyz), []).append((state['calculations']-before[0], state['hits']-before[1]))
+        return result
     monkeypatch.setattr(reuse, 'quadratic_quad_bound', seen)
     from test_prepared_material_curvilinear import test_true_bilinear_source_quads_cover_skew_grid_with_small_error as proof
     proof(.125)
-    states = [state for state in states if state is not None]
-    assert states and all(state is states[0] for state in states)
-    assert states[0]['calculations'] and states[0]['hits'] == 3*states[0]['calculations']
-    assert len(states) == 4*states[0]['calculations']
+    assert len({key[0] for key in calls}) == 1 and len(calls) > 1
+    assert all(steps == [(1, 0), (0, 1), (0, 1), (0, 1)] for steps in calls.values())
 
 
 def _quad(support, uv, shift=0):
@@ -58,12 +56,42 @@ def test_a_copied_context_cannot_use_a_bound_after_its_operation():
     assert (state['calculations'], state['hits'], state['entry']) == (1, 1, None)
 
 
+def test_a_calculation_that_outlives_its_operation_leaves_nothing_behind(monkeypatch):
+    support, original = surface(), polynomial._quad_residual_in_integers
+    boxes, xyz = _quad(support, UV, 3)
+    started, closed, results = threading.Event(), threading.Event(), []
+
+    def slow(*arguments):
+        started.set()
+        assert closed.wait(30)
+        return original(*arguments)
+    slow_row = tuple((o, n, slow, slow.__code__, slow.__defaults__) if n == '_quad_residual_in_integers' else (o, n, f, c, d)
+                     for o, n, f, c, d in reuse._FUNCTIONS)
+    monkeypatch.setattr(polynomial, '_quad_residual_in_integers', slow)
+    monkeypatch.setattr(reuse, '_FUNCTIONS', slow_row)
+    with reuse.quad_bound_operation() as state:
+        context = copy_context()
+        worker = threading.Thread(target=lambda: results.append(context.run(reuse.quadratic_quad_bound, support, boxes, xyz, 1)))
+        worker.start()
+        assert started.wait(30)
+    closed.set()
+    worker.join(30)
+    assert results == [polynomial.quad_residual_bound(support, boxes, xyz, 1)] and state['entry'] is None
+
+
 # --- the degree-2 bound in whole numbers -------------------------------------------------------------------------
 
-def _general(support, boxes, xyz, orientation):
-    """The bound by the fraction route, which an explicit method still takes."""
-    values = [polynomial.quad_residual_bound(support, boxes, xyz, orientation, method) for method in ('bernstein', 'hierarchical')]
-    return None if None in values else min(values)
+def _scoped(support, boxes, xyz, orientation):
+    with reuse.quad_bound_operation():
+        return reuse.quadratic_quad_bound(support, boxes, xyz, orientation)
+
+
+def _result(call, *arguments):
+    try:
+        value = call(*arguments)
+    except Exception as error:
+        return type(error), str(error)
+    return type(value), value
 
 
 @pytest.mark.parametrize('options', ({}, {'degree': 1}, {'cropped': True}, {'cropped': True, 'reversed': True}))
@@ -77,7 +105,8 @@ def test_whole_number_bound_is_the_fraction_bound(options):
               ((x[0], y[0]), (x[1], y[0]), (x[1], y[1]), (x[0], y[1]))]
         boxes, xyz = _quad(support, uv, rng.choice((0, 0, 1, 1 << 12, 1 << 22)))
         for orientation in (1, -1, None):
-            actual, expected = polynomial.quad_residual_bound(support, boxes, xyz, orientation), _general(support, boxes, xyz, orientation)
+            # without a scope the fraction route is taken, as before
+            actual, expected = _scoped(support, boxes, xyz, orientation), polynomial.quad_residual_bound(support, boxes, xyz, orientation)
             assert actual == expected and type(actual) is type(expected)
             kinds.add(type(actual))
     assert kinds == {Q, type(None)}
@@ -95,71 +124,174 @@ def test_whole_number_norm_is_the_fraction_norm():
             maps._norm_upper([abs(Q(x, whole)) for x in row]) for row in rows)
 
 
-@pytest.mark.parametrize('targets', ((), 'short fifth', 'plane'))
-def test_other_shapes_keep_the_fraction_route(targets, monkeypatch):
+class _Parts:
+    """A number whose parts are not in lowest terms."""
+    def __init__(self, *parts):
+        self.parts = parts
+
+    def as_integer_ratio(self):
+        return self.parts
+
+
+def _raw(numerator, denominator):
+    value = Q(1)
+    value._numerator, value._denominator = numerator, denominator
+    return value
+
+
+@pytest.mark.parametrize('case', ('none', 'short fifth', 'plane', 'interval', 'float', 'raw minus', 'raw common', 'raw float', 'parts'))
+def test_other_numbers_and_shapes_keep_the_fraction_route(case, monkeypatch):
     support = surface(1)
     boxes, xyz = _quad(support, UV)
-    xyz = {'short fifth': (*xyz, (Q(0),)), 'plane': tuple(p[:2] for p in xyz)}.get(targets, targets)
-    monkeypatch.setattr(polynomial, '_quad_residual_in_integers', lambda *_: pytest.fail('only four world points'))
-    results = []
-    for method in (None, 'bernstein'):
-        try:
-            results.append(type(polynomial.quad_residual_bound(support, boxes, xyz, 1, method)))
-        except Exception as error:
-            results.append((type(error), str(error)))
-    assert results[0] == results[1]
+    first = {'raw minus': lambda: _raw(0, -1), 'raw common': lambda: _raw(2, 4), 'raw float': lambda: _raw(2., 1),
+             'parts': lambda: _Parts(0, -1)}.get(case)
+    if first:
+        xyz = ((first(), *xyz[0][1:]), *xyz[1:])
+    elif case == 'interval':
+        boxes = (((boxes[0][0][0], boxes[0][0][1]+Q(1, 10**6)), boxes[0][1]), *boxes[1:])
+    elif case == 'float':
+        xyz = tuple(tuple(map(float, p)) for p in xyz)          # an ordinary number: exact, and so in whole numbers
+    else:
+        xyz = {'none': (), 'short fifth': (*xyz, (Q(0),)), 'plane': tuple(p[:2] for p in xyz)}[case]
+    used, original = [], polynomial._quad_residual_in_integers
+    if case != 'float':
+        monkeypatch.setattr(polynomial, '_in_lowest_terms', lambda *a, f=polynomial._in_lowest_terms: used.append(f(*a)) or used[-1])
+        monkeypatch.setattr(reuse, '_FUNCTIONS', tuple(row for row in reuse._FUNCTIONS if row[1] != '_in_lowest_terms'))
+    assert _result(_scoped, support, boxes, xyz, 1) == _result(polynomial.quad_residual_bound, support, boxes, xyz, 1)
+    assert not any(used)
 
 
-def test_an_interval_corner_keeps_the_fraction_route(monkeypatch):
+@pytest.mark.parametrize('name', ('isqrt', 'ceil'))
+def test_a_replaced_function_is_used_and_not_bypassed(name, monkeypatch):
+    """The guard of the reuse selects the original calculation, which asks the live function."""
     support = surface()
-    boxes, xyz = _quad(support, UV)
-    boxes = (((boxes[0][0][0], boxes[0][0][1]+Q(1, 10**6)), boxes[0][1]), *boxes[1:])
-    monkeypatch.setattr(polynomial, '_quad_residual_in_integers', lambda *_: pytest.fail('only exact chart points'))
-    assert polynomial.quad_residual_bound(support, boxes, xyz, 1) == _general(support, boxes, xyz, 1)
+    boxes, xyz = _quad(support, UV, 1 << 12)
+
+    def live(*_):
+        raise RuntimeError('live '+name)
+    import math
+    monkeypatch.setattr(math, name, live)
+    monkeypatch.setattr(maps, name, live, raising=False)
+    expected = _result(polynomial.quad_residual_bound, support, boxes, xyz, 1)
+    assert expected == (RuntimeError, 'live '+name)
+    assert _result(_scoped, support, boxes, xyz, 1) == expected
 
 
 # --- the anchor context: the same bindings, read in bulk ---------------------------------------------------------
 
-ANCHOR_MODULES = ('nurbs_domain', 'nurbs_section_faces', 'branch_predicates', 'support_curves', 'surface_capabilities')
+def _entries_before(cls):
+    known, = _class_metadata.class_entries.__defaults__
+    return tuple((name, value) for name, value in _class_metadata._NAMESPACE(cls).items()
+                 if name in known or not _class_metadata.python_entry(cls, name, value))
 
 
-def _reference_context():
-    """The bindings the anchor context promises to watch, read one by one."""
-    owners = [sys.modules['anygeometry.'+name] for name in ANCHOR_MODULES]
-    from anygeometry import material_arrangement, nurbs_section_faces, branch_predicates, section_chart, trimmed_charts
-    PlaneNurbsCurve = prepared.PlaneNurbsCurve
-    classes = (material_arrangement.MaterialDomain, nurbs_section_faces._Chart, branch_predicates._Arc, PlaneNurbsCurve,
-               section_chart.SectionChart, caps.SurfaceCapabilities, caps.JacobianBounds, trimmed_charts.TrimmedSurfaceChart)
-    held, rows = [], []
-
-    def keep(value):
-        held.append(value)
-        return id(value)
+def _reader_before():
+    """The anchor context as it was read before, binding by binding (ANYgeometry c780322b)."""
+    GeometryError, PlaneNurbsCurve, __package__ = prepared.GeometryError, prepared.PlaneNurbsCurve, 'anygeometry'
+    from types import FunctionType, ModuleType
+    import sys
+    # Reject unknown loaded metadata providers before import/from attribute reads.
+    names = ('nurbs_domain','nurbs_section_faces','branch_predicates','support_curves',
+             'surface_capabilities','material_arrangement','section_chart','trimmed_charts')
+    registered = sys.modules
+    if type(registered) is not dict or any(
+            type(dict.__getitem__(registered,__package__+'.'+name)) is not ModuleType
+            for name in names if dict.__contains__(registered,__package__+'.'+name)):
+        raise GeometryError('boundary sampling anchor calculator context changed')
+    from anygeometry import nurbs_domain, nurbs_section_faces, branch_predicates, support_curves
+    from anygeometry import surface_capabilities, material_arrangement, section_chart, trimmed_charts
+    owners = (nurbs_domain,nurbs_section_faces,branch_predicates,support_curves,
+              surface_capabilities,material_arrangement,section_chart,trimmed_charts)
+    if any(type(owner) is not ModuleType for owner in owners):
+        raise GeometryError('boundary sampling anchor calculator context changed')
+    owner_namespaces = tuple(ModuleType.__getattribute__(owner,'__dict__') for owner in owners)
+    if any(type(namespace) is not dict or any(type(name) is not str
+            for name in dict.keys(namespace)) for namespace in owner_namespaces):
+        raise GeometryError('boundary sampling anchor calculator context changed')
+    modules = (nurbs_domain,nurbs_section_faces,branch_predicates,support_curves,surface_capabilities)
+    functions = []
+    for owner in modules:
+        namespace = ModuleType.__getattribute__(owner,'__dict__')
+        if type(namespace) is not dict or any(type(name) is not str for name in dict.keys(namespace)):
+            raise GeometryError('boundary sampling anchor calculator context changed')
+        functions.extend((owner,name,value) for name,value in dict.items(namespace)
+                         if type(value) is FunctionType and value.__globals__ is namespace)
 
     def pin(function):
-        keywords, space = function.__kwdefaults__, function.__globals__
-        return (keep(function), keep(function.__code__), keep(function.__defaults__), keep(keywords),
-                None if keywords is None else tuple((key, keep(keywords[key])) for key in sorted(keywords)), id(space),
-                tuple((key, keep(space[key])) for key in function.__code__.co_names if key in space))
-    for owner in owners:
-        rows += [(keep(owner), name, pin(value)) for name, value in vars(owner).items()
-                 if type(value) is FunctionType and value.__globals__ is vars(owner)]
+        # Identity-first pairs retain the old objects without comparing any
+        # default/keyword/global payload, including signed-zero tuples.
+        if type(function) is not FunctionType:
+            raise GeometryError('boundary sampling anchor calculator context changed')
+        code,defaults,keywords,namespace = (function.__code__,function.__defaults__,
+            function.__kwdefaults__,function.__globals__)
+        if ((defaults is not None and type(defaults) is not tuple)
+                or (keywords is not None and type(keywords) is not dict)
+                or type(namespace) is not dict or any(type(key) is not str for key in code.co_names)):
+            raise GeometryError('boundary sampling anchor calculator context changed')
+        if keywords is not None and any(type(key) is not str for key in dict.keys(keywords)):
+            raise GeometryError('boundary sampling anchor calculator context changed')
+        items = (() if keywords is None else tuple((key,id(dict.__getitem__(keywords,key)),
+            dict.__getitem__(keywords,key)) for key in sorted(dict.keys(keywords))))
+        bindings = tuple((key,id(dict.__getitem__(namespace,key)),dict.__getitem__(namespace,key))
+            for key in code.co_names if dict.__contains__(namespace,key))
+        return (id(function),function,id(code),code,id(defaults),defaults,
+                id(keywords),keywords,items,id(namespace),namespace,bindings)
+    classes = (dict.__getitem__(owner_namespaces[5],'MaterialDomain'),
+               dict.__getitem__(owner_namespaces[1],'_Chart'),
+               dict.__getitem__(owner_namespaces[2],'_Arc'),PlaneNurbsCurve,
+               dict.__getitem__(owner_namespaces[6],'SectionChart'),
+               dict.__getitem__(owner_namespaces[4],'SurfaceCapabilities'),
+               dict.__getitem__(owner_namespaces[4],'JacobianBounds'),
+               dict.__getitem__(owner_namespaces[7],'TrimmedSurfaceChart'))
+    if any(type(cls) is not type for cls in classes):
+        raise GeometryError('boundary sampling anchor calculator context changed')
+    # Keep the raw bindings alive and compare identity BEFORE the object.
+    # A new descriptor is not invoked, and its __eq__ cannot participate.
+    namespaces = []
     for cls in classes:
-        rows.append((keep(cls), tuple((name, keep(value)) for name, value in sorted(class_entries(cls), key=lambda e: e[0]))))
-        for name, value in vars(cls).items():
-            value = value.__func__ if type(value) in (staticmethod, classmethod) else value
-            if type(value) is FunctionType:
-                rows.append((id(cls), name, pin(value)))
-            elif type(value) is property:
-                rows.append((id(cls), name, tuple(f and pin(f) for f in (value.fget, value.fset, value.fdel))))
-    rows += [pin(f) for f in (prepared._sampling_anchor_arithmetic, prepared._sampling_anchor_eligible, prepared._sampling_anchor_context)]
-    return rows, held
+        namespace = type.__getattribute__(cls,'__dict__')
+        if any(type(name) is not str for name in namespace):
+            raise GeometryError('boundary sampling anchor calculator context changed')
+        namespaces.append((id(cls),cls,tuple((name,id(value),value)
+            for name,value in sorted(_entries_before(cls),key=lambda entry: entry[0]))))
+    methods = []
+    for cls in classes:
+        for name,value in type.__getattribute__(cls,'__dict__').items():
+            if type(value) in (staticmethod,classmethod):
+                value = value.__func__
+                if type(value) is not FunctionType:
+                    raise GeometryError('boundary sampling anchor calculator context changed')
+            elif type(value) is not FunctionType:
+                continue
+            methods.append((cls,name,value))
+    rows = []
+    for owner,name,function in (*functions,*methods):
+        rows.append((id(owner),owner,name,pin(function)))
+    own = (prepared._sampling_anchor_arithmetic,prepared._sampling_anchor_eligible,prepared._sampling_anchor_context)
+    properties = tuple((cls,name,id(value),tuple(None if f is None else
+        pin(f)
+        for f in (value.fget,value.fset,value.fdel)))
+        for cls in classes for name,value in vars(cls).items() if type(value) is property)
+    return (tuple(namespaces),tuple(rows),tuple((id(cls),cls) for cls in classes),
+            tuple(pin(f) for f in own),properties)
+
+
+def _held(rows):
+    """The functions and classes in such a reading."""
+    found, stack = {}, [rows]
+    while stack:
+        value = stack.pop()
+        if type(value) is tuple:
+            stack.extend(value)
+        elif type(value) is FunctionType or type(value) is type and value.__module__.startswith('anygeometry'):
+            found[id(value)] = value
+    return list(found.values())
 
 
 def _watched():
     """Every place such a binding stands in, as ``(label, change, undo)``."""
-    rows, held = _reference_context()
-    functions = {id(f): f for f in held if type(f) is FunctionType}.values()
+    held = _held(_reader_before())
+    functions = [f for f in held if type(f) is FunctionType and f.__module__.startswith('anygeometry')]
     other = lambda *a, **k: None
     for space in {id(f.__globals__): f.__globals__ for f in functions}.values():
         for name in sorted({key for f in functions if f.__globals__ is space for key in f.__code__.co_names}):
@@ -180,7 +312,7 @@ def _watched():
             for key in keywords:
                 yield (f'{name} {key}', lambda k=keywords, n=key: k.__setitem__(n, other),
                        lambda k=keywords, n=key, v=keywords[key]: k.__setitem__(n, v))
-    for cls in [c for c in held if type(c) is type and c.__module__.startswith('anygeometry')]:
+    for cls in [c for c in held if type(c) is type]:
         yield cls.__name__+' new entry', lambda c=cls: setattr(c, '_added', 1), lambda c=cls: delattr(c, '_added')
         for name, value in list(vars(cls).items()):
             if type(value) in (FunctionType, property, staticmethod, classmethod):
@@ -196,15 +328,15 @@ def _outcome(read, base):
 
 def test_the_anchor_context_notices_every_watched_binding():
     """Each watched place is changed once; the context tells the change exactly when reading them one by one does."""
-    context, reference = prepared._sampling_anchor_context(), _reference_context()[0]
+    context, reference = prepared._sampling_anchor_context(), _reader_before()
     assert prepared._sampling_anchor_context() == context and not prepared._sampling_anchor_context() != context
-    # the memory of the names is the new code's own; replaced by something else it cannot be read, which refuses
-    noticed, places = 0, [place for place in _watched() if not place[0].endswith('._ANCHOR_LOOKUPS')]
+    # the memory of the names and the row of objects are the new code's own, and were not there to be watched before
+    noticed, places = 0, [place for place in _watched() if '_ANCHOR_LOOKUPS' not in place[0] and '_SameObjects' not in place[0]]
     assert len(places) > 2000
     for label, change, undo in random.Random(3).sample(places, 700):
         change()
         try:
-            actual, expected = _outcome(prepared._sampling_anchor_context, context), _outcome(lambda: _reference_context()[0], reference)
+            actual, expected = _outcome(prepared._sampling_anchor_context, context), _outcome(_reader_before, reference)
         finally:
             undo()
         assert actual or not expected, label
@@ -231,6 +363,74 @@ def test_the_anchor_context_reads_names_after_the_code_of_a_function_changed():
     assert prepared._sampling_anchor_context() == context
 
 
+class _Names(tuple):
+    hidden = ()
+
+    def __iter__(self):
+        return iter((*tuple.__iter__(self), *self.hidden))
+
+
+def test_names_that_can_change_are_read_every_time():
+    """A code object accepts a subclass of tuple for its names, and that can answer differently later."""
+    from anygeometry import nurbs_domain
+    function, original = nurbs_domain.contains_loop, nurbs_domain.contains_loop.__code__
+    names = _Names(original.co_names)
+    function.__code__ = original.replace(co_names=names)
+    try:
+        assert type(function.__code__.co_names) is _Names
+        context, before = prepared._sampling_anchor_context(), _reader_before()
+        assert prepared._sampling_anchor_context() == context
+        names.hidden = ('Fraction', 'math', 'GeometryError')
+        assert _reader_before() != before and prepared._sampling_anchor_context() != context
+    finally:
+        function.__code__ = original
+
+
+def test_no_value_passes_for_a_missing_name():
+    """Every object the module holds, put at a watched name that was missing, is a change."""
+    from anygeometry import nurbs_domain
+    space = vars(nurbs_domain)
+    name = next(n for n in nurbs_domain.contains_loop.__code__.co_names if n not in space)
+    context, before = prepared._sampling_anchor_context(), _reader_before()
+    try:
+        for value in (None, *vars(prepared).values()):
+            space[name] = value
+            assert _reader_before() != before and prepared._sampling_anchor_context() != context
+    finally:
+        del space[name]
+    assert prepared._sampling_anchor_context() == context
+
+
+def test_the_order_of_a_class_counts_as_before():
+    """A method or property taken out and put back stands last: the same context for the last of its kind, else another."""
+    cls, moved = prepared.PlaneNurbsCurve, (FunctionType, property, staticmethod, classmethod)
+    entries = {n: v for n, v in vars(cls).items() if type(v) in moved}
+    context, before, answers = prepared._sampling_anchor_context(), _reader_before(), set()
+    for name, value in entries.items():
+        try:
+            delattr(cls, name)
+            setattr(cls, name, value)
+            same = _reader_before() == before
+            assert (prepared._sampling_anchor_context() == context) is same, name
+            answers.add((type(value) is property, same))
+        finally:                                                # the original order again
+            for n in list(entries)[list(entries).index(name)+1:]:
+                delattr(cls, n)
+                setattr(cls, n, entries[n])
+        assert prepared._sampling_anchor_context() == context
+    assert {(True, True), (True, False), (False, False)} <= answers
+
+
+def test_an_unusual_key_is_asked_the_long_way():
+    class Key(str):
+        __hash__ = str.__hash__
+
+        def __eq__(self, other):
+            return other == '__annotate_func__' or str.__eq__(self, other)
+    cls = type('Odd', (), {Key('z'): None, 'plain': 1})
+    assert _class_metadata.class_entries(cls) == _entries_before(cls)
+
+
 # --- the enclosure of a source box: literals of an unchanged surface are walked once ----------------------------
 
 @pytest.mark.parametrize('options', ({}, {'rational': True}, {'degree': 3, 'multispan': True, 'rational': True}))
@@ -240,12 +440,10 @@ def test_literals_are_walked_once_and_again_for_any_other_field(options, monkeyp
     box = (.25, .5), (.125, .75)
     first = hull.source_enclosure(item, box)
     assert walked == [1] and hull.source_enclosure(item, box) == first and walked == [1]
-    changes = dict(degree_u=item.degree_u, controls=tuple(tuple((x+1., y, z) for x, y, z in row) for row in item.controls),
+    changes = dict(controls=tuple(tuple((x+1., y, z) for x, y, z in row) for row in item.controls),
         weights=tuple(tuple(1.+i+j for j in range(len(row))) for i, row in enumerate(item.controls)),
         knots_u=tuple(3.*k for k in item.knots_u), knots_v=tuple(2.*k for k in item.knots_v), u_range=(0., .5), v_range=(.25, 1.))
     for name, value in changes.items():
-        if name == 'degree_u':
-            continue
         original_value = getattr(item, name)
         object.__setattr__(item, name, value)
         try:
@@ -255,6 +453,33 @@ def test_literals_are_walked_once_and_again_for_any_other_field(options, monkeyp
         finally:
             object.__setattr__(item, name, original_value)
     assert hull.source_enclosure(item, box) == first
+    for name in ('degree_u', 'degree_v'):                       # no longer fits the net: refused alike
+        original_value = getattr(item, name)
+        for value in (original_value+1, 4, True, float(original_value)):
+            object.__setattr__(item, name, value)
+            try:
+                before = len(walked)
+                assert _result(hull.source_enclosure, item, box) == _result(lambda: caps.capabilities(item).enclosure(box))
+                assert len(walked) == before+1
+            finally:
+                object.__setattr__(item, name, original_value)
+
+
+def test_the_walk_reads_what_it_holds(monkeypatch):
+    """Fields that are changed for the time of the walk only do not vouch for the ones that were read."""
+    item, original = surface(), hull._canonical_literals
+    good, bad = item.knots_u, (item.knots_u[0]-1., *item.knots_u[1:])
+    object.__setattr__(item, 'knots_u', bad)
+
+    def during(fields):
+        object.__setattr__(item, 'knots_u', good)
+        try:
+            return original(fields)
+        finally:
+            object.__setattr__(item, 'knots_u', bad)
+    monkeypatch.setattr(hull, '_canonical_literals', during)
+    assert hull._checked_literals(item) is None
+    assert hull._checked_literals(item) is None
 
 
 @pytest.mark.parametrize('rational', (False, True))
@@ -279,78 +504,10 @@ def test_every_edit_of_the_remembered_net_is_seen_after_a_first_use(rational, mo
     for other in unusual:
         monkeypatch.setitem(caps._NETS, item, other)
         before = len(calls)
-        try:
-            hull.source_enclosure(item, box)
-        except Exception:
-            pass                                                # what the general route makes of it
+        actual = _result(hull.source_enclosure, item, box)
         assert len(calls) == before+1
+        monkeypatch.setitem(caps._NETS, item, other)            # what the general route makes of the same net
+        assert actual == _result(lambda: original(item).enclosure(box))
     monkeypatch.setitem(caps._NETS, item, net)
     before = len(calls)
     assert hull.source_enclosure(item, box) == first and len(calls) == before
-
-
-# --- the general proof of a cell: the middle of a box that is split anyway is not enclosed ----------------------
-
-def _fans(rng, count):
-    support = NurbsSurface(3, 3, (0.,)*4+(1.,)*4, (0.,)*4+(1.,)*4, tuple(tuple(
-        (i/3, j/3, .3*((i*i-2*j) % 5)/4) for j in range(4)) for i in range(4)))
-    for _ in range(count):
-        u, v, size = Q(rng.randint(0, 6), 8), Q(rng.randint(0, 6), 8), Q(1, rng.choice((8, 16)))
-        uv = (u, v), (u+size, v), (u+size, v+size), (u, v+size)
-        nodes = tuple(SourceNode(('n', k), tuple((x, x) for x in p)) for k, p in enumerate(uv))
-        xyz = tuple(tuple(Q(float(x)) for x in support.exact_point(*p)) for p in uv)
-        side = rng.randrange(4)
-        common = dict(orientation=1, surface_error=Q(1, rng.choice((300, 1000, 3000))))
-        if rng.random() < .5:
-            centre = tuple(sum(p[i] for p in uv)/4 for i in (0, 1))
-            yield support, dict(common, boundary=SourceSide(nodes[side], nodes[(side+1) % 4]), centre_uv=centre,
-                xyz_side=(xyz[side], xyz[(side+1) % 4]), centre_xyz=tuple(sum(p[i] for p in xyz)/4 for i in range(3)),
-                quad_xyz=xyz, quad_uv=tuple(n.box for n in nodes), quad_side=side, quad_nodes=nodes)
-        else:
-            yield support, dict(common, boundary=SourceSide(nodes[0], nodes[1]), centre_uv=uv[2], xyz_side=xyz[:2], centre_xyz=xyz[2])
-
-
-def _run(support, arguments, boxes=4000, depth=32, check=None):
-    work = Work(boxes, depth)
-    token = CURRENT_WORK.set(work)
-    try:
-        result = maps.certify_fan_subtriangle(support, **arguments, cancellation_check=check)
-    except GeometryError as error:
-        result = type(error), str(error), {k: v for k, v in vars(error).items() if not k.startswith('__')}
-    finally:
-        CURRENT_WORK.reset(token)
-    return result, tuple(map(type, result)), work.boxes, work.subdivisions
-
-
-@pytest.mark.parametrize('limits', ({}, {'depth': 2}, {'depth': 0}, {'boxes': 9}))
-def test_a_box_that_is_split_anyway_needs_no_middle(limits, monkeypatch):
-    enclosed, original = [], maps._source_box
-    monkeypatch.setattr(maps, '_source_box', lambda *a: enclosed.append(1) or original(*a))
-    total = hull.enclosure_is_total
-    counts, kinds = [0, 0], set()
-    for support, arguments in _fans(random.Random(11), 14):
-        outcomes = []
-        for k, rule in enumerate((total, lambda surface: False)):
-            monkeypatch.setattr(hull, 'enclosure_is_total', rule)
-            before, asked = len(enclosed), []
-            outcomes.append((*_run(support, arguments, **limits, check=lambda: asked.append(1) and False), len(asked)))
-            counts[k] += len(enclosed)-before
-        assert outcomes[0] == outcomes[1]
-        kinds.add(outcomes[0][1][0])
-    assert counts[0] < counts[1] or limits.get('depth') == 0
-    assert type in kinds and (Q in kinds or limits)              # refusals, with their reported bound, and accepted cells
-
-
-@pytest.mark.parametrize('change', ('huge', 'malformed', 'method', 'subclass'))
-def test_an_enclosure_that_might_refuse_is_never_left_out(change, monkeypatch):
-    item = surface(3)
-    assert hull.enclosure_is_total(item) is True
-    if change == 'huge':
-        object.__setattr__(item, 'controls', tuple(tuple((x, y, z+2e300) for x, y, z in row) for row in item.controls))
-    elif change == 'malformed':
-        object.__setattr__(item, 'controls', tuple(tuple(p[:2] for p in row) for row in item.controls))
-    elif change == 'method':
-        monkeypatch.setattr(NurbsSurface, 'knot_patch_hull', lambda *a: None)
-    else:
-        item = type('Other', (NurbsSurface,), {})(3, 3, item.knots_u, item.knots_v, item.controls)
-    assert not hull.enclosure_is_total(item)

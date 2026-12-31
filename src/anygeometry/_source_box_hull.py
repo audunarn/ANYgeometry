@@ -3,9 +3,10 @@
 No receipts or persistent memo. Unknown effective implementations use the
 original capability path, including its exceptions and override behaviour.
 """
+from collections import namedtuple
 from types import MethodType
 from fractions import Fraction
-from operator import is_
+from operator import attrgetter, is_
 import math
 
 from . import nurbs
@@ -101,46 +102,36 @@ def _canonical_literals(surface):
     return True
 
 
+_Fields = namedtuple('_Fields', 'degree_u degree_v controls weights knots_u knots_v u_range v_range')
+_read_fields = attrgetter(*_Fields._fields)
 _CHECKED = {}                                    # id of a control net -> its last checked surface fields
 
 
 def _checked_literals(surface):
-    """``(numerators, denominators, moderate)`` of the exact net of a surface with canonical literals, else None.
+    """``(numerators, denominators)`` of the exact net of a surface with canonical literals, else None.
 
     Every checked field is a number or a tuple of tuples of numbers, by exact type, so it cannot change. What the
-    walk found is kept for the very same objects, which are held here, and is found again for any other. The row
-    is the exact net in the order of its points: ``(w*x, w*y, w*z, w)``, normalized.
+    walk found is kept for the very same objects, which are held here, and is found again for any other. The walk
+    reads these objects, not the surface again, so the answer belongs to what is held. The row is the exact net
+    in the order of its points: ``(w*x, w*y, w*z, w)``, normalized.
     """
-    fields = (surface.degree_u, surface.degree_v, surface.controls, surface.weights, surface.knots_u, surface.knots_v,
-              surface.u_range, surface.v_range)
-    held = _CHECKED.get(id(fields[2]))
+    fields = _Fields(*_read_fields(surface))
+    held = _CHECKED.get(id(fields.controls))
     if held is not None and all(map(is_, held[0], fields)):
         return held[1]
-    if not _canonical_literals(surface):
+    if not _canonical_literals(fields):
         return None
     exact = []
-    for i, row in enumerate(fields[2]):
+    for i, row in enumerate(fields.controls):
         for j, point in enumerate(row):
-            weight = Fraction(1) if fields[3] is None else Fraction(fields[3][i][j])
+            weight = Fraction(1) if fields.weights is None else Fraction(fields.weights[i][j])
             exact.extend([Fraction(x)*weight for x in point])
             exact.append(weight)
-    result = ([x.numerator for x in exact], [x.denominator for x in exact],
-              all(abs(x) <= 1e300 for row in fields[2] for point in row for x in point))
+    result = [x.numerator for x in exact], [x.denominator for x in exact]
     if len(_CHECKED) >= 16:
         _CHECKED.clear()
-    _CHECKED[id(fields[2])] = fields, result
+    _CHECKED[id(fields.controls)] = fields, result
     return result
-
-
-def enclosure_is_total(surface):
-    """Whether ``source_enclosure`` of a box inside the chart is certain to return a finite enclosure of this surface.
-
-    Canonical literals and positive weights make every hull point a convex combination of the controls, and controls
-    this far below the largest double leave room for the rounding margin. The box is never empty, as
-    ``_knot_interval`` widens it inside a range of positive length. Nothing is charged or kept by the enclosure.
-    """
-    literals = _checked_literals(surface) if _context(surface) else None
-    return literals is not None and literals[2]
 
 
 def source_enclosure(surface, box):

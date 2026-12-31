@@ -1674,27 +1674,27 @@ class _SameObjects(tuple):
 
 
 _FUNCTION_FIELDS = _attrgetter('__code__', '__defaults__', '__kwdefaults__', '__globals__')
-_ABSENT = object()
-_ANCHOR_LOOKUPS = ((), (), ())
+_ANCHOR_LOOKUPS = ((), (), ((), ()))
 
 
 def _anchor_lookups(codes, namespaces):
-    """The names each namespace is asked for by these functions, once each: ``((namespace.get, names), ...)``.
+    """The names these functions ask their namespaces for: ``(names of each code, ((namespace, names), ...))``.
 
-    A code object cannot change, so the names of the very same code objects over the very same namespaces are kept.
-    The bindings themselves are read on every call.
+    An exact code object with an exact tuple of names cannot change, so the names of the very same code objects over
+    the very same namespaces are kept. Other names are read every time. The bindings are always read by the caller.
     """
     global _ANCHOR_LOOKUPS
     held_codes, held_namespaces, lookups = _ANCHOR_LOOKUPS
     if (len(held_codes) != len(codes) or not all(map(_is, held_codes, codes))
             or not all(map(_is, held_namespaces, namespaces))):
-        grouped = {}
-        for code, namespace in zip(codes, namespaces):
-            if any(type(key) is not str for key in code.co_names):
+        rows, grouped = tuple(tuple(code.co_names) for code in codes), {}
+        for row, namespace in zip(rows, namespaces):
+            if any(type(key) is not str for key in row):
                 raise GeometryError('boundary sampling anchor calculator context changed')
-            grouped.setdefault(id(namespace), (namespace, {}))[1].update(dict.fromkeys(code.co_names))
-        lookups = tuple((namespace.get, tuple(names)) for namespace, names in grouped.values())
-        _ANCHOR_LOOKUPS = codes, namespaces, lookups
+            grouped.setdefault(id(namespace), (namespace, {}))[1].update(dict.fromkeys(row))
+        lookups = rows, tuple((namespace, tuple(names)) for namespace, names in grouped.values())
+        if all(type(code.co_names) is tuple for code in codes):
+            _ANCHOR_LOOKUPS = codes, namespaces, lookups
     return lookups
 
 
@@ -1740,6 +1740,7 @@ def _sampling_anchor_context():
         raise GeometryError('boundary sampling anchor calculator context changed')
     # A new descriptor is not invoked, and its __eq__ cannot participate.
     objects = [*owners[:5],*classes]
+    properties,accessors = [],[]
     for index,cls in enumerate(classes):
         namespace = type.__getattribute__(cls,'__dict__')
         if not _STRINGS.issuperset(map(type,namespace)):
@@ -1755,15 +1756,16 @@ def _sampling_anchor_context():
             elif kind is staticmethod or kind is classmethod:
                 value = value.__func__
             elif kind is property:
-                accessors = value.fget,value.fset,value.fdel
-                places.append((index,name,tuple(f is None for f in accessors)))
-                functions.extend(f for f in accessors if f is not None)
+                row = value.fget,value.fset,value.fdel
+                properties.append((index,name,tuple(f is None for f in row)))
+                accessors.extend(f for f in row if f is not None)
                 continue
             else:
                 continue
             places.append((index,name))
             functions.append(value)
-    functions.extend((_sampling_anchor_arithmetic,_sampling_anchor_eligible,_sampling_anchor_context))
+    places.append(tuple(properties))
+    functions.extend((_sampling_anchor_arithmetic,_sampling_anchor_eligible,_sampling_anchor_context,*accessors))
     if not {FunctionType}.issuperset(map(type,functions)):
         raise GeometryError('boundary sampling anchor calculator context changed')
     codes,defaults,keywords,namespaces = zip(*map(_FUNCTION_FIELDS,functions))
@@ -1776,10 +1778,14 @@ def _sampling_anchor_context():
                 raise GeometryError('boundary sampling anchor calculator context changed')
             names = tuple(sorted(values))
             places.append(names)
-            objects.extend(map(values.get,names,_repeat(_ABSENT)))
+            objects.extend(map(values.__getitem__,names))
     objects.extend(_chain(functions,codes,defaults,keywords,namespaces))
-    for get,names in _anchor_lookups(codes,namespaces):
-        objects.extend(map(get,names,_repeat(_ABSENT)))
+    rows,lookups = _anchor_lookups(codes,namespaces)
+    places.append(rows)
+    for namespace,names in lookups:
+        # whether a name is there is kept beside its value, so no value can pass for a missing name
+        places.append(tuple(map(namespace.__contains__,names)))
+        objects.extend(map(namespace.get,names))
     return tuple(places),_SameObjects(objects)
 
 

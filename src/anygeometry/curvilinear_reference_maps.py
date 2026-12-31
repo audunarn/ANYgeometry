@@ -709,22 +709,12 @@ def _certify_fan_subtriangle(support, boundary, centre_uv, xyz_side, centre_xyz,
     if (type(boundary) is _ExactSide or
             (type(boundary) is RationalSourceSide and canonical_side and _canonical_cos(boundary.curve))):
         boundary = _SideMemo(boundary)      # proof-local: one exact enclosure per parameter interval
-    from ._source_box_hull import enclosure_is_total
-    total_enclosure = type(support) is NurbsSurface and enclosure_is_total(support)
-
-    def middle_bound(box, sm, tm):
-        source_mid = _source_box(support, box)
-        fe_mid = tuple((1-sm)*(a+(b-a)*tm)+sm*c for a, b, c in zip(*xyz_side, centre_xyz))
-        if quad_xyz is not None:
-            fe_mid = tuple(a for a, b in _quad_fan(quad_xyz, quad_side, (sm, sm), (tm, tm))[0])
-        return _norm_upper(max(abs(a-c), abs(b-c)) for (a, b), c in zip(source_mid, fe_mid))
-
     pending, maximum, examined = [((Q(0), Q(1)), (Q(0), Q(1)), 0)], Q(0), 0
     while pending:
         if cancellation_check is not None and cancellation_check():
             raise GeometryError('source-curved reference map proof cancelled')
         s, t, depth = pending.pop()
-        discrepancy = unmade = None  # never reuse a bound from a different proof box
+        discrepancy = None  # never reuse a bound from a different proof box
         inconclusive_chart = False
         charge_box()
         examined += 1
@@ -760,29 +750,22 @@ def _certify_fan_subtriangle(support, boundary, centre_uv, xyz_side, centre_xyz,
             rm = tuple(add(scale(x, 1-sm), constant(sm*c)) for x, c in zip(qm, centre_uv))
             if quad_uv is not None:
                 rm = _source_quad_fan(quad_uv, boundary, quad_side, (sm, sm), (tm, tm), corner_hull=correlated_quad)[0]
+            source_mid = _source_box(support, rm)
+            fe_mid = tuple((1-sm)*(a+(b-a)*tm)+sm*c for a, b, c in zip(*xyz_side, centre_xyz))
+            if quad_xyz is not None:
+                fe_mid = tuple(a for a, b in _quad_fan(quad_xyz, quad_side, (sm, sm), (tm, tm))[0])
             # Euclidean mean-value bound: |G(p)| <= |G(mid)| + sup|G_s| |ds| + sup|G_t| |dt| for
             # G = source - FE over the half widths; every vector norm is a rounded-up Euclidean norm of
             # the per-coordinate maximum magnitudes (never above the former coordinate sum).
-            rate_s = _norm_upper(max(abs(a), abs(b)) for a, b in
+            discrepancy = _norm_upper(max(abs(a-c), abs(b-c)) for (a, b), c in zip(source_mid, fe_mid))
+            discrepancy += _norm_upper(max(abs(a), abs(b)) for a, b in
                 (sub(x, y) for x, y in zip(world_s, fe_s)))*(s[1]-s[0])/2
-            rate_t = _norm_upper(max(abs(a), abs(b)) for a, b in
+            discrepancy += _norm_upper(max(abs(a), abs(b)) for a, b in
                 (sub(x, y) for x, y in zip(world_t, fe_t)))*(t[1]-t[0])/2
-            rates = rate_s+rate_t
-            if (total_enclosure and type(rates) is Q and rates > surface_error
-                    and all(type(a) is Q and type(b) is Q and 0 <= a <= b <= 1 for a, b in rm)):
-                # |G(mid)| is not negative, so this box is split whatever it is. It is only made if the
-                # depth limit reports the bound; making it charges nothing and cannot refuse here.
-                unmade = rm, sm, tm, rates
-            else:
-                discrepancy = middle_bound(rm, sm, tm)
-                discrepancy += rate_s
-                discrepancy += rate_t
-            if discrepancy is not None and discrepancy <= surface_error:
+            if discrepancy <= surface_error:
                 maximum = max(maximum, discrepancy)
                 continue
         if depth >= depth_limit(12):
-            if unmade is not None:
-                discrepancy = middle_bound(*unmade[:3])+unmade[3]
             if inconclusive_chart and type(discrepancy) is Q and discrepancy > surface_error:
                 # Assigned only after this box passed the positive-wedge and
                 # chart gates and every bound computation completed freshly.
