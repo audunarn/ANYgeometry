@@ -2967,9 +2967,14 @@ def _read_from_tip(plane, cone, tolerance):
 
     A section close to the tip is lost in the rounding of a radius that is counted down from the rim: 1e-4 m from the tip
     the two faces no longer share its edges, a few nanometres from it the section ends on no edge. A plane through the tip,
-    to a rounding, cuts straight rulings: those are found on the cone as it is stored."""
+    to a rounding, cuts straight rulings: those are found on the cone as it is stored. Not so a plane flatter than the
+    wall: it cuts a ring round the tip, which on a shallow cone is wider than the tolerance."""
     section = _end_tip_section(plane, cone, tolerance)
-    if section is None or abs(section.c) <= section.rounding * float(np.linalg.norm(plane.normal)):
+    if section is None:
+        return cone
+    beside, flatter = abs(float(section.c)), abs(float(section.b0)) - math.sqrt(float(section.a2))
+    ring = flatter > 0. and beside * section.lean > tolerance * flatter
+    if not ring and beside <= section.rounding * float(np.linalg.norm(plane.normal)):
         return cone
     full = abs(cone.sweep_angle) == math.tau
     return Cone(cone.origin + cone.height * cone.axis, -cone.axis, cone.radial_direction, 0., cone.radius_start,

@@ -250,6 +250,29 @@ def test_a_sloping_plate_under_the_point_cuts_every_panel_or_is_refused(panels, 
     assert len(_pieces(model)) == 2*panels and _shared_cuts(model, normal, TIP-depth*normal) == [(2, 2)]*panels
 
 
+@pytest.mark.parametrize("height", (1e-6, 1e-4, 1e-2))
+@pytest.mark.parametrize("wide", (2e-8, 1e-6, 1e-3, .5))
+def test_a_deck_under_the_point_of_a_shallow_cone_is_never_missed(height, wide):
+    """Review 3: the point 1e-14 m above the deck, the ring it cuts 2e-8 m wide: the cone came back whole without a message."""
+    model = _shallow(height)
+    level = height*(1-wide/RADIUS)
+    _plate(model, (-5., -5., level), (5., -5., level), (5., 5., level), (-5., 5., level))
+    try:
+        _connect(model)
+    except GeometryError:
+        return
+    assert len(_pieces(model)) == 2
+
+
+def _shallow(height):
+    model = GeometryModel()
+    first, last, tip = model.add_points([(RADIUS, 0., 0.), (0., RADIUS, 0.), (0., 0., height)])
+    rim = model.add_curve(first, last, EllipticArc((0., 0., 0.), (RADIUS, 0., 0.), (0., RADIUS, 0.), 0., math.pi/2))
+    model.add_face([rim, model.add_line(last, tip), model.add_line(tip, first)],
+                   surface=Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), RADIUS, 0., height, 0., math.pi/2))
+    return model
+
+
 def test_the_area_of_a_thin_ring_and_cap_round_the_point():
     """Review 2: a thin sloping ellipse that just encloses the axis; the ring round it and the cap in it."""
     thin = 2e-7
