@@ -23,8 +23,9 @@ also for the two heights (``2 g``).
 3. *Sides.* At each shared edge the two faces lie on opposite sides (signed chart areas of their loops with the closures).
 
 *An edge and a face.* Let ``p`` on the edge and ``q`` in the face be closer than the tolerance. All boundary edges at a shared vertex ``X``
-take the same direction ``w`` (``_direction``). Heights are ``w . (P - X)/|w|``; ``o`` bounds the heights of the edges' ends at ``X`` (``_departs``
-has ``|w|`` in all of them: ``offsets`` is ``o |w|`` and ``limit`` is ``(o + near) |w|``). In a departure the edge rises from ``-o`` or above and the boundary falls from ``o`` or below.
+take the same direction ``w`` (``_direction``). Heights are ``w . (P - X)/|w|``; ``o`` bounds the heights of the edges' ends at
+``X``. ``_departs`` has ``|w|`` in all of them: ``offsets`` is ``o |w|``, and ``limit`` at least ``(o + near) |w|``. In a departure the edge rises from
+``-o`` or above and the boundary falls from ``o`` or below.
 
 - ``p`` is outside the face. The path from ``p`` to ``q``, at most ``STRETCH`` long, first meets the boundary at ``c``. ``c`` or, on a closure, the
   edge's end beside it is within ``near`` of ``p``, so by 2 both are in a departure, and the height of ``c`` is at most ``o + STRETCH g``. ``c`` is no
@@ -34,8 +35,9 @@ has ``|w|`` in all of them: ``offsets`` is ``o |w|`` and ``limit`` is ``(o + nea
 
 So ``p`` is in the stretch, within ``ball`` of ``X``, and ``p`` and ``q`` both lie before the planes at height ``-(o + near)`` and ``o + near`` that end
 the two stretches. A point of the edge beyond its plane is farther than the tolerance from the whole face, and a point of the
-face beyond its plane from the edge: the contract, with ``E = (o + near) |w|``, and an intrusion of the face of about a tolerance as for a
-patch.
+face beyond its plane from the edge. ``section_audit`` puts its planes at ``E``, the offsets and one tolerance. Here they are farther out by
+``near - 1``, which pays for the closures, and what the contract asks of the stretches is shown for these longer ones: they hold
+all contacts and lie in the joint ball.
 
 *Two faces.* For a boundary point ``c`` let ``c'`` be ``c`` itself, or on a closure the end of an edge within ``STRETCH g`` of it. Let ``U``
 be the interior of the common part of ``F`` and ``G``. No point of a shared edge away from its ends is on the boundary of ``U`` by 3, so by 2
