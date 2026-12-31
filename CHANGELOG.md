@@ -4,6 +4,19 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Decided now (was "not decided"):** the strict audit of faces trimmed by the common curve of two NURBS surfaces, such as half a bow split by half a deck. The
+  audit could not bound the curve, so such a model never audited clean. It now does when the faces share the whole curve as a declared joint, also after save and
+  reload. The meaning of "clean" is unchanged, and pairs that were clean stay clean with the same work counts. **Still refused:** plates beside such faces; a curve that
+  crosses a crease of a surface, as a curved bulkhead at the knuckle of a bow; curves that are stored without boxes (height fields, some flat pairs, closed curves);
+  surfaces that cross at less than about 7 degrees, or up to about 30 where the curve ends slantwise at the side of a surface; a second crossing beside the
+  trims. **Time:** half a bow and half a deck take about 4.5 s on one processor.
+- **Decided now (was "not decided"):** the strict audit of flat plates cut against one NURBS shell. It had no rule for two pieces of one shell, two pieces of one
+  plate, or an edge and a face on one plane or one NURBS surface, so such a model never audited clean. It now does when every joint is declared, also after save and
+  reload. The meaning of "clean" is unchanged: two faces may come within the tolerance only within 8 tolerances of a vertex or edge they share. Pairs that were clean
+  stay clean, with the same work counts. **Still refused:** edges that meet at less than about 15 degrees, such as a deck running out flatly along the shell (the finding
+  now names the vertex and the angle in its `details`); plates that lie diagonally across the shell and meet it at less than about 30 degrees; an edge that ends in the
+  middle of a straight side of a face in its plane; gaps and pieces only 10 to 100 tolerances wide. **Time:** 6 frames take about 10 s on a small shell, 11 s on
+  a ship's side and 28 s on a bow, on one processor.
 - **Fixed (wrong answer, missed joint):** short joints along an arc. A plate that dips a little past the end of a cylinder or cone wall, or whose
   side pokes a little through it, touches it along a short arc, and a member or a seam can end close to another cut. `apply_intersections` could
   leave wall and plate without a common edge there, or the wall loose from its neighbour on the rim, without a message (seen from 0.1 to 142 mm on
