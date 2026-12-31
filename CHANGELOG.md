@@ -4,6 +4,12 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Corrected (was a wrong "clean"):** a plate and a NURBS shell that cuts through itself. The strict audit took the section of
+  the shell to be free of crossings in space, so it missed a shell that comes back through its own joint and more than the
+  allowed 8 tolerances into the plate.
+  Such a pair is no longer clean. Other verdicts are unchanged; the audit examines some more boxes (`boxes_examined`).
+- **Contract stated:** where a section leaves a plate at a corner of about 166 degrees or more (a T-joint, a notch), the strict
+  audit guarantees a distance from the shared vertex, not one separating direction. See `section_audit`. No verdict changes.
 - **Decided now (was "not decided"):** the strict audit of faces trimmed by the common curve of two NURBS surfaces, such as half a bow split by half a deck. The
   audit could not bound the curve, so such a model never audited clean. It now does when the faces share the whole curve as a declared joint, also after save and
   reload. The meaning of "clean" is unchanged, and pairs that were clean stay clean with the same work counts. **Still refused:** plates beside such faces; a curve that
