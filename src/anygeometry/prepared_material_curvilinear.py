@@ -1859,17 +1859,18 @@ class _SamplingWork:
         token = CURRENT_WORK.set(own)
         free = True
         try:
-            result = action() or None
-            free = result is None or own.denied > 0 or not charged(result)                        # the question is part of the attempt
-        except PlaneNurbsNotCertified:
-            result = None
+            try:
+                result = action() or None
+                free = result is None or own.denied > 0 or not charged(result)          # the question is part of the attempt
+            except PlaneNurbsNotCertified:
+                result = None
+            finally:
+                CURRENT_WORK.reset(token)
+            self.guard()
         except BaseException:                   # another refusal goes on to the caller, and is a failed attempt too
             for account in accounts:
                 account.extra_boxes = getattr(account, 'extra_boxes', 0)+spare-own.max_boxes+min(own.boxes, own.max_boxes)
             raise
-        finally:
-            CURRENT_WORK.reset(token)
-        self.guard()
         failed = result is None or own.denied > 0
         free = free or failed
         # an attempt pays for the failed ones inside it: they have lowered its own limit

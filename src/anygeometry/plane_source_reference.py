@@ -387,7 +387,8 @@ def contains_section_loop(plane, loop, point, tolerance, *, boundary=True):
     if mixed and not all(type(x) is Q for x in point):
         raise GeometryError('mixed planar implicit containment is not qualified for a rounded point')
     world = frame.world(*point)
-    tol2 = Q(float(tolerance))**2
+    reach = Q(tolerance) if mixed else Q(float(tolerance))                     # a limit given exactly must not be rounded up
+    tol2 = reach**2
     places, edges, true_ends = {}, {}, {}
     for i, curve in enumerate(curves):
         edges[i] = SimpleNamespace(id=i, curve=curve, start=(i, 0), end=(i, 1))
@@ -418,7 +419,7 @@ def contains_section_loop(plane, loop, point, tolerance, *, boundary=True):
         # the closing piece between two ends, each known within a box: the piece between the middles is off by the slack
         middles = [tuple((a+b)/2 for a, b in zip(*box)) for box in (last, first)]
         slack = max(sum(b-a for a, b in zip(*box)) for box in (last, first))/2
-        away2, reach = _segment_distance2(*middles, world), Q(float(tolerance))
+        away2 = _segment_distance2(*middles, world)
         if away2 > (reach+slack)**2:
             continue
         if slack <= reach and away2 <= (reach-slack)**2:

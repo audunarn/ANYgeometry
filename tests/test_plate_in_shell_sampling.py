@@ -553,6 +553,37 @@ def deck():
     return model, joint.start, joint.id
 
 
+def test_an_attempt_refused_by_the_last_look_at_the_limits_is_counted():
+    from anygeometry.branch_predicates import attempt
+    outer, inner = Work(5, 32), Work(5, 32)
+    inner.max_newton_iterations = 8
+    station, ran = _SamplingWork(inner, outer), []
+
+    def changing():
+        ran.append(use(5, True))
+        inner.max_boxes = 4
+        return True
+    with under(station):
+        with pytest.raises(GeometryError, match='work limits changed'):
+            attempt(changing)
+        inner.max_boxes = 5
+        assert [work.extra_boxes for work in (outer, inner)] == [5, 5]
+        assert attempt(changing) is None and len(ran) == 1                      # there is no room for another one
+    assert outer.boxes == inner.boxes == 0
+
+
+def test_a_limit_given_exactly_is_not_rounded_up():
+    from anygeometry.material_arrangement import MaterialDomain
+    (arc, _chord), first, last = half_disc(.1, .55, LinePath)
+    corners = (last, (1., -2., .5), (-1., -2., .5), first)
+    loop = (arc, *(SimpleNamespace(curve=LinePath(a, b)) for a, b in zip(corners, corners[1:])))
+    domain = MaterialDomain(1, LEVEL, (loop,))
+    point, limit = (Q(0), -2-Q(1, 2**30)), Q(1, 2**30)
+    assert float(limit-Q(1, 2**100)) == float(limit)
+    assert domain.contains_loop(loop, point, limit, boundary=True)
+    assert not domain.contains_loop(loop, point, limit-Q(1, 2**100), boundary=True)
+
+
 def test_what_a_failed_attempt_has_proven_is_forgotten(proofs):
     from anygeometry.branch_predicates import attempt
     from anygeometry._canonical_plate_joint import source_joint
