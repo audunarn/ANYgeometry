@@ -157,8 +157,8 @@ def test_ends_that_overlap_along_the_axis_but_do_not_meet_are_given(gap, stored)
 
 
 @pytest.mark.parametrize("stored", ["ellipse", "spline"])
-@pytest.mark.parametrize("gap, one", [(.5, True), (5e-7, False), (5e-8, False), (0., False), (-5e-8, False), (-1e-2, False), (-3., False)])
-def test_ends_that_touch_or_cross_or_are_too_near_for_a_proof_are_none(gap, one, stored, monkeypatch):
+@pytest.mark.parametrize("gap, one", [(.5, True), (1e-3, True), (5e-8, True), (1.1e-8, True), (9e-9, False), (0., False), (-5e-8, False), (-1e-2, False), (-3., False)])
+def test_ends_that_touch_or_cross_or_are_within_a_place_of_each_other_are_none(gap, one, stored, monkeypatch):
     """The model refuses most of these outlines before; so the upper end of a good one is moved down in what the shape is read from."""
     import anygeometry.plate_fields as module
     given, real = [], module._rolled; monkeypatch.setattr(module, "_rolled", lambda *args, **more: given.append(args) or real(*args, **more))
@@ -175,7 +175,7 @@ def test_ends_that_touch_or_cross_or_are_too_near_for_a_proof_are_none(gap, one,
                 curve, controls=tuple(down(item, 1.) for item in curve.controls))
         moved[line.number] = curve; lines.append(replace(line, points=tuple(down(point, much) for point, much in zip(line.points, upper))))
     found = real(tuple(lines), cells, plates, surfaces, {loop[0].face: moved}, size, square=False)
-    assert bool(found) == one and (not one or found[4] == pytest.approx((6.5, 6.5), abs=1e-9))
+    assert bool(found) == one and (not one or found[4] == pytest.approx((6. + gap, 6. + gap), abs=1e-9))
 
 
 def test_an_outline_with_ends_that_cross_is_refused_by_the_model():
@@ -293,7 +293,7 @@ def between(shell, below, above, **settings):
 def test_the_ends_of_a_field_of_almost_a_full_turn_are_compared_across_the_cut(dip, one):
     """Review: both upper corners are 40 nanoradians back, so that the first points of the two ends are on two sides of half a turn from the middle."""
     shell = Shell(); full, back = math.tau - 6e-8, 4e-8
-    below = bent(shell, [0., 1., 2., 3., 4., 5., full], [0.] * 7)
+    below = bent(shell, [0., 1., 2., 3., 4., 5., full], [0., 0., 1., 1., 0., 0., 0.])
     above = bent(shell, [-back, .5 - back, 1., 2., 3., 4., 5., full - back], [4.] * 8, [(dip * (1 + math.cos(.25)) - 4.) / math.cos(.25)] + [None] * 6)
     field = between(shell, below, above, start=-5e-8); assert (field.shape == _STRIP) == one and (one or field.ends is None)
 
@@ -321,3 +321,32 @@ def test_ends_are_apart_by_the_place_of_their_plate(gap, one):
     shell = Shell(model=ag.GeometryModel(tolerance=replace(ag.GeometryModel().tolerance, length=1e-4))); stops = [k / 20 for k in range(11)]
     below, above = bent(shell, stops, [-4.8 * math.sin(at) for at in stops]), bent(shell, stops, [gap + 4.8 * math.sin(at) for at in stops])
     field = between(shell, below, above); assert (field.shape == _STRIP) == one
+
+
+@pytest.mark.parametrize("steep, one", [(None, False), (1e-4, False), (.0099, False), (.0101, True), (.1, True)])
+def test_a_step_within_one_curve_is_a_step(steep, one):
+    """Review: a spline with a metre along the axis in its middle, or a metre almost along it. The same in three edges was none before."""
+    shell = Shell(); turn = (steep or 0.) / R; stops = [0., .25, .25 + turn, .5]; heights = [4., 4., 5., 5.]; knots, controls, weights = [0., 0., 0.], [], []
+    for k, (low, high) in enumerate(zip(stops, stops[1:])):
+        half = (high - low) / 2; controls += [shell.at(low, heights[k]), shell.at((low + high) / 2, (heights[k] + heights[k + 1]) / 2, R * (1 / math.cos(half) - 1))]
+        weights += [1., math.cos(half)]; knots += [k + 1.] * (2 if k < 2 else 3)
+    curve = NurbsCurve(2, tuple(knots), [tuple(map(float, point)) for point in [*controls, shell.at(.5, 5.)]], (*weights, 1.))
+    ends = shell.point(0., 4.), shell.point(.5, 5.); shell.edges[frozenset(ends)] = shell.model.add_curve(*ends, curve)
+    shell.add([(0., 0.), (.5, 0.), (.5, 5.), (0., 4.)]); field, = fields(shell.model).fields; assert field.shape == _STRIP if one else assert_no_strip(field) is None
+
+
+@pytest.mark.parametrize("turns, one", [(0, True), (3, True), (10**7, False)])
+def test_an_angle_far_from_0_has_fewer_digits(turns, one):
+    """Review: with a start at 1e8 radians the bound was 22 nm within the end."""
+    line = ag.EllipticArc((0., 0., 20.), (6., 0., 0.), (0., 6., 6.), .3 + turns * math.tau, .32456789); ends = [tuple(map(float, line.evaluate(at))) for at in (0., 1.)]
+    found = _heights(SimpleNamespace(face=0, number=0, points=ends), {0: {0: line}}, (0., 0., 1.), (0., 0., 0.), 1e-8); assert bool(found) == one
+    if one:
+        assert found == pytest.approx((20 + 6 * math.sin(.3), 20 + 6 * math.sin(.62456789)), abs=1e-12)
+
+
+@pytest.mark.parametrize("stored", ["ellipse", "spline", "conic"])
+@pytest.mark.parametrize("gap", [.009, 1e-3, 1e-5])
+def test_parallel_ends_may_be_near_each_other(gap, stored):
+    """Review: 9 mm between two parallel cuts at 45 degrees, 3 m wide, were not shown."""
+    shell = Shell(); field = strip(shell, [(0., .5, 0., 1., SIN)], [(0., .5, gap, 1., SIN)], stored=stored)
+    top = 6 * math.sin(.5); assert_strip(field, shell, (gap, gap), ((0., top), (gap, top + gap)), .5)

@@ -91,9 +91,11 @@ What the fields mean, for strength or for a mesh, is for the caller to say. Cont
     control values. They are never inside the end, and at most the tolerance of its plate outside it.
   - Two ends can have positions in common, as on a short piece that is cut on a slope. Then, and where they are not a place apart, the numbers
     are given only when it is shown that at every angle the upper end is more than a place above the lower one, along the axis, with bounds that hold
-    both. The search for that is limited: a gap below about a thousandth of the size of the ends can stay without numbers.
-  - A piece of an end leans from the axis: from end to end it goes round by at least a hundredth of its rise (.6 degrees). A line between that and
-    the 1e-7 of a side along the axis is neither, and the field stays ``curved``.
+    both. The search for that is limited, so that a very narrow gap can stay without
+    numbers: below about .1 mm on 6 m, where the ends have sharp corners.
+  - An end leans from the axis everywhere: it goes round by at least a hundredth of its rise (.6 degrees), but for parts that together rise by no
+    more than the tolerance. A line, or a part of a curve, between that and the 1e-7 of a side along the axis is neither, and the field stays
+    ``curved``, as it does with a step in an end.
   - What is a curved rectangle is no strip. One with ends that lean by a little more than 1e-7 has the same numbers as a strip, but for that lean.
     The order of ``side_lengths``, and which way the axis points, say nothing.
 * **Surfaces.** A cone of one radius is a cylinder, and so is an extruded ellipse that is a circle seen along the extrusion. Other
@@ -1363,8 +1365,8 @@ def _rolled(loop, cells, plates, surfaces, curves, size, square=True):
         up = next(i for i, side in enumerate(sides) if side[:2] == [False, True])
         for lines in (sides[up - 1][6], sides[(up + 1) % 4][6]):                # the lower end, and the upper one
             found = [_heights(line, curves, along, middle, plates[line.face].tolerance) for line in lines]
-            if not all(found):
-                return ()
+            if not all(found) or not all(_across(line, curves, axes, middle, first.radius, plates[line.face].tolerance) for line in lines):
+                return ()                           # not certain, or a part of an end is as good as along the axis
             reach += (min(low for low, _high in found), max(high for _low, high in found)),
         if reach[1][0] - reach[0][1] <= size and not _apart(
                 sides[up - 1], sides[(up + 1) % 4], curves, axes, middle, size, first.radius):
@@ -1434,7 +1436,7 @@ def _heights(line, curves, along, middle, tolerance):
         # Its tops are half a turn apart. One beside an end, within rounding, is as high as that end.
         known += [level + (-size if half % 2 else size) for half in range(
             math.ceil((low - top) / math.pi - 1e-12), math.floor((high - top) / math.pi + 1e-12) + 1)]
-        doubt += _ROUNDING * (math.hypot(*step) + math.hypot(*curve.u_vector) + math.hypot(*curve.v_vector))
+        doubt += _ROUNDING * math.hypot(*step) + _unsure(curve)
     elif not isinstance(curve, (LinePath, LineRange)):              # of a chord they are at its ends
         spline = _as_spline(curve, np.array(middle))
         if spline is None:
@@ -1454,6 +1456,48 @@ def _heights(line, curves, along, middle, tolerance):
             else:
                 parts += [(half, wrong, halved + 1) for half in _halves(values)]
     return (min(known) - doubt, max(known) + doubt) if 4 * doubt <= tolerance else None
+
+
+def _unsure(curve):
+    """How wrong rounding can make the places of an ellipse: more, the further its angles are from 0. Nothing for another curve."""
+    if not isinstance(curve, EllipticArc):
+        return 0.
+    size = math.hypot(*curve.u_vector) + math.hypot(*curve.v_vector)
+    return _ROUNDING * size * (1. + abs(curve.start_angle) + abs(curve.sweep_angle))
+
+
+def _across(line, curves, axes, middle, radius, tolerance):
+    """Whether a line leans from the axis everywhere: it goes round by ``_STEEP`` of its rise, but for parts that rise by a tolerance together.
+
+    A part does so when the control values of the one less ``_STEEP`` of the other are not below 0. Else it is halved.
+    """
+    curve = curves[line.face][line.number]
+    if isinstance(curve, (LinePath, LineRange)) or isinstance(curve, EllipticArc) and _STEEP * math.hypot(
+            _dot(curve.u_vector, axes[2]), _dot(curve.v_vector, axes[2])) <= radius / 2:
+        return True                                 # a chord is known from its ends, and an ellipse rises by no more than this for an angle
+    spline = _as_spline(curve, np.array(middle)); left = _parts(spline, np.array(axes), np.zeros(3) if spline is not curve else np.array(middle))
+    products = _product(len(left[0][0]) - 1, len(left[0][0]) - 2)
+    rows = [part[0].tolist() for part in left]
+    way = math.copysign(1., sum(math.atan2(a[0] * b[1] - a[1] * b[0], a[0] * b[0] + a[1] * b[1]) for part in rows for a, b in zip(part, part[1:])))
+
+    def steep(values):
+        """How far a part rises, or 0. when it leans."""
+        rows, turns, rises = values.tolist(), *([0.] * (2 * len(values) - 2) for _which in range(2))
+        base = rows[0][2] / rows[0][3]; heights = [row[2] / row[3] - base for row in rows]
+        for a, b, share in products:
+            p, q, r = rows[a], rows[b], rows[b + 1]
+            turns[a + b] += share * way * (p[0] * (r[1] - q[1]) - p[1] * (r[0] - q[0])) / radius
+            rises[a + b] += share * _STEEP * p[3] * (r[3] * (heights[b + 1] - heights[a]) - q[3] * (heights[b] - heights[a]))
+        return 0. if all(abs(rise) <= turn for turn, rise in zip(turns, rises)) else max(heights) - min(heights)
+
+    left = [(steep(values), values) for values, _wrong, _halved in left]
+    for _part in range(2000):
+        left = [part for part in left if part[0]]
+        if sum(part[0] for part in left) <= tolerance:
+            return True
+        most = max(range(len(left)), key=lambda index: left[index][0])
+        left += [(steep(half), half) for half in _halves(left.pop(most)[1])]
+    return False
 
 
 def _parts(curve, axes, centre):
@@ -1479,22 +1523,36 @@ def _apart(lower, upper, curves, axes, middle, place, radius):
     """Whether the two ends of a field on a cylinder are certain to be further apart than a place, the upper one above the lower one.
 
     Each part of a line lies within the angles and the heights of its control values. Two parts with angles in common are to have a place
-    between their heights; they are halved until they do. False when they get as small as a place, or are too many.
+    between their heights, or between what these are above a common slope; they are halved until they do. False when they get as small as a
+    place, or are too many.
     """
     axes, x, y = np.array(axes), *lower[3][:2]
     turn = lower[2] / 2; ahead = math.cos(turn) * x - math.sin(turn) * y, math.sin(turn) * x + math.cos(turn) * y         # half of the angle
 
     def box(values, wrong, halved):
         """``(size, least and greatest angle, least and greatest height, what it holds)``"""
-        rows, much, found = values.tolist(), wrong * (halved + 1), (0., 0., 0., 0.)
+        rows, much, found, points = values.tolist(), wrong * (halved + 1), (0., 0., 0., 0.), ()
         (x, y, *_first), size = rows[0], math.inf
         if all(row[0] * x + row[1] * y > 0. for row in rows):       # else it is halved, whatever it is
             first = math.atan2(ahead[0] * y - ahead[1] * x, ahead[0] * x + ahead[1] * y)
             turns = [first + math.atan2(x * row[1] - y * row[0], x * row[0] + y * row[1]) for row in rows]
             heights = [row[2] / row[3] for row in rows]
             found = min(turns) - 2 * much / radius, max(turns) + 2 * much / radius, min(heights) - much, max(heights) + much
-            size = max(radius * (found[1] - found[0]), found[3] - found[2])
-        return size, *found, (values, wrong, halved)
+            size, points = max(radius * (found[1] - found[0]), found[3] - found[2]), [(row[0] / row[3], row[1] / row[3], z) for row, z in zip(rows, heights)]
+        return size, *found, (values, wrong, halved), points, much
+
+    def sloped(one, two):
+        """Whether two parts are a place apart above a slope in the direction round the axis there, the mean of their own."""
+        (x, y, _z), slope = one[6][0], 0.
+        size = math.hypot(x, y); x, y = -y / size, x / size
+        across = [[x * point[0] + y * point[1] for point in part[6]] for part in (one, two)]
+        for part, at in zip((one, two), across):
+            if at[0] == at[-1]:
+                return False
+            slope += (part[6][-1][2] - part[6][0][2]) / (at[-1] - at[0]) / 2
+        # At one angle the two are as far from the axis but for a tolerance each, which is something in this direction away from there.
+        wide = min(1., one[2] - one[1] + two[2] - two[1]); much = (1. + abs(slope)) * (one[7] + two[7]) + place * (1. + 2 * abs(slope) * wide)
+        return max(point[2] - slope * t for point, t in zip(one[6], across[0])) + much < min(point[2] - slope * t for point, t in zip(two[6], across[1]))
 
     ends = []
     for side in (lower, upper):
@@ -1504,7 +1562,8 @@ def _apart(lower, upper, curves, axes, middle, place, radius):
             if isinstance(curve, (LinePath, LineRange)):
                 curve = SimpleNamespace(degree=1, controls=(line.points[0], line.points[-1]), weights=None, knots=(0., 0., 1., 1.), domain=(0., 1.))
             spline = _as_spline(curve, np.array(middle))
-            ends[-1] += [box(*part) for part in _parts(spline, axes, np.zeros(3) if spline is not curve else np.array(middle))]
+            ends[-1] += [box(values, wrong + _unsure(curve), halved) for values, wrong, halved in _parts(
+                spline, axes, np.zeros(3) if spline is not curve else np.array(middle))]
     above, slack = np.array([part[:5] for part in ends[1]]), place / radius
     left = []
     for one in ends[0]:                             # those with angles in common; the same angle can be half a turn on either side
@@ -1516,7 +1575,7 @@ def _apart(lower, upper, curves, axes, middle, place, radius):
             return True
         one, two = left.pop()
         if one[0] < math.inf and two[0] < math.inf and (one[4] + place < two[3] or all(
-                one[2] + slack < two[1] + full or two[2] + full + slack < one[1] for full in (-math.tau, 0., math.tau))):
+                one[2] + slack < two[1] + full or two[2] + full + slack < one[1] for full in (-math.tau, 0., math.tau)) or sloped(one, two)):
             continue
         larger = max(one, two, key=lambda item: item[0])
         if larger[0] <= place or larger[5][2] == 60:
