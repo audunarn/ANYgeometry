@@ -1255,13 +1255,26 @@ def certified_cylinder_stations(curve, support, tolerance, published, check, *, 
     for one contact, or one some 1e-7 of the length off).  The replacement is the exact roots rounded
     to binary64.  It is returned only when the unchanged proof accepts it and every refused station is
     the same contact as a replacement station or as an end on the support; else the refusal stands.
+    Only with both R4 contexts off: there the caller itself takes up an end that lies on the face.
     """
+    raised = []
+
+    def polled():
+        try:
+            check()
+        except BaseException as error:
+            raised.append(error)
+            raise
+
     try:
-        return certify_cylinder_support(curve, support, tolerance, published, check,
+        return certify_cylinder_support(curve, support, tolerance, published, polled,
                                         certify_roots=certify_roots)
     except R4MemberSupportRefusal:
-        stations = _line_replacement(curve, support, tolerance, published, check)
-        if stations is None:
+        # a caller's cancellation is never taken for a refusal of the proof, whatever its class
+        stations = None
+        if not raised and _r4_contexts_off():
+            stations = _line_replacement(curve, support, tolerance, published, polled)
+        if raised or stations is None:
             raise
         return stations
 
@@ -1272,13 +1285,24 @@ def _line_replacement(curve, support, tolerance, published, check):
 
     if type(curve) is not LinePath or published is None:
         return None
+    failed = []
+
+    def polled():
+        try:
+            check()
+        except BaseException as error:
+            failed.append(error)
+            raise
+
     try:
         with solve_contexts():
             stations = _proved(lambda guarded: _same_contacts(curve, support, tolerance, published, guarded),
-                               _contexts_off_check(outside_solve(check)))
+                               _contexts_off_check(outside_solve(polled)))
         if stations is not None:
-            certify_cylinder_support(curve, support, tolerance, stations, check)
+            certify_cylinder_support(curve, support, tolerance, stations, polled)
     except R4MemberSupportRefusal:
+        if failed:
+            raise
         return None
     return stations
 
@@ -1288,7 +1312,8 @@ def _same_contacts(curve, support, tolerance, published, check):
 
     A station belongs to a replacement station, or to an end on the support, when the whole line between
     them lies in the tolerance band of the support (decided exactly).  A contact within 32 eps of an end
-    is that end.  ``None`` also when one contact would be two points farther apart than the tolerance.
+    is that end.  ``None`` also when one contact would be two points: two different replacement
+    stations, or a station and an end, with the whole line between them in the band.
     """
     check()
     origin, axis, norm, radius = _radial_data(support)
@@ -1321,12 +1346,10 @@ def _same_contacts(curve, support, tolerance, published, check):
         check()
         if not any(within(_scalar(station), anchor) for anchor in anchors):
             return None
-    # one contact must be one point: two anchors of the same contact farther apart than the tolerance would
-    # leave a stub of the member between them
-    length = sum((b-a)**2 for a, b in zip(exact_vector(curve.start), exact_vector(curve.end), strict=True))
+    # one contact must be one point, or a stub of the member (or a double point) is left between the two
     for first, second in combinations(anchors, 2):
         check()
-        if (first-second)**2*length > _scalar(tolerance)**2 and within(first, second):
+        if within(first, second):
             return None
     return tuple(sorted(stations))
 

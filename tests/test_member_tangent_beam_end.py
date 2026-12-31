@@ -17,7 +17,7 @@ import pytest
 from anygeometry import GeometryModel, IntersectionBatchPolicy, plan_intersections
 from anygeometry.arrangement_geometry import LinePath
 from anygeometry.exact_curves import EllipticArc
-from anygeometry.member_arrangements import _support_roots
+from anygeometry.member_arrangements import _legacy_cylinder_roots, _support_roots
 from anygeometry.r4_legacy_member_support import R4MemberSupportRefusal
 from anygeometry.surfaces import Cylinder
 
@@ -124,9 +124,9 @@ def test_the_stations_are_the_exact_roots(case):
     stations = _support_roots(line, support, TOLERANCE, lambda: None)
     roots, length = _reference_roots(line, support)
     inside = [root for root in roots if -1e-9 < root < 1 + 1e-9]
-    assert bool(stations) == bool(inside) and len(stations) <= len(inside)
-    for station in stations:
-        assert min(abs(float(Decimal(station) - root)) for root in inside) * length <= TOLERANCE
+    assert len(stations) == len(inside)
+    for station, root in zip(stations, inside):
+        assert station == float(root) or (station == 1.0 and abs(float(root) - 1) < 1e-14)
     if not inside:  # the line misses the stored column, by far less than the tolerance
         c0, c1, c2 = _quadratic(line, support)
         assert 0 < c0 - c1 * c1 / (4 * c2) < Fraction(1, 10 ** 12)
@@ -160,3 +160,47 @@ def test_a_contact_that_cannot_be_one_exact_point_stays_refused(case):
     model, member, _, _ = _case(**case)
     with pytest.raises(R4MemberSupportRefusal):
         _plan(model, member)
+
+
+def _line_case(start, end, height):
+    """A line against the unit cylinder about the z axis."""
+    support = Cylinder(origin=(0.0, 0.0, -height), axis=(0.0, 0.0, 1.0), radial_direction=(1.0, 0.0, 0.0),
+                       radius=1.0, height=2 * height)
+    return LinePath(start, end), support
+
+
+@pytest.mark.parametrize("start, end, tolerance", [
+    # two rounded roots about one tolerance apart, the whole line between them in the band
+    ((-1.125, math.nextafter(1.0, 0.0), 0.0), (0.375, math.nextafter(1.0, 0.0), 0.0), 2.980232227667301e-8),
+])
+def test_one_contact_is_never_published_as_two_points(start, end, tolerance):
+    line, support = _line_case(start, end, 3.0)
+    with pytest.raises(R4MemberSupportRefusal):
+        _support_roots(line, support, tolerance, lambda: None)
+
+
+def test_with_an_r4_context_on_the_refusal_stands():
+    from anygeometry.r4_trim_membership import experimental_trim_membership
+
+    _, _, line, support = _case(degrees=9)
+    with experimental_trim_membership(), pytest.raises(R4MemberSupportRefusal):
+        _support_roots(line, support, TOLERANCE, lambda: None)
+
+
+@pytest.mark.parametrize("poll", [1, 2, 3])
+def test_a_cancellation_is_never_swallowed_by_the_replacement(poll, monkeypatch):
+    import anygeometry.r4_legacy_member_support as module
+
+    monkeypatch.setattr(module, "OFF_POLL_STRIDE", 1)
+    _, _, line, support = _case(degrees=9)
+    calls = []
+
+    def check():
+        calls.append(None)
+        if len(calls) == poll:
+            raise R4MemberSupportRefusal("caller cancelled")
+
+    published = _legacy_cylinder_roots(line, support, TOLERANCE, lambda: None)  # the polls of the proof only
+    with pytest.raises(R4MemberSupportRefusal, match="caller cancelled"):
+        module.certified_cylinder_stations(line, support, TOLERANCE, published, check)
+
