@@ -119,7 +119,10 @@ def _names_in_sketch(record, features):
     known = {}
     for sketch in {owner for lines in _openings_of(record) for owner, _key in lines if owner is not None}:
         if features[sketch].kind == "geometry.sketch.plane":
-            definition = SketchDefinition.from_parameters(features[sketch].parameters)
+            try:
+                definition = SketchDefinition.from_parameters(features[sketch].parameters)
+            except (GeometryError, KeyError, TypeError, ValueError):  # the sketch itself is refused, by its own name
+                continue
             for wire in upgrade_sketch(definition).wires:
                 if wire.closed:
                     known[frozenset((sketch, key) for key in sketch_wire_edge_keys(definition, (wire.id,))[0])] = [sketch, wire.id]
@@ -190,12 +193,17 @@ def _notch_edges(record, model, features):
               for loop in (model.faces[item.id].loop, *model.faces[item.id].holes) for use in loop}
     marks = {_own_mark(cut) for cut in _cuts_on_the_plate(record, model, features)}
     around |= {ref.id for ref, tags in model.tags.items() if marks & set(tags) and ref.id in model.edges}
-    middles = {edge: freeze_edge(model, edge).evaluate(.5) for edge in sorted(around)}
+    points = {edge: [freeze_edge(model, edge).evaluate(t) for t in (.5, .25, .75)] for edge in sorted(around)}
     made = {}
-    for name, line in _drawn_lines(record, model, features).items():
+    profile = {(ref.feature_id, ref.output_key) if hasattr(ref, "feature_id") else (None, ref.id) for ref in record.inputs["profile"]}
+    # Another line of the sketch can lie on an edge too: those of the opening come first.
+    for name, line in sorted(_drawn_lines(record, model, features).items(), key=lambda item: item[0] not in profile):
         curve = freeze_edge(model, line)
-        on = [(at[0], edge) for edge, middle in middles.items()
-              if (at := point_parameters(curve, middle, tolerance=4*model.tolerance.length))]
+        on = []
+        for edge, at in points.items():
+            places = [point_parameters(curve, point, tolerance=4*model.tolerance.length) for point in at]
+            if all(places):                                         # it lies along the line, and does not only cross it
+                on.append((places[0][0], edge))
         made[name] = [EntityRef("edge", edge) for _at, edge in sorted(on)]
     return made
 
@@ -203,14 +211,13 @@ def _notch_edges(record, model, features):
 def _cuts_on_the_plate(record, model, features):
     """This cut and the later ones that cut what it has left, or what another feature has made of that."""
     def faces(refs):
-        return {item for ref in refs if ref.kind == "face" for item in model.resolve_ref(ref)}
+        made = [features[ref.feature_id].outputs.get(ref.output_key) if hasattr(ref, "feature_id") else ref for ref in refs]
+        return {item for ref in made if ref is not None and ref.kind == "face" for item in model.resolve_ref(ref)}
     chain, left = {record.feature_id: record}, faces(record.outputs.values())
-    for other in features.values():
-        if other.feature_id in chain:
-            continue
+    later = list(features.values())
+    for other in later[later.index(record)+1:]:
         inputs = [ref for refs in other.inputs.values() for ref in refs]
-        if (any(getattr(ref, "feature_id", None) in chain for ref in inputs)
-                or left & faces(ref for ref in inputs if not hasattr(ref, "feature_id"))):
+        if any(getattr(ref, "feature_id", None) in chain for ref in inputs) or left & faces(inputs):
             chain[other.feature_id] = other
             left |= faces(other.outputs.values())
     return [cut for cut in chain.values() if cut.kind == CUT]
@@ -537,9 +544,12 @@ def cut_lineage(records, replayed, geometry, working, baseline=()):
         after = _notch_edges(new, working, replayed)
         for name, olds in _notch_edges(record, geometry, before).items():
             news = [ref for ref in after.get(name, []) if ref.id not in geometry.edges]    # the old ones are still there
+            olds = [old for old in olds if old not in leads and old not in news]
+            same = ([bool(geometry.faces_using_edge(old.id)) for old in olds] == [bool(working.faces_using_edge(new.id)) for new in news])
+            if olds and news and not same:                          # a member has to be on all of them
+                divided.append((_along(geometry, olds), _along(working, news)))
             for i, old in enumerate(olds):
-                if old not in leads and old not in news:
-                    lead(old, (news[i],) if len(news) == len(olds) else news)
+                lead(old, (news[i],) if same else news)
     return leads, superseded, divided
 
 
@@ -598,18 +608,17 @@ def move_owners(geometry, working, leads, divided):
             continue
         snapshots = _capture_member_ranges(working, members, lambda: None)
         tolerance = working.tolerance.length
-        unchanged = len(olds) == len(news) and all(
-            np.abs(geometry.sample_edge(old.id, [0., .5, 1.])-working.sample_edge(new.id, [0., .5, 1.])).max() <= tolerance
-            for old, new in zip(olds, news))
+        at = {ref: geometry.sample_edge(ref.id, [0., .5, 1.]) for ref in olds}
+        there = [(ref.id, working.sample_edge(ref.id, [0., .5, 1.])) for ref in news]
+        unchanged = {old.id: new for old in olds for new, points in there if np.abs(at[old]-points).max() <= tolerance}
         for identifier in members:
-            member = working.members[identifier]
-            if unchanged:                                           # also a member on some of the parts only
-                for old, new in zip(old_ids, news):
-                    if any(working.member_edge_uses[use].edge_id == old for use in member.edge_use_ids):
-                        _divide_member(working, member, [old], [new.id])
-                        member = working.members[identifier]
+            mine = [working.member_edge_uses[use].edge_id for use in working.members[identifier].edge_use_ids]
+            parts = [old for old in old_ids if old in mine]
+            if all(old in unchanged for old in parts):              # also a member on some of the parts only
+                for old in parts:
+                    _divide_member(working, working.members[identifier], [old], [unchanged[old]])
             else:
-                _divide_member(working, member, old_ids, [ref.id for ref in news])
+                _divide_member(working, working.members[identifier], old_ids, [ref.id for ref in news])
         _remap_member_ranges(working, snapshots, {}, working.tolerance.length, lambda: None)
     children = []
     for old in sorted((ref for ref in leads if ref.kind == "face"), key=lambda ref: ref.id):

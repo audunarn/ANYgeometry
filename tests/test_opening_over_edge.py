@@ -1092,6 +1092,86 @@ def test_the_plate_edge_has_no_old_division_left_when_the_plate_has_an_opening_i
         assert sorted(ends) == [[0, x], [x, x+2], [x+2, 10]] and spans(model) == [(x, x+2)]
 
 
+def wall_edges(model, face, x):
+    """The edges of a plate that lie on the line at ``x``."""
+    return [use.edge for use in model.faces[face].loop if np.allclose(model.sample_edge(use.edge, [0., 1.])[:, 0], x)]
+
+
+def beam_ends(model, beam):
+    ends = [model.sample_edge(model.member_edge_uses[use].edge_id, [0., 1.])[:, :2].round(9).tolist()
+            for use in model.members[beam].edge_use_ids]
+    return sorted(end for pair in ends for end in pair)[::2*len(ends)-1]
+
+
+def test_a_line_for_another_use_that_crosses_a_wall_does_not_take_what_is_on_it():
+    from anygeometry import SketchEntity, SketchWire
+
+    def drawing(x, depth=1):
+        d = named_boxes([("A", 2, 4, depth)])
+        return SketchDefinition(dict(d.points) | {"u": (x-.2, .4), "v": (x+.2, .6)}, version=2,
+                                entities=(SketchEntity("tail", "line", ("u", "v")), *d.entities),
+                                wires=(*d.wires, SketchWire("tail", ("tail",), False)))
+    model, *_rest, inside = authored(moved(INSIDE, 3))
+    sketch, cut = named_cut(model, inside, drawing(2), ("A",))
+    beam = model.add_member(tuple(wall_edges(model, now(model, cut)[0], 2)), name="wall")
+    for x, depth in ((4, 1), (2, 1), (4, 2)):
+        model.features.update(sketch.feature_id, parameters=drawing(x, depth).to_parameters() | FLAT)
+        assert model.regenerate_features().success
+        assert beam_ends(reload(model), beam) == [[2, 0], [2, depth]]
+
+
+def test_a_beam_on_a_part_of_a_wall_does_not_grow_without_a_word():
+    model, *_rest, first = authored(rectangle_points(2, 4))
+    small = ((1, .3), (3, .3), (3, .7), (1, .7))
+    sketch, cut = second_cut(model, FeatureOutputRef(first.feature_id, "face", "face"), small)
+    marked, = (ref for ref, tags in model.tags.items() if f"{LOOSE}:{cut.feature_id}" in tags)
+    lone = reload(model)
+    beam = lone.add_member((marked.id,), name="on the open part")
+    kept = content(lone)
+    report = redraw(lone, sketch, moved(small, -.6)[:1]+((1.6, .3), (1.6, .7), (.4, .7)))
+    assert not report.success and "is on a part of a plate edge only" in str(report.diagnostic)
+    lone.features.update(sketch.feature_id, parameters=model.features.get(sketch.feature_id).parameters)
+    assert lone.regenerate_features().success and beam_ends(lone, beam) == [[2, .3], [2, .7]] and kept
+    # a beam along the whole wall goes along, whatever parts the wall has
+    parts = sorted([marked.id, *wall_edges(model, now(model, cut)[0], 2)], key=lambda edge: -model.sample_edge(edge, [.5])[0][1])
+    beam = model.add_member(tuple(parts), name="along the wall")
+    for shape in (((.4, .3), (1.6, .3), (1.6, .7), (.4, .7)), small, ((1, .5), (3, .5), (3, .9), (1, .9))):
+        assert redraw(model, sketch, shape).success
+        assert beam_ends(reload(model), beam) == [[2, 0], [2, 1]]
+
+
+def test_a_later_cut_that_names_the_plate_as_it_was_first_made():
+    model, _shared, deck, _web, first_sketch, _first = authored(rectangle_points(2, 4))
+    _sketch, cut = second_cut(model, FeatureOutputRef(deck.feature_id, "face", "face"), ((1, .3), (3, .3), (3, .7), (1, .7)))
+    marked, = (ref for ref, tags in model.tags.items() if f"{LOOSE}:{cut.feature_id}" in tags)
+    beam = model.add_member((marked.id,), name="on the open part")
+    for depth in (2, 1.5):
+        report = redraw(model, first_sketch, ((2, -1), (4, -1), (4, depth), (2, depth)))
+        assert report.success, report.diagnostic
+        assert beam_ends(reload(model), beam) == [[2, .3], [2, .7]]
+
+
+def test_a_beam_on_a_part_of_the_edge_that_an_edit_leaves_as_it_is():
+    model, shared, *_rest, first = authored(rectangle_points(2, 4))
+    sketch, _cut = named_cut(model, first, named_boxes([("B", 6, 8, 1)]))
+    part, = (ref.id for ref in model.features.resolve(shared, model) if model.sample_edge(ref.id, [.5])[0][0] == 1)
+    beam = model.add_member((part,), name="beside it")
+    for x in (7, 5):
+        model.features.update(sketch.feature_id, parameters=named_boxes([("B", x, x+2, 1)]).to_parameters() | FLAT)
+        report = model.regenerate_features()
+        assert report.success, report.diagnostic
+        assert beam_ends(reload(model), beam) == [[0, 0], [2, 0]]
+
+
+def test_a_sketch_that_cannot_be_read_is_told_in_the_report():
+    model, *_rest, sketch, _cut = authored(((4, -1), (4.5, -1), (4.5, 11), (4, 11)))
+    before = content(model)
+    model.features.update(sketch.feature_id, parameters=FLAT | {"version": "bad"})
+    report = model.regenerate_features()
+    assert not report.success and f"feature {sketch.feature_id} failed" in str(report.diagnostic)
+    assert len(model.faces) == 3 and before
+
+
 @pytest.mark.parametrize("direct", [True, False])
 def test_the_edges_of_another_plate_on_a_line_of_the_sketch_stay_where_they_are(direct):
     """The wall of the notch, drawn on past the plate, meets a notch in another plate with a beam on the edge part that is open."""
