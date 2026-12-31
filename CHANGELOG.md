@@ -4,7 +4,7 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
-- **Fixed (wrong coordinates):** the end of an intersection curve on a cylinder, a cone or an extruded wall that lies where the curve turns back
+- **Fixed (wrong coordinates):** the end of an intersection curve on a cylinder or an extruded wall that lies where the curve turns back
   (a fold) and on the base curve of the first surface: the circle or profile its lengths are measured from. There the point was calculated as
   the ratio of two rounding errors and could lie anywhere along the first surface; up to 8 km was measured. Met by `charts_support` with the larger
   cylinder first, and by a turned elliptic or other extruded pipe crossed by a cylinder centred on its profile plane, about one end in thirty of the
@@ -13,9 +13,18 @@ All notable user-visible changes to ANYgeometry are documented here.
   `bounds()` of a curve whose fold lies on or close to that base curve now holds every point of the curve; it could miss the end.
   **Not corrected:** a first surface that is a cone, one whose straight lines are nearly parallel to the second surface,
   and two surfaces that touch, or almost touch (within about 1e-9 of their size), at that point.
-- **Fixed (error):** a flat plate against a cone or cylinder, where the distance to the curve could not be bounded next to a fold, ended in a
-  `TypeError` (`multiple values for keyword argument 'reason'`). It is now the refusal that was meant, `unproved_evaluation`, with
+- **Fixed (error):** a flat plate against a cylinder, where the distance to the curve could not be bounded next to a fold, ended in a
+  `TypeError` (`multiple values for argument 'reason'`). It is now the refusal that was meant, `unproved_evaluation`, with
   `cause: fold_distance_unproved` in its details.
+- **Changed limit, same results:** the planner's record of its own code and of the model's incidence may hold up to 120,000 objects, and as many
+  references between them, instead of 100,000 of each. When it needs more, a plan that was asked to use worker processes is made without them. Measured with a plate and straight
+  members of one axis edge: up to 785 members fit, before up to 45. Owner decision 333, 2026-12-30.
+- **Changed, same names and results:** `import anygeometry` loads 126 submodules instead of 174. The other 48 are loaded on the first use of one of
+  their names: `anygeometry.NAME`, `from anygeometry import NAME` and `anygeometry.MODULE` work as before and give the same objects. They are the
+  prepared and authored data queries, sketches, editing, overlaps and similar, which the planner's own processes never need. A planning process takes a
+  census of all loaded modules before it starts workers; it now has 99,666 objects to look at instead of 119,844 (limit 160,000). The import is
+  faster, and the first use of such a name takes the time that its module needs to load. **Seen only by code that looks
+  without asking for the name (`vars(anygeometry)`, `sys.modules`, `inspect.getattr_static`):** such a name or module is not there before its first use; after it, the name stays bound.
 - **Faster, same results:** `plan_intersections(..., reuse=store)` now also remembers the pairs of neighbouring patches of one cylinder,
   cone or extruded wall. They were calculated again on every call, because their answer depends on whether the two faces are on one sheet;
   that is now part of the key. After a small edit of a pipe with 240 patches and 54 members the plan takes 2.4 s instead of 68 s. The first
@@ -766,7 +775,7 @@ published; the latest release is 0.4.5. The entries below are on main only.
   0.45 ms per point (median, ordinary joints at 1e-10); pass all parameters of an edge in one
   array call. Details: [Checked evaluation](docs/CHECKED_EVALUATION.md).
 
-- Known limit of `evaluate()` (see the checked evaluation entry above; corrected since, see the top of this list): on some fold charts
+- Known limit of `evaluate()` (see the checked evaluation entry above; corrected since, see the "wrong coordinates" entry at the top): on some fold charts
   of the intersection curves it returns points far off the supports (hundreds of units and more
   in the repository samples). `evaluate_checked` is the opt-in check: it returns only points it
   has shown to be within the given tolerance of both (unbounded) supports, and raises otherwise.
