@@ -179,7 +179,7 @@ def exact(value) -> Fraction:
         if not math.isfinite(value):
             raise GeometryError("non-finite geometric quantity")
         return Fraction(*value.as_integer_ratio())
-    if isinstance(value, (int, np.integer)):
+    if isinstance(value, (int, np.integer)) and not isinstance(value, np.timedelta64):  # a duration is an np.integer
         return Fraction(int(value))
     raise GeometryError(f"not an exact geometric quantity: {type(value).__name__}")
 

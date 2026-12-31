@@ -401,8 +401,11 @@ def contains_section_loop(plane, loop, point, tolerance, *, boundary=True):
         point = tuple(_exact(x) for x in point)
     world = frame.world(*point)
     reach = _exact(tolerance) if mixed else Q(float(tolerance))                 # a limit given exactly must not be rounded up
+    if mixed and reach < 0:
+        raise GeometryError('a limit below zero is not qualified for mixed planar implicit containment')
     tol2 = reach**2
     places, edges, true_ends = {}, {}, {}
+    contact = False
     for i, curve in enumerate(curves):
         edges[i] = SimpleNamespace(id=i, curve=curve, start=(i, 0), end=(i, 1))
         if not isinstance(curve, PlaneNurbsCurve):
@@ -416,8 +419,9 @@ def contains_section_loop(plane, loop, point, tolerance, *, boundary=True):
             edges[i].curve = Straight()
             places[i, 0], places[i, 1] = a, b
             true_ends[i] = (a, a), (b, b)
-            if _segment_distance2(a, b, world) <= tol2:
-                return boundary
+            contact = _segment_distance2(a, b, world) <= tol2 or contact
+    if contact:                                                                 # after all straight edges are read
+        return boundary
     # the ends of the section edges after all straight edges: these cost work, which may run out
     if mixed:
         true_ends = {i: true_ends[i] if i in true_ends else tuple(

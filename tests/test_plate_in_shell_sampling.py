@@ -628,6 +628,69 @@ def test_a_line_and_its_stations_keep_no_numbers_of_numpy():
     assert ours == theirs
 
 
+@pytest.mark.parametrize('unit', ('ns', 'D', 'Y'))
+def test_a_length_of_time_is_not_a_number(unit):
+    import numpy as np
+    from anygeometry.exact_predicates import exact
+    from anygeometry.material_arrangement import MaterialDomain
+    from anygeometry import query_material_surface_regions, query_prepared_material_boundary_chords
+    from anygeometry import query_prepared_material_boundary_sampling
+    time = np.timedelta64(1, unit)                                              # a subclass of numpy's integers
+    (arc, _chord), first, last = half_disc(.1, .55, LinePath)
+    loop = arc, _chord
+    domain = MaterialDomain(1, LEVEL, (loop,))
+    model, _shell, _plate = fixture(quadratic(.25), TURNED, .25)
+    applied(model)
+    face = next(f for f in sorted(model.faces) if type(model.faces[f].surface) is Plane)
+    regions = query_material_surface_regions(model, (model.handle('face', face),))
+    edge = model.handle('edge', next(use.edge for use in model.faces[face].loop))
+    for other in (time, Q(time)):
+        path = LinePath(last, (other, *first[1:]))
+        for ask in (lambda: exact(time),
+                    lambda: domain.contains_loop(loop, (Q(0), Q(0)), other),
+                    lambda: domain.contains_loop(loop, (Q(time), Q(0)), Q(0)),
+                    lambda: domain.contains_loop((arc, SimpleNamespace(curve=path)), (Q(0), Q(0)), Q(0)),
+                    lambda: LineRange((0, 0, 0), (1, 0, 0), (0, other)),
+                    lambda: query_prepared_material_boundary_chords(model, regions, ((edge, 0, other),), chord_error=.01),
+                    lambda: query_prepared_material_boundary_sampling(model, regions, ((edge, (0, other)),),
+                                                                         chord_error=.01)):
+            with pytest.raises(GeometryError):
+                ask()
+
+
+def test_every_straight_piece_is_read_before_an_outline_gives_an_answer():
+    from decimal import Decimal
+    from anygeometry.material_arrangement import MaterialDomain
+    (arc, _chord), first, last = half_disc(.1, .55, LinePath)
+    corners = last, (1., -2., .5), (-1., -2., .5), first
+
+    def outline(*pieces):
+        return arc, *(SimpleNamespace(curve=piece) for piece in pieces)
+    good = [LinePath(a, b) for a, b in zip(corners, corners[1:])]
+    unread = LinePath((Decimal(-1), -2., .5), first)
+    outside = LineRange((-1., -2., .75), (first[0], first[1], .75))             # not in the plane of the outline
+    for point in ((Q(0), Q(-3, 4)), (Q(0), Q(-2))):                 # each on an edge before the last one
+        for pieces, right in ((good, True), ((*good[:2], unread), False), ((*good[:2], outside), False)):
+            loop = outline(*pieces)
+            for turn in range(len(loop)):
+                turned = loop[turn:]+loop[:turn]
+                domain = MaterialDomain(1, LEVEL, (turned,))
+                if right:
+                    assert domain.contains_loop(turned, point, Q(1, 8)) is True
+                    assert domain.contains_loop(turned, point, Q(1, 8), boundary=False) is False
+                else:
+                    with pytest.raises(GeometryError):
+                        domain.contains_loop(turned, point, Q(1, 8))
+
+
+def test_a_limit_below_zero_is_refused_in_a_mixed_outline():
+    from anygeometry.material_arrangement import MaterialDomain
+    loop, _, _ = half_disc(.1, .55, LinePath)
+    for limit in (-1, -1.e-9, Q(-1, 2**80)):
+        with pytest.raises(GeometryError):
+            MaterialDomain(1, LEVEL, (loop,)).contains_loop(loop, (Q(0), Q(0)), limit)
+
+
 def test_the_ends_of_a_straight_piece_are_not_rounded():
     from anygeometry.material_arrangement import MaterialDomain
     (arc, _chord), first, last = half_disc(.1, .55, LinePath)

@@ -15,6 +15,8 @@ def own_integers(number: Q) -> Q:
     """The same fraction, of Python's own integers: a ``Fraction`` keeps numpy's, and their products can overflow."""
     if type(number.numerator) is int and type(number.denominator) is int:
         return number
+    if isinstance(number.numerator, np.timedelta64) or isinstance(number.denominator, np.timedelta64):
+        raise GeometryError('a duration is not a geometric quantity')
     return Q(int(number.numerator), int(number.denominator))
 
 
