@@ -57,7 +57,7 @@ from .nurbs_section_faces import _Chart, _is_segment_pcurve, _piece_rect
 from .planar_exact import ExactPlane
 from .plane_nurbs import charge_box, charge_split
 from .section_audit import _charging
-from .structural import AttachmentTargetKind, Orientation, ParameterRange
+from .structural import AttachmentKind, AttachmentTargetKind, Orientation, ParameterRange
 from .support_curves import PlaneNurbsCurve
 from .surfaces import CoonsSurface, Plane
 
@@ -865,6 +865,15 @@ class RingCuts:
         for plate in plates:
             for item in (model.attachments[identifier] for identifier in model._target_attachments.get(("face", plate), ())):
                 self.places[item.id] = tuple(map(float, model.face_point(plate, *(value.start for value in item.target_parameters))))
+        #: What every such joint fastens, where that is, and the tolerance it states. One that keeps two things apart fastens nothing.
+        self.sources = {identifier: (None if item.kind is AttachmentKind.INTENTIONALLY_DISCONNECTED else _source_point(model, item),
+                                     item.tolerance_used)
+                        for identifier, item in ((identifier, model.attachments[identifier]) for identifier in self.places)}
+        for identifier, (source, stated) in sorted(self.sources.items()):
+            # One that is not as good as it says before the call, as after a change of the coordinates of its plate, has no right piece.
+            place = self.places[identifier]
+            if source is not None and not math.dist(source, place) <= (stated or 28 * _EPS * _size(place)) + 4 * _EPS * _size(place):
+                raise _Definite(f"attachment:{identifier} is further from what it fastens than its tolerance")
         for plate in plates:                    # coordinates of its own can lie beside a plate; then its joints are not on its pieces
             plane, limit = model.faces[plate].surface, min(ring.limit for ring in rings if ring.plate == plate)
             normal = np.cross(plane.u_vector, plane.v_vector)
@@ -873,9 +882,6 @@ class RingCuts:
                                *(item for item in model._target_attachments.get(("face", plate), ()) if item in self.places)):
                 if not abs(float(normal @ np.subtract(self.places[identifier], plane.origin))) <= limit:
                     raise _Definite(f"attachment:{identifier} is not in the plane of the plate face:{plate}")
-        #: What every such joint fastens, where that is, and the tolerance it states.
-        self.sources = {identifier: (_source_point(model, item), item.tolerance_used)
-                        for identifier, item in ((identifier, model.attachments[identifier]) for identifier in self.places)}
 
     # what the general planner asks ------------------------------------------------------------------------
 

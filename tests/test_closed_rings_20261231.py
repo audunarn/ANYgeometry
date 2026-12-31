@@ -688,6 +688,39 @@ def test_a_joint_beside_the_plane_of_the_deck_is_refused_in_time(target, off):
         cut(model, parts)
 
 
+@pytest.mark.parametrize("wide, stated", [(8., 1e-9), (8., 0.), (6.0000001, 1e-9), (6., 0.)])
+def test_a_joint_that_is_not_on_its_place_before_the_call_is_refused_in_time(wide, stated):
+    """Review 14: the deck got other coordinates after the joint was made, so the joint names a place inside the ring, half a metre from
+    its point outside. It went to the piece inside."""
+    model = GeometryModel()
+    patch(model, paraboloid()[0])
+    floor = deck(model, z=1.5)
+    fasten(model, floor, .25, .5, tolerance=stated)
+    model.set_face_parameterization(floor, Plane((-1., -1., 1.5), (wide, 0., 0.), (0., 6., 0.)))
+    far_beam(model)
+    before = to_dict(model)
+    if wide == 6.:
+        cut(model, operands(model))
+        return
+    with pytest.raises(GeometryError, match="is further from what it fastens than its tolerance"):
+        plan_intersections(model, operands(model), policy=POLICY)
+    assert to_dict(model) == before
+
+
+def test_a_point_that_is_kept_apart_from_the_deck_need_not_be_on_it():
+    model = GeometryModel()
+    dome(model)
+    floor = deck(model)
+    far_beam(model)
+    record = model.ensure_attachment(
+        None, AttachmentKind.INTENTIONALLY_DISCONNECTED, AttachmentTargetKind.FACE, floor, ParameterRange(0., 0.),
+        (ParameterRange(.9, .9),) * 2, source_kind="vertex", source_id=model.add_point(4.4, 4.4, .8),
+        connection_intent=ConnectionIntent.KEEP_DISCONNECTED)
+    cut(model, operands(model))
+    item = model.attachments[getattr(record, "id", record)]
+    assert item.max_residual == item.tolerance_used == 0. and item.target_id in model.faces
+
+
 def test_a_joint_on_an_edge_that_names_a_joint_of_the_deck_is_left_alone():
     """Review 11: it was taken for one of the deck and ended the call with a KeyError."""
     model = GeometryModel()
