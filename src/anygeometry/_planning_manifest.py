@@ -1123,11 +1123,13 @@ class CallableManifest:
             if type(name) is not str or type(qualname) is not str or name not in sys.modules:
                 raise QualificationDecline('unbound runtime callable '+str(type(value)))
             return (name,qualname,module_pin(sys.modules[name]))
+        # The admitted model's qualification row is data of the model, not code: it grows with the model, so it has a
+        # bound of its own over all roles. It is recorded and checked completely, as before.
+        authority=shared.setdefault('authority_nodes',[0]);initial_authority=authority[0]
         def authority_data(value):
-            nonlocal nodes
-            if nodes+(0 if self.budget is None else self.budget[0])>=120000:
+            if authority[0]>=120000:
                 raise QualificationDecline('authority metadata bound 120000 exceeded')
-            nodes+=1
+            authority[0]+=1
             typ=type(value)
             if value is None or typ in (bool,int,str):return (typ.__name__,value)
             if typ is float:return ('float',struct.pack('>d',value).hex())
@@ -1695,11 +1697,12 @@ class CallableManifest:
                 refusals.append(path+': '+str(error))
                 if 'bound 120000 exceeded' in str(error):break
         if cache_ids & definition_ids:raise QualificationDecline('registered cache aliases protected callable definition')
-        self.nodes=nodes;self.edges=len(scheduled_edges)-initial_edges;self.duplicate_edges=duplicate_edges
+        self.nodes=nodes;self.authority_nodes=authority[0]-initial_authority;self.edges=len(scheduled_edges)-initial_edges;self.duplicate_edges=duplicate_edges
         self.registered_stores=store_rows
         graph=dict(nodes=nodes,edges=self.edges,assembled_edges=len(scheduled_edges),duplicate_edges=duplicate_edges,
             definition_expansions=definition_count,execution_expansions=execution_count,binding_records=binding_count,
             node_kinds=node_kinds,metadata_kinds=metadata_kinds,synthetic_nodes=synthetic_nodes,scalar_nodes=scalar_nodes,
+            authority_nodes=self.authority_nodes,
             role=self.role,functions=sum(type(item) is types.FunctionType for item in references),
             unique_objects=len({id(item) for item in references}),pending_edges=len(queue),
             assembled_nodes_before=0 if self.budget is None else self.budget[0])
