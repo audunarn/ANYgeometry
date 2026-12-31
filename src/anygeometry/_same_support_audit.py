@@ -22,22 +22,22 @@ also for the two heights (``2 g``).
    an edge's end, so the edge is outside ``G`` but for the departures. The same with ``F`` and ``G`` exchanged.
 3. *Sides.* At each shared edge the two faces lie on opposite sides (signed chart areas of their loops with the closures).
 
-*An edge and a face.* Let ``p`` on the edge and ``q`` in the face be closer than the tolerance. All boundary edges at a shared vertex ``X``
-take the same direction ``w`` (``_direction``). Heights are ``w . (P - X)/|w|``; ``o`` bounds the heights of the edges' ends at
+*An edge and a face.* Here the lengths in 2 are ``1 + STRETCH g`` for ``near`` and ``JOINT_BALL`` for ``ball``. Let ``p`` on the edge and
+``q`` in the face be closer than the tolerance. All boundary edges at a shared vertex ``X`` take the same direction ``w`` (``_direction``). Heights are ``w . (P - X)/|w|``; ``o`` bounds the heights of the edges' ends at
 ``X``. ``_departs`` has ``|w|`` in all of them: ``offsets`` is ``o |w|``, and ``limit`` at least ``(o + near) |w|``. In a departure the edge rises from
 ``-o`` or above and the boundary falls from ``o`` or below.
 
-- ``p`` is outside the face. The path from ``p`` to ``q``, at most ``STRETCH`` long, first meets the boundary at ``c``. ``c`` or, on a closure, the
+- ``p`` is outside the face. The path from ``p`` to ``q`` first meets the boundary at ``c``, by 1 less than 1 from ``p``. ``c`` or, on a closure, the
   edge's end beside it is within ``near`` of ``p``, so by 2 both are in a departure, and the height of ``c`` is at most ``o + STRETCH g``. ``c`` is no
   farther from ``q`` than ``p`` is, by 1, so the height of ``q`` is less than ``o + STRETCH g + 1``.
 - ``p`` is in the face. By 2 the edge is outside but for its departures, so ``p`` is in one, and going up it from ``p`` one leaves the face at some
   ``c`` on the boundary: ``p`` is not higher than ``c``, and the height of ``q`` is again less than ``o + STRETCH g + 1``.
 
-So ``p`` is in the stretch, within ``ball`` of ``X``, and ``p`` and ``q`` both lie before the planes at height ``-(o + near)`` and ``o + near`` that end
-the two stretches. A point of the edge beyond its plane is farther than the tolerance from the whole face, and a point of the
-face beyond its plane from the edge. ``section_audit`` puts its planes at ``E``, the offsets and one tolerance. Here they are farther out by
-``near - 1``, which pays for the closures, and what the contract asks of the stretches is shown for these longer ones: they hold
-all contacts and lie in the joint ball.
+So ``p`` is in the departure, within ``ball`` of ``X``, and the height of ``q``, and as ``c`` lies between them also that of ``p``, is at most
+``o + 1 + STRETCH g``; ``p`` is not below ``-o``, so ``q`` not below ``-(o + 1)``. ``section_audit`` puts the planes that end the two
+stretches at ``E``, the offsets and one tolerance; here they are farther out by ``STRETCH g``, which pays for a closure. So contacts lie before
+these planes. The contract also wants the stretches before them to lie in the joint ball, however far apart the edges are
+there: a flat departure is refused. ``_ends_in_ball`` certifies that for the edge and for each boundary edge at ``X``.
 
 *Two faces.* For a boundary point ``c`` let ``c'`` be ``c`` itself, or on a closure the end of an edge within ``STRETCH g`` of it. Let ``U``
 be the interior of the common part of ``F`` and ``G``. No point of a shared edge away from its ends is on the boundary of ``U`` by 3, so by 2
@@ -276,11 +276,11 @@ def _box(curve, a, b, work):
     return remembered(work, ('box', curve.edge_id, a, b), compute, _sections(curve))
 
 
-def _departure(curve, a, b, at_start, x, w, limit, side, slope, radius2, work) -> bool:
-    """Whether ``curve[a, b]``, certified monotone along ``w``, passes ``limit`` within the ball (or ends within it)."""
+def _departure(curve, a, b, at_start, x, w, limit, side, slope, radius2, work, factors=(1.015625, 1.125, 1.5), short=True) -> bool:
+    """Whether ``curve[a, b]``, certified monotone along ``w``, passes ``limit`` within the ball (or, if ``short``, ends within it)."""
     near, far = (a, b) if at_start else (b, a)
     guess = float(limit) / slope
-    for factor in (1.015625, 1.125, 1.5):
+    for factor in factors:
         step = guess * factor
         end = near + step if at_start else near - step
         if step >= abs(far - near):
@@ -288,7 +288,7 @@ def _departure(curve, a, b, at_start, x, w, limit, side, slope, radius2, work) -
         if not work.take():
             return False
         low, high = _offsets(_box(curve, end, end, work), w, x)
-        if end == far or ((low > limit) if side > 0 else (high < -limit)):
+        if short and end == far or ((low > limit) if side > 0 else (high < -limit)):
             return work.take() and _within(_box(curve, min(near, end), max(near, end), work), x, radius2)
     return False
 
@@ -321,6 +321,36 @@ def _departs(first, pa, second, pb, vertex, near, ball, work, w=None) -> bool:
     for (curve, a, b, at_start, away, norm), side in zip(pieces, (-1, 1)):
         slope = side * float(away @ w) * norm
         if not slope > 0 or not _departure(curve, a, b, at_start, x, exact, limit, side, slope, ball * ball, work):
+            return False
+    return True
+
+
+def _ends_in_ball(leaving, others, vertex, w, reach, ball, work) -> bool:
+    """The contract's stretches of an edge and of the boundary edges at their vertex: along ``w`` the one and against it the others, each
+    strictly monotone until it passes the plane at the offsets and ``reach``, within ``ball`` of the vertex (or the whole edge is)."""
+    x, exact = _ex(leaving.model.vertices[vertex].position), _ex(w)
+    offsets = []
+    for curve in (leaving, *others):
+        end = curve.end_param(vertex)
+        low, high = _offsets(_box(curve, end, end, work), exact, x)
+        offsets.append(max(abs(low), abs(high)))
+    limit = offsets[0] + max(offsets[1:]) + reach * _norm_up(w)
+    for curve in (leaving, *others):
+        side = 1 if curve is leaving else -1
+        at_start = curve.end_param(vertex) == 0.
+        tangent = curve.tangent(0. if at_start else 1.)
+        slope = side * float((tangent if at_start else -tangent) @ np.asarray(w))
+        if not slope > 0:
+            return False
+        for level in range(min(40, work.max_depth) + 1):                # the longest certified monotone piece at the vertex
+            a, b = (0., .5 ** level) if at_start else (1. - .5 ** level, 1.)
+            sign = curve.monotone(a, b, exact)
+            if sign is not None and (sign if at_start else -sign) == side:
+                break
+            work.subdivisions += 1
+        else:
+            return False
+        if not _departure(curve, a, b, at_start, x, exact, limit, side, slope, ball * ball, work, (1.0009765625, 1.015625, 1.125), not level):
             return False
     return True
 
@@ -430,6 +460,7 @@ class _Support:
         if self.valid:
             self.near = ((1 if self.flat else STRETCH) + 4 * gap) * self.tolerance
             self.ball = JOINT_BALL * self.tolerance - self.near
+            self.reach = (1 + STRETCH * gap) * self.tolerance
 
     def gap(self):
         """The step of ``GAPS`` that bounds, for all edges at hand, the distance of their ends from the stored vertices and of straight
@@ -487,6 +518,7 @@ class _Support:
     def edge_outside(self, edge_id, face, one_direction=False) -> bool:
         """Step 2 for one edge that is no edge of the face; ``one_direction``: the same at a vertex for all edges of the face."""
         curve = _curve(self.model, edge_id, self.work)
+        near, ball = (self.reach, JOINT_BALL * self.tolerance) if one_direction else (self.near, self.ball)
         edges = sorted({item.edge for _index, item in _uses(face)})
         ends = {edge: {self.model.edges[edge].start, self.model.edges[edge].end} for edge in edges}
         directions = {}
@@ -494,19 +526,41 @@ class _Support:
             for vertex in {curve.start, curve.end}:
                 there = [_curve(self.model, edge, self.work) for edge in edges if vertex in ends[edge]]
                 directions[vertex] = _direction(curve, vertex, there) if there else None
-                if there and directions[vertex] is None:
+                if there and (directions[vertex] is None or not _ends_in_ball(
+                        curve, there, vertex, directions[vertex], near, ball, self.work)):
                     return False
         for edge in edges:
             own = tuple((vertex, directions[vertex]) for vertex in sorted(ends[edge] & set(directions)))
-            if not _apart(self.model, *((edge, edge_id) if own else (edge_id, edge)), self.near, self.ball, self.work, own):
+            if not _apart(self.model, *((edge, edge_id) if own else (edge_id, edge)), near, ball, self.work, own):
                 return False
         vertices = {self.model.oriented_start_vertex(item) for _index, item in _uses(face)}
         middle = _box(curve, .5, .5, self.work)
         for vertex in {curve.start, curve.end} & vertices:              # the point must lie after the departures
             position = _ex(self.model.vertices[vertex].position)
-            if _box_gap2(middle, (position, position)) <= self.ball * self.ball:
+            if _box_gap2(middle, (position, position)) <= ball * ball:
                 return False
         return self.outside(curve, .5, face)
+
+    def beside(self, curve, piece, box, face) -> bool:
+        """Whether every point of ``curve[piece]``, in ``box``, is farther than the tolerance from the plate ``face``.
+
+        Let ``p`` in the box and ``q`` in the face be closer, and ``c`` the middle point of the piece. Then ``c`` is at most ``r = size + 1`` from
+        ``q`` and from its projection ``c'`` on the plane. ``c'`` is outside the face, so the segment from ``q`` to it, within ``r`` of ``c``, meets
+        the boundary. But all edges are farther than ``2 size + 2 near`` from the box, and closures farther than that less ``2 g``."""
+        reach = 2 * (_norm_up([high - low for low, high in zip(*box)]) + self.near)
+        pending = [(_curve(self.model, item.edge, self.work), 0., 1.) for _index, item in _uses(face)]
+        while pending:
+            other, a, b = pending.pop()
+            if not self.work.take():
+                return False
+            there = _box(other, a, b, self.work)
+            if _box_gap2(box, there) > reach * reach:
+                continue
+            if 4 * max(high - low for low, high in zip(*there)) <= reach:
+                return False
+            self.work.subdivisions += 1
+            pending += [(other, a, .5 * (a + b)), (other, .5 * (a + b), b)]
+        return self.outside(curve, .5 * sum(piece), face)
 
     def loop_signs(self, face) -> list | None:
         """Per loop: 1 when the face lies to the left of the loop in the chart, -1 to the right."""
@@ -634,6 +688,36 @@ def edge_face_clean(model, edge_id, face, tolerance, work) -> bool:
     support = _Support(model, face, tolerance, work, edge_id)
     return (support.valid and support.is_local(face, curve=_curve(model, edge_id, work))
             and support.edge_outside(edge_id, face, one_direction=True))
+
+
+def edge_beside_plate(model, curve, face, shared, tolerance, angular, work) -> bool:
+    """A curve against a plate whose plane it meets beyond the plate: each part is clear of the plane or of the plate."""
+    from .section_audit import _curve_plane_clean
+    support = _Support(model, face, tolerance, work)
+    return support.valid and _curve_plane_clean(curve, face.surface, shared, tolerance, angular, work,
+                                                lambda piece, box: support.beside(curve, piece, box, face))
+
+
+def flat_joint(model, edge_id, other) -> tuple | None:
+    """``(vertex, degrees)`` of the flattest departure below 16 degrees of an edge from ``other``, an ``('edge', id)`` or ``('face', id)``: the
+    contract refuses those below 2 asin(1/8), 14.4 degrees, and a little above it. For the report only (floats)."""
+    edges = {other[1]} if other[0] == 'edge' else {item.edge for _index, item in _uses(model.faces[other[1]])}
+    curve, best = _curve_of(model, edge_id), None
+    for each in sorted(edges - {edge_id}):
+        side = _curve_of(model, each)
+        for vertex in () if curve is None or side is None else sorted({curve.start, curve.end} & {side.start, side.end}):
+            rays = []
+            for item in (curve, side):
+                parameter = item.end_param(vertex)
+                try:
+                    tangent = np.asarray(item.tangent(parameter), dtype=float) * (1 if parameter == 0. else -1)
+                except (GeometryError, ArithmeticError):
+                    return None
+                rays.append(tangent / (float(np.linalg.norm(tangent)) or 1.))
+            degrees = math.degrees(2 * math.asin(min(1., float(np.linalg.norm(rays[0] - rays[1])) / 2)))
+            if degrees < 16 and (best is None or degrees < best[1]):
+                best = vertex, degrees
+    return best
 
 
 def _box_reach2(first, second) -> Fraction:

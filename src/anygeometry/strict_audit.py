@@ -412,9 +412,24 @@ class _StrictAuditState:
             evidence_quality="unverified",
             recommended_action="add a verified qualifier or remove the unsupported relation",
             blocks_strict_handoff=True,
-            details={"reason": reason},
+            details={"reason": reason, **self._flat_joint(first, second)},
         )
         return _PairClassification(False)
+
+    def _flat_joint(self, first, second) -> dict:
+        """The joint and the angle of a refused pair with a curve on a NURBS surface that departs flatly, for its report."""
+        keys = sorted((first, second))
+        if keys[0][0] != "edge" or keys[1][0] not in ("edge", "face") or not self._curve_audited(keys[0][1]) and not (
+                keys[1][0] == "edge" and self._curve_audited(keys[1][1])):
+            return {}
+        from ._same_support_audit import flat_joint
+        found = flat_joint(self.model, keys[0][1], keys[1])
+        return {} if found is None else {"joint_vertex": found[0], "joint_angle_degrees": round(found[1], 1)}
+
+    def _curve_audited(self, edge_id) -> bool:
+        from .nurbs import CurveOnSurface
+        from .support_curves import PlaneNurbsCurve
+        return isinstance(self.model.edges[edge_id].curve, (PlaneNurbsCurve, CurveOnSurface))
 
     def _section_work(self):
         """The qualification budget for one certified section classification (B1-P4d)."""

@@ -277,6 +277,83 @@ def test_an_edge_that_comes_back_to_the_face_is_refused(bend, clean):
     assert (edge_face(model, edge, face, TOL, Work()) is True) is clean
 
 
+@pytest.mark.parametrize('length', [20, 500, 100000])
+@pytest.mark.parametrize('degrees, clean', [(5, False), (10, False), (14, False), (15, True), (30, True), (90, True)])
+def test_the_least_angle_between_an_edge_and_a_side_is_that_of_two_edges(degrees, clean, length):
+    """The stretches before the planes at one tolerance on either side of the best direction end within 8 tolerances from
+    2 asin(1/8) = 14.4 degrees on, also where a flatter pair would come no closer than a tolerance outside the ball."""
+    from anygeometry._same_support_audit import edge_face_clean
+    from anygeometry.section_audit import edge_edge
+    c, s = length*math.cos(math.radians(degrees)), length*math.sin(math.radians(degrees))
+    model, (face,) = polygons([(0, 0), (1000, 0), (1000, -1000), (-1000, -1000)])
+    corner = next(v for v in model.vertices if not any(model.vertex_position(v)))
+    edge = model.add_line(corner, model.add_point(c*TOL, s*TOL, 0.))
+    assert edge_face_clean(model, edge, model.faces[face], TOL, Work()) is clean
+    side = next(i for i, other in model.edges.items() if (other.start, other.end) == (corner, 2))
+    assert (edge_edge(model, side, edge, TOL, Work()) is True) is clean  # main's rule for the two edges
+
+
+def test_a_refusal_names_the_joint_and_its_angle():
+    """A deck whose straight side runs out along the shell at 14 and at 27 degrees; main's rule for two edges needs 14.4."""
+    knots = (0.,)*3+(1.,)*3
+    for slope, flat in ((.25, True), (.5, False)):
+        surface = NurbsSurface(2, 2, knots, knots, tuple(tuple((x, 2-slope*x+.1*z, z) for z in (-1., 0., 1.)) for x in (0., 2., 4.)))
+        model = GeometryModel()
+        add_face(model, surface)
+        model.add_plate([model.add_point(*p) for p in ((-1., 1.4, .1), (5., 1.4, .1), (5., 4., .1), (-1., 4., .1))])
+        for face in list(model.faces):
+            model.add_sheet([face])
+        cut(model)
+        if not flat:
+            assert_clean(model)
+            continue
+        details = [dict(issue.details) for issue in strict_audit(model).issues]
+        named = [each for each in details if 'joint_angle_degrees' in each]
+        assert named and {each['joint_angle_degrees'] for each in named} == {'14.0'}
+        corner, = {int(each['joint_vertex']) for each in named}
+        assert model.vertex_position(corner) == pytest.approx((2.44, 1.4, .1), abs=1e-6)
+
+
+def test_a_side_of_the_shell_beyond_the_end_of_a_deck():
+    """The deck runs out along the shell; the cut goes on to the side of the shell, a metre from the deck but in its plane."""
+    def model(end):                                                     # the shell's side x = 4 is beside the deck at z = 1 and meets its plane at y = .12
+        knots = (0.,)*3+(1.,)*3
+        surface = NurbsSurface(2, 2, knots, knots, tuple(tuple((x, y+1.2*z, z) for z in (-1., 0., 1.)) for x, y in ((0., 3.), (2., 1.), (4., 0.))))
+        result = GeometryModel()
+        add_face(result, surface)
+        result.add_plate([result.add_point(*p) for p in ((-1., end, .1), (5., end, .1), (5., 4., .1), (-1., 4., .1))])
+        for face in list(result.faces):
+            result.add_sheet([face])
+        cut(result)
+        return result
+    for end in (1., .5):
+        assert_clean(model(end))
+
+
+@pytest.mark.parametrize('gap, clean', [(-3, False), (0, False), (.5, False), (.9, False), (2.5, True), (50, True)])
+def test_an_edge_that_crosses_the_plane_of_a_plate_beside_it(gap, clean):
+    """A section edge through the plane ``gap`` tolerances beside the straight side of a plate, square to it."""
+    model = GeometryModel()
+    shell = NurbsSurface(1, 1, (0., 0., 1., 1.), (0., 0., 1., 1.), (((gap*TOL, -1., -1.), (gap*TOL, 1., -1.)), ((gap*TOL, -1., 1.), (gap*TOL, 1., 1.))))
+    curve = PlaneNurbsCurve.from_plane(Plane((0., 0., 0.), (1., 0., 0.), (0., 0., 1.)), shell, 0)
+    edge = model.add_curve(*(model.add_point(*point) for point in curve.evaluate(np.array([0., 1.]))), curve)
+    ring = [model.add_point(x, y, 0.) for x, y in ((0., -.5), (0., .5), (-1., .5), (-1., -.5))]
+    face = model.add_plate(ring)
+    assert (edge_face(model, edge, face, TOL, Work()) is True) is clean
+
+
+def test_an_edge_that_crosses_the_plane_in_a_hole_of_the_plate():
+    for x, clean in ((0., True), (.5, False), (.0995, False), (.09, True)):
+        model, (face,) = polygons([(-1000, -1000), (1000, -1000), (1000, 1000), (-1000, 1000)])
+        ring = [model.add_point(*point, 0.) for point in ((-.1, -.1), (-.1, .1), (.1, .1), (.1, -.1))]
+        lines = [OrientedEdge(model.add_line(a, b), True) for a, b in zip(ring, ring[1:]+ring[:1])]
+        model._put_entity('face', replace(model.faces[face], holes=(tuple(lines),)))
+        shell = NurbsSurface(1, 1, (0., 0., 1., 1.), (0., 0., 1., 1.), (((x, -1., -1.), (x, 1., -1.)), ((x, -1., 1.), (x, 1., 1.))))
+        curve = PlaneNurbsCurve.from_plane(Plane((0., 0., 0.), (1., 0., 0.), (0., 0., 1.)), shell, 0)
+        edge = model.add_curve(*(model.add_point(*point) for point in curve.evaluate(np.array([0., 1.]))), curve)
+        assert (edge_face(model, edge, face, TOL, Work()) is True) is clean
+
+
 def test_an_edge_in_a_corner_of_more_than_180_degrees_is_refused():
     """The edge leaves between the two sides of a notch: no single direction has the edge on one side and the face on the other."""
     from anygeometry._same_support_audit import edge_face_clean, faces_clean

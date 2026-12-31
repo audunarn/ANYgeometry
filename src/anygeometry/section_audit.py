@@ -438,8 +438,9 @@ def _span_joint(first, pa, second, pb, vertex, tolerance, angular, work, memo) -
     return memo[key]
 
 
-def _curve_plane_clean(curve, plane, shared, tolerance, angular, work) -> bool:
-    """A curve entity against a plane face (the whole plane, conservative)."""
+def _curve_plane_clean(curve, plane, shared, tolerance, angular, work, beside=None) -> bool:
+    """A curve entity against a plane face (the whole plane, conservative). ``beside(piece, box)`` may clear a piece, away from
+    shared vertices, that is not clear of the plane."""
     from .section_faces import _cross, _exact
     n = _cross(_exact(plane.u_vector), _exact(plane.v_vector))
     d = _dot(n, _exact(plane.origin))
@@ -458,12 +459,14 @@ def _curve_plane_clean(curve, plane, shared, tolerance, angular, work) -> bool:
                 return False
             vertex = next((v for v in shared if curve.end_param(v) in piece), None)
             if vertex is None:
-                low, high = _offsets(curve.box(*piece), n, [Fraction(0)] * 3)
-                ok = (low - d > tol * norm_n) or (high - d < -tol * norm_n)
+                box = curve.box(*piece)
+                low, high = _offsets(box, n, [Fraction(0)] * 3)
+                ok = (low - d > tol * norm_n) or (high - d < -tol * norm_n) or beside is not None and beside(piece, box)
                 if not ok:
                     middle = curve.point(.5 * sum(piece))
                     gap = abs(float(_dot(n, _ex(middle)) - d)) / float(norm_n)
-                    if gap + 1e-6 * float(tol) + 8 * np.finfo(float).eps * float(np.max(np.abs(middle)) or 1.0) < float(tol):
+                    if gap + 1e-6 * float(tol) + 8 * np.finfo(float).eps * float(np.max(np.abs(middle)) or 1.0) < float(tol) and (
+                            beside is None or not beside((.5 * sum(piece),) * 2, curve.box(*(.5 * sum(piece),) * 2))):
                         return False                            # a proven near-contact with the plane
             else:
                 ok = _joint_plane(curve, piece, vertex, n, d, norm_n, tol, angular, work)
@@ -757,7 +760,10 @@ def edge_face(model, edge_id: int, face_id: int, tolerance: float, work: Work | 
                 if isinstance(curve, _Line) and _along(curve, face.surface, tolerance):
                     from ._same_support_audit import edge_face_clean
                     return True if edge_face_clean(model, edge_id, face, tolerance, work) else None
-                return True if _curve_plane_clean(curve, face.surface, shared, tolerance, angular, work) else None
+                if _curve_plane_clean(curve, face.surface, shared, tolerance, angular, work):
+                    return True
+                from ._same_support_audit import edge_beside_plate
+                return True if edge_beside_plate(model, curve, face, shared, tolerance, angular, work) else None
             if isinstance(face.surface, NurbsSurface) and isinstance(curve, _Line):
                 return True if _within_trim(lambda outside: _line_face_clean(
                     curve, model, face, shared, tolerance, angular, work, outside), model, face, tolerance, work) else None
