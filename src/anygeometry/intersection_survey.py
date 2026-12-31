@@ -473,7 +473,7 @@ def _member_contacts(model, axes, domains, corners, outlines, boxes, lengths, be
     from .arrangement_geometry import LinePath
     from .curved_intersections import edge_clear_of_face
     from .material_arrangement import ArrangementPath, ArrangementPoint
-    from .member_arrangements import MemberPointContact, _axis_face_step, _member_parameters, touching_contacts, touching_ends
+    from .member_arrangements import MemberPointContact, _axis_face_step, _member_parameters, member_runs, touching_contacts, touching_ends
     from .nurbs import NurbsSurface
     from .survey_crossings import ROUNDING, boxes_apart, leaves_its_side, pair_margin, warped_plate_hits
     from .tolerance import TolerancePolicy
@@ -554,10 +554,11 @@ def _member_contacts(model, axes, domains, corners, outlines, boxes, lengths, be
             except _REFUSALS as error:
                 for member in owners:
                     refuse(error, ("member", member), ("face", face))
+    runs, done = member_runs(on_outline, traces) if touching else {}, set()
     for item in touching:
         owners = axes[item[0]][0]
         try:
-            for contact in touching_contacts(model, [item], on_outline, domains, traces, owners, check):
+            for contact in touching_contacts(model, [item], runs, domains, traces, points, owners, check, done):
                 contacts.append(contact)
                 points[contact.face_id].append(ArrangementPoint(
                     contact.position, tuple(sorted({member for member, _value in contact.member_parameters}))))

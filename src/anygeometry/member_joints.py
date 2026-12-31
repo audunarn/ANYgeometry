@@ -22,7 +22,8 @@ def declare_member_contacts(model,contacts,check,*,sheet_target_ids=(), intent=C
     """Contacts carry exact parent parameters; topology supplies the station.
 
     ``only_touches(contact)`` says that a member lies in the plane of the plate and only touches it. Where such members
-    meet two others, those two are attached to each other as they are without them."""
+    meet two others, those two are attached to each other as they are without them; and of the plates of one sheet, one that
+    is met in another way goes before one that is only touched."""
     from .member_arrangements import MemberRootContact
 
     grouped={}
@@ -44,7 +45,12 @@ def declare_member_contacts(model,contacts,check,*,sheet_target_ids=(), intent=C
         sheets={sheet for face in faces for use in model._face_structural_uses.get(face,())
                 for sheet in (model.face_uses[use].sheet_id,)}
         selected={}
-        for face in sorted(faces):
+        order=sorted(faces)
+        if len(order)>1 and sheets and only_touches is not None:
+            met={ref.id for contact in meeting[vertex] if contact.face_id is not None and not only_touches(contact)
+                 for ref in model.resolve_ref(EntityRef('face',contact.face_id))}
+            order.sort(key=lambda face: face not in met)
+        for face in order:
             for use in model._face_structural_uses.get(face,()):
                 selected.setdefault(model.face_uses[use].sheet_id,face)
         attachments=[]

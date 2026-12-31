@@ -214,3 +214,36 @@ def test_the_opt_in_source_stations_keep_their_answer():
         plan = plan_intersections(model, operands(model), policy=POLICY)
         apply_intersections(model, plan, policy=POLICY)
     assert not model.attachments
+
+
+@pytest.mark.parametrize("deck_first", [True, False])
+def test_in_a_folded_sheet_the_member_keeps_the_plate_that_it_meets_at_an_angle(deck_first):
+    """One attachment for a sheet: to the wall, as without the contact at the deck, in whose plane the member lies."""
+    wall = [WALL[k] for k in (0, 3, 2, 1)]                     # the other way along the shared side
+    model, faces, (member,), _place = build([DECK, wall] if deck_first else [wall, DECK], [[(10, 5, 0), (15, 5, 0)]])
+    wall = faces[1 if deck_first else 0]
+    model.add_sheet(faces)
+    connect(model)
+    item, = [item for item in model.attachments.values() if item.source_kind == "member"]
+    assert item.source_id == member and item.target_id == wall
+
+
+def test_a_run_along_a_plate_that_meets_the_other_at_its_corner_is_the_connection():
+    model, faces, _members, _place = build([DECK], [])
+    ring = model.add_points([(10, 10, 0), (10, 20, 0), (10, 20, 5), (10, 10, 5)])
+    model.add_face([model.add_line(a, b) for a, b in zip(ring, ring[1:] + ring[:1])], surface=Plane((10, 10, 0), (0, 10, 0), (0, 0, 5)))
+    model.add_member([model.add_line(*model.add_points([(10, 15, 0), (10, 10, 0)]))])
+    connect(model)
+    found = [item for item in model.attachments.values() if item.source_kind == "member"]
+    assert found and not [item for item in found if item.target_id == faces[0]]
+
+
+def test_a_member_with_a_point_on_the_corner_has_one_contact_there():
+    model, (deck,), (member,), _place = build([DECK], [[(8, 12, 0), (10, 10, 0), (12, 8, 0)]])
+    plan = plan_intersections(model, operands(model), policy=POLICY)
+    contact, = [item for item in plan.contacts if item.face_id is not None]
+    assert contact.face_id == deck and contact.member_parameters == ((member, .5),)
+    assert [item.face_id for item in survey_intersections(model, operands(model), policy=POLICY).contacts] == [deck]
+    connect(model)
+    item, = model.attachments.values()
+    assert (item.source_id, item.target_id, item.member_range.start) == (member, deck, .5)

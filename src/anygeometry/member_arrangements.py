@@ -572,20 +572,26 @@ def touching_ends(curve, domain, parts, tolerance):
                  and not any(point_parameters(part, curve.evaluate(end), tolerance=tolerance) for part in parts))
 
 
-def touching_contacts(model, touching, on_outline, domains, traces, selected, check):
-    """A contact for each of ``touching``, the (edge, curve, face, end, tolerance) of :func:`touching_ends`.
-
-    None for a member that runs up to that place on this face, or on one that is joined to it there: that run connects
-    it. ``on_outline`` are the (face, curve, member ids) of axes that are an edge of the face; the other runs are in
-    ``traces``. The tolerance is not more than the model's own length: a member end is not moved farther than that.
-    The opt-in source stations have no rule for such a place: none there."""
-    if not touching or source_stations_enabled():
-        return
+def member_runs(on_outline, traces):
+    """The (face, curve) of each member's stretches on faces: ``on_outline`` are the (face, curve, member ids) of axes
+    that are an edge of a face; the others are in ``traces``."""
     runs = {}
     for face_id, curve, members in (*on_outline, *((face_id, path.curve, path.member_ids)
                                                    for face_id, paths in traces.items() for path in paths)):
         for member in members:
             runs.setdefault(member, []).append((face_id, curve))
+    return runs
+
+
+def touching_contacts(model, touching, runs, domains, traces, points, selected, check, done):
+    """A contact for each of ``touching``, the (edge, curve, face, end, tolerance) of :func:`touching_ends`; one for the
+    two edges of a member that meet there.
+
+    None for a member that runs up to that place on this face, or on one that is joined to it there: that run connects
+    it. ``runs`` are the :func:`member_runs`, ``done`` the set of those that have their contact. The tolerance is not more than the model's own length: a member end is not moved farther than that.
+    The opt-in source stations have no rule for such a place: none there."""
+    if source_stations_enabled():
+        return
 
     def outline(face_id, place, tolerance):
         """The edges of a face at a place, and their vertices there."""
@@ -598,6 +604,8 @@ def touching_contacts(model, touching, on_outline, domains, traces, selected, ch
         return (first == second
                 or any(first in path.owners and point_parameters(path.curve, place, tolerance=tolerance)
                        for path in traces[second] if not path.member_ids)
+                or all(any(not point.member_ids and np.linalg.norm(np.subtract(point.position, place)) <= tolerance
+                           for point in points[face]) for face in (first, second))
                 or any(not a.isdisjoint(b) for a, b in zip(*(outline(face, place, tolerance) for face in (first, second)))))
 
     for edge_id, curve, face_id, end, tolerance in touching:
@@ -606,10 +614,12 @@ def touching_contacts(model, touching, on_outline, domains, traces, selected, ch
         if not touching_ends(curve, domains[face_id], (), tolerance).count(end):
             continue
         parameters = tuple((member, value) for member, value in _member_parameters(model, edge_id, end, selected)
-                           if not any(point_parameters(run, place, tolerance=tolerance)
+                           if (face_id, member, value) not in done
+                           and not any(point_parameters(run, place, tolerance=tolerance)
                                       and joined(owner, face_id, place, tolerance)
                                       for owner, run in runs.get(member, ())))
         if parameters:
+            done.update((face_id, member, value) for member, value in parameters)
             yield MemberPointContact(face_id, tuple(place), parameters, (edge_id,), tolerance)
 
 
@@ -816,7 +826,8 @@ def plan_member_arrangements(model, selected, domains, traces, points, check, *,
                         shared_endpoint_contacts[key] = len(contacts),len(points[face_id])
                     contacts.append(contact)
                     points[face_id].append(point)
-    for contact in touching_contacts(model, touching, on_outline, domains, traces, selected, check):
+    for contact in touching_contacts(model, touching, member_runs(on_outline, traces) if touching else {}, domains, traces,
+                                     points, selected, check, set()):
         contacts.append(contact)
         points[contact.face_id].append(ArrangementPoint(
             contact.position, tuple(sorted({member for member, _value in contact.member_parameters}))))

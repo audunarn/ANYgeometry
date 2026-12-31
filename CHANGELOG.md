@@ -8,7 +8,7 @@ All notable user-visible changes to ANYgeometry are documented here.
   running over it, is now attached to the plate (owner decision 339, 2026-12-31). It got no attachment and no message, while a member at an angle to
   the plate at the same place was attached. "Exactly" is the model's own length tolerance: an end 5 nanometres off stays where it is, and no end
   is moved farther than 1e-9 m. Such an end gets a `MEMBER_THROUGH_FACE` attachment and a junction for every selected plate it touches, the side gets a vertex there,
-  and an end with a point of its own on a corner uses the corner's point. The survey lists the same contacts. **Changed results** also at such a
+  and an end with a point of its own on a corner and the corner become one point. The survey lists the same contacts. **Changed results** also at such a
   place: a joint of three or more members can now include the member in the plane; a member at an angle and one in the plane, each with
   an end point of its own there, are attached to each other as well; connecting pair by pair can attach a member
   that runs over one plate up to a shared side to the plate on the other side too, as plates without a stored plane had it. A few models that ended in the error
