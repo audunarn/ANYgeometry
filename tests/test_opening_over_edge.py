@@ -1386,6 +1386,99 @@ def test_an_edit_that_makes_the_plate_again_does_not_lose_what_was_given_later(w
     assert content(model) == before
 
 
+def curved_notch(y, end):
+    """A notch from x=2 to 6.4 whose top is one arc from (2, 3) through (4, y)."""
+    from anygeometry import SketchEntity, SketchWire
+    edges = (SketchEntity("arc", "arc", tuple("AMB")), *(SketchEntity(a+b, "line", (a, b)) for a, b in zip("BCD", "CDA")))
+    return SketchDefinition(dict(A=(2, 3), M=(4, y), B=(6.4, end), C=(6.4, -1), D=(2, -1)), version=2, entities=edges,
+                            wires=(SketchWire("curve", tuple(edge.id for edge in edges), True),))
+
+
+@pytest.mark.parametrize("what", ["tag", "group", "beam"])
+def test_an_arc_that_is_bent_the_other_way_is_not_in_the_same_place(what):
+    def boxes(a, b):
+        return tuple({str(i): p for i, p in enumerate(((x, -1), (x+1, -1), (x+1, 5), (x, 5)))} for x in (a, b))
+    model, *_, base = authored(((8, -1), (9, -1), (9, 1), (8, 1)))
+    sketch, cut = named_cut(model, base, curved_notch(4, 2.2), ("curve",))
+    others = []
+    for points in boxes(6, .5):                                     # the first of them divides the arc, at (6, 3)
+        other, cut = second_cut(model, FeatureOutputRef(cut.feature_id, "face", "face"), tuple(points.values()))
+        others.append(other)
+    attach(model, what, edge_there(model, (4, 4)))
+    model.features.update(sketch.feature_id, parameters=curved_notch(2, 3.8).to_parameters() | FLAT)
+    for other, points in zip(others, boxes(.5, 6)):                 # and now the second one, at the same point
+        model.features.update(other.feature_id, parameters=dict(model.features.get(other.feature_id).parameters) | {"points": points})
+    before = content(model)
+    report = model.regenerate_features()
+    assert not report.success and "it is not certain what" in report.diagnostic, report.diagnostic
+    assert content(model) == before
+
+
+@pytest.mark.parametrize("what", ["tie", "point", "line", "plate", "sheet", "metadata"])
+@pytest.mark.parametrize("feature", [True, False])
+def test_an_edit_that_makes_the_plate_again_does_not_lose_what_was_added_later(what, feature):
+    from anygeometry.structural import AttachmentEvidence, AttachmentKind, ParameterRange
+    model = GeometryModel()
+    corners = [EntityRef("vertex", model.add_point(x, y, 0)) for x, y in ((0, 0), (10, 0), (10, 10), (0, 10))]
+    plain = None if feature else EntityRef("face", model.add_plate([ref.id for ref in corners]))
+    model.features.capture_baseline(model)
+    target = plain or FeatureOutputRef(
+        model.features.append("geometry.plate", inputs={"vertices": tuple(corners)}).feature_id, "face", "face")
+    sketch, cut = second_cut(model, target, ((2, -1), (4, -1), (4, 1), (2, 1)))
+    face, = model.resolve_ref(model.features.get(cut.feature_id).outputs["face"])
+    if what == "tie":
+        vertex = model.add_point(1, 0, 0)
+        model.add_attachment(None, AttachmentKind.VERTEX_ON_EDGE, "edge", edge_there(model, (1, 0)).id, ParameterRange.point(0),
+                             (ParameterRange.point(.5),), source_kind="vertex", source_id=vertex, evidence=AttachmentEvidence.EXACT)
+    elif what == "point":
+        model.add_point(20, 0, 0)
+    elif what == "line":
+        model.add_line(model.add_point(20, 0, 0), model.add_point(20, 5, 0))
+    elif what == "plate":
+        model.add_plate([model.add_point(x, y, 0) for x, y in ((20, 0), (30, 0), (30, 10), (20, 10))])
+    elif what == "sheet":
+        model.add_sheet((face.id,), name="deck")
+    else:
+        model.set_face_metadata(face.id, {"panel": "west"})
+    parameters = model.features.get(sketch.feature_id).parameters
+    model.features.update(sketch.feature_id, parameters=dict(parameters) | {
+        "points": {str(i): p for i, p in enumerate(((2, -1), (4, -1), (4, 2), (2, 2)))}})
+    before = content(model)
+    report = model.regenerate_features()
+    assert not report.success and "first state" in report.diagnostic, report.diagnostic
+    assert content(model) == before
+
+
+@pytest.mark.parametrize("first", [True, False], ids=["full replay", "from the cut on"])
+@pytest.mark.parametrize("given", [True, False])
+def test_a_cut_over_an_edge_cannot_be_moved_to_another_plate(first, given):
+    model = GeometryModel()
+    corners = [tuple(EntityRef("vertex", model.add_point(x+a, b, 0)) for a, b in ((0, 0), (10, 0), (10, 10), (0, 10))) for x in (0, 12)]
+    model.features.capture_baseline(model)
+    if not first:
+        model.features.append("geometry.point", parameters={"position": [0, 0, 9]})
+    west, east = (FeatureOutputRef(model.features.append("geometry.plate", inputs={"vertices": points}).feature_id, "face", "face")
+                  for points in corners)
+    sketch, cut = second_cut(model, west, ((2, -1), (4, -1), (4, 3), (2, 3)))
+    if given:
+        face, = model.features.resolve(west, model)
+        model.tag(face, "west panel")
+    model.features.update(cut.feature_id, inputs=dict(model.features.get(cut.feature_id).inputs) | {"target": (east,)})
+    parameters = model.features.get(sketch.feature_id).parameters
+    model.features.update(sketch.feature_id, parameters=dict(parameters) | {
+        "points": {str(i): p for i, p in enumerate(((14, -1), (16, -1), (16, 3), (14, 3)))}})
+    before = content(model)
+    report = model.regenerate_features()
+    assert not report.success and "another plate" in report.diagnostic, report.diagnostic
+    assert content(model) == before
+    model.features.update(cut.feature_id, inputs=dict(model.features.get(cut.feature_id).inputs) | {"target": (west,)})
+    model.features.update(sketch.feature_id, parameters=parameters)
+    if given:                                                       # a full replay would lose the tag
+        model.untag(face, "west panel")
+    assert model.regenerate_features().success
+    assert "made_of" not in model.features.get(cut.feature_id).parameters
+
+
 def refused_box(model, sketch, box, *why):
     """The edit is refused with these words, and the model is as it was."""
     parameters = model.features.get(sketch.feature_id).parameters

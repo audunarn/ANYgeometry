@@ -2346,6 +2346,12 @@ class FeatureHistory:
         # Every replay path below runs executors on (a clone of) this model or publishes into it.
         from .r4_trim_membership import require_supported_model
         require_supported_model(geometry)
+        from ._cut_lineage import crosses, refuse_another_plate
+        if crosses(self._records, geometry):
+            try:
+                refuse_another_plate(self._records, geometry)
+            except GeometryError as error:
+                return RegenerationReport(False, (), diagnostic=str(error))
         incremental = (
             None
             if force_full_replay
@@ -2607,7 +2613,7 @@ class FeatureHistory:
         historical = [item for item in previous_history.items() if item[0] not in superseded]
         try:
             working.record_replacements_atomic((*historical, *transitions))
-            refuse_not_as_it_was(geometry, working, self._records, new_by_id)
+            refuse_not_as_it_was(geometry, working, self._records, new_by_id, baseline)
         except GeometryError as error:
             return RegenerationReport(
                 False,

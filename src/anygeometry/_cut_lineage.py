@@ -56,13 +56,14 @@ class PlateSides:
 
 
 def _outline(record):
-    return {"lines": [[ref.feature_id, ref.output_key] if hasattr(ref, "feature_id") else [None, ref.id]
-                      for ref in record.inputs.get("profile", ())],
+    def names(port):
+        return [[ref.feature_id, ref.output_key] if hasattr(ref, "feature_id") else [None, ref.id] for ref in record.inputs.get(port, ())]
+    return {"lines": names("profile"), "target": names("target"),
             "sizes": [int(size) for size in record.parameters.get("wire_sizes", ())]}
 
 
 def remember_outline(record, made_of=None):
-    """Around an edit of a cut: until it is made again it remembers the outline that its plate has, if it gets another one."""
+    """Around an edit of a cut: until it is made again it remembers the outline and the plate that it was made with, if it gets others."""
     if record.kind != CUT or not record.outputs or MADE_OF in record.parameters:
         return None
     outline = _outline(record)
@@ -75,6 +76,27 @@ def _made_of(record):
     """``(lines, sizes)`` of the outline that the plate has from this cut."""
     known = record.parameters.get(MADE_OF) or _outline(record)
     return [tuple(line) for line in known["lines"]], known["sizes"]
+
+
+def refuse_another_plate(records, geometry):
+    """Refuse that a cut that is there already gets another plate: what is on the first plate would go along to the other one."""
+    by_id = {record.feature_id: record for record in records}
+
+    def there(names):
+        found = set()
+        for owner, key in names:
+            if owner is None:
+                found.update(geometry.resolve_ref(EntityRef("face", key)))
+            elif owner in by_id:
+                output = by_id[owner].outputs.get(key)
+                for ref in (output,) if output else renamed_pieces(by_id[owner], key) if by_id[owner].kind == CUT else ():
+                    found.update(geometry.resolve_ref(ref))
+        return found
+    for record in records:
+        if record.kind == CUT and record.outputs and MADE_OF in record.parameters:
+            old = there(record.parameters[MADE_OF]["target"])
+            if old and not old & there(_outline(record)["target"]):
+                raise GeometryError(f"cut {record.feature_id} cannot be moved to another plate; delete it, and cut the other plate")
 
 
 def _known(record):
@@ -606,15 +628,21 @@ class _Followed:
 
         def length(line, a, b):
             return sum(line.model.edge_length(ref.id) for ref in line.refs[a:b])
+
+        def lies_on(line, a, b, other, c, d):
+            curves = [freeze_edge(other.model, ref.id) for ref in other.refs[c:d]]
+            return all(any(point_parameters(curve, point, tolerance=4*tolerance) for curve in curves)
+                       for points in line.points[a:b] for point in points)
         made, i = [], 0
         for i_end in range(1, len(first)+1):
             start = next((j for j, points in enumerate(second) if near(first[i][0], points[0])), None)
             end = next((j for j, points in enumerate(second) if near(first[i_end-1][-1], points[-1])), None)
             if start is not None and end is not None and start <= end:
                 parts = (*zip(first[i:i_end], first[i+1:i_end]), *zip(second[start:end+1], second[start+1:end+1]))
-                # nothing between them is cut away, and it is the same line still
-                if all(near(a[-1], b[0]) for a, b in parts) and abs(
-                        length(self.first, i, i_end)-length(self.second, start, end+1)) <= 100*tolerance:
+                # nothing between them is cut away, and it is the same line still, in the same place
+                if (all(near(a[-1], b[0]) for a, b in parts)
+                        and abs(length(self.first, i, i_end)-length(self.second, start, end+1)) <= 100*tolerance
+                        and lies_on(self.first, i, i_end, self.second, start, end+1)):
                     made.append((i, i_end, start, end+1))
                     i = i_end
                     continue
@@ -713,6 +741,7 @@ def cut_lineage(records, replayed, geometry, working, baseline=()):
         ref not in new_history and working.resolve_ref(ref) == (ref,) or ref in new_history and new_history[ref] != history[ref])}
     if not superseded and not crosses(records, geometry) and not crosses(replayed.values(), _Replayed(working, replayed)):
         return {}, superseded, (), {}
+    refuse_another_plate(records, geometry)
     leads = {}
     before = {record.feature_id: record for record in records}
     for record in replayed.values():
@@ -879,21 +908,56 @@ def _things(model):
         for member in model.members.values()}
 
 
-def refuse_not_as_it_was(geometry, working, records, replayed):
-    """Refuse a full replay of a cut over an edge that loses a tag, group or member, or puts it on more or on less than it was on.
+def _added_later(geometry, records, baseline):
+    """The plates, edges and points that neither were in the first state nor come from the features."""
+    first = {EntityRef(kind, int(item["id"])) for kind, name in (("vertex", "vertices"), ("edge", "edges"), ("face", "faces"))
+             for item in baseline.get(name, ())}
+    known = first | {item for record in records for ref in record.outputs.values() for item in geometry.resolve_ref(ref)}
+    known |= {ref for ref, tags in geometry.tags.items() if any(map(_is_mark, tags))}
+    known |= {item for ref in first for item in geometry.resolve_ref(ref)}
+    known |= {EntityRef("edge", use.edge) for ref in known if ref.kind == "face" and ref.id in geometry.faces
+              for loop in (geometry.faces[ref.id].loop, *geometry.faces[ref.id].holes) for use in loop}
+    known |= {EntityRef("vertex", vertex) for ref in known if ref.kind == "edge" and ref.id in geometry.edges
+              for vertex in (geometry.edges[ref.id].start, geometry.edges[ref.id].end)}
+    known |= {EntityRef("vertex", vertex) for vertex in geometry.vertices           # the points that shape an arc
+              if vertex in geometry.construction_vertices or any(EntityRef("edge", edge) in known for edge in (
+                  *geometry.control_edges_using_vertex(vertex), *geometry.retired_controls.get(vertex, ())))}
+    return [ref for kind, store in (("face", geometry.faces), ("edge", geometry.edges), ("vertex", geometry.vertices))
+            for ref in (EntityRef(kind, identifier) for identifier in sorted(store)) if ref not in known]
+
+
+def refuse_not_as_it_was(geometry, working, records, replayed, baseline):
+    """Refuse a full replay of a cut over an edge that loses something, or puts a tag, group or member on more or on less than it was on.
 
     A full replay starts from the first state of the plate, and knows only what was given to it there.  An opening that lies inside
     the plate before and after has always been made again without what was given later.
     """
     if not crosses(records, geometry) and not crosses(replayed.values(), _Replayed(working, replayed)):
         return
+    def refuse(what):
+        raise GeometryError(f"the edit makes the plate again from its first state, and {what} would not be as it is now; "
+                            "take it away before the edit, and give it again after it")
+    for ref in _added_later(geometry, records, baseline):
+        if not working.resolve_ref(ref):
+            refuse(f"{'point' if ref.kind == 'vertex' else 'plate' if ref.kind == 'face' else ref.kind} {ref.id}, which was added later,")
+    for kind, name, own in (("member", "members", {"edge_use_ids"}), ("attachment", "attachments", {"target_id", "sheet_id", "target_parameters", "member_range"}),
+                            ("junction", "junctions", None)):
+        for identifier, item in sorted(getattr(geometry, name).items()):
+            other = getattr(working, name).get(identifier)
+            if other is None or own is not None and any(
+                    getattr(item, field.name) != getattr(other, field.name) for field in fields(item) if field.name not in own):
+                refuse(f"{kind} {identifier}")
+    for face in sorted(geometry.faces):
+        for ref in working.resolve_ref(EntityRef("face", face)):
+            for what, value in _about(geometry, EntityRef("face", face)).items():
+                if value != _about(working, ref)[what]:
+                    refuse(f"the {what} of plate {face}")
     now = _things(working)
     for what, refs in sorted(_things(geometry).items()):
         leads = {ref: working.resolve_ref(ref) for ref in refs}
         if (any(not made and ref.kind != "face" for ref, made in leads.items())     # a piece can be cut away with what is on it
                 or {ref for made in leads.values() for ref in made} != now.get(what, set())):
-            raise GeometryError(f"the edit makes the plate again from its first state, and {what} would not be on the same as before; "
-                                "take it away before the edit, and give it again after it")
+            refuse(what)
 
 
 def refuse_lost(geometry, working, records, lines, points):
@@ -942,23 +1006,26 @@ def current_inputs(records, inputs):
     return {port: tuple(map(current, references)) for port, references in inputs.items()}
 
 
+def _about(model, ref):
+    """The sheets, without their numbers, and the metadata of a plate."""
+    uses = [model.face_uses[use] for use in model._face_structural_uses.get(ref.id, ())]
+    return {
+        "sheets": sorted(repr([use.orientation, use.metadata, *(
+            (field.name, getattr(model.sheets[use.sheet_id], field.name)) for field in fields(model.sheets[use.sheet_id])
+            if field.name not in ("id", "face_use_ids", "declared_non_manifold_edges"))]) for use in uses),
+        "metadata": model.faces[ref.id].metadata}
+
+
 def _require_alike(model, pieces):
     """Pieces that become one plate again may not be on unlike sheets or have unlike properties: it can have those of one only.
 
     Groups and tags are names, and go over to the plate as they do in any replacement.
     """
-    def about(ref):
-        uses = [model.face_uses[use] for use in model._face_structural_uses.get(ref.id, ())]
-        return {
-            "on different sheets": sorted(repr([use.orientation, use.metadata, *(
-                (field.name, getattr(model.sheets[use.sheet_id], field.name)) for field in fields(model.sheets[use.sheet_id])
-                if field.name not in ("id", "face_use_ids", "declared_non_manifold_edges"))]) for use in uses),
-            "with different metadata": model.faces[ref.id].metadata}
     known = {}
     for piece in pieces:
-        for what, value in about(piece).items():
+        for what, value in _about(model, piece).items():
             if known.setdefault(what, (piece, value))[1] != value:
-                raise GeometryError(f"the edited opening joins parts of the plate that are {what}: {known[what][0]} and {piece}")
+                raise GeometryError(f"the edited opening joins parts of the plate that are {'on' if what == 'sheets' else 'with'} different {what}: {known[what][0]} and {piece}")
 
 
 def move_owners(geometry, working, leads, lines):
