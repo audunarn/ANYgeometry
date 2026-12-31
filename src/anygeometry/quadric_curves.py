@@ -39,25 +39,35 @@ def base_fold(fs, anchor):
 
     ``b = c = 0`` there, so near it ``c / q`` is the ratio of two rounding residues and the point can be anywhere on
     the ruling. (With ``b`` above the square root of the rounding, 2**-26 of the size, the quotient is on both supports.) Within ``BASE_SPAN`` of such a fold the evaluator takes ``(-b + branch*radical) / (2a)``, whose error is
-    a few ulp of the coefficients; every proof that follows the evaluator asks here too. The fold itself decides, not
-    the chart: a chart clipped just before its fold and a double contact keep ``c / q``.
+    a few ulp of the coefficients; every proof that follows the evaluator asks here too. A double contact (no slope)
+    keeps ``c / q``, and so does a chart that ends at ``c = 0`` on the edge of a patch just before its fold: that fold is
+    ``b^2/slope`` away, and the direct root would be that angle off the second support.
     """
     if fs.size == 0.0:
         return False
     found = fs.base_folds.get(anchor)
     if found is None:
-        a, b, c = fs.abc_scalar(anchor)
-        square, slope = fs.size * fs.size, abs(fs.discriminant_scalar(anchor, 1))
-        # Zero at the fold up to the rounding of the coefficients and of the angle itself (times the slope).
-        found = (abs(b) <= 2.0**-26 * fs.size and slope >= 2.0**-30 * square
-                 and abs(fs.discriminant_scalar(anchor)) <= 2.0**-45 * (square + slope))
-        # (b^2 - 4|ac|)/slope is how far the direct root is off the second support, as an angle: where it is more than
-        # rounding, ``anchor`` is the edge of a patch beside the fold. A b below 2**-32 is too small to tell.
-        found = found and (abs(b) <= 2.0**-32 * fs.size or b * b - 4 * abs(a * c) <= 2.0**-45 * slope)
+        b, square, slope = abs(fs.abc_scalar(anchor)[1]), fs.size * fs.size, abs(fs.discriminant_scalar(anchor, 1))
+        found = (b <= 2.0**-26 * fs.size and slope >= 2.0**-30 * square
+                 and (b <= 2.0**-32 * fs.size or b * b <= 2.0**-45 * slope))
         if len(fs.base_folds) >= 64:
             fs.base_folds.clear()
         fs.base_folds[anchor] = found
     return found
+
+
+def _fold_residue(fs, anchor):
+    """``|b^2 - 4ac|`` at a fold near the base curve and its rounding, else 0: what the anchored radical leaves out.
+
+    ``c / q`` then lies up to this over ``2|a|(|b| + radical)`` from ``(-b + branch*radical)/(2a)``.
+    """
+    a, b, c = fs.abc_scalar(anchor)
+    if fs.size == 0.0 or abs(b) > 2.0**-10 * fs.size:
+        return 0.0
+    residue, rounding = abs(b * b - 4 * a * c), 2.0**-48 * fs.size * fs.size
+    if base_fold(fs, anchor):
+        return residue if residue > 16 * rounding else 0.0
+    return residue + rounding if abs(b) > 2.0**-32 * fs.size else 0.0
 
 
 def _unit_parameters(value):
@@ -689,7 +699,7 @@ def _piece_enclosure(curve, tau_lo, tau_hi):
             d_iv = _fourier(fs.disc[0], th_lo, th_hi)
             r_iv = (math.sqrt(max(d_iv[0], 0.0)), math.sqrt(max(d_iv[1], 0.0)))
         else:
-            r_iv = None
+            r_iv, residue = None, 0.0
             forms = set()                           # whether a point of the piece takes the direct root, one or both
             for lo, hi in ((tau_lo, min(tau_hi, .5)), (max(tau_lo, .5), tau_hi)) if mode == "both_sine" else ((tau_lo, tau_hi),):
                 if lo > hi:
@@ -705,6 +715,7 @@ def _piece_enclosure(curve, tau_lo, tau_hi):
                 f2 = (f_iv[0] * f_iv[0], f_iv[1] * f_iv[1])
                 d_vals = sorted((side * sweep * f2[0], side * sweep * f2[1]))
                 d_lo, d_hi = (min(0.0, d_vals[0]), max(0.0, d_vals[1])) if f_iv[0] <= 0 else (d_vals[0], d_vals[1])
+                residue = max(residue, _fold_residue(fs, anchor))
                 near = min(abs(v) for v in d_vals) <= BASE_SPAN * (1 + 8 * _EPS) and base_fold(fs, anchor)
                 forms |= {near, near and max(abs(v) for v in d_vals) <= BASE_SPAN * (1 - 8 * _EPS)}
                 h_iv = _difference_interval(fs, anchor, d_lo, d_hi)
@@ -722,10 +733,17 @@ def _piece_enclosure(curve, tau_lo, tau_hi):
         if not candidates:
             s_iv = (-_INF, _INF)
         else:
+            if mode != "linear" and residue:
+                q_low = max(b_iv[0], -b_iv[1], 0.0) + max(r_iv[0], 0.0)
+                if branch * b_iv[0] < 0.0 and branch * b_iv[1] < 0.0:    # the larger root is never the quotient
+                    candidates = candidates[:1]
+                elif q_low > 0.0:
+                    apart = residue * max(abs(inv_2a[0]), abs(inv_2a[1])) / q_low
+                    candidates = [(low - apart, high + apart) for low, high in candidates]
             s_iv = (max(c[0] for c in candidates), min(c[1] for c in candidates))
             if mode != "linear" and forms == {True}:               # the quotient says nothing about these points
                 s_iv = candidates[0]
-            elif s_iv[0] > s_iv[1] or (mode != "linear" and True in forms):                                  # rounding made the two forms disjoint
+            elif s_iv[0] > s_iv[1] or (mode != "linear" and True in forms):    # disjoint by rounding, or both are taken
                 s_iv = (min(c[0] for c in candidates), max(c[1] for c in candidates))
     cos_r, sin_r = _trig_range(th_lo, th_hi)
     lo_box, hi_box = [], []

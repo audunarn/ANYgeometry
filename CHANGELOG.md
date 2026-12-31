@@ -10,6 +10,7 @@ All notable user-visible changes to ANYgeometry are documented here.
   cylinder first, and by a turned elliptic or other extruded pipe crossed by a cylinder centred on its profile plane, about one end in thirty of the
   random pairs tried. **Changed result:** those ends, and the points within 0.001 rad of them, are now on both surfaces to rounding. All other points
   keep every bit. The exact proofs that repeat this calculation follow it.
+  `bounds()` of a curve whose fold lies on or close to that base curve now holds every point of the curve; it could miss the end.
   **Not corrected:** a first surface that is a cone, one whose straight lines are nearly parallel to the second surface,
   and two surfaces that touch, or almost touch (within about 1e-9 of their size), at that point.
 - **Fixed (error):** a flat plate against a cone or cylinder, where the distance to the curve could not be bounded next to a fold, ended in a

@@ -615,3 +615,33 @@ def test_a_small_pipe_clipped_beside_the_base_curve_ends_on_both_supports(radius
     curves = charts_support(first, Cylinder((-2., 0., height), (1, 0, 0), (0, 1, 0), radius, 4.), tolerance=tolerance).curves
     ends = [curve.evaluate_checked(1., 1e-10) for curve in curves if curve.parameterization == "right_square"]
     assert ends and all(abs(end[2]) < 1e-15 for end in ends)
+
+
+def test_the_edge_of_a_patch_beside_a_fold_of_a_much_smaller_pipe_ends_on_both_supports():
+    """The edge lies 1.7e-10 rad before the fold; b^2 and 4ac are both rounding there."""
+    first = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 2., math.asin(.75), math.asin(.75 + 1.1e-6 - 1.125e-10) - math.asin(.75))
+    curves = charts_support(first, Cylinder((-1., .75, -5.3e-9), (1, 0, 0), (0, 1, 0), 1.1e-6, 3.), tolerance=2e-9).curves
+    ends = [curve.evaluate_checked(1., 1e-10) for curve in curves if curve.parameterization == "right_square"]
+    assert ends
+
+
+@pytest.mark.parametrize("height", (-2e-8, -1e-7, 1e-7, 1e-6, -2e-6))
+@pytest.mark.parametrize("clipped", (False, True))
+def test_bounds_hold_the_end_of_a_curve_whose_fold_lies_beside_the_base_curve(height, clipped):
+    sweep = math.asin(math.sqrt(.36 - height**2)) if clipped else 1.2
+    curves = _crossing((0., height), -.1, sweep + .1)
+    assert curves
+    for curve in curves:
+        for low, high in ((0., 1.), (0., 2.**-37), (1 - 2.**-37, 1.), (0., 1e-9), (1 - 1e-9, 1.), (0., 1e-3), (.999, 1.)):
+            lo, hi = curve.bounds(low, high)
+            points = curve.evaluate(np.linspace(low, high, 9))
+            assert np.all(lo <= points) and np.all(points <= hi)
+            assert high - low > .5 or np.all(hi - lo < .1)
+
+
+@pytest.mark.parametrize("gap", (1e-15, 1e-13, 1e-12, 1e-11))
+def test_a_patch_that_ends_just_before_a_fold_on_the_base_curve_gives_an_end_on_both_supports(gap):
+    """The builder takes an edge within the tolerance of a fold for the fold; the end is off by no more than that."""
+    curves = _crossing((0., 0.), 0., math.asin(.6) - gap)
+    ends = [curve.evaluate(1.) for curve in curves if curve.parameterization == "right_square"]
+    assert ends and all(abs(math.hypot(end[1], end[2]) - .6) <= gap + 1e-15 for end in ends)
