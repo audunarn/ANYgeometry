@@ -1230,16 +1230,18 @@ def test_a_sheet_with_the_face_is_undecided_as_a_whole():
         assert result.kind is IntersectionKind.UNCLASSIFIED and not result.components
 
 
-def test_the_pair_tests_of_the_audit_do_not_decide(cases):
+def test_the_pair_tests_of_the_audit_do_not_decide_a_plate_or_a_line_beside_the_face(cases):
+    """A vertex 3 above the face is clear of it: that is decided."""
     twin, case = cases
-    for subject, answers in ((twin, {True, None}), (case, {None})):
+    for subject, decided in ((twin, {0, 1, 2, 3}), (case, {1})):
         model, _values = subject.arguments()
         far = model.add_line(*points(model, (.3, .1, 3), (.3, .1, 4)))
         corner = model.edges[far].start
         plate = model.add_plate(points(model, (0, 0, 5), (1, 0, 5), (1, 1, 5)))
         found = [edge_face(model, far, subject.face, 1e-9), vertex_face(model, corner, subject.face, 1e-9),
                  face_face(model, subject.face, plate, 1e-9), face_face(model, plate, subject.face, 1e-9)]
-        assert set(found) <= answers and (True in found) is (subject is twin)
+        assert set(found) <= {True, None} and found[1] is True
+        assert {k for k, answer in enumerate(found) if answer} <= decided
 
 
 def test_two_faces_of_one_sheet_on_both_sides_of_the_curve():
@@ -1332,6 +1334,7 @@ HARMLESS = names("""
     nurbs_sweep_chart.source_sweep_chart_model plane_section_plate.validate_complete_path_face
     r4_cone_interior.replay_cone_graph_child r4_cylinder_tangent_point._plate_region r4_loop_cover.face_content
     r4_orthogonal_trim.certificate_for_loops r4_periodic_chart.validate_authored_angular_face
+    section_audit._face_chart_box
     r4_periodic_chart.validate_periodic_face r4_rational_child.certificate_if_applicable r4_skew_incidence._boundary_vertices
     r4_trim_membership.certificate_for r4_walk_tree._content section_faces.has_section_edges
     section_faces.validate_plane_section_face
