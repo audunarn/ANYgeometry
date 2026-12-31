@@ -68,6 +68,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import copy
 from fractions import Fraction
+from itertools import combinations
 from math import comb, isfinite
 
 from . import exact_predicates as _predicates
@@ -1245,6 +1246,89 @@ def certify_cylinder_support(curve, support, tolerance, published, check, *, cer
     with solve_contexts():
         return _proved(lambda guarded: _certify_cylinder(curve, support, tolerance, published, guarded),
                        _contexts_off_check(outside_solve(check)))
+
+
+def certified_cylinder_stations(curve, support, tolerance, published, check, *, certify_roots=True):
+    """``certify_cylinder_support``; a straight member's refused stations may be replaced by exact ones.
+
+    Main's float finder is inaccurate where the line touches the support (a double root: two stations
+    for one contact, or one some 1e-7 of the length off).  The replacement is the exact roots rounded
+    to binary64.  It is returned only when the unchanged proof accepts it and every refused station is
+    the same contact as a replacement station or as an end on the support; else the refusal stands.
+    """
+    try:
+        return certify_cylinder_support(curve, support, tolerance, published, check,
+                                        certify_roots=certify_roots)
+    except R4MemberSupportRefusal:
+        stations = _line_replacement(curve, support, tolerance, published, check)
+        if stations is None:
+            raise
+        return stations
+
+
+def _line_replacement(curve, support, tolerance, published, check):
+    """The proved replacement of ``published`` for a straight member, or ``None``."""
+    from .arrangement_geometry import LinePath
+
+    if type(curve) is not LinePath or published is None:
+        return None
+    try:
+        with solve_contexts():
+            stations = _proved(lambda guarded: _same_contacts(curve, support, tolerance, published, guarded),
+                               _contexts_off_check(outside_solve(check)))
+        if stations is not None:
+            certify_cylinder_support(curve, support, tolerance, stations, check)
+    except R4MemberSupportRefusal:
+        return None
+    return stations
+
+
+def _same_contacts(curve, support, tolerance, published, check):
+    """The exact contacts of the line, rounded, if every ``published`` station belongs to one of them.
+
+    A station belongs to a replacement station, or to an end on the support, when the whole line between
+    them lies in the tolerance band of the support (decided exactly).  A contact within 32 eps of an end
+    is that end.  ``None`` also when one contact would be two points farther apart than the tolerance.
+    """
+    check()
+    origin, axis, norm, radius = _radial_data(support)
+    lower, upper = _band(support, tolerance)
+    radial = tuple(_radial_point(point, origin, axis, norm) for point in (curve.start, curve.end))
+    coefficients = _power_coefficients(radial, radius)
+    stations = set()
+    for root in _polynomial_roots(coefficients, check):
+        if root.hi < -END_WINDOW or root.lo > 1+END_WINDOW:
+            continue
+        if root.hi <= END_WINDOW:
+            stations.add(0.0)
+        elif root.lo >= 1-END_WINDOW:
+            stations.add(1.0)
+        else:
+            stations.add(float((root.lo+root.hi)/2))
+
+    def within(first, last):
+        # a quadratic is in the band over the interval iff it is at both ends and at an interior vertex
+        parameters = [first, last]
+        if coefficients[2]:
+            vertex = -coefficients[1]/(2*coefficients[2])
+            if min(first, last) < vertex < max(first, last):
+                parameters.append(vertex)
+        return not any(_outside(_value(coefficients, parameter), lower, upper) for parameter in parameters)
+
+    anchors = {Fraction(station) for station in stations}
+    anchors |= {Fraction(end) for end in (0, 1) if within(Fraction(end), Fraction(end))}
+    for station in published:
+        check()
+        if not any(within(_scalar(station), anchor) for anchor in anchors):
+            return None
+    # one contact must be one point: two anchors of the same contact farther apart than the tolerance would
+    # leave a stub of the member between them
+    length = sum((b-a)**2 for a, b in zip(exact_vector(curve.start), exact_vector(curve.end), strict=True))
+    for first, second in combinations(anchors, 2):
+        check()
+        if (first-second)**2*length > _scalar(tolerance)**2 and within(first, second):
+            return None
+    return tuple(sorted(stations))
 
 
 #: Owner decision 111 (both R4 contexts off): the caller's cancellation callback is polled once per this many

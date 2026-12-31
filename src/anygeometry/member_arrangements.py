@@ -209,9 +209,9 @@ def _support_roots(curve, support, tolerance, check, *, certify_roots=True):
         raise GeometryError("R4 cylinder member path has no certified support events")
     published = _legacy_cylinder_roots(curve, support, tolerance, check)
     if isinstance(support, Cylinder):
-        from .r4_legacy_member_support import certify_cylinder_support
-        return certify_cylinder_support(curve, support, tolerance, published, check,
-                                        certify_roots=certify_roots)
+        from .r4_legacy_member_support import certified_cylinder_stations
+        return certified_cylinder_stations(curve, support, tolerance, published, check,
+                                           certify_roots=certify_roots)
     return published
 
 
