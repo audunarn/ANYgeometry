@@ -275,12 +275,26 @@ def test_a_plate_parallel_to_the_wall_but_for_its_last_digits_is_not_lost(below,
     plane = Plane((0., 0., HEIGHT - below), (1., 0., -(1. - digits * 2.**-53)), (0., 1., 0.))
     corners = model.add_points([plane.evaluate(x, y) for x, y in ((.1, 2e-8), (1.8, 2e-8), (1.8, 3.), (.1, 3.))])
     model.add_face([model.add_line(corners[k-1], corners[k]) for k in range(4)], surface=plane)
-    try:
+    with pytest.raises(GeometryError):                                # as before the repair of the tips
         _connect(model)
-    except GeometryError:
+
+
+@pytest.mark.parametrize("panels,height,radius,half,answered", (
+    (16, .1, 2e-9, 3., False),              # review 6: each arc too short to be kept, the cone stayed whole
+    (8, 2., 1e-7, 3., True), (8, 2., 2.1e-6, 30., True), (8, .1, 1e-6, 3., True),   # plate and cone got an edge each
+    (4, 8., 6.7e-8, 3., True), (4, 8., 6.7e-8, 300., False)))       # the big plate did not resolve the small ring
+def test_a_small_ring_round_the_point_is_on_every_panel_and_the_plate_or_refused(panels, height, radius, half, answered):
+    model = cone(2., 0., height, circumferential_segments=panels)
+    level = height - radius * height / 2.
+    model.add_plate(model.add_points([(x, y, level) for x, y in ((-half, -half), (half, -half), (half, half), (-half, half))]))
+    if not answered:
+        with pytest.raises(GeometryError, match="passes close to the apex"):
+            _connect(model)
         return
-    assert any({type(model.faces[face].surface) for face in model.faces_using_edge(edge)} == {Cone, Plane}
-               for edge in model.edges)
+    _connect(model)
+    users = [sorted(type(model.faces[face].surface).__name__ for face in model.faces_using_edge(edge)) for edge in model.edges]
+    assert users.count(["Cone", "Cone", "Plane", "Plane"]) == panels
+    assert len(_pieces(model)) == 2 * panels
 
 
 def test_a_plate_along_the_wall_beside_the_point_is_not_answered_with_a_coarse_curve():

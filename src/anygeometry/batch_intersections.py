@@ -2956,7 +2956,7 @@ def _witnessed_pair(first, second, model, tolerance, check, plan, point_contacts
 
 def _end_tip_section(plane, cone, tolerance):
     """The :class:`~.quadric_supports.SteepSection` of a plane and a cone stored from its rim to its tip, else None."""
-    if type(cone) is not Cone or cone.radius_end != 0. or not cone.radius_start > 0.:
+    if not _is_end_tip(cone):
         return None
     from .quadric_supports import steep_section
     return steep_section(plane, cone, tolerance)
@@ -3002,6 +3002,31 @@ def _require_whole_cuts(faces, curves, tolerance):
         others = [*edges, *(other for k, other in enumerate(curves) if k != index)]
         if not all(on_face(face, point, tolerance) for face in faces for point in points) or not whole and not all(
                 any(point_parameters(other, end, tolerance=tolerance) for other in others) for end in (points[0], points[-1])):
+            raise GeometryError(NEAR_APEX_REFUSAL)
+
+
+def _require_cut_at_every_side(plate, panel, curves, tolerance):
+    """Refuse when a side of a cone panel passes through a plate and no curve goes through that point.
+
+    A straight side is a ruling. Where its ends are on either side of the plane, the cut goes on into the panel from there:
+    without a curve it was lost, such as a small ring round the tip that is cut in pieces, each too short to be kept.
+    Within the tolerance of an end of the side or of an edge of the plate, the two may only touch."""
+    from .exact_predicates import exact_dot, exact_vector
+    from .quadric_supports import NEAR_APEX_REFUSAL
+    normal, origin = exact_vector(plate.support.normal), exact_vector(plate.support.origin)
+    for side in (path.curve for loop in panel.boundaries for path in loop):
+        if type(side) is not LinePath:
+            continue
+        ends = [exact_vector(end) for end in (side.start, side.end)]
+        start, end = (exact_dot(normal, [x - o for x, o in zip(point, origin)]) for point in ends)
+        if start * end >= 0:
+            continue
+        station = start / (start - end)
+        point = tuple(float(a + station * (b - a)) for a, b in zip(*ends))
+        if min(math.dist(point, side.start), math.dist(point, side.end)) <= tolerance or any(
+                point_parameters(path.curve, point, tolerance=tolerance) for loop in plate.boundaries for path in loop):
+            continue
+        if on_face(plate, point, tolerance) and not any(point_parameters(c, point, tolerance=tolerance) for c in curves):
             raise GeometryError(NEAR_APEX_REFUSAL)
 
 
@@ -3584,7 +3609,8 @@ def _pair_paths_exact(first, second, model, tolerance, check, *, point_contacts=
                         and not any(np.linalg.norm(np.asarray(point)-old)<=tolerance for old in point_contacts)):
                     point_contacts.append(tuple(point))
         return held
-    if curves and {type(a), type(b)} == {Plane, Cone} and _end_tip_section(plane, cone, tolerance) is not None:
+    end_tip = {type(a), type(b)} == {Plane, Cone} and _end_tip_section(plane, cone, tolerance) is not None
+    if curves and end_tip:
         _require_whole_cuts((first, second), curves, tolerance)
     # (without a list for contacts the ordinary answer stands: a contact in it could not be told)
     pointed = not curves and point_contacts is not None and {type(a), type(b)} == {Plane, Cone}
@@ -3599,6 +3625,8 @@ def _pair_paths_exact(first, second, model, tolerance, check, *, point_contacts=
         # a corner that the two faces share is no contact of its own
         candidates[:]=[point for point in candidates if not any(math.dist(point,corner)<=2*tolerance for corner in shared)]
         record(proved=True)
+    if end_tip:
+        _require_cut_at_every_side(*((first, second) if isinstance(a, Plane) else (second, first)), curves, tolerance)
     return curves
 
 
@@ -4239,6 +4267,7 @@ def _prepare_intersections(model, operands, *, policy, route,
             from .r4_child_support import intact_strip_caps
             intact_caps=intact_strip_caps(model,arrangements,check)
         arrangements=_synchronize_boundary_events(arrangements,check,intact_caps)
+        _require_cuts_used(model,arrangements)
     axes=_synchronize_member_events(arrangements,axes,check)
     plan_type, options = IntersectionPlan, {}
     if coincident_contacts and any(traces[face] or points[face]
@@ -4290,6 +4319,44 @@ def _seal_exact_route(plan, seam_policy):
     route_checksum = _route_binding(plan.content_checksum, "exact", None, None, seam_policy, version)
     return carrier(**values, planning_mode="exact", route_checksum=route_checksum,
                                  seam_policy=seam_policy, seam_policy_version=version)
+
+
+def _is_end_tip(surface):
+    return type(surface) is Cone and surface.radius_end == 0. and surface.radius_start > 0.
+
+
+def _require_cuts_used(model, arrangements):
+    """Refuse when a cut of a cone stored from its rim to its tip has not a piece on either side, on it or on its plate.
+
+    A small ring is less than the area that a big plate resolves: the plate stayed whole while the cone was cut."""
+    tips = {face_id for face_id, face in model.faces.items() if _is_end_tip(face.surface)}
+    for arrangement in arrangements if tips else ():
+        uses = [index for cell in arrangement.cells for walk in (cell.outer, *cell.holes) for index, _forward in walk]
+        for index, path in enumerate(arrangement.paths):
+            if path.source_edge is None and not path.member_ids and not tips.isdisjoint(path.owners) and uses.count(index) != 2:
+                from .quadric_supports import NEAR_APEX_REFUSAL
+                raise GeometryError(NEAR_APEX_REFUSAL)
+
+
+def _coincident_beside_tip(curve, other, tolerance):
+    """:func:`_coincident` for a cut of a cone stored from its rim to its tip, between the same two vertices.
+
+    That compares two arcs relative to their radius. An arc micrometres across is asked for more digits than a coordinate
+    has, and plate and cone got an edge each. Here the limit is the tolerance as a length. What still lies in one place
+    without being taken as one edge is refused."""
+    if isinstance(curve, EllipticArc) and isinstance(other, EllipticArc):
+        size = min(float(np.linalg.norm(vector)) for vector in (curve.u_vector, curve.v_vector))
+        normal = _cross3(curve.u_vector, curve.v_vector)
+        off = abs(float(normal @ (np.asarray(other.center) - curve.center))) / float(np.linalg.norm(normal))
+        if size < 1. and off <= tolerance and _coincident(curve, other, min(tolerance / size, 1e-3)) and point_parameters(
+                curve, other.evaluate(.5), tolerance=tolerance):
+            return True
+    if _coincident(curve, other, tolerance):
+        return True
+    if all(point_parameters(other, curve.evaluate(t / 8), tolerance=tolerance) for t in range(1, 8)):
+        from .quadric_supports import NEAR_APEX_REFUSAL
+        raise GeometryError(NEAR_APEX_REFUSAL)
+    return False
 
 
 def _coincident(first, second, tolerance):
@@ -4914,6 +4981,7 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
                 section_descendants[edge_id].add(current)
 
         edge_curves = {edge_id: freeze_edge(model, edge_id) for edge_id in model.edges}
+        tip_faces = {face_id for face_id, face in model.faces.items() if _is_end_tip(face.surface)}
         used_vertices = {vertex for edge in model.edges.values() for vertex in (edge.start, edge.end)}
         vertex_sources = {identifier: {
             *[("face", face_id) for edge_id in model.edges_using_vertex(identifier)
@@ -5128,7 +5196,8 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
                 if not candidates:
                     raise GeometryError("oblique cap path lacks its original rational edge or split descendant")
             else:
-                candidates = [edge_id for edge_id in incident if _coincident(curve,edge_curves[edge_id],tolerance)]
+                same = _coincident if tip_faces.isdisjoint((face_id, *path.owners)) else _coincident_beside_tip
+                candidates = [edge_id for edge_id in incident if same(curve,edge_curves[edge_id],tolerance)]
             if candidates:
                 edge_id = min(candidates)
                 if _edge_preimage_draft is not None and len(candidates) > 1:
