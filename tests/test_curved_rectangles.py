@@ -295,6 +295,26 @@ def test_the_lean_of_an_arc_is_about_the_axis_of_the_cylinder():
     field, = fields(model).fields; assert_none(field)
 
 
+def test_a_step_away_from_the_axis_turns_by_nothing(monkeypatch):
+    """A line of a few nanometres straight out has no angle to divide its lean by; rounding can say otherwise on its own plate."""
+    import anygeometry.plate_fields as module
+    seen, real = [], module._rolled
+    monkeypatch.setattr(module, "_rolled", lambda *given: seen.append(given) or real(*given))
+    monkeypatch.setattr(module, "_around", lambda line, *given: 1e-20 if math.dist(line.points[0], line.points[-1]) < 1e-8 else _around(line, *given))
+    shell = Shell(); shell.panel(); fields(shell.model); (loop, *given), = seen; at = next(
+        index for index, line in enumerate(loop) if len(line.points) == 2)
+    x, y, z = loop[at].points[-1]; out = replace(loop[at], points=((x, y, z), (x * (1 + 1e-9), y * (1 + 1e-9), z)))
+    assert real(loop, *given) and real([*loop[:at + 1], out, *loop[at + 1:]], *given) == ()
+
+
+def test_a_conic_span_of_almost_half_a_circle_has_weights_too_large_for_a_number():
+    shell = Shell(); shell.panel(); plate, = fields(shell.model).plates; line, axes = plate.lines[0], ((1., 0., 0.), (0., 1., 0.), (0., 0., 1.))
+    for big in (3, 1000, 10**400):
+        curve = RationalConicSpan((0, 0, 0), (R, 0, 0), (0, R, 0), (0, big)); item = replace(line, points=((R, 0., 0.), tuple(map(float, curve.exact_point(1)))))
+        found = _around(item, {line.face: {line.number: curve}}, axes, plate)
+        assert found == pytest.approx(2 * math.atan(big), abs=1e-12) if big < 1e9 else found is None
+
+
 @pytest.mark.parametrize("scale", [1e155, 1e-200])
 def test_only_the_ratios_of_the_weights_of_a_spline_count(scale):
     """Review: the squares of these are too large, or too small, for a number."""

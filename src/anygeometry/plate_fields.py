@@ -1295,9 +1295,10 @@ def _rolled(loop, cells, plates, surfaces, curves, size):
             lean = goes(line, _cross(along, out)) / rise, goes(line, out) / rise          # round the axis, and from it
         else:
             angle = _around(line, curves, axes, plates[line.face])        # also of a curve that looks straight
+            if angle:
+                angle = turn(one, two) + math.tau * round((angle - turn(one, two)) / math.tau)      # about the axis of the field
             if not angle:
                 return ()
-            angle = turn(one, two) + math.tau * round((angle - turn(one, two)) / math.tau)      # about the axis of the field
             arc, way = True, angle > 0
             lean = goes(line, along) / first.radius / angle, 0.
         if math.hypot(*lean) > DIRECTION_TOLERANCE:
@@ -1355,8 +1356,11 @@ def _around(line, curves, axes, plate):
         return math.atan2(_dot(_cross(one, two), axes[2]), _dot(one, two))
     if isinstance(curve, RationalConicSpan):        # exact: the spline that it is
         a, b = curve.domain
-        curve = SimpleNamespace(degree=2, knots=None, domain=(0., 1.), weights=[float(1 + a * a), float(1 + a * b), float(1 + b * b)],
-                                controls=[tuple(map(float, point)) for point in curve._bezier_controls(0, 1)])
+        try:
+            curve = SimpleNamespace(degree=2, knots=None, domain=(0., 1.), weights=[float(1 + a * a), float(1 + a * b), float(1 + b * b)],
+                                    controls=[tuple(map(float, point)) for point in curve._bezier_controls(0, 1)])
+        except OverflowError:                       # so near to half a circle that its middle control point is too far away
+            return None
     if not isinstance(curve, (EllipticArc, NurbsCurve, BezierPath, SimpleNamespace)):
         return None
     if isinstance(curve, EllipticArc):
