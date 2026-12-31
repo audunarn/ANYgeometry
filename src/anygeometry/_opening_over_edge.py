@@ -347,7 +347,7 @@ def cut_over_edge(model, face_id, outlines, plane, _require_clear_loops):
         return [part if forward else part[::-1] for part, forward in parts]
     return tuple(children), sides, PlateSides(
         plate_corners, {i: {uses[edge][:2] for edge in edges} for i, edges in enumerate(of_plate)},
-        {i: [outline(loop) for loop in (cell.outer, *cell.holes)] for i, cell in enumerate(cells.kept)}, cells.domain.support)
+        {i: [outline(loop) for loop in (cell.outer, *cell.holes)] for i, cell in enumerate(cells.kept)}, {}, cells.domain.support)
 
 
 def _parts_of_sheet(model, sheet):

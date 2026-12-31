@@ -200,7 +200,7 @@ def apply_sketch_cut(geometry,face_id,wire_edges):
     return _cut_and_name(geometry,face_id,wire_edges)[0]
 
 
-def _cut_and_name(geometry,face_id,wire_edges,previous=None,renamed=(),before=None):
+def _cut_and_name(geometry,face_id,wire_edges,previous=None,renamed=(),before=None,wire_ids=None):
     """``apply_sketch_cut``, and what each piece is known by: ``{key: {place in the outlines: place on the line}}`` of the lines
     beside it, and the ``PlateSides``; and the new keys of the parts of each old piece that is divided.
 
@@ -219,10 +219,11 @@ def _cut_and_name(geometry,face_id,wire_edges,previous=None,renamed=(),before=No
             pieces,sides,plate=cut_over_edge(geometry,face_id,outlines,face_sketch_plane(geometry,face_id),_require_clear_loops)
             place={edge:i for i,edge in enumerate(edge for edges in wire_edges for edge in edges)}
             sides=[{place[edge]:at for edge,at in lines.items()} for lines in sides]
-            names,divided=name_pieces(sides,plate,previous or {},renamed,before or PlateSides([],{},{}),
-                                      [i for i,edges in enumerate(wire_edges) for edge in edges],geometry.tolerance.length)
+            wires=[name for name,edges in zip(wire_ids or range(len(wire_edges)),wire_edges) for edge in edges]
+            plate=replace(plate,openings={i:{wires[line] for line in lines} for i,lines in enumerate(sides)})
+            names,divided=name_pieces(sides,plate,previous or {},renamed,before or PlateSides([],{},{},{}),geometry.tolerance.length)
             return (dict(sorted((name,EntityRef('face',piece)) for name,piece in zip(names,pieces))),
-                    dict(zip(names,sides)),PlateSides(plate.corners,*({names[i]:of[i] for i in of} for of in (plate.edges,plate.outlines))),
+                    dict(zip(names,sides)),PlateSides(plate.corners,*({names[i]:of[i] for i in of} for of in (plate.edges,plate.outlines,plate.openings))),
                     divided)
         # Face mutation currently requires three edges per trim loop. Split a
         # private boundary copy, leaving the driving sketch and its output
@@ -230,4 +231,4 @@ def _cut_and_name(geometry,face_id,wire_edges,previous=None,renamed=(),before=No
         added=tuple(_with_three_edges(geometry,loop) if len(loop)==2 else loop for loop in added)
         face=geometry.faces[face_id]
         geometry._put_entity('face',replace(face,holes=face.holes+added))
-    return {'face':EntityRef('face',face_id)},{},PlateSides([],{},{}),{}
+    return {'face':EntityRef('face',face_id)},{},PlateSides([],{},{},{}),{}

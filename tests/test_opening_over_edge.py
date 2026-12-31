@@ -906,6 +906,68 @@ def test_the_mark_of_a_cut_that_is_no_feature_stays_when_another_plate_is_edited
     assert LOOSE in reload(model).tags_for(marked)
 
 
+@pytest.mark.parametrize("split", [False, True])
+def test_an_opening_is_the_same_when_one_of_its_lines_becomes_two(split):
+    """It moves by 0.5 m, and its left line is drawn in two parts now."""
+    from anygeometry import SketchEntity, SketchWire
+
+    def drawn(x, split=False):
+        points = {"a": (x, -1), "b": (x+.25, -1), "c": (x+.25, 11), "d": (x, 11)}
+        lines = [("bottom", "a", "b"), ("right", "b", "c"), ("top", "c", "d")]
+        if split:
+            points["e"] = (x, 5)
+        lines += [("upper", "d", "e"), ("lower", "e", "a")] if split else [("left", "d", "a")]
+        return SketchDefinition(points, version=2, entities=tuple(SketchEntity(name, "line", (a, b)) for name, a, b in lines),
+                                wires=(SketchWire("slot", tuple(name for name, _a, _b in lines), True),))
+
+    def inputs(sketch, d):
+        keys = sketch_wire_edge_keys(d, ("slot",))[0]
+        return {"wire_ids": ["slot"], "wire_sizes": [len(keys)]}, tuple(FeatureOutputRef(sketch.feature_id, key, "edge") for key in keys)
+    model, *_rest, inside = authored(moved(INSIDE, 3))
+    place = {"plane": {"origin": [0, 0, 0], "normal": [0, 0, 1], "x_axis": [1, 0, 0]}}
+    sketch = model.features.append("geometry.sketch.plane", parameters=drawn(2).to_parameters() | place)
+    parameters, profile = inputs(sketch, drawn(2))
+    cut = model.features.append("geometry.sketch.cut", parameters=parameters, inputs={
+        "target": (FeatureOutputRef(inside.feature_id, "face", "face"),), "profile": profile})
+    assert model.regenerate_features().success
+    keys = sorted(model.features.get(cut.feature_id).outputs, key=lambda key: area(model, now(model, cut, key)[0]))
+    for key in keys:
+        model.set_face_metadata(now(model, cut, key)[0], {"plate_code": key})
+    parameters, profile = inputs(sketch, drawn(2.5, split))
+    record = model.features.get(cut.feature_id)
+    model.features.update(sketch.feature_id, parameters=drawn(2.5, split).to_parameters() | place)
+    model.features.update(cut.feature_id, parameters=dict(record.parameters) | parameters, inputs=dict(record.inputs) | {"profile": profile})
+    report = model.regenerate_features()
+    assert report.success, report.diagnostic
+    assert [dict(model.faces[now(model, cut, key)[0]].metadata) for key in keys] == [{"plate_code": key} for key in keys]
+
+
+def test_the_mark_of_a_cut_that_is_no_feature_stays_beside_a_plate_with_a_feature_cut():
+    model = GeometryModel()
+    v = model.add_points([(0, 0, 0), (10, 0, 0), (10, 10, 0), (0, 10, 0), (10, 0, -3), (0, 0, -3)])
+    shared, *rest = [model.add_line(v[a], v[b]) for a, b in ((0, 1), (1, 2), (2, 3), (3, 0), (1, 4), (4, 5), (5, 0))]
+    deck, web = model.add_face([shared, *rest[:3]]), model.add_face([shared, *rest[3:]])
+    apply_sketch_cut(model, deck, [draw(model, rectangle(4, -1, 6, 1))])
+    marked, = (ref for ref in model.resolve_ref(EntityRef("edge", shared)) if LOOSE in model.tags_for(ref))
+    model.features.capture_baseline(model)
+    d = SketchDefinition(dict(zip("0123", ((1, 1), (2, 1), (2, 2), (1, 2)))), tuple("0123"))
+    source = model.features.append("geometry.sketch.plane", parameters=d.to_parameters() | {
+        "plane": {"origin": [0, 0, 0], "normal": [0, 1, 0], "x_axis": [1, 0, 0]}})
+    model.features.append("geometry.sketch.cut", parameters={"wire_sizes": [4]}, inputs={
+        "target": (EntityRef("face", web),),
+        "profile": tuple(FeatureOutputRef(source.feature_id, key, "edge") for key in sketch_wire_edge_keys(d)[0])})
+    points = [model.features.append("geometry.point", parameters={"position": p}) for p in ((20, 0, 0), (30, 0, 0), (30, 10, 0), (20, 10, 0))]
+    ends = [FeatureOutputRef(point.feature_id, "point", "vertex") for point in points]
+    lines = [model.features.append("geometry.line", inputs={"start": (a,), "end": (b,)}) for a, b in zip(ends, ends[1:]+ends[:1])]
+    third = model.features.append("geometry.face", inputs={"edges": tuple(FeatureOutputRef(line.feature_id, "edge", "edge") for line in lines)})
+    sketch, _cut = second_cut(model, FeatureOutputRef(third.feature_id, "face", "face"), moved(EDGE, 20))
+    assert LOOSE in model.tags_for(marked)
+    for shape in (moved(EDGE, 21), moved(EDGE, 20)):
+        assert redraw(model, sketch, shape).success
+        assert LOOSE in reload(model).tags_for(marked)
+        assert sum(LOOSE in tags for tags in model.tags.values()) == 2
+
+
 def test_the_area_that_two_pieces_have_in_common():
     from anygeometry._cut_lineage import _area, _common_area, _domain
     from anygeometry.surfaces import Plane

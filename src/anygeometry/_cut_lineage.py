@@ -43,11 +43,12 @@ PIECES = "pieces"
 
 @dataclass(frozen=True)
 class PlateSides:
-    """The corners of the plate, which of its edges are beside each piece, and the outline of each piece (see ``_known``)."""
+    """The corners of the plate, and for each piece the edges of the plate beside it, its outline and the openings beside it."""
 
     corners: list
     edges: dict
     outlines: dict
+    openings: dict
     support: object = None
 
 
@@ -56,6 +57,7 @@ def _known(record):
 
     ``lines``: for each piece, by its output key, the lines of the opening beside it and where on the line that begins.
     ``outlines``: the outline of each piece and of its holes; a line by its ends, an arc by its start, middle and end.
+    ``openings``: the openings of the cut beside each piece, by their name in the sketch or else their number.
     ``edges``: the edges of the plate beside each piece, as places in the loops of the plate, which have their corners at ``plate``.
     ``renamed``: for each key that is not in use any more, the keys of the pieces that hold a part of what it named.
     """
@@ -63,7 +65,7 @@ def _known(record):
     return ({key: {(owner, name): at for owner, name, at in lines} for key, lines in known.get("lines", {}).items()},
             {key: list(names) for key, names in known.get("renamed", {}).items()},
             PlateSides(known.get("plate", []), {key: {tuple(place) for place in places} for key, places in known.get("edges", {}).items()},
-                       known.get("outlines", {})))
+                       known.get("outlines", {}), {key: set(names) for key, names in known.get("openings", {}).items()}))
 
 
 def _remember(record, lines, renamed, plate):
@@ -74,6 +76,7 @@ def _remember(record, lines, renamed, plate):
         "edges": {key: [list(place) for place in sorted(places)] for key, places in sorted(plate.edges.items())},
         "outlines": {key: [[[list(point) for point in part] for part in loop] for loop in loops]
                      for key, loops in sorted(plate.outlines.items())},
+        "openings": {key: sorted(names, key=repr) for key, names in sorted(plate.openings.items())},
         "renamed": {key: list(names) for key, names in sorted(renamed.items())}}
 
 
@@ -83,7 +86,7 @@ def cut_as_before(geometry, face_id, wire_edges, record):
     names = [(ref.feature_id, ref.output_key) if hasattr(ref, "feature_id") else (None, ref.id) for ref in record.inputs["profile"]]
     lines, renamed, plate = _known(record)
     outputs, sides, plate, divided = _cut_and_name(geometry, face_id, wire_edges, {
-        key: {names.index(line): at for line, at in beside.items() if line in names} for key, beside in lines.items()}, renamed, plate)
+        key: {names.index(line): at for line, at in beside.items() if line in names} for key, beside in lines.items()}, renamed, plate, record.parameters.get("wire_ids"))
     if len(outputs) > 1 or PIECES in record.parameters:
         _remember(record, {key: {names[i]: at for i, at in beside.items()} for key, beside in sides.items()}, renamed | divided, plate)
     return outputs
@@ -231,11 +234,10 @@ def _beside_the_same_plate(now, before, tolerance):
     return test
 
 
-def name_pieces(sides, plate, previous, renamed, before, wires, tolerance):
+def name_pieces(sides, plate, previous, renamed, before, tolerance):
     """``(keys, leads)``: the output keys of the pieces of a cut, and for each old key that is gone the keys of what holds its plate.
 
     ``sides`` and ``plate`` know the new pieces by their number, ``previous`` and ``before`` the old ones by their key.
-    ``wires`` has the number of the opening for each line.
     A key is not used again for another piece, so what named an old piece that is gone finds none and is refused.
     """
     if len(sides) == 1:
@@ -251,14 +253,11 @@ def name_pieces(sides, plate, previous, renamed, before, wires, tolerance):
     for (i, key), _size in sorted(common.items(), key=lambda item: (item[1], item[0][1])):
         parent[i] = key                                             # the largest is the last
 
-    def openings(lines):
-        return {wires[line] for line in lines}
-
     def moved_with_its_opening(i, key):
         """The new piece has some plate of the old piece ``key`` because the opening between two pieces has moved a little."""
         mine = parent[i]
-        between = openings(new[i]) & openings(olds[mine]) & openings(olds[key])
-        rest = [j for j in new if parent.get(j) == key and between & openings(new[j])]
+        between = plate.openings[i] & before.openings.get(mine, set()) & before.openings.get(key, set())
+        rest = [j for j in new if parent.get(j) == key and between & plate.openings[j]]
         return (bool(rest) and {pair[1] for pair in common if pair[0] == i} == {mine, key}
                 and 2*common[i, key] <= min(common[i, mine], max(common[j, key] for j in rest)))
     held = {pair for pair in common if parent[pair[0]] == pair[1] or not moved_with_its_opening(*pair)}
@@ -518,25 +517,35 @@ def move_owners(geometry, working, leads, divided):
     renew_sheets(working, children)
 
 
-def drop_loose_tags(model, records, before):
+def drop_loose_tags(model, records, before, old_records):
     """Take the mark of an edge part in an opening from the edges that lie in none now: a replay hands it on with the edge.
 
-    ``records``: the features of the replay by their number.  ``before``: the model that is replayed.  An edge that had the mark
-    there has it from a cut that is no feature, unless a feature has a piece of plate beside it now.
+    ``records``: the features of the replay by their number; ``before`` and ``old_records``: what is replayed.  An edge that had
+    the mark there without an opening of a feature has it from a cut that is no feature, which is still there.
     """
     from ._opening_over_edge import LOOSE_EDGE_TAG
-    marked = [ref for ref, tags in model.tags.items() if LOOSE_EDGE_TAG in tags and ref.kind == "edge"]
-    openings = [_opening(record, model, records) for record in records.values() if marked and record.kind == CUT and record.outputs]
-    for ref in marked:
-        middle = freeze_edge(model, ref.id).evaluate(.5)
-        beside = [not pieces.isdisjoint(model.faces_using_edge(ref.id)) for pieces, _holds in openings]
-        if (any(beside) or LOOSE_EDGE_TAG not in before.tags_for(ref)) and not any(
-                holds(middle) and not own for own, (_pieces, holds) in zip(beside, openings)):
-            model.untag(ref, LOOSE_EDGE_TAG)
+
+    def marked(model):
+        return [ref for ref, tags in model.tags.items() if LOOSE_EDGE_TAG in tags and ref.kind == "edge" and ref.id in model.edges]
+
+    def in_opening(model, records, refs, old=False):
+        openings = [_opening(record, model, records, old) for record in records.values() if refs and record.kind == CUT and record.outputs]
+        return {ref for ref in refs if any(pieces.isdisjoint(model.faces_using_edge(ref.id)) and holds(freeze_edge(model, ref.id).evaluate(.5))
+                                           for pieces, holds in openings)}
+    now = marked(model)
+    if not now:
+        return
+    then = marked(before)
+    others = {new for old in set(then)-in_opening(before, old_records, then, True) for new in model.resolve_ref(old)}
+    for ref in set(now)-in_opening(model, records, now)-others:
+        model.untag(ref, LOOSE_EDGE_TAG)
 
 
-def _opening(record, model, records):
-    """The faces that a cut has left, and a test whether a point is in one of its outlines."""
+def _opening(record, model, records, old):
+    """The faces that a cut has left, and a test whether a point is in one of its outlines.
+
+    An ``old`` record may have the names of the lines that it gets by an edit, so the whole sketch is taken.
+    """
     from ._opening_over_edge import oriented_path
     from .sketch_cut import face_sketch_plane
     from .sketch_entities import _order_sketch_contour
@@ -544,14 +553,15 @@ def _opening(record, model, records):
     if not pieces:
         return pieces, lambda point: False
     plane = face_sketch_plane(model, min(pieces))
-    lines = [tuple(ref.id for ref in model.resolve_ref(records[item.feature_id].outputs[item.output_key] if hasattr(item, "feature_id") else item))
-             for item in record.inputs["profile"]]
-    sizes = [int(size) for size in record.parameters.get("wire_sizes", ())] or [len(lines)]
-    rings, at = [], 0
-    for size in sizes:
-        edges = [edge for line in lines[at:at+size] for edge in line]
-        rings.append(tuple(oriented_path(model, use) for use in _order_sketch_contour(model, edges)))
-        at += size
+    lines = list(_drawn_lines(record, model, records).values()) if old else [
+        ref.id for item in record.inputs["profile"]
+        for ref in model.resolve_ref(records[item.feature_id].outputs[item.output_key] if hasattr(item, "feature_id") else item)]
+    rings = []
+    for edges in _joined_edges(model, lines):
+        try:
+            rings.append(tuple(oriented_path(model, use) for use in _order_sketch_contour(model, edges)))
+        except GeometryError:                                       # an open line of the sketch, for another use
+            continue
     domain = MaterialDomain(0, Plane(plane.origin, plane.x_axis, plane.y_axis), tuple(rings))
     tolerance = model.tolerance.length
 
@@ -559,6 +569,17 @@ def _opening(record, model, records):
         return (abs(float(np.subtract(point, plane.origin) @ domain.support.normal)) <= 4*tolerance
                 and any(domain.contains_loop(ring, plane.local(point), tolerance, boundary=True) for ring in rings))
     return pieces, holds
+
+
+def _joined_edges(model, edges):
+    """The edges in groups that hang together at their ends."""
+    groups = []
+    for edge in dict.fromkeys(edges):
+        ends = {model.edges[edge].start, model.edges[edge].end}
+        near = [group for group in groups if group[0] & ends]
+        groups = [group for group in groups if not group[0] & ends]
+        groups.append((ends.union(*(group[0] for group in near)), [*(item for group in near for item in group[1]), edge]))
+    return [edges for _ends, edges in groups]
 
 
 def _divide_member(model, member, olds, news):

@@ -2231,7 +2231,7 @@ class FeatureHistory:
                 remove_exact(retire_old)
                 working.record_replacements_atomic((*discarded_roles.items(),*pending_transitions))
                 if leads:
-                    drop_loose_tags(working, new_by_id, geometry)
+                    drop_loose_tags(working, new_by_id, geometry, {record.feature_id: record for record in self._records})
         except GeometryError as error:
             return RegenerationReport(
                 False,
