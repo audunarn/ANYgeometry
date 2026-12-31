@@ -34,6 +34,7 @@ from .exact_curves import EllipticArc
 from .measure_exact import NotExact, _shape_points, flat_shape
 from .nurbs import NurbsCurve
 from .rational_conic_span import RationalConicSpan
+from .nurbs_intersection_faces import require_not_curve_trimmed
 from .surfaces import Cone, CoonsSurface, Cylinder, Plane, RuledSurface
 
 _GRID = 24          # samples each way over a face
@@ -262,6 +263,7 @@ def _in_plane(geometry, face_id):
     """The face as an :class:`_InPlane` and whether it is flat to rounding, or ``None`` where it is not flat."""
 
     face = geometry.faces[face_id]
+    require_not_curve_trimmed(geometry, face, "a measurement")
     shape = flat_shape(face)
     coarse, loops = [], []
     for loop in (face.loop, *face.holes):
@@ -393,6 +395,7 @@ def _surface_normal(surface, point, limit):
 
 def _face_parts(geometry, face_id):
     face = geometry.faces[face_id]
+    require_not_curve_trimmed(geometry, face, "a measurement")
     ids = list(dict.fromkeys(use.edge for loop in (face.loop, *face.holes) for use in loop))
     count = 65 if len(ids) <= 8 else 33 if len(ids) <= 32 else 17
     edges = [_Edge(geometry, item, count) for item in ids]

@@ -45,6 +45,7 @@ import math
 import numpy as np
 
 from .errors import GeometryError
+from .nurbs_intersection_faces import require_not_curve_trimmed
 from .surfaces import Cone, CoonsSurface, Cylinder, Plane, RuledSurface
 
 _EPS = float(np.finfo(float).eps)
@@ -547,6 +548,7 @@ def exact_region(geometry, face_id, curves, e, pad):
     """The face as a :class:`FlatRegion` or a :class:`RoundRegion`. ``curves`` keeps the edges read, by id."""
 
     face = geometry.faces[face_id]
+    require_not_curve_trimmed(geometry, face, "a measurement")
     uses, points = [], []
     for loop in (face.loop, *face.holes):
         ends = []
@@ -648,6 +650,7 @@ def tolerance(geometry, references) -> tuple[float, float]:
         edges = [reference.id]
         if reference.kind == "face":
             face = geometry.faces[reference.id]
+            require_not_curve_trimmed(geometry, face, "a measurement")
             edges = [use.edge for loop in (face.loop, *face.holes) for use in loop]
         for edge in edges:
             vertices += [geometry.edges[edge].start, geometry.edges[edge].end]
