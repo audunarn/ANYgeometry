@@ -10,9 +10,11 @@ import pytest
 from anygeometry import GeometryError
 from anygeometry import _cell_box_filter as boxes, _source_box_hull as hull, surface_capabilities as caps
 import anygeometry.curvilinear_reference_maps as maps
+from anygeometry.errors import _FanApproximationInconclusive
 from anygeometry.curvilinear_reference_maps import (_cross, _norm_upper, _quad_fan, _source_box, _source_quad_fan, add,
                                                     constant, interval, mul, scale, sub)
 from anygeometry.nurbs import NurbsSurface
+from anygeometry import nurbs_metric
 from anygeometry.nurbs_metric import derivative_intervals
 from anygeometry.plane_nurbs import CURRENT_WORK
 from anygeometry.regular_source_reference import SourceNode, SourceSide
@@ -307,7 +309,10 @@ def test_no_boxes_far_beyond_those_of_the_proof(depth, orientation, monkeypatch)
     rest['orientation'], looked, level = orientation, [], boxes.BoxFilter._level
     monkeypatch.setattr(boxes.BoxFilter, '_level', lambda self, s, t: looked.append(s.shape[1]) or level(self, s, t))
     outcome = _outcome(arguments, rest, (4000, depth), None)
-    assert outcome[0][1] == 'source-curved cell Jacobian or approximation is not certified' or outcome[0][0] is not Q
+    if orientation < 0:                                         # no box has a positive wedge
+        assert outcome[0][:2] == (GeometryError, 'source-curved cell Jacobian or approximation is not certified')
+    else:
+        assert outcome[0][0] is _FanApproximationInconclusive
     assert 1 <= sum(looked) <= min(2**(depth+1)-1, 1024+8*outcome[2])
 
 
@@ -382,3 +387,122 @@ def test_the_radius_covers_what_the_operations_round():
         v, r = boxes.norm(tuple(np.concatenate(z) for z in zip(*rows)))
         value = _norm_upper((abs(exact[0]), abs(exact[1]), Q(abs(x)/3)))
         assert not np.isfinite(v[0]+r[0]) or abs(value-Q(v[0].item())) <= Q(r[0].item())
+
+
+@pytest.mark.parametrize('before, after, limit, depth', (
+    (2.**-61, 1., Q(1, 2), 12), ({(1, 1): 16.}, {(1, 1): 2.**-57}, Q(3), 0)))
+def test_pieces_remembered_for_another_net_with_the_same_hash(before, after, limit, depth, monkeypatch):
+    """``hash(2**-61) == hash(1.)``: the exact proof finds its Bezier pieces of before the edit and the net of now."""
+    def net(height):
+        return tuple(tuple((i/3, j/3, height.get((i, j), 0.) if type(height) is dict else height) for j in range(4)) for i in range(4))
+    arguments, rest = _ordinary()
+    support = arguments[0]
+    arguments[0] = support = NurbsSurface(3, 3, support.knots_u, support.knots_v, net(before))
+    rest['surface_error'] = limit
+    first = hash(support)
+    derivative_intervals(support, (UNIT, UNIT))
+    object.__setattr__(support, 'controls', net(after))
+    assert hash(support) == first
+    _both(monkeypatch, arguments, rest, (400, depth))
+    assert _look(arguments, rest) is None
+
+
+def test_a_remembered_piece_edited_in_place(monkeypatch):
+    arguments, rest = _ordinary()
+    support = arguments[0]
+    assert _look(arguments, rest) is not None
+    number = nurbs_metric._homogeneous(support)[2][0].coefficients[1][2]
+    held = number._numerator
+    number._numerator = held+number._denominator
+    try:
+        _both(monkeypatch, arguments, rest)
+        assert _look(arguments, rest) is None
+    finally:
+        number._numerator = held
+    assert _look(arguments, rest) is not None
+
+
+def _with_work(work, arguments, rest):
+    token = CURRENT_WORK.set(work)
+    try:
+        return maps._certify_fan_subtriangle(*arguments, **rest)
+    except Exception as error:
+        return type(error), str(error)
+    finally:
+        CURRENT_WORK.reset(token)
+
+
+@pytest.mark.parametrize('limit', (Q(1, 3), Q(1, 5), Q(1, 500)))
+def test_the_depth_of_a_budget_is_asked_where_the_proof_asks(limit, monkeypatch):
+    """Looking ahead reads the limit without running anything, and does without it where it is not a plain number."""
+    class Asked(Work):
+        reads = 0
+
+        @property
+        def max_depth(self):
+            self.reads += 1
+            return 12
+
+        @max_depth.setter
+        def max_depth(self, value):
+            pass
+    arguments, rest = _ordinary()
+    rest['surface_error'], outcomes = limit, []
+    for build in (boxes.box_filter, lambda *_: None):
+        monkeypatch.setattr(boxes, 'box_filter', build)
+        asked, none = Asked(), Work()
+        none.max_depth = None
+        outcomes.append((_with_work(asked, arguments, rest), asked.reads, asked.boxes, _with_work(none, arguments, rest), none.boxes))
+    assert outcomes[0] == outcomes[1]
+
+
+@pytest.mark.parametrize('part', ('_numerator', '_denominator'))
+@pytest.mark.parametrize('place', ('limit', 'corner', 'quad corner', 'centre'))
+def test_a_number_without_its_parts_is_met_where_the_proof_meets_it(place, part, monkeypatch):
+    arguments, rest = _ordinary()
+    rest['orientation'], broken = -1, Q(1, 3)
+    delattr(broken, part)
+    swap = lambda rows, k: (*rows[:k], (broken, *rows[k][1:]), *rows[k+1:])
+    if place == 'limit':
+        rest['surface_error'] = broken
+    elif place == 'corner':
+        arguments[3] = swap(arguments[3], 1)
+    elif place == 'quad corner':
+        rest['quad_xyz'] = swap(rest['quad_xyz'], 2)
+    else:
+        arguments[4] = (broken, *arguments[4][1:])
+    found = _both(monkeypatch, arguments, rest, (400, 0))
+    if place in ('limit', 'quad corner'):                       # refused before that number is needed
+        assert found[1] == 'source-curved cell Jacobian or approximation is not certified'
+    else:
+        assert found[0] is AttributeError
+
+
+def test_nothing_is_extracted_before_the_first_box_or_for_too_many_pieces(monkeypatch):
+    line = (0.,)*4+tuple(k/17 for k in range(1, 17))+(1.,)*4
+    arguments, rest = _ordinary()
+    arguments[0] = NurbsSurface(3, 3, line, line, tuple(tuple((i/19, j/19, 0.) for j in range(20)) for i in range(20)))
+    rest['orientation'], extracted = -1, []
+    original = nurbs_metric.sub_patches_of
+    monkeypatch.setattr(nurbs_metric, 'sub_patches_of', lambda *a: extracted.append(1) or original(*a))
+    assert _outcome(arguments, rest, (400, 12), 2)[0][1] == 'source-curved reference map proof cancelled'
+    assert not extracted                                            # the quad lies over 25 pieces
+    ordinary, rest = _ordinary()
+    ordinary[0] = NurbsSurface(3, 3, *(ordinary[0].knots_u,)*2, tuple(tuple((x, y, z+1/7) for x, y, z in row) for row in ordinary[0].controls))
+    assert _outcome(ordinary, rest, (400, 12), 1)[0][1] == 'source-curved reference map proof cancelled' and not extracted
+
+
+def test_the_exact_bounds_at_the_end_are_few(monkeypatch):
+    """The largest accepted bound is found on the way, so a cancellation is never far off."""
+    arguments, rest = _ordinary()
+    support = arguments[0]
+    arguments[0] = NurbsSurface(3, 3, support.knots_u, support.knots_v,
+                                tuple(tuple((x, y, z*1e-20) for x, y, z in row) for row in support.controls))
+    flat = lambda rows: tuple((x, y, Q(0)) for x, y, _ in rows)
+    arguments[3], arguments[4], rest['quad_xyz'] = flat(arguments[3]), flat([arguments[4]])[0], flat(rest['quad_xyz'])
+    rest['surface_error'] = Q(3, 2048)
+    assert _both(monkeypatch, arguments, rest, (4000, 32))[1] > 400
+    since, longest, original = [0], [], maps.derivative_intervals
+    monkeypatch.setattr(maps, 'derivative_intervals', lambda *a: since.append(1) or original(*a))
+    _outcome(arguments, rest, (4000, 32), None, lambda _: longest.append(len(since)) or since.clear())
+    assert sum(longest)+len(since) > 200 and max(longest) <= 3 and len(since) <= boxes.Accepted.WAITING+2

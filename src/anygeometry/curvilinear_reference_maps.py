@@ -763,10 +763,9 @@ def _certify_fan_subtriangle(support, boundary, centre_uv, xyz_side, centre_xyz,
     # Floating point with proven error radii tells for most boxes whether the exact bound is within the permitted
     # error. The tree, its order and its charges stay the ones below; exact bounds are computed where they are used:
     # for undecided boxes, for a refusal at the depth limit and for the largest accepted bound.
-    from ._cell_box_filter import ACCEPT, SPLIT, UNDECIDED, box_filter, halves, quiet, stay_quiet
-    lookup = box_filter(support, boundary._side if type(boundary) is _SideMemo else boundary, centre_uv, xyz_side,
-                        centre_xyz, orientation, surface_error, quad_uv, quad_xyz, quad_side)
-    pending, maximum, examined, accepted = [((Q(0), Q(1)), (Q(0), Q(1)), 0, None)], Q(0), 0, []
+    from ._cell_box_filter import ACCEPT, SPLIT, UNDECIDED, Accepted, ahead_depth, box_filter, halves, quiet
+    pending, examined, accepted = [((Q(0), Q(1)), (Q(0), Q(1)), 0, None)], 0, Accepted(lambda s, t: examine(s, t)[2])
+    lookup = UNDECIDED                                          # not asked for yet
     while pending:
         if cancellation_check is not None and cancellation_check():
             raise GeometryError('source-curved reference map proof cancelled')
@@ -778,16 +777,23 @@ def _certify_fan_subtriangle(support, boundary, centre_uv, xyz_side, centre_xyz,
         verdict = UNDECIDED
         # The callback may have made NumPy raise where a rounding margin underflows, as the exact bound then does.
         if lookup is not None and quiet():
-            if node is None:
-                node = lookup.look(s, t, depth, depth_limit(12), 1024+8*examined)
-            verdict = node[0][0][node[1]]
+            if lookup is UNDECIDED:                             # after the first callback and charge
+                lookup = box_filter(support, boundary._side if type(boundary) is _SideMemo else boundary, centre_uv,
+                                    xyz_side, centre_xyz, orientation, surface_error, quad_uv, quad_xyz, quad_side)
+            if lookup is not None:
+                if node is None:
+                    ahead = ahead_depth()
+                    if ahead is not None:
+                        node = lookup.look(s, t, depth, ahead, 1024+8*examined)
+                if node is not None:
+                    verdict = node[0][0][node[1]]
         if verdict == ACCEPT:
-            accepted.append((node[0][1][node[1]], s, t))
+            accepted.add(node[0][1][node[1]], s, t)
             continue
         if verdict == UNDECIDED:
             wedge, inconclusive_chart, discrepancy = examine(s, t)
             if discrepancy is not None and discrepancy <= surface_error:
-                maximum = max(maximum, discrepancy)
+                accepted.found(discrepancy)
                 continue
         if depth >= depth_limit(12):
             if verdict == SPLIT:
@@ -806,13 +812,7 @@ def _certify_fan_subtriangle(support, boundary, centre_uv, xyz_side, centre_xyz,
             child = list(ranges)
             child[axis] = part
             pending.append((*child, depth+1, half))
-    # Only a box whose upper bound lies above the largest exact bound so far can still raise it.
-    with stay_quiet():                                           # as when these boxes were looked at
-        for upper, s, t in sorted(accepted, key=lambda row: -row[0]):
-            if Q(upper) <= maximum:
-                break
-            maximum = max(maximum, examine(s, t)[2])
-    return maximum, examined
+    return accepted.result(), examined
 
 
 def certify_fan_subtriangle(support, boundary, centre_uv, xyz_side, centre_xyz, *,

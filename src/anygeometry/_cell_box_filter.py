@@ -14,7 +14,10 @@ fails: undecided. An interval is a number with a leading axis of length two, the
 operations are those of the exact proof, end by end.
 """
 from fractions import Fraction as Q
+from heapq import heappop, heappush
+from inspect import getattr_static
 from math import gcd, isfinite, ulp
+from operator import is_
 import numpy as np
 
 U, TINY, GROW = 2.**-53, 2.**-1000, 1+2.**-49
@@ -338,16 +341,53 @@ def quiet():
     return np.geterr()['under'] == 'ignore'
 
 
-def stay_quiet():
-    return np.errstate(under='ignore')
-
-
 def halves(node):
     """The nodes of the two halves of a box, or None where the filter did not go on."""
     if node is None or node[0][3] is None or node[0][2][node[1]] < 0:
         return None, None
     level, place = node[0][3], node[0][2][node[1]]
     return (level, place), (level, place+len(level[0])//2)
+
+
+def ahead_depth():
+    """How deep to look ahead: the depth limit of the proof if it can be read without running anything, else None. The
+    proof asks for its limit itself, where it needs it."""
+    from .plane_nurbs import CURRENT_WORK
+    work = CURRENT_WORK.get()
+    limit = 12 if work is None else getattr_static(work, 'max_depth', None)
+    return min(12, limit) if type(limit) is int else None
+
+
+class Accepted:
+    """The largest exact bound of the accepted boxes. Only a box whose upper bound lies above the largest exact bound so
+    far can still raise it, so few exact bounds are calculated: one where more than ``WAITING`` boxes could, and the
+    rest at the end. ``exact(s, t)`` has no effect but its result."""
+    WAITING = 64
+
+    def __init__(self, exact):
+        self.exact, self.largest, self.count, self.waiting = exact, Q(0), 0, []
+
+    def found(self, bound):
+        self.largest = max(self.largest, bound)
+
+    def add(self, upper, s, t):
+        if Q(upper) > self.largest:
+            self.count += 1
+            heappush(self.waiting, (-upper, self.count, s, t))
+            if len(self.waiting) > self.WAITING:
+                self._next()
+
+    def _next(self):
+        _upper, _count, s, t = heappop(self.waiting)
+        with np.errstate(under='ignore'):                                # as when this box was looked at
+            self.found(self.exact(s, t))
+        self.waiting = [row for row in self.waiting if Q(-row[0]) > self.largest]    
+        self.waiting.sort()                                              # a sorted list is a heap
+
+    def result(self):
+        while self.waiting:
+            self._next()
+        return self.largest
 
 
 def _regular(surface):
@@ -358,13 +398,16 @@ def _regular(surface):
     and a remembered net must be the net of the surface.
     """
     from . import _source_box_hull as hull, surface_capabilities as caps
-    literals = hull._checked_literals(surface) if hull._context(surface) else None
+    literals = (hull._known_parts(surface) or hull._remember_parts(surface)) if hull._context(surface) else None
     return (literals is not None and all(abs(x) <= 1e300 for row in surface.controls for p in row for x in p) and quiet()
-            and hull._is_net_of(caps._nurbs_net(surface), literals[1]))
+            and hull._is_net_of(caps._nurbs_net(surface), literals))
 
 
 def _fraction(x):
-    return type(x) is Q and type(x._numerator) is type(x._denominator) is int and x._denominator > 0 and gcd(x._numerator, x._denominator) == 1
+    try:
+        return type(x) is Q and type(x._numerator) is type(x._denominator) is int and x._denominator > 0 and gcd(x._numerator, x._denominator) == 1
+    except AttributeError:                                               # a part was deleted
+        return False
 
 
 def _number(x):
@@ -381,12 +424,47 @@ def _pair(x):
     return type(x) is tuple and len(x) == 2 and all(map(_fraction, x)) and 0 <= x[0] <= x[1] <= 1
 
 
+_EXTRACTED = {}                                  # id of a control net -> surface fields, its own Bezier pieces, those compared with them
+
+
+def _parts(piece):
+    values = [*piece.u_range, *piece.v_range, *(x for row in piece.coefficients for x in row)]
+    return (list(map(len, piece.coefficients)), [x._numerator for x in values], [x._denominator for x in values]) if all(
+        type(x) is Q for x in values) else None
+
+
+def _same_pieces(a, b, which):
+    return all(len(x) == len(y) and all(_parts(x[k]) == _parts(y[k]) is not None for k in which) for x, y in zip(a, b))
+
+
+def _bezier_pieces(surface):
+    """The Bezier pieces the exact proof uses for a surface with canonical literals, and a function telling whether some
+    of them are the pieces of the surface of now; None if they are not. The proof keeps them by the hash of a surface,
+    so after an edit in place they can be those of another one; here they are compared with an extraction of the very
+    objects the surface holds."""
+    from . import _source_box_hull as hull
+    from .nurbs_metric import _homogeneous
+    fields, extract = hull._own_fields(surface), getattr(_homogeneous, '__wrapped__', None)
+    if fields is None or extract is None:
+        return None
+    held = _EXTRACTED.get(id(fields[2]))
+    if held is None or not all(map(is_, held[0], fields)):
+        if len(_EXTRACTED) >= 16:
+            _EXTRACTED.clear()
+        held = _EXTRACTED[id(fields[2])] = [fields, extract(surface), None]
+    components = _homogeneous(surface)
+    if components is not held[2]:
+        if not _same_pieces(components, held[1], range(len(held[1][0]))):
+            return None
+        held[2] = components
+    return components, lambda which: _same_pieces(components, held[1], which)
+
+
 def box_filter(support, boundary, centre_uv, xyz_side, centre_xyz, orientation, surface_error, quad_uv, quad_xyz, quad_side):
     """The filter for one fan, or None: only a straight side and corners inside the chart, on a regular surface with
     ordinary numbers, by exact type. The exact bound of a box charges nothing, calls nothing of the caller's and cannot
     fail there. Whatever is not so, or would refuse here, is left to the proof, which may refuse earlier or not at all."""
     from .errors import GeometryError
-    from .nurbs_metric import _homogeneous
     from .regular_source_reference import SourceNode, SourceSide
     if (type(boundary) is not SourceSide or boundary.curve is not None or type(orientation) is not int or orientation not in (1, -1)
             or type(boundary.start) is not SourceNode or type(boundary.end) is not SourceNode or not _number(surface_error)):
@@ -407,15 +485,21 @@ def box_filter(support, boundary, centre_uv, xyz_side, centre_xyz, orientation, 
     if not _regular(support):
         return None
     try:
-        components = _homogeneous(support)
         chart = [tuple(map(Q, r)) for r in (support.u_range, support.v_range)]
         spans = [sorted(a+t*(b-a) for t in (min(x for x, _ in row), max(x for _, x in row))) for (a, b), row in zip(chart, zip(*corners))]
+        over = 1
+        for knots, (low, high) in zip((support.knots_u, support.knots_v), spans):
+            over *= 1+len({k for k in knots if low < k < high})
+        found = _bezier_pieces(support) if over <= 9 else None     # a cell over many pieces: the exact way
+        if found is None:
+            return None
+        components, unchanged = found
         touched = [k for k, piece in enumerate(components[3])
                    if all(r[0] < span[1] and span[0] < r[1] for r, span in zip((piece.u_range, piece.v_range), spans))]
-        if not 1 <= len(touched) <= 9:                                   # a cell over many pieces: the exact way
+        if not 1 <= len(touched) <= 9 or not unchanged(touched):
             return None
         pieces = [_Piece(support, chart, components, k, len(touched) == 1) for k in touched]
         maps = (_TriangleMaps(side, centre_uv, xyz_side, centre_xyz) if quad_uv is None else _QuadMaps(corners, quad_xyz, quad_side))
         return BoxFilter(maps, pieces, orientation, surface_error)
-    except (OverflowError, GeometryError):                               # too large a number, or too many pieces
+    except (OverflowError, GeometryError, AttributeError):               # too large a number, too many pieces, an edited one
         return None
