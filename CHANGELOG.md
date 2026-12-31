@@ -6,9 +6,15 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 - **Changed limits, same results:** the planner's record of its own code may hold up to 120,000 objects, and as many references between them,
   instead of 100,000 of each (owner decision 333, 2026-12-30). The model's incidence, which is part of the record, has a bound of its own of
-  120,000 and is no longer counted with the code. When the record needs more, a plan that was asked to use worker processes is made without
+  120,000 and is no longer counted with the code (owner decision 336, 2026-12-31). When the record needs more, a plan that was asked to use worker processes is made without
   them. Measured with a plate and straight members of one axis edge: 2,000 members fit, before up to 45. For still larger models the limit
   of the model state walk (100,000) comes first.
+- **Changed, same names and results:** `import anygeometry` loads 126 submodules instead of 174. The other 48 are loaded on the first use of one of
+  their names: `anygeometry.NAME`, `from anygeometry import NAME` and `anygeometry.MODULE` work as before and give the same objects. They are the
+  prepared and authored data queries, sketches, editing, overlaps and similar, which the planner's own processes never need. A planning process takes a
+  census of all loaded modules before it starts workers; it now has 99,666 objects to look at instead of 119,844 (limit 160,000). The import is
+  faster, and the first use of such a name takes the time that its module needs to load. **Seen only by code that looks
+  without asking for the name (`vars(anygeometry)`, `sys.modules`, `inspect.getattr_static`):** such a name or module is not there before its first use; after it, the name stays bound.
 - **Faster, same results:** `plan_intersections(..., reuse=store)` now also remembers the pairs of neighbouring patches of one cylinder,
   cone or extruded wall. They were calculated again on every call, because their answer depends on whether the two faces are on one sheet;
   that is now part of the key. After a small edit of a pipe with 240 patches and 54 members the plan takes 2.4 s instead of 68 s. The first

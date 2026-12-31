@@ -412,14 +412,31 @@ class _StrictAuditState:
             evidence_quality="unverified",
             recommended_action="add a verified qualifier or remove the unsupported relation",
             blocks_strict_handoff=True,
-            details={"reason": reason},
+            details={"reason": reason, **self._flat_joint(first, second)},
         )
         return _PairClassification(False)
+
+    def _flat_joint(self, first, second) -> dict:
+        """The joint and the angle of a refused pair with a curve on a NURBS surface that departs flatly, for its report."""
+        keys = sorted((first, second))
+        if keys[0][0] != "edge" or keys[1][0] not in ("edge", "face") or not self._curve_audited(keys[0][1]) and not (
+                keys[1][0] == "edge" and self._curve_audited(keys[1][1])):
+            return {}
+        from ._same_support_audit import flat_joint
+        found = flat_joint(self.model, keys[0][1], keys[1])
+        return {} if found is None else {"joint_vertex": found[0], "joint_angle_degrees": round(found[1], 1)}
+
+    def _curve_audited(self, edge_id) -> bool:
+        from .nurbs import CurveOnSurface
+        from .support_curves import PlaneNurbsCurve
+        return isinstance(self.model.edges[edge_id].curve, (PlaneNurbsCurve, CurveOnSurface))
 
     def _section_work(self):
         """The qualification budget for one certified section classification (B1-P4d)."""
         from .section_audit import Work
-        return Work(self.qualification.max_boxes_per_pair, self.qualification.max_subdivision_depth)
+        work = Work(self.qualification.max_boxes_per_pair, self.qualification.max_subdivision_depth)
+        work.memory = self.__dict__.setdefault("_section_memory", {})
+        return work
 
     def _record_section_work(self, work) -> None:
         self.collector.record_intersection_work(boxes_examined=work.boxes, subdivisions=work.subdivisions,
@@ -743,6 +760,10 @@ class _StrictAuditState:
             # Exact-hull boxes, outward rounded and widened for float evaluation (A2a, A3b).
             lower, upper = edge.curve.bounds()
             bounds = AABB.from_points((lower, upper))
+        elif type(edge.curve).__name__ == "LineRange":
+            # a retained part of a line, whose exact ends the vertices round
+            bounds = AABB.from_points((*edge.curve.bounds(), self.model.vertex_position(edge.start),
+                                       self.model.vertex_position(edge.end)))
         else:  # pragma: no cover - future curve family, deliberately fail closed
             raise GeometryError(f"unsupported curve type {type(edge.curve).__qualname__}")
         self._edge_bounds[edge_id] = bounds
@@ -1967,7 +1988,8 @@ class _StrictAuditState:
             first.id, second.id
         )
         names = {type(first.curve).__name__, type(second.curve).__name__}
-        if "PlaneNurbsCurve" in names or names == {"CurveOnSurface", "Straight"}:
+        if ("PlaneNurbsCurve" in names or names == {"CurveOnSurface", "Straight"}
+                or "LineRange" in names and names <= {"LineRange", "Straight", "CurveOnSurface"}):
             # section edges, and curves on NURBS supports against lines: certified under the strict
             # tolerance contract (B1-P4d, owner option a), no generic fallback
             from .section_audit import edge_edge
@@ -2861,7 +2883,7 @@ class _StrictAuditState:
 
         face = self.model.faces[face_id]
         from .section_faces import has_section_edges
-        if (type(edge.curve).__name__ in ("PlaneNurbsCurve", "CurveOnSurface")
+        if (type(edge.curve).__name__ in ("PlaneNurbsCurve", "CurveOnSurface", "LineRange")
                 or type(face.surface).__name__ == "NurbsSurface" or has_section_edges(self.model, face)):
             # section edges, curves on NURBS supports and NURBS faces: certified (B1-P4d) or refused
             from .section_audit import edge_face
@@ -3353,6 +3375,15 @@ class _StrictAuditState:
             if verdict is True:
                 return _PairClassification(True)
             return self.unclassified(first_key, second_key, "plane_nurbs_faces_not_certified")
+        if kinds == {"NurbsSurface"}:
+            # pieces of one shell; other pairs, and what is not certified, take the general route below
+            from .section_audit import shell_faces
+            extent = self._face_pair_extent(first_face.id, second_face.id)
+            work = self._section_work()
+            verdict = shell_faces(self.model, first_face.id, second_face.id, self.tolerance.effective_length(extent), work)
+            self._record_section_work(work)
+            if verdict is True:
+                return _PairClassification(True)
         if not (
             isinstance(first_face.surface, Plane)
             and isinstance(second_face.surface, Plane)
