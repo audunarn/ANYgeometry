@@ -1301,6 +1301,91 @@ def test_a_point_where_an_opening_crosses_the_edge_goes_along_or_the_edit_is_ref
     refused_box(model, sketches[0], (5, 2, 7, 3), "it is not certain", "tag 'corner'", f"point {ref.id}")
 
 
+def point_there(model, at):
+    """The point at a place that an edge of a plate, or a part of it in an opening, ends at."""
+    used = {vertex for edge in model.edges.values() for vertex in (edge.start, edge.end)
+            if model.faces_using_edge(edge.id) or LOOSE in model.tags.get(EntityRef("edge", edge.id), ())}
+    ref, = (EntityRef("vertex", vertex) for vertex in used if np.allclose(model.vertex_position(vertex), (*at, 0)))
+    return ref
+
+
+@pytest.mark.parametrize("what", ["tag", "group"])
+@pytest.mark.parametrize("at, boxes", [
+    ((4, 4), {0: (.5, -1, 1.5, 4), 1: (6, -1, 7, 4)}),              # the corner of both, in the sketch of each
+    ((4, 3), {1: (6, -1, 7, 4)}),                                   # the corner of the second notch on the wall of the first one, which stays
+    ((4, 0), {0: (.5, -1, 1.5, 4), 1: (6, -1, 7, 4)}),              # where both cross the edge: only open air is beside it
+    ((4, 0), {1: (6, -1, 7, 4)}),
+])
+def test_a_point_that_two_openings_share_does_not_go_with_one_of_them(at, boxes, what):
+    model, sketches = box_cuts(((2, -1, 4, 4), (4, -1, 5, at[1] or 3)))
+    ref = point_there(model, at)
+    attach(model, what, ref)
+    for i, (x0, y0, x1, y1) in boxes.items():
+        parameters = dict(model.features.get(sketches[i].feature_id).parameters)
+        model.features.update(sketches[i].feature_id, parameters=parameters | {
+            "points": {str(j): p for j, p in enumerate(((x0, y0), (x1, y0), (x1, y1), (x0, y1)))}})
+    before = content(model)
+    report = model.regenerate_features()
+    if report.success:                                              # it is where it was, or the edit is refused
+        ref, = tagged(model, "it") if what == "tag" else model.groups["it"]
+        assert model.vertex_position(ref.id).tolist() == [*at, 0]
+    else:
+        assert "it is not certain what" in report.diagnostic and "'it'" in report.diagnostic
+        assert content(model) == before
+
+
+@pytest.mark.parametrize("what", ["tag", "group", "beam", "point"])
+@pytest.mark.parametrize("saved", [False, True])
+def test_a_cut_that_gets_another_outline_of_its_sketch_does_not_leave_things_on_the_old_one(what, saved):
+    model, *_, base = authored(((8, -1), (9, -1), (9, 1), (8, 1)))
+    drawing = named_boxes([("A", 2, 4, 3), ("B", 5, 7, 2)])
+    sketch, cut = named_cut(model, base, drawing, ("A",))
+    attach(model, "tag" if what == "point" else what, point_there(model, (4, 3)) if what == "point" else edge_there(model, (3, 3)))
+    parameters, profile = named_inputs(sketch, drawing, ("B",))
+    model.features.update(cut.feature_id, parameters=parameters, inputs=dict(model.features.get(cut.feature_id).inputs) | {"profile": profile})
+    model.features.update(cut.feature_id, name="B")                 # a second change before the replay
+    if saved:
+        model = reload(model)
+    before = content(model)
+    report = model.regenerate_features()
+    assert not report.success and "it is not certain what" in report.diagnostic, report.diagnostic
+    assert content(model) == before
+
+
+def test_a_cut_that_gets_another_outline_is_saved_as_if_it_was_made_with_it():
+    models = []
+    for names in (("A",), ("B",)):
+        model, *_, base = authored(((8, -1), (9, -1), (9, 1), (8, 1)))
+        drawing = named_boxes([("A", 2, 4, 3), ("B", 5, 7, 2)])
+        sketch, cut = named_cut(model, base, drawing, names)
+        parameters, profile = named_inputs(sketch, drawing, ("B",))
+        model.features.update(cut.feature_id, parameters=parameters, inputs=dict(model.features.get(cut.feature_id).inputs) | {"profile": profile})
+        assert model.regenerate_features().success
+        models.append(model)
+    first, second = (model.features.get(cut.feature_id).parameters for model in models)
+    assert first == second
+
+
+@pytest.mark.parametrize("what", ["tag", "group", "beam"])
+@pytest.mark.parametrize("feature", [True, False])
+@pytest.mark.parametrize("later", [((3, -1), (5, -1), (5, 1), (3, 1)), ((2, 2), (4, 2), (4, 3), (2, 3))])
+def test_an_edit_that_makes_the_plate_again_does_not_lose_what_was_given_later(what, feature, later):
+    model = GeometryModel()
+    corners = [EntityRef("vertex", model.add_point(x, y, 0)) for x, y in ((0, 0), (10, 0), (10, 10), (0, 10))]
+    plain = None if feature else EntityRef("face", model.add_plate([ref.id for ref in corners]))
+    model.features.capture_baseline(model)
+    target = plain or FeatureOutputRef(
+        model.features.append("geometry.plate", inputs={"vertices": tuple(corners)}).feature_id, "face", "face")
+    sketch, _cut = second_cut(model, target, ((2, -1), (4, -1), (4, 1), (2, 1)))
+    attach(model, what, edge_there(model, (1, 0)))
+    parameters = model.features.get(sketch.feature_id).parameters
+    model.features.update(sketch.feature_id, parameters=dict(parameters) | {"points": {str(i): p for i, p in enumerate(later)}})
+    before = content(model)
+    report = model.regenerate_features()
+    assert not report.success and "first state" in report.diagnostic and "it" in report.diagnostic, report.diagnostic
+    assert content(model) == before
+
+
 def refused_box(model, sketch, box, *why):
     """The edit is refused with these words, and the model is as it was."""
     parameters = model.features.get(sketch.feature_id).parameters

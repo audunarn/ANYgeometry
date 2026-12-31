@@ -40,6 +40,7 @@ from .surfaces import Plane
 
 CUT = "geometry.sketch.cut"
 PIECES = "pieces"
+MADE_OF = "made_of"
 MARK = "mark"
 
 
@@ -52,6 +53,28 @@ class PlateSides:
     outlines: dict
     openings: dict
     support: object = None
+
+
+def _outline(record):
+    return {"lines": [[ref.feature_id, ref.output_key] if hasattr(ref, "feature_id") else [None, ref.id]
+                      for ref in record.inputs.get("profile", ())],
+            "sizes": [int(size) for size in record.parameters.get("wire_sizes", ())]}
+
+
+def remember_outline(record, made_of=None):
+    """Around an edit of a cut: until it is made again it remembers the outline that its plate has, if it gets another one."""
+    if record.kind != CUT or not record.outputs or MADE_OF in record.parameters:
+        return None
+    outline = _outline(record)
+    if made_of is not None and made_of != outline:
+        record.parameters[MADE_OF] = made_of
+    return outline
+
+
+def _made_of(record):
+    """``(lines, sizes)`` of the outline that the plate has from this cut."""
+    known = record.parameters.get(MADE_OF) or _outline(record)
+    return [tuple(line) for line in known["lines"]], known["sizes"]
 
 
 def _known(record):
@@ -86,6 +109,7 @@ def _remember(record, lines, renamed, plate, wires):
 
 def cut_as_before(geometry, face_id, wire_edges, record):
     """The outputs of the cut feature ``record``; its pieces keep the keys that they had before an edit."""
+    record.parameters.pop(MADE_OF, None)
     from .sketch_cut import _cut_and_name
     names = [(ref.feature_id, ref.output_key) if hasattr(ref, "feature_id") else (None, ref.id) for ref in record.inputs["profile"]]
     wires = [(None, lines) for lines in _openings_of(record)]        # ``name_openings`` gives them their names
@@ -175,32 +199,27 @@ def take_marks_away(model, records):
 
 def _drawn_lines(record, model, features):
     """``{name: edges}`` of the outline of a cut, or of the whole sketch that it is from.  Other openings can have divided a line."""
-    lines = {}
-    for sketch in dict.fromkeys(ref.feature_id for ref in record.inputs["profile"] if hasattr(ref, "feature_id")):
+    lines, outline = {}, _made_of(record)[0]
+    for sketch in dict.fromkeys(sketch for sketch, _key in outline if sketch is not None):
         for key, ref in features.get(sketch).outputs.items():
             if made := model.resolve_ref(ref) if ref.kind == "edge" else ():
                 lines[sketch, key] = [part.id for part in _along(model, made)]
-    lines.update({(None, ref.id): [ref.id] for ref in record.inputs["profile"]
-                  if not hasattr(ref, "feature_id") and ref.id in model.edges})
+    lines.update({(None, key): [key] for sketch, key in outline if sketch is None and key in model.edges})
     return lines
 
 
-def _profile(record):
-    return {(ref.feature_id, ref.output_key) if hasattr(ref, "feature_id") else (None, ref.id) for ref in record.inputs["profile"]}
-
-
-def _sides(record, model, features, names):
+def _sides(record, model, features):
     """``{name: line}``: the edges of the plate on each side of the openings of a cut, and those that a later opening took the plate
-    from.  ``names`` are the lines of the sketch that are sides; another one that lies there is none.
+    from.  A line of the sketch that is not in the outline of the cut is no side, also when it lies there.
     """
     around = {use.edge for ref in record.outputs.values() for item in model.resolve_ref(ref) if item.id in model.faces
               for loop in (model.faces[item.id].loop, *model.faces[item.id].holes) for use in loop}
     marks = {_own_mark(cut) for cut in _cuts_on_the_plate(record, model, features)}
     around |= {ref.id for ref, tags in model.tags.items() if marks & set(tags) and ref.id in model.edges}
     points = {edge: [freeze_edge(model, edge).evaluate(t) for t in (.5, .25, .75)] for edge in sorted(around)}
-    made = {}
+    made, names = {}, set(_made_of(record)[0])
     for name, line in _drawn_lines(record, model, features).items():
-        if name not in names:
+        if name not in names:                                       # of the outline
             continue
         curves, on = [freeze_edge(model, part) for part in line], []
 
@@ -404,12 +423,13 @@ def renamed_pieces(record, key):
 def _inside(record, model):
     """Every outline of the cut is a hole of its own.
 
-    Asked of the lines of the whole sketch: an edit has already given the record the names of the lines it will have.
+    Asked of the lines of the whole sketch: an edit has already given the sketch the lines that it will have.
     """
+    outline, sizes = _made_of(record)
     if set(record.outputs) != {"face"}:
         return not record.outputs
-    drawn = [ref for ref in record.inputs["profile"] if not hasattr(ref, "feature_id")]
-    for sketch in {ref.feature_id for ref in record.inputs["profile"] if hasattr(ref, "feature_id")}:
+    drawn = [EntityRef("edge", key) for sketch, key in outline if sketch is None]
+    for sketch in {sketch for sketch, _key in outline if sketch is not None}:
         drawn.extend(ref for ref in model.features.get(sketch).outputs.values() if ref.kind == "edge")
     lines = {ref.id for item in drawn for ref in model.resolve_ref(item)}
     faces = [model.faces[ref.id] for ref in model.resolve_ref(record.outputs["face"])]
@@ -417,7 +437,7 @@ def _inside(record, model):
         return False
     own = [hole for face in faces for hole in ({use.edge for use in loop} for loop in face.holes) if hole & lines]
     # an outline of two lines has one of them in two parts, which are not the sketch's
-    return len(own) >= len(record.parameters.get("wire_sizes", ())) and all(
+    return len(own) >= len(sizes) and all(
         hole <= lines or len(hole) == 3 and len(hole & lines) == 1 for hole in own)
 
 
@@ -569,6 +589,7 @@ class _Followed:
         sure = {i for i, i_end, *_rest in self.runs for i in range(i, i_end)}
         self.uncertain = [ref for i, ref in enumerate(first.refs) if i not in sure]
         self.elsewhere = set()                                      # old parts that another line decides about
+        self.before, self.after, self.tolerance = before, after, tolerance
 
     def _other_opening(self, run, before, after, own):
         """The one part was in an opening, and the one there now is in the opening of another cut."""
@@ -611,12 +632,22 @@ class _Followed:
             (ref, tuple(self.second.refs)) for ref in self.uncertain]
 
     def points(self):
-        """``[(old, new)]`` for the points at the ends of the runs, and None for those between their parts."""
+        """``[(old, new)]`` for the points at the ends of the runs, and None for those between their parts.  A point of an uncertain part
+        leads to one at the same place, if that is an end of the line too or in openings of the same cuts, else to None."""
         old, new, made = self.first.vertices, self.second.vertices, []
         for i, i_end, j, j_end in self.runs:
             pairs = [(old[i][0], new[j][0]), (old[i_end-1][1], new[j_end-1][1])]
             made += [*pairs, *((vertex, None) for vertex in sorted(
                 {vertex for pair in old[i:i_end] for vertex in pair}-{vertex for vertex, _new in pairs}))]
+        sure, there = {vertex for vertex, _new in made}, [
+            (vertex, at[side], (i, side) in ((0, 0), (len(new)-1, -1)))
+            for i, (ends, at) in enumerate(zip(new, self.second.points)) for side, vertex in zip((0, -1), ends)]
+        for i, (ref, ends, at) in enumerate(zip(self.first.refs, old, self.first.points)):
+            for side, vertex in zip((0, -1), ends) if ref in self.uncertain else ():
+                if vertex not in sure:
+                    last = (i, side) in ((0, 0), (len(old)-1, -1))
+                    made.append((vertex, next((now for now, place, last_now in there if np.abs(place-at[side]).max() <= self.tolerance and (
+                        last and last_now or self.before.points.get(vertex) == self.after.points.get(now))), None)))
         return made
 
     def turned(self):
@@ -661,18 +692,19 @@ class _Lines:
             more = {old for group, olds in together if group & lost for old in olds}-lost
         return lost
 
-    def points(self, lost):
+    def points(self):
+        """``{old: new}`` for the points of the old lines, and None where the lines of a point do not say the same."""
         made = {}
         for line in self.lines:
-            for old, new in line.points() if not lost.intersection(line.first.refs) else ():
+            for old, new in line.points():
                 made.setdefault(old, set()).add(new)
         return {old: next(iter(news)) if len(news) == 1 else None for old, news in made.items()}
 
 
 def cut_lineage(records, replayed, geometry, working, baseline=()):
-    """``(leads, superseded, lines)`` of a replay from ``geometry`` to ``working``; empty without a cut over an edge.
+    """``(leads, superseded, lines, points)`` of a replay from ``geometry`` to ``working``; empty without a cut over an edge.
 
-    ``lines`` holds what the parts of the edges of the plate and the sides of the openings lead to.
+    ``lines`` holds what the parts of the edges of the plate and the sides of the openings lead to, and ``points`` what their points do.
     ``baseline`` holds the references that a full replay started from; an incremental replay has none.
     """
     _name_openings(replayed)
@@ -680,7 +712,7 @@ def cut_lineage(records, replayed, geometry, working, baseline=()):
     superseded = {ref for ref in baseline if ref in history and (
         ref not in new_history and working.resolve_ref(ref) == (ref,) or ref in new_history and new_history[ref] != history[ref])}
     if not superseded and not crosses(records, geometry) and not crosses(replayed.values(), _Replayed(working, replayed)):
-        return {}, superseded, ()
+        return {}, superseded, (), {}
     leads = {}
     before = {record.feature_id: record for record in records}
     for record in replayed.values():
@@ -702,7 +734,7 @@ def cut_lineage(records, replayed, geometry, working, baseline=()):
             leads[old] = tuple(made)
 
     roots = [(geometry.resolve_ref(ref), working.resolve_ref(ref)) for ref in sorted(superseded, key=lambda r: (r.kind, r.id))]
-    sketches = {ref.feature_id for record in records if record.kind == CUT for ref in record.inputs["profile"] if hasattr(ref, "feature_id")}
+    sketches = {sketch for record in records if record.kind == CUT for sketch, _key in _made_of(record)[0]}
     drawn = []                                                      # the lines of the sketches, which can be sides themselves
     for record in records:
         if record.kind != CUT:
@@ -754,14 +786,13 @@ def cut_lineage(records, replayed, geometry, working, baseline=()):
             continue
         sides.append((record, new))
     old_sides, new_sides, edge_roots = {}, {}, [pair for pair in roots if {ref.kind for ref in (*pair[0], *pair[1])} == {"edge"}]
-    # An edit has given a cut the names of the lines that it has now.  One that its sketch has not any more was a side too.
-    gone = {(sketch, key) for sketch in sketches for key in before[sketch].outputs if key not in replayed[sketch].outputs}
     for record, new in sides:
-        old_sides[record.feature_id] = _sides(record, geometry, before, _profile(record) | gone)
-        new_sides[record.feature_id] = _sides(new, working, replayed, _profile(new))
+        old_sides[record.feature_id] = _sides(record, geometry, before)
+        new_sides[record.feature_id] = _sides(new, working, replayed)
     lines = _Lines(*(_Openings(model, cuts, made, {("edge", i): pair[which] for i, pair in enumerate(edge_roots)}) for which, model, cuts, made in (
         (0, geometry, records, old_sides), (1, working, replayed.values(), new_sides))), working.tolerance.length)
     edges, bound = set(), set()                                     # of the plate; points that the features themselves name
+    still = set()                                                   # points of lines that have the same parts as before
     for olds, news in (*roots, *drawn):
         if len(olds) == len(news) == 1:
             bound.update((geometry.edges[olds[0].id].start, geometry.edges[olds[0].id].end) if olds[0].kind == "edge" else
@@ -772,6 +803,8 @@ def cut_lineage(records, replayed, geometry, working, baseline=()):
             edges.update(olds, news)
             if olds != news or on_sides.intersection(olds):
                 lines.add(_Line.of_edge(geometry, olds), _Line.of_edge(working, news), ("edge", i))
+            else:
+                still.update(vertex for ref in olds for vertex in (geometry.edges[ref.id].start, geometry.edges[ref.id].end))
     plain = {line.first.refs[0] for line in lines.lines if len(line.first.refs) == len(line.second.refs) == 1}
     for record, new in sides:
         for name, line in old_sides[record.feature_id].items():
@@ -782,6 +815,8 @@ def cut_lineage(records, replayed, geometry, working, baseline=()):
             if line.parts and line.refs != made.refs:
                 plain.difference_update(line.refs)
                 lines.add(line, made, record.feature_id)
+            else:
+                still.update(vertex for ends in line.vertices for vertex in ends)
     known = {ref for line in lines.lines for ref in line.first.refs}
     loose = _Lines(lines.before, lines.after, lines.tolerance)      # what is on a side follows the plate, and not the drawing
     for olds, news in drawn:
@@ -789,17 +824,20 @@ def cut_lineage(records, replayed, geometry, working, baseline=()):
             loose.add(_Line.of_edge(geometry, olds), _Line.of_edge(working, news))
     for line in loose.lines:
         line.elsewhere = known
+    points = {}
     for found in (lines, loose):
         lost = found.nowhere()
         for line in found.lines:
             for old, news in line.leads():
                 if old not in leads and old not in plain and old not in line.elsewhere:
                     lead(old, () if old in lost else news)
-        for old, new in found.points(lost).items():
+        for old, new in found.points().items():
+            if found is lines:
+                points[EntityRef("vertex", old)] = None if new is None or old in still and new != old else EntityRef("vertex", new)
             old = EntityRef("vertex", old)
-            if old.id not in bound and old not in leads:
+            if old.id not in bound and old.id not in still and old not in leads:
                 lead(old, () if new is None else (EntityRef("vertex", new),))
-    return leads, superseded, (*lines.lines, *loose.lines)
+    return leads, superseded, (*lines.lines, *loose.lines), points
 
 
 def _without(line, edges, mark):
@@ -816,14 +854,7 @@ def _is_mark(tag):
 
 def refuse_uncertain(geometry, leads, lines):
     """Refuse an edit where something is on an edge part and it is not certain what that part leads to."""
-    things = {}
-    for ref, tags in geometry.tags.items():
-        for tag in tags:
-            if not _is_mark(tag):
-                things.setdefault(f"tag {tag!r}", set()).add(ref)
-    things |= {f"group {name!r}": set(refs) for name, refs in geometry.groups.items()}
-    things |= {f"member {member.id}": {EntityRef("edge", geometry.member_edge_uses[use].edge_id) for use in member.edge_use_ids}
-               for member in geometry.members.values()}
+    things = _things(geometry)
     lost = {old for old, made in leads.items() if old.kind == "edge" and not made}
     for what, refs in things.items():
         if gone := sorted(ref.id for ref in refs & lost):
@@ -836,20 +867,59 @@ def refuse_uncertain(geometry, leads, lines):
                                         "and the edited opening changes the parts; take it away, or give it to all of them, before the edit")
 
 
-def refuse_lost(geometry, working, records):
-    """Refuse an edit that takes away an edge or point of the cut plates with a tag or in a group."""
-    around = set()
+def _things(model):
+    """``{name: references}`` of the tags, groups and members of a model."""
+    things = {}
+    for ref, tags in model.tags.items():
+        for tag in tags:
+            if not _is_mark(tag):
+                things.setdefault(f"tag {tag!r}", set()).add(ref)
+    return things | {f"group {name!r}": set(refs) for name, refs in model.groups.items()} | {
+        f"member {member.id}": {EntityRef("edge", model.member_edge_uses[use].edge_id) for use in member.edge_use_ids}
+        for member in model.members.values()}
+
+
+def refuse_not_as_it_was(geometry, working, records, replayed):
+    """Refuse a full replay of a cut over an edge that loses a tag, group or member, or puts it on more or on less than it was on.
+
+    A full replay starts from the first state of the plate, and knows only what was given to it there.  An opening that lies inside
+    the plate before and after has always been made again without what was given later.
+    """
+    if not crosses(records, geometry) and not crosses(replayed.values(), _Replayed(working, replayed)):
+        return
+    now = _things(working)
+    for what, refs in sorted(_things(geometry).items()):
+        leads = {ref: working.resolve_ref(ref) for ref in refs}
+        if (any(not made and ref.kind != "face" for ref, made in leads.items())     # a piece can be cut away with what is on it
+                or {ref for made in leads.values() for ref in made} != now.get(what, set())):
+            raise GeometryError(f"the edit makes the plate again from its first state, and {what} would not be on the same as before; "
+                                "take it away before the edit, and give it again after it")
+
+
+def refuse_lost(geometry, working, records, lines, points):
+    """Refuse an edit that takes an edge or point with a tag, group or member away from the cut plates and their openings.
+
+    It can still be there as a line or corner of the sketch, which is no part of a plate any more.  A point that is on several lines
+    needs the same answer from all of them, also where the sketch says where its corner is now.
+    """
+    def beside(model, ref):
+        edges = (ref.id,) if ref.kind == "edge" else model.edges_using_vertex(ref.id)
+        return any(model.faces_using_edge(edge) or any(map(_is_mark, model.tags.get(EntityRef("edge", edge), ()))) for edge in edges)
+    around = {ref.id for line in lines for ref in line.first.refs}
+    marks = {_own_mark(record) for record in records if record.kind == CUT}
+    around |= {ref.id for ref, tags in geometry.tags.items() if ref.kind == "edge" and marks.intersection(tags)}
     for record in records:
         for face in (item.id for ref in record.outputs.values() for item in geometry.resolve_ref(ref)) if record.kind == CUT else ():
             around |= {use.edge for loop in (geometry.faces[face].loop, *geometry.faces[face].holes) for use in loop}
     refs = {EntityRef("edge", edge) for edge in around} | {EntityRef("vertex", vertex) for edge in around for vertex in (
         geometry.edges[edge].start, geometry.edges[edge].end)}
-    for ref in sorted(refs, key=lambda ref: (ref.kind, ref.id)):
-        names = [f"tag {tag!r}" for tag in sorted(geometry.tags.get(ref, ())) if not _is_mark(tag)]
-        names += [f"group {name!r}" for name, members in geometry.groups.items() if ref in members]
-        if names and not working.resolve_ref(ref):
-            raise GeometryError(f"it is not certain what {names[0]} is on after the edit: "
-                                f"{'point' if ref.kind == 'vertex' else ref.kind} {ref.id} is not there any more; take it away before the edit")
+    for what, on in sorted(_things(geometry).items()):
+        for ref in sorted(on & refs, key=lambda ref: (ref.kind, ref.id)):
+            made = working.resolve_ref(ref)
+            sure = ref not in points or points[ref] is not None and working.resolve_ref(points[ref]) == made
+            if beside(geometry, ref) and not (made and sure and all(beside(working, new) for new in made)):
+                raise GeometryError(f"it is not certain what {what} is on after the edit: {'point' if ref.kind == 'vertex' else ref.kind} "
+                                    f"{ref.id} is not there any more, or can be one of several; take it away before the edit")
 
 
 def _covering(old_model, olds, new_model, output):

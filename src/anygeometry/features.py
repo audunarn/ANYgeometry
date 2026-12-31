@@ -1342,18 +1342,19 @@ class FeatureHistory:
                 if not str(name).strip():
                     raise ValueError("a feature name cannot be empty")
                 record.name = str(name)
+            from ._cut_lineage import CUT, MADE_OF, MARK, PIECES, current_inputs, remember_outline
+            made_of = remember_outline(record)
             if parameters is not None:
-                from ._cut_lineage import CUT, MARK, PIECES
-                kept = {key: record.parameters[key] for key in (PIECES, MARK) if record.kind == CUT and key in record.parameters}
+                kept = {key: record.parameters[key] for key in (PIECES, MARK, MADE_OF) if record.kind == CUT and key in record.parameters}
                 record.parameters = deepcopy(kept | dict(parameters))
             if inputs is not None:
-                from ._cut_lineage import current_inputs
                 record.inputs = current_inputs(self._records, {
                     str(port): tuple(references)
                     for port, references in inputs.items()
                 })
             if dependencies is not None:
                 record.dependencies = tuple(int(item) for item in dependencies)
+            remember_outline(record, made_of)
             after = (
                 record.name,
                 record.parameters,
@@ -2101,7 +2102,7 @@ class FeatureHistory:
         working_history = working.replacement_history()
         from ._cut_lineage import cut_lineage, move_owners, refuse_lost, refuse_uncertain
         try:
-            leads, _, lines = cut_lineage(self._records, new_by_id, geometry, working)
+            leads, _, lines, points = cut_lineage(self._records, new_by_id, geometry, working)
             refuse_uncertain(geometry, leads, lines)
             edge_directions.update((old, True) for line in lines for old in line.turned() if old in leads)
             for (feature_id, key), old_items in previous_outputs.items():
@@ -2241,7 +2242,7 @@ class FeatureHistory:
                 remove_exact(retire_old)
                 working.record_replacements_atomic((*discarded_roles.items(),*pending_transitions))
                 if leads:
-                    refuse_lost(geometry, working, self._records)
+                    refuse_lost(geometry, working, self._records, lines, points)
         except GeometryError as error:
             return RegenerationReport(
                 False,
@@ -2557,9 +2558,9 @@ class FeatureHistory:
         # to the same old terminal entity.  Iterate in history order and let
         # the latest producer own that transition; otherwise an upstream
         # aggregate output could conflict with the child's more precise slot.
-        from ._cut_lineage import cut_lineage
+        from ._cut_lineage import cut_lineage, refuse_not_as_it_was
         try:
-            leads, superseded, _ = cut_lineage(
+            leads, superseded, *_ = cut_lineage(
                 self._records, new_by_id, geometry, working,
                 [EntityRef(kind, int(item["id"])) for kind, name in (("edge", "edges"), ("face", "faces"))
                  for item in baseline.get(name, ())])
@@ -2606,6 +2607,7 @@ class FeatureHistory:
         historical = [item for item in previous_history.items() if item[0] not in superseded]
         try:
             working.record_replacements_atomic((*historical, *transitions))
+            refuse_not_as_it_was(geometry, working, self._records, new_by_id)
         except GeometryError as error:
             return RegenerationReport(
                 False,
