@@ -15,6 +15,8 @@ All notable user-visible changes to ANYgeometry are documented here.
     larger; the note says which. From a vertex to a cylinder or cone face bounded by circles about its axis and straight generators the
     distance is calculated on the surface itself, not from samples, but it is not claimed to be exact; so is the normal of such a face, and
     that of a flat face with a display map on the same plane.
+  - A face without a stored surface is measured where its own edges put it, whatever display map it has: a flat face shown on a map 2e-7 off
+    it measured that map. Where a stored surface that is not a plane has a display map, the note says that the point can be on that map.
   - A normal has the point it is taken at as its witness (none before). It is taken at the `(u, v)` middle as before where that is on the face, and
     otherwise at another point of the face. On cylinders and cones the calculated normal differs from the old one by up to about 3e-6, the error of the
     difference it was read by. It is the normal of the stored surface; where a display map differs from that, it is marked approximate or refused.

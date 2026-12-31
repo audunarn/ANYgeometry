@@ -50,6 +50,7 @@ import numpy as np
 
 from .errors import GeometryError
 from .nurbs_intersection_faces import require_not_curve_trimmed
+from .nurbs_sweep_chart import has_sweep_chart
 from .surfaces import Cone, CoonsSurface, Cylinder, Plane, RuledSurface
 
 _EPS = float(np.finfo(float).eps)
@@ -57,6 +58,7 @@ _BUDGET = 60_000        # pairs of pieces one search may look at
 _DIRECTION = 1e-6       # radians a normal may be off
 _SMALLEST = 1e-30       # the least tolerance: they must not underflow either
 _LARGEST = 1e50         # fourth powers of lengths are formed
+_OWN = 16               # points each way where a face's own map is asked for its normal
 _CUTS = 9               # pieces an arc is first split into: at most 40 degrees each
 
 
@@ -524,13 +526,15 @@ def _turning(arc, direction):
     return [0.0, 1.0] + [t for t in (arc.station(phase), arc.station(phase + math.pi)) if t is not None]
 
 
-def flat_shape(face):
-    """The stored surface a flat face must agree with, or ``None`` where its edges are all there is."""
+def stored_shape(face):
+    """The stored surface of a face, or ``None`` where its edges are all there is.
 
-    for shape in (face.surface, face.parameterization):
-        if shape is not None and not (isinstance(shape, CoonsSurface) and not shape.has_boundaries):
-            return shape
-    return None
+    A display map is not one: it says how the face is shown, not where it is. Only a declared exact sweep keeps its
+    surface there.
+    """
+
+    shape = face.parameterization if has_sweep_chart(face) else face.surface
+    return None if isinstance(shape, CoonsSurface) and not shape.has_boundaries else shape
 
 
 def _shape_points(face_id, shape):
@@ -573,9 +577,7 @@ def exact_region(geometry, face_id, curves, e, pad):
         except NotExact as reason:
             raise NotExact(f"face {face_id} is on a {type(face.surface).__name__} and {reason}") from None
     points = np.asarray(points)
-    shape = flat_shape(face)
-    if isinstance(shape, Plane) and shape is not face.surface:
-        shape = None                # the edges are the face, not a plane it is only shown on
+    shape = stored_shape(face)
     if isinstance(shape, Plane):
         first, second = (np.asarray(item, dtype=float) for item in (shape.u_vector, shape.v_vector))
         first, second = first / np.linalg.norm(first), second / np.linalg.norm(second)
@@ -770,6 +772,31 @@ def _between_rings(region):
     return [point for _width, point in found[:24]]
 
 
+def _on_own_map(geometry, face_id, region, normal):
+    """Points inside a flat face without a stored surface at which its own map, built from its edges, has this normal.
+
+    The edges lie in the plane to rounding only. Where the map is squeezed together the rounding shows as a slope, which can be
+    anywhere: so the map is asked at each point itself, the ``(u, v)`` middle first and then the points farthest from the edges.
+    """
+
+    def points(stations):
+        found = []
+        for u, v in stations:
+            point, du, dv = geometry._topology_face_point_and_derivatives(face_id, u, v)  # noqa: SLF001
+            own = np.cross(du, dv)
+            length = float(np.linalg.norm(own))
+            if length > 0.0 and float(np.linalg.norm(np.cross(own / length, normal))) <= _DIRECTION:
+                foot, _height = region.foot(point)
+                if region.inside(foot):
+                    found.append((region.clearance(foot), foot, point))
+        found.sort(key=lambda item: -item[0])
+        return [item[1:] for item in found]
+
+    yield from points(((0.5, 0.5),))
+    steps = (np.arange(_OWN) + 0.5) / _OWN
+    yield from points((float(u), float(v)) for u in steps for v in steps)
+
+
 def _same_surface(stored, shown, near) -> bool:
     """Whether a plane, cylinder or cone for display runs along the stored one: to ``near``, and to 1e-6 in direction.
 
@@ -827,7 +854,8 @@ def exact_normal(geometry, face_id):
 
     For a face without a stored surface or on a plane, cylinder or cone, not for
     one with a ruled, Coons or NURBS map that is as good as flat, nor for one whose
-    display map is not its stored surface. The sign is that of ``du x dv`` at the
+    display map is not its stored surface. Where no surface is stored the normal
+    is checked against the face's own map at the point returned. The sign is that of ``du x dv`` at the
     face's ``(u, v)`` middle, and so is the value where the middle is on the face.
     The direction is right to 1e-6.
     """
@@ -868,10 +896,6 @@ def exact_normal(geometry, face_id):
         raise NotExact(f"the (u, v) map of face {face_id} does not follow its surface")
     sign = math.copysign(1.0, turned)
     true = sign * outward
-    if bare:                    # its own map must agree: one that is squeezed together shows the rounding as a slope
-        own = np.asarray(geometry.face_normal_many(face_id, ((0.5, 0.5),)), dtype=float)[0]
-        if not float(np.linalg.norm(own - true)) <= _DIRECTION:
-            raise NotExact(f"the (u, v) map of face {face_id} does not follow the plane of its edges")
     try:                        # the model's own normal is kept, bit for bit, where it is right
         shown = np.asarray(geometry.face_normal(face_id, 0.5, 0.5), dtype=float)
     except GeometryError:
@@ -882,16 +906,17 @@ def exact_normal(geometry, face_id):
         shortest = min(curve.r * abs(curve.sweep) if isinstance(curve, Arc) else float(np.linalg.norm(curve.b - curve.a))
                        for curve in region.uses)
 
-        def level(point):
-            return 8.0 * region.slack <= _DIRECTION * min(region.clearance(point), shortest)
-    else:
-        def level(_point):
-            return True
-
-    if height <= 0.125 * tol and region.inside(foot) and level(foot):
+        try:
+            for foot, point in _on_own_map(geometry, face_id, region, true):
+                if 8.0 * region.slack <= _DIRECTION * min(region.clearance(foot), shortest):
+                    return (true, (point if float(np.linalg.norm(point - foot)) <= pad else foot)), doubt
+        except GeometryError as reason:
+            raise NotExact(f"face {face_id} has no map of its own to read a slope from ({reason})") from None
+        raise NotExact(f"no point of face {face_id} could be proved to be inside it and level with its edges")
+    if height <= 0.125 * tol and region.inside(foot):
         return (true, (middle if height <= pad else foot)), doubt
     for point in _between_crossings(region) if flat else _between_rings(region):
-        if regular(point) and region.inside(point) and level(point):
+        if regular(point) and region.inside(point):
             return ((true if flat else sign * region.outward(point)), point), doubt
     raise NotExact(f"no point of face {face_id} could be proved to be inside it")
 

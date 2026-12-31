@@ -19,11 +19,13 @@ from anygeometry.entities import OrientedEdge
 from anygeometry.exact_curves import EllipticArc
 from anygeometry.extrusions import BezierDirectrix
 from anygeometry.generators import cylinder as cylinder_shell
-from anygeometry.nurbs import NurbsCurve
+from anygeometry.nurbs import NurbsCurve, NurbsSurface
 from anygeometry.operations import punch_hole, trim_face
 from anygeometry.quadric_supports import charts_support
-from anygeometry.surfaces import Cone, Cylinder, ExtrudedSurface, RuledSurface
+from anygeometry.surfaces import Cone, CoonsSurface, Cylinder, ExtrudedSurface, RuledSurface
 
+from _curve_face_cases import Builder, SHEET2
+from test_nurbs_curve_faces import circle_loop
 from test_nurbs_section_faces import bow_below_deck, bow_surface, with_hole
 
 XY = Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.))
@@ -1258,3 +1260,111 @@ def test_stepped_plates_agree_with_the_boxes_they_are_made_of(frame):
     for k, (face, boxes) in enumerate(plates):
         for other, others in plates[k + 1:k + 5] + dots:
             made.check(other, face, min(_gap(p, q) for p in boxes for q in others))
+
+
+# ------------------------------------------------------------------ display maps of a face without a stored surface (review round 11)
+
+
+_SQUARE = ((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0))
+
+
+def _bare_square(corner=0.):
+    model = GeometryModel()
+    ids = model.add_points([(x, y, corner if x == y == 1 else 0.) for x, y, _z in _SQUARE])
+    return model, EntityRef("face", model.add_face([model.add_line(a, b) for a, b in zip(ids, ids[1:] + ids[:1])]))
+
+
+def _raised(h):
+    """Its sides leave those of the unit square by ``h`` in the middle."""
+
+    return {
+        "ruled": RuledSurface(((0, 0, 0), (.5, 0, h), (1, 0, 0)), ((0, 1, 0), (.5, 1, h), (1, 1, 0))),
+        "coons": CoonsSurface(((0, 0, 0), (.5, 0, h), (1, 0, 0)), ((1, 0, 0), (1, 1, 0)),
+                              ((0, 1, 0), (.5, 1, h), (1, 1, 0)), ((0, 0, 0), (0, 1, 0))),
+        "nurbs": NurbsSurface(1, 1, (0, 0, .5, 1, 1), (0, 0, 1, 1),
+                              tuple(((x, 0, z), (x, 1, z)) for x, z in ((0, 0), (.5, h), (1, 0)))),
+        "plane": Plane((0, 0, h), (1, 0, 0), (0, 1, 0)),
+    }
+
+
+@pytest.mark.parametrize("kind", ["ruled", "coons", "nurbs", "plane"])
+@pytest.mark.parametrize("h", [2e-7, 1e-3, .3])
+def test_a_flat_face_is_not_where_its_display_map_is(kind, h):
+    """0 instead of 2e-7 and a witness that much off the face: the edges are the face where no surface is stored."""
+
+    model, face = _bare_square()
+    model.set_face_parameterization(face.id, _raised(h)[kind])
+    vertex = EntityRef("vertex", model.add_point(.5, .5, h))
+    made = measure(model, (vertex, face))
+    assert made.accuracy == "exact" and made.note == ""
+    assert made.value == pytest.approx(h, abs=1e-15) and made.witnesses[1] == pytest.approx((.5, .5, 0.), abs=1e-15)
+    bow = EntityRef("edge", model.add_spline(vertex.id, [model.add_point(.6, .6, 1)], model.add_point(.7, .5, 1)))
+    made = measure(model, (bow, face))                  # sampled: the same face
+    assert made.accuracy == "approximate" and made.value == pytest.approx(h, abs=1e-9)
+    assert abs(made.witnesses[1][2]) <= 1e-15
+
+
+@pytest.mark.parametrize("rise", [1e-6, 1e-3, .5])
+@pytest.mark.parametrize("kind", ["ruled", "coons", "nurbs", "plane"])
+def test_a_display_map_does_not_flatten_a_warped_face(kind, rise):
+    """2.2e-10 instead of 6.25e-8: the face is z = rise * x * y, whatever it is shown on."""
+
+    model, face = _bare_square(rise)
+    below = EntityRef("vertex", model.add_point(.25, .25, 0))
+    true = measure(model, (below, face))
+    x, y, z = true.witnesses[1]
+    assert true.value == pytest.approx(rise / 16, rel=.02) and z == pytest.approx(rise * x * y, abs=1e-12)
+    normal = measure(model, face, quantity="normal")
+    model.set_face_parameterization(face.id, _raised(0.)[kind])
+    made = measure(model, (below, face))
+    assert made.accuracy == "approximate" and made.value == pytest.approx(true.value, abs=1e-12)
+    x, y, z = made.witnesses[1]
+    assert z == pytest.approx(rise * x * y, abs=1e-12)
+    made = measure(model, face, quantity="normal")
+    assert made.accuracy == "approximate"
+    (x, y, z), slope = made.witnesses[0], np.array((-rise * made.witnesses[0][1], -rise * made.witnesses[0][0], 1.))
+    assert z == pytest.approx(rise * x * y, abs=1e-12)
+    np.testing.assert_allclose(made.value, slope / np.linalg.norm(slope), atol=1e-9)
+    np.testing.assert_allclose(made.value, normal.value, atol=1e-9)
+    assert model.faces[face.id].parameterization is not None         # the model is as it was
+
+
+def test_the_distance_to_a_flat_face_is_exact_whatever_it_is_shown_on():
+    """The stored plane and the edges are the face; only the normal is not claimed to be exact with a display map."""
+
+    for shown in (XY, Plane((0, 0, 1e-5), (1, 0, 0), (0, 1, 0)), Plane((0, 0, 0), (0, 1, 0), (1, 0, 0))):
+        model = GeometryModel()
+        ids = model.add_points(_SQUARE)
+        face = EntityRef("face", model.add_face([model.add_line(a, b) for a, b in zip(ids, ids[1:] + ids[:1])], surface=XY))
+        model.set_face_parameterization(face.id, shown)
+        made = measure(model, (EntityRef("vertex", model.add_point(.5, .5, 1)), face))
+        assert (made.accuracy, made.note) == ("exact", "") and made.value == 1. and made.witnesses[1] == (.5, .5, 0.)
+
+
+def test_a_hole_cut_by_one_closed_intersection_curve_is_a_hole():
+    """The one form of a face trimmed by such curves that keeps its answers: approximate, and nothing in the hole."""
+
+    b = Builder(SHEET2)
+    hole = [b.curve(s, p, q) for s, p, q, _ in circle_loop()]
+    face = EntityRef("face", b.face(b.loop((0, 0), (1, 0), (1, 1), (0, 1)), hole))
+    rim = np.vstack([b.model.sample_edge(edge, np.linspace(0, 1, 2001)) for edge, _forward in hole])
+    middle = rim.mean(axis=0)
+    for up in (0., 1.):
+        vertex = EntityRef("vertex", b.model.add_point(*(middle + (.05, 0, up))))
+        made = measure(b.model, (vertex, face))
+        assert made.accuracy == "approximate" and "sampled" in made.note
+        assert made.value == pytest.approx(np.linalg.norm(rim - middle - (.05, 0, up), axis=1).min(), abs=1e-6)
+    made = measure(b.model, face, quantity="normal")
+    (point,) = made.witnesses
+    assert made.accuracy == "approximate" and np.linalg.norm(rim - point, axis=1).min() > .01
+    assert not (np.all(np.array(point[:2]) > rim.min(axis=0)[:2]) and np.all(np.array(point[:2]) < rim.max(axis=0)[:2]))
+
+
+def test_the_note_says_that_the_points_are_on_the_display_map():
+    model = GeometryModel()
+    face = _quarter_shell(model)
+    edge = EntityRef("edge", model.add_line(model.add_point(1.05, 0, .5), model.add_point(2, 2, .5)))
+    assert "display map" not in measure(model, (edge, face)).note
+    model.set_face_parameterization(face.id, Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 1., 0, Q))
+    made = measure(model, (edge, face))
+    assert made.accuracy == "approximate" and f"on the display map of face {face.id}" in made.note

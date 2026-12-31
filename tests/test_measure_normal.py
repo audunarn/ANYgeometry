@@ -15,11 +15,11 @@ from anygeometry import EntityRef, GeometryError, GeometryModel, TolerancePolicy
 from anygeometry.entities import OrientedEdge
 from anygeometry.exact_curves import EllipticArc
 from anygeometry.extrusions import BezierDirectrix
-from anygeometry.operations import punch_hole
+from anygeometry.operations import punch_hole, trim_face
 from anygeometry.nurbs import NurbsCurve, NurbsSurface
-from anygeometry.surfaces import Cone, Cylinder, ExtrudedSurface, Plane, RuledSurface
+from anygeometry.surfaces import Cone, CoonsSurface, Cylinder, ExtrudedSurface, Plane, RuledSurface
 
-from test_measure_distance import (FRAMES, H, L_SHAPE, Q, RECTANGLE, _Built, _bow, _calculated, _cylinder_face, _quarter, _quarter_shell, _skew_cylinder,
+from test_measure_distance import (FRAMES, frame, H, L_SHAPE, Q, RECTANGLE, _Built, _bow, _calculated, _cylinder_face, _quarter, _quarter_shell, _skew_cylinder,
                                    _tube, _warped)
 from test_nurbs_section_faces import bow_below_deck, with_hole
 
@@ -302,12 +302,13 @@ def test_a_stored_map_that_is_as_good_as_flat_leaves_no_exact_normal():
             1, 2, (0, 0, .5 - .1 * min(1., 10 * step), .5 + .1 * min(1., 10 * step), 1, 1), (0, 0, 0, 1, 1, 1),
             tuple(((x, 0, 0), (x, .5, z), (x, 1, 0)) for x, z in zip(xs, zs))))
         made = measure(model, face, quantity="normal")
-        assert made.accuracy == "approximate" and "as good as flat" in made.note
+        assert made.accuracy == "approximate" and "display map with a normal that can vary" in made.note
         assert np.linalg.norm(made.value) == pytest.approx(1.) and made.value[2] > .99
     model = GeometryModel()
     sides = [tuple((x, y, z) for x, z in zip((0, .5 - 1e-6, .5, .75, 1), (0, 2e-11, 0, 0, 0))) for y in (0, 1)]
     face = EntityRef("face", _unit_square(model, RuledSurface(*sides)))
-    assert measure(model, face, quantity="normal").accuracy == "approximate"
+    made = measure(model, face, quantity="normal")
+    assert made.accuracy == "approximate" and "as good as flat" in made.note
 
 
 def test_the_exact_normal_agrees_with_the_display_map():
@@ -605,3 +606,38 @@ def test_other_quantities_state_no_accuracy():
     for reference, quantity in ((face, "area"), (face, "centroid"), (face, "perimeter"), (edge, "length")):
         result = measure(made.model, reference, quantity=quantity)
         assert result.accuracy is None and result.note == ""
+
+
+@pytest.mark.parametrize("dz, how", [(6e-10, "approximate"), (0., "exact")])
+def test_the_normal_is_checked_at_the_point_it_is_given_at(dz, how):
+    """7.5e-6 rad off: a hole at the middle, where the slope was looked at, and a steeper strip beside it."""
+
+    model = GeometryModel()
+
+    def loop(points):
+        ids = model.add_points(points)
+        return [OrientedEdge(model.add_line(a, b), True) for a, b in zip(ids, ids[1:] + ids[:1])]
+
+    a, y, dx = .592923, 1e5, 8e-5
+    low = [(0, y, 0), (.2, y - 1, 0), (a - dx / 2, y - .4, 0), (a + dx / 2, y + .4, dz), (1, y, dz)]
+    face = model.add_face_from_loop(loop(low + [(x, b + 3, z) for x, b, z in reversed(low)]), corners=(0, 4, 5, 9))
+    x, b, z = model.face_point(face, .5, .5)
+    trim_face(model, face, [loop([(x - .06, b - .06, z), (x - .06, b + .06, z), (x + .06, b + .06, z), (x + .06, b - .06, z)])])
+    made = measure(model, EntityRef("face", face), quantity="normal")
+    (x, b, _z) = made.witnesses[0]
+    slope = dz / dx if a - dx / 2 < x < a + dx / 2 else 0.
+    off = np.linalg.norm(np.cross(made.value, np.array((-slope, 0, 1)) / math.hypot(slope, 1)))
+    assert off <= 1e-6 or made.accuracy == "approximate"
+    if how == "exact":
+        assert made.accuracy == "exact" and made.value == (0., 0., 1.)
+
+
+@pytest.mark.parametrize("outline, hole", [(L_SHAPE, None), (RECTANGLE, [(1.5, 1, 0), (2.5, 1, 0), (2.5, 2, 0), (1.5, 2, 0)]),
+                                           ([(0, 0, 0), (9, 0, 0), (9, 5, 0), (8, 5, 0), (8, 1, 0), (1, 1, 0), (1, 5, 0), (0, 5, 0)], None)])
+def test_an_ordinary_face_without_a_stored_surface_keeps_its_exact_normal(outline, hole, frame):
+    made = _Built(frame)
+    face = made.plate(outline, surface=None) if hole is None else made.plate(outline, [hole], surface=None)
+    if type(made.model.faces[face.id].surface) is Plane:
+        made.model._put_entity("face", replace(made.model.faces[face.id], surface=CoonsSurface()))  # noqa: SLF001
+    value, _point = _normal(made.model, face)
+    assert abs(float(value @ made.turn[:, 2])) == pytest.approx(1., abs=1e-12)

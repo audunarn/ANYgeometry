@@ -17,6 +17,10 @@ Several of the nearest samples are refined by samples around them, ever closer, 
 gap between smooth entities comes out far better than the first grid. The
 caller gives the two in one order, whichever way they were asked for.
 
+A face without a stored surface is where its own edges put it, whatever display
+map it has: that is taken away, in a copy of the model, before the face is
+sampled. The points of a face with a stored surface are evaluated by its display map.
+
 A face whose sampled trim does not run along its edges, or holds no point, or
 whose display map leaves its stored surface, and an intersection curve that
 leaves the two surfaces it is the cut of, are
@@ -31,7 +35,7 @@ import numpy as np
 from .curves import Arc, LineRange, Spline, Straight
 from .errors import GeometryError
 from .exact_curves import EllipticArc
-from .measure_exact import NotExact, _shape_points, flat_shape
+from .measure_exact import NotExact, _shape_points, stored_shape
 from .nurbs import NurbsCurve
 from .rational_conic_span import RationalConicSpan
 from .nurbs_intersection_faces import require_not_curve_trimmed
@@ -114,6 +118,7 @@ class _Inside:
     """The inside of a face, in its own ``(u, v)`` coordinates."""
 
     surface, limit = None, 0.0      # the stored surface, where a display map stands in for it
+    shown = None                    # the model with the face's display map, where that was taken away
 
     def __init__(self, geometry, face_id):
         self.geometry, self.face_id = geometry, face_id
@@ -212,9 +217,21 @@ class _Inside:
         if not abs(float(np.linalg.norm(shown)) - 1.0) <= 1e-9:
             raise GeometryError(f"the numbers of face {self.face_id} are too large or too small to compute a normal with")
         if self.surface is None:
-            return shown
+            return self._facing(shown)
         self.confirm(at)
         return self._towards(shown, _surface_normal(self.surface, self.points(at[None]), self.limit))
+
+    def _facing(self, normal):
+        """Also without its display map a face has the side the model shows."""
+
+        if self.shown is None:
+            return normal
+        own, shown = (np.asarray(model.face_normal_many(self.face_id, ((0.5, 0.5),)), dtype=float)[0]
+                      for model in (self.geometry, self.shown))
+        turned = float(own @ shown)
+        if not abs(turned) >= 0.5:
+            raise GeometryError(f"the display map of face {self.face_id} does not follow its surface")
+        return np.copysign(1.0, turned) * normal
 
     def _towards(self, shown, true):
         """A display map can lie on a surface and still not run along it."""
@@ -264,7 +281,7 @@ def _in_plane(geometry, face_id):
 
     face = geometry.faces[face_id]
     require_not_curve_trimmed(geometry, face, "a measurement")
-    shape = flat_shape(face)
+    shape = stored_shape(face)
     coarse, loops = [], []
     for loop in (face.loop, *face.holes):
         lines = []
@@ -278,13 +295,9 @@ def _in_plane(geometry, face_id):
     every = np.vstack(loops)
     origin = every.mean(axis=0)
     size = float(np.linalg.norm(np.ptp(every, axis=0)))
-    if not isinstance(shape, Plane) or shape is not face.surface:       # the edges are the face
+    if not isinstance(shape, Plane):
         axes = np.linalg.svd(every - origin, full_matrices=False)[2]
         off = float(np.max(np.abs((every - origin) @ axes[2])))
-        if isinstance(shape, Plane):    # a plane it is only shown on says nothing of where the face is
-            if not off <= _FLAT * size:
-                raise GeometryError(f"face {face_id} has no stored surface, and its edges do not lie on the plane it is shown on")
-            return _InPlane(geometry, face_id, origin, axes[:2], size, coarse, loops), True
         if shape is not None:           # as good as flat, or not at all
             try:
                 hull, factor = _shape_points(face_id, shape)
@@ -402,8 +415,13 @@ def _face_parts(geometry, face_id):
     plane = _in_plane(geometry, face_id)
     if plane is not None and plane[1]:
         return [plane[0], *edges]
+    shown = geometry
+    if face.parameterization is not None and stored_shape(face) is None:
+        geometry = geometry.clone(include_features=False)       # the edges are the face: without the map it is only shown on
+        geometry.set_face_parameterization(face_id, None)
     try:
         inside = _Inside(geometry, face_id)
+        inside.shown = shown
         inside.require_loops_on([edge.sample()[1] for edge in edges])
         inside.require_map_on_surface()
     except GeometryError:
@@ -511,12 +529,28 @@ def sampled_note(geometry, first, second):
     for reference in dict.fromkeys((first, second)):
         if reference.kind == "face":
             doubts.append(f"the point on face {reference.id} is inside its trim only as far as the trim was sampled")
+            doubts += _shown_on(geometry, reference.id)
         elif reference.kind == "edge" and not isinstance(geometry.edges[reference.id].curve, _DEFINED):
             doubts.append(f"the point on edge {reference.id} is on it only as well as its curve can be evaluated")
     known = "this is the distance between the nearest sampled points"
     if doubts:
         return "; ".join((known, *doubts, "the real distance can be smaller or larger"))
     return f"{known}; both are on the entities, the real distance can be smaller"
+
+
+def normal_note(geometry, face_id):
+    return "; ".join(("the point it is taken at is inside the trim only as far as the trim was sampled", *_shown_on(geometry, face_id)))
+
+
+def _shown_on(geometry, face_id):
+    """Where a stored surface has a display map of its own, the points inside the face are evaluated by that."""
+
+    face = geometry.faces[face_id]
+    stored = stored_shape(face)
+    if face.parameterization is None or face.parameterization is stored or stored is None or isinstance(stored, Plane):
+        return []
+    return [f"it can be on the display map of face {face_id}, which was only found to be within a millionth of the face's size "
+            "from its surface"]
 
 
 class _Pair:
@@ -563,4 +597,4 @@ def _deepest(inside):
     return uv[int(np.argmax(np.linalg.norm(offset - t[..., None] * step, axis=2).min(axis=1)))]
 
 
-__all__ = ["sampled_distance", "sampled_normal", "sampled_note"]
+__all__ = ["normal_note", "sampled_distance", "sampled_normal", "sampled_note"]

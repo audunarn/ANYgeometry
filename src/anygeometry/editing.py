@@ -17,7 +17,7 @@ from .entities import EntityRef, OrientedEdge
 from .errors import GeometryError
 from .face_measures import face_area_centroid
 from .measure_exact import NotExact, exact_distance, exact_normal
-from .measure_sampled import sampled_distance, sampled_normal, sampled_note
+from .measure_sampled import normal_note, sampled_distance, sampled_normal, sampled_note
 from .identity import EntityHandle, EntityKey, validate_local_id
 from .model import GeometryModel
 from .operations import transform
@@ -1238,7 +1238,7 @@ def _distance(geometry: GeometryModel, first: EntityRef, second: EntityRef) -> M
 def _normal(geometry: GeometryModel, face_id: int) -> Measurement:
     (value, point), accuracy, note = _exact_or_sampled(
         lambda: exact_normal(geometry, face_id), lambda: sampled_normal(geometry, face_id),
-        "the point it is taken at is inside the trim only as far as the trim was sampled", f"the normal of face {face_id}")
+        normal_note(geometry, face_id), f"the normal of face {face_id}")
     return Measurement("normal", tuple(float(item) for item in value), "1",
                        (tuple(float(item) for item in point),), accuracy, note)
 
