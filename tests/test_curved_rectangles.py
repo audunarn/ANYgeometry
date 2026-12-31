@@ -1,5 +1,6 @@
 """Fields on one cylinder with two straight sides along the axis and two arcs across it (``anygeometry.plate_fields``)."""
 from dataclasses import replace
+from fractions import Fraction
 import math
 
 import numpy as np
@@ -328,9 +329,26 @@ def test_where_a_conic_span_begins_says_nothing(a, b):
         turn = 2 * math.atan2(b, 1) - 2 * math.atan2(a, 1) if max(a, b) < 1e300 else (math.pi if b > a else 2 * math.atan(b) - math.pi); assert found == pytest.approx(turn if ends[1] else -turn, abs=1e-10)
 
 
+@pytest.mark.parametrize("stored", ["ellipse", "conic"])
+@pytest.mark.parametrize("bow, one", [(9.8, True), (10.4, False)])
+def test_the_bow_of_an_arc_far_along_the_axis_is_not_rounded(stored, bow, one):
+    """Review: at 2**22 m a place has steps of 9e-10 m, and the tolerance of 9.4e-9 m is between a bow of 10 and one of 11 of these."""
+    unit, far = Fraction(1, 2**30), 2**22; model = GeometryModel(tolerance=replace(GeometryModel().tolerance, length=float(161 * unit / 160)))
+    shell = Shell(((0, 0, far), (0, 0, 1), (1, 0, 0)), model=model); low, high = 2 * math.atan(1 / 3), 2 * math.atan(3); out = Fraction(str(bow))
+    for z in (0., HIGH):
+        middle, rise = far + int(z) - unit * out * 3 / 2, unit * out * 5 / 2              # so high as its ends and out above them
+        curve = RationalConicSpan((0, 0, middle), (6, 0, 0), (0, 6, rise), (Fraction(1, 3), 3)) if stored == "conic" else ag.EllipticArc(
+            (0., 0., float(middle)), (6., 0., 0.), (0., 6., float(rise)), low, high - low)
+        ends = [model.add_point(*map(float, curve.exact_point(at) if stored == "conic" else curve.evaluate(float(at)))) for at in (0, 1)]
+        for angle, end in zip((low, high), ends):
+            shell.known[round(angle, 12), z] = end
+        shell.edges[frozenset(ends)] = model.add_curve(*ends, curve)
+    shell.panel(low, high); field, = fields(model).fields; assert (field.shape == "curved rectangle") == one
+
+
 @pytest.mark.parametrize("u, v, domain", [
     ((6, 0, 10**308), (0, 6, 10**308), (0, 1)), ((6, 0, 10**308), (0, 6, 10**308), (1, 0)), ((-6, 0, 10**308), (0, 6, -10**308), (10**9, 1)),
-    ((6, 0, 10**308), (0, 6, 10**308), (0, 10**9)), ((10**308, 0, 0), (0, 10**308, 0), (.5, 2)), ((10**400, 0, 0), (0, 6, 0), (0, 1))])
+    ((6, 0, 10**308), (0, 6, 10**308), (0, 10**9)), ((10**400, 0, 0), (0, 6, 0), (0, 1))])
 def test_a_conic_span_with_places_too_large_for_a_number_is_no_arc(u, v, domain):
     """Review: its points can be numbers, but not the control point between them."""
     shell = Shell(); shell.panel(); plate, = fields(shell.model).plates; line = replace(plate.lines[0], points=((6., 0., 0.), (0., 6., 0.)))

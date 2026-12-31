@@ -1355,6 +1355,10 @@ def _around(line, curves, axes, plate):
         if any(abs(math.hypot(*at) - own.radius) > tolerance for at in (one, two, [a + part * b for a, b in zip(one, step)])):
             return None
         return math.atan2(_dot(_cross(one, two), axes[2]), _dot(one, two))
+    if not isinstance(curve, (EllipticArc, RationalConicSpan, NurbsCurve, BezierPath)):
+        return None
+    centre = np.array(start) - own._radial(start)
+    beside = lambda place: tuple((np.array(place) - centre).tolist())       # far away a place has fewer digits than its step from the axis
     if isinstance(curve, RationalConicSpan):        # exact: the spline that it is
         a, b = curve.domain
         parts = [(a, 1), (1, b)] if min(a, b) < 1 < max(a, b) else [(a, b)]
@@ -1366,18 +1370,17 @@ def _around(line, curves, axes, plate):
             found = replace(curve, radial=tuple(-x for x in curve.radial) if turned else curve.radial, domain=(a, b))._bezier_controls(0, 1)
             skip = min(1, len(controls))            # the two have their common point once
             try:
-                controls += [tuple(map(float, point)) for point in found[skip:]]
+                controls += [tuple(float(x - Fraction(c)) for x, c in zip(point, centre.tolist())) for point in found[skip:]]
             except OverflowError:                   # a place too far away for a number, also of a control point alone
                 return None
             weights += list(map(float, (1 + a * a, 1 + a * b, 1 + b * b)))[skip:]
         curve = SimpleNamespace(degree=2, controls=controls, weights=weights, domain=(0., float(len(parts))),
                                 knots=(0.,) * 3 + (1.,) * (2 * len(parts) - 2) + (float(len(parts)),) * 3)
-    if not isinstance(curve, (EllipticArc, NurbsCurve, BezierPath, SimpleNamespace)):
-        return None
-    if isinstance(curve, EllipticArc):
-        u, v, begin, sweep = curve.u_vector, curve.v_vector, curve.start_angle, curve.sweep_angle
-        at = lambda turn, size=1.: [a + size * (math.cos(turn) * b + math.sin(turn) * c) for a, b, c in zip(curve.center, u, v)]
-        rises = _dot(u, own.axis), _dot(v, own.axis)
+        start, centre = beside(start), np.zeros(3)
+    elif isinstance(curve, EllipticArc):
+        u, v, begin, sweep, middle = curve.u_vector, curve.v_vector, curve.start_angle, curve.sweep_angle, beside(curve.center)
+        at = lambda turn, size=1.: [a + size * (math.cos(turn) * b + math.sin(turn) * c) for a, b, c in zip(middle, u, v)]
+        start = beside(start); rises = _dot(u, own.axis), _dot(v, own.axis)
         flat = [[a - rise * b for a, b in zip(vector, own.axis)] for vector, rise in zip((u, v), rises)]        # as seen along the axis
         wrong = math.hypot(*own._radial(curve.center)) + max(abs(math.hypot(*vector) - own.radius) for vector in flat) + abs(_dot(*flat)) / own.radius
         if max(wrong, 2 * math.hypot(*rises)) <= tolerance < own.radius / 100:       # a circle round the axis
@@ -1389,9 +1392,9 @@ def _around(line, curves, axes, plate):
             degree=2, knots=(0., 0., 0., *(float(k) for k in range(1, count) for _twice in range(2)), *(float(count),) * 3), domain=(0., count),
             controls=[at(begin + k * half, 1. / math.cos(half) if k % 2 else 1.) for k in range(2 * count + 1)],
             weights=[math.cos(half) if k % 2 else 1. for k in range(2 * count + 1)])
+        centre = np.zeros(3)
     if own.axis != axes[2]:
         axes = _frame(own.axis if _dot(own.axis, axes[2]) > 0. else tuple(-a for a in own.axis))
-    centre = np.array(start) - own._radial(start)
     return _spline_around(curve, np.array(axes), centre, own.radius, tolerance, start)
 
 
