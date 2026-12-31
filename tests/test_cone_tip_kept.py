@@ -16,6 +16,7 @@ import pytest
 
 from anygeometry import ConnectionIntent, GeometryModel, IntersectionBatchPolicy, apply_intersections, plan_intersections
 from anygeometry.arrangement_geometry import LinePath
+from anygeometry.batch_intersections import _coincident_beside_tip
 from anygeometry.curves import EllipticArc
 from anygeometry.entities import OrientedEdge
 from anygeometry.errors import GeometryError
@@ -305,6 +306,19 @@ def test_a_plate_along_the_wall_beside_the_point_is_not_answered_with_a_coarse_c
     model.add_face([model.add_line(corners[k-1], corners[k]) for k in range(4)], surface=plane)
     with pytest.raises(GeometryError, match="passes close to the apex"):
         _connect(model)
+
+
+def test_arcs_with_the_same_ends_are_one_edge_only_where_they_are_nowhere_farther_apart_than_the_tolerance():
+    """Review 7: two very flat arcs with the same ends and middle, 4e-7 m apart between them, were taken as one."""
+    def arc(centre, u, v, start=math.pi/2 - 2., sweep=4.):
+        return EllipticArc(centre, u, v, start, sweep)
+    flat = arc((0., 0., 0.), (.4, 0., 0.), (0., 1e-4, 0.))
+    assert not _coincident_beside_tip(flat, arc((-1e-6*math.cos(2.), 0., 0.), (.4, 0., 0.), (1e-6, 1e-4, 0.)), 1e-9)
+    small = arc((0., 0., 0.), (1e-6, 0., 0.), (0., 1e-6, 0.), 0., 1.)
+    turned = arc((1e-13, 0., 0.), (0., 1e-6, 0.), (1e-6, 0., 0.), math.pi/2, -1.)     # the same arc, mirrored axes, far end first
+    assert _coincident_beside_tip(small, turned, 1e-9) and _coincident_beside_tip(turned, small, 1e-9)
+    rest = arc((0., 0., 0.), (1e-6, 0., 0.), (0., 1e-6, 0.), 1., 2*math.pi - 1.)      # the other way round, same ends
+    assert not _coincident_beside_tip(small, rest, 1e-9)
 
 
 def _shallow(height):

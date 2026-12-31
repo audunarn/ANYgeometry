@@ -4342,18 +4342,21 @@ def _coincident_beside_tip(curve, other, tolerance):
     """:func:`_coincident` for a cut of a cone stored from its rim to its tip, between the same two vertices.
 
     That compares two arcs relative to their radius. An arc micrometres across is asked for more digits than a coordinate
-    has, and plate and cone got an edge each. Here the limit is the tolerance as a length. What still lies in one place
-    without being taken as one edge is refused."""
+    has, and plate and cone got an edge each. Here the limit is the tolerance as a length, all along. What still lies in one
+    place without being taken as one edge is refused."""
+    apart = math.inf
     if isinstance(curve, EllipticArc) and isinstance(other, EllipticArc):
-        size = min(float(np.linalg.norm(vector)) for vector in (curve.u_vector, curve.v_vector))
-        normal = _cross3(curve.u_vector, curve.v_vector)
-        off = abs(float(normal @ (np.asarray(other.center) - curve.center))) / float(np.linalg.norm(normal))
-        if size < 1. and off <= tolerance and _coincident(curve, other, min(tolerance / size, 1e-3)) and point_parameters(
-                curve, other.evaluate(.5), tolerance=tolerance):
-            return True
-    if _coincident(curve, other, tolerance):
+        # points at angles that differ by the turn (or mirror) that fits best are nowhere farther apart than ``apart``
+        one, two = (np.column_stack((arc.u_vector, arc.v_vector)) for arc in (curve, other))
+        left, _sizes, right = np.linalg.svd(one.T @ two)
+        middle = other.start_angle + other.sweep_angle / 2
+        across, up = left @ right @ (math.cos(middle), math.sin(middle))
+        # the same way round between the two vertices: the middle of the one lies in the sweep of the other
+        if math.copysign(1., curve.sweep_angle) * (math.atan2(up, across) - curve.start_angle) % math.tau < abs(curve.sweep_angle):
+            apart = np.linalg.norm(np.asarray(other.center) - curve.center) + np.linalg.norm(two - one @ left @ right)
+    if apart <= tolerance or _coincident(curve, other, tolerance):
         return True
-    if all(point_parameters(other, curve.evaluate(t / 8), tolerance=tolerance) for t in range(1, 8)):
+    if apart <= 4 * tolerance or all(point_parameters(other, curve.evaluate(t / 8), tolerance=tolerance) for t in range(1, 8)):
         from .quadric_supports import NEAR_APEX_REFUSAL
         raise GeometryError(NEAR_APEX_REFUSAL)
     return False
