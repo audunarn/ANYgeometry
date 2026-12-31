@@ -811,8 +811,9 @@ def _carried_margin(curve, margin, coordinates, reference, spread=0.0):
     """
     more = np.asarray(spread, dtype=float)
     if not curve._identity and np.all(np.isfinite(reference)):
-        matrix = 8 * _EPS * np.abs(np.asarray(curve.transform))                         # first the factor: no overflow
-        more = more + matrix[:3, :3] @ reference + matrix[:3, 3]
+        with np.errstate(under="ignore"):                                               # a margin that small says nothing
+            matrix = 8 * _EPS * np.abs(np.asarray(curve.transform))                     # first the factor: no overflow
+            more = more + matrix[:3, :3] @ reference + matrix[:3, 3]
     return np.where(more > 4096 * _EPS * max(1.0, float(np.max(np.abs(coordinates)))), margin + more, margin)
 
 
@@ -822,8 +823,9 @@ def _cached_bounds(curve, lower, upper):
     if lower == upper:
         point = curve.evaluate(lower)
         margin = 512 * _EPS * np.maximum(1.0, np.abs(point))
-        spread = np.abs(curve.evaluate(np.array([lower]))[0] - point)       # c/q beside a fold: an array rounds otherwise
-        reference = None if curve._identity else np.abs(curve._reference_copy().evaluate(lower))
+        with np.errstate(all="ignore"):                                     # the point itself has reported what there is
+            spread = np.abs(curve.evaluate(np.array([lower]))[0] - point)   # c/q beside a fold: an array rounds otherwise
+            reference = None if curve._identity else np.abs(curve._reference_copy().evaluate(lower))
         margin = _carried_margin(curve, margin, point, reference, spread)
         lo_a, hi_a = np.nextafter(point - margin, -np.inf), np.nextafter(point + margin, np.inf)
     else:

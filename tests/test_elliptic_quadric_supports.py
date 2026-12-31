@@ -730,13 +730,22 @@ def test_bounds_of_a_curve_moved_back_from_far_away_hold_its_points(exponent):
         _assert_bounds_hold(curve.transformed(_moved_back((u, u, u))), stations, [(t, min(1., t + 1e-3)) for t in stations[4:]])
 
 
-def test_the_margin_of_a_carried_curve_neither_overflows_nor_warns():
+@pytest.mark.parametrize("scale, shift, shear", ((2. ** 1009, -2. ** 1023, 0.), (1., 1e-300, 0.), (1., 0., 1e-300)))
+def test_the_margin_of_a_carried_curve_neither_overflows_nor_warns(scale, shift, shear):
     matrix = np.eye(4)
-    matrix[0, 0], matrix[0, 3] = 2. ** 1009, -2. ** 1023
+    matrix[0, 0], matrix[0, 3], matrix[0, 1] = scale, shift, shear
     for curve in _far_curves(2. ** 14):
         for span in ((.37, .37), (.37, .371)):
             with np.errstate(all="raise"):
                 assert np.all(np.isfinite(curve.transformed(matrix).bounds(*span)))
+
+
+def test_the_second_evaluation_of_a_single_point_reports_nothing():
+    matrix = np.eye(4)
+    matrix[1] = 2.9711804337531495e-308, -3.4951697914501357e-308, 0., 1.2874782103050748e-201
+    curve = _far_curves(1.)[0].transformed(matrix)                                   # an array underflows here, the point does not
+    with np.errstate(all="raise"):
+        assert np.all(np.isfinite(curve.bounds(.37, .37)))
 
 
 def test_a_carried_curve_without_a_finite_box_gives_no_further_warning():
