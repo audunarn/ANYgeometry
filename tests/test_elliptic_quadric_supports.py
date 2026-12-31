@@ -645,3 +645,22 @@ def test_a_patch_that_ends_just_before_a_fold_on_the_base_curve_gives_an_end_on_
     curves = _crossing((0., 0.), 0., math.asin(.6) - gap)
     ends = [curve.evaluate(1.) for curve in curves if curve.parameterization == "right_square"]
     assert ends and all(abs(math.hypot(end[1], end[2]) - .6) <= gap + 1e-15 for end in ends)
+
+
+def test_bounds_hold_a_coarsely_clipped_curve_and_are_not_needlessly_wide():
+    def curve(radius, height, sweep, **options):
+        first = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 2., 0., sweep)
+        curves = charts_support(first, Cylinder((-1., 0., height), (1, 0, 0), (0, 1, 0), radius, 3.), **options).curves
+        return [curve for curve in curves if curve.parameterization == "right_square"]
+    # (radius, height, sweep, options, span, widest box allowed in z)
+    for radius, height, sweep, options, low, width in (
+            (.6, -.0005, math.asin(math.sqrt(.36 - .0005**2)), dict(tolerance=1e-6), .999, .01),   # tolerance above the gap
+            (.55, -1e-9, 1.4, {}, 0., .8),                                                         # crosses the end of the span
+            (.6, -1e-10, math.asin(.6) - 5e-11, {}, 1 - 2.**-37, 1e-9)):                           # only the direct root
+        curves = curve(radius, height, sweep, **options)
+        assert curves
+        for item in curves:
+            lo, hi = item.bounds(low, 1.)
+            points = item.evaluate(np.linspace(low, 1., 101))
+            assert np.all(lo <= points) and np.all(points <= hi)
+            assert hi[2] - lo[2] < width

@@ -57,17 +57,20 @@ def base_fold(fs, anchor):
 
 
 def _fold_residue(fs, anchor):
-    """``|b^2 - 4ac|`` at a fold near the base curve and its rounding, else 0: what the anchored radical leaves out.
+    """``|b^2 - 4ac|`` at the stored fold where it is more than rounding, else 0: what the anchored radical leaves out.
 
-    ``c / q`` then lies up to this over ``2|a|(|b| + radical)`` from ``(-b + branch*radical)/(2a)``.
+    ``c / q`` then lies up to this over ``2|a|(|b| + radical)`` from ``(-b + branch*radical)/(2a)``. Beside the base
+    curve (``b`` small) the rounding itself counts.
     """
-    a, b, c = fs.abc_scalar(anchor)
-    if fs.size == 0.0 or abs(b) > 2.0**-10 * fs.size:
+    if fs.size == 0.0:
         return 0.0
-    residue, rounding = abs(b * b - 4 * a * c), 2.0**-48 * fs.size * fs.size
-    if base_fold(fs, anchor):
-        return residue if residue > 16 * rounding else 0.0
-    return residue + rounding if abs(b) > 2.0**-32 * fs.size else 0.0
+    a, b, c = fs.abc_scalar(anchor)
+    residue = abs(b * b - 4 * a * c)
+    rounding = 2.0**-48 * (fs.size * fs.size + abs(fs.discriminant_scalar(anchor, 1)))
+    if residue > 16 * rounding:
+        return residue
+    beside = 2.0**-32 * fs.size < abs(b) <= 2.0**-10 * fs.size and not base_fold(fs, anchor)
+    return residue + rounding if beside else 0.0
 
 
 def _unit_parameters(value):
@@ -679,8 +682,11 @@ def _difference_interval(fs, anchor, d_lo, d_hi):
     return total
 
 
-def _piece_enclosure(curve, tau_lo, tau_hi):
-    """Enclosure of one piece of the curve as ``(lo[3], hi[3])`` in the reference frame (may be infinite)."""
+def _piece_enclosure(curve, tau_lo, tau_hi, direct):
+    """Enclosure of one piece of the curve as ``(lo[3], hi[3])`` in the reference frame (may be infinite).
+
+    ``direct``: every point of it takes the direct root.
+    """
     plan = curve.plan()
     fs = plan.floats()
     start, sweep = curve.start_angle, curve.sweep_angle
@@ -700,7 +706,6 @@ def _piece_enclosure(curve, tau_lo, tau_hi):
             r_iv = (math.sqrt(max(d_iv[0], 0.0)), math.sqrt(max(d_iv[1], 0.0)))
         else:
             r_iv, residue = None, 0.0
-            forms = set()                           # whether a point of the piece takes the direct root, one or both
             for lo, hi in ((tau_lo, min(tau_hi, .5)), (max(tau_lo, .5), tau_hi)) if mode == "both_sine" else ((tau_lo, tau_hi),):
                 if lo > hi:
                     continue
@@ -716,8 +721,6 @@ def _piece_enclosure(curve, tau_lo, tau_hi):
                 d_vals = sorted((side * sweep * f2[0], side * sweep * f2[1]))
                 d_lo, d_hi = (min(0.0, d_vals[0]), max(0.0, d_vals[1])) if f_iv[0] <= 0 else (d_vals[0], d_vals[1])
                 residue = max(residue, _fold_residue(fs, anchor))
-                near = min(abs(v) for v in d_vals) <= BASE_SPAN * (1 + 8 * _EPS) and base_fold(fs, anchor)
-                forms |= {near, near and max(abs(v) for v in d_vals) <= BASE_SPAN * (1 - 8 * _EPS)}
                 h_iv = _difference_interval(fs, anchor, d_lo, d_hi)
                 inner = _iscale(h_iv, side * sweep)
                 piece = _imul(f_iv, (math.sqrt(max(inner[0], 0.0)), math.sqrt(max(inner[1], 0.0))))
@@ -733,7 +736,9 @@ def _piece_enclosure(curve, tau_lo, tau_hi):
         if not candidates:
             s_iv = (-_INF, _INF)
         else:
-            if mode != "linear" and residue:
+            if direct:                                               # the quotient says nothing about these points
+                candidates = candidates[:1]
+            elif mode != "linear" and residue:
                 q_low = max(b_iv[0], -b_iv[1], 0.0) + max(r_iv[0], 0.0)
                 if branch * b_iv[0] < 0.0 and branch * b_iv[1] < 0.0:    # the larger root is never the quotient
                     candidates = candidates[:1]
@@ -741,9 +746,7 @@ def _piece_enclosure(curve, tau_lo, tau_hi):
                     apart = residue * max(abs(inv_2a[0]), abs(inv_2a[1])) / q_low
                     candidates = [(low - apart, high + apart) for low, high in candidates]
             s_iv = (max(c[0] for c in candidates), min(c[1] for c in candidates))
-            if mode != "linear" and forms == {True}:               # the quotient says nothing about these points
-                s_iv = candidates[0]
-            elif s_iv[0] > s_iv[1] or (mode != "linear" and True in forms):    # disjoint by rounding, or both are taken
+            if s_iv[0] > s_iv[1]:                                  # rounding made the two forms disjoint
                 s_iv = (min(c[0] for c in candidates), max(c[1] for c in candidates))
     cos_r, sin_r = _trig_range(th_lo, th_hi)
     lo_box, hi_box = [], []
@@ -756,6 +759,32 @@ def _piece_enclosure(curve, tau_lo, tau_hi):
         lo_box.append(coordinate[0] + fs.origin[i])
         hi_box.append(coordinate[1] + fs.origin[i])
     return lo_box, hi_box
+
+
+def _single_form_pieces(curve, edges):
+    """``(lower, upper, direct)`` between the edges, cut where the evaluator goes over to the direct root (:func:`base_fold`).
+
+    Two parts overlap by more than the rounding of the angle, so a point at the cut is in a part of its own form.
+    """
+    mode, left, right, slack = curve.parameterization, -1.0, 2.0, 2.0**-40       # no cut within 0..1
+    if mode != "linear":
+        fs, share = curve.plan().floats(), BASE_SPAN / abs(curve.sweep_angle)
+        if mode == "both_sine":
+            cut = math.asin(math.sqrt(min(.5, share))) * 2 / math.pi
+        else:
+            cut = math.sqrt(share) if share < 1.0 else 2.0
+        if mode != "right_square" and base_fold(fs, curve.start_angle):
+            left = cut
+        if mode != "left_square" and base_fold(fs, curve.start_angle + curve.sweep_angle):
+            right = 1.0 - cut
+    parts = []
+    for lower, upper in zip(edges, edges[1:]):
+        for low, high, direct in ((lower, min(upper, left + slack), True),
+                                  (max(lower, left - slack), min(upper, right + slack), False),
+                                  (max(lower, right - slack), upper, True)):
+            if low < high:
+                parts.append((low, high, direct))
+    return parts
 
 
 @lru_cache(maxsize=8192)
@@ -771,8 +800,8 @@ def _cached_bounds(curve, lower, upper):
         edges = [lower + (upper - lower) * i / pieces for i in range(pieces + 1)]
         edges[-1] = upper
         lo, hi = [_INF] * 3, [-_INF] * 3
-        for index in range(pieces):
-            p_lo, p_hi = _piece_enclosure(curve, edges[index], edges[index + 1])
+        for piece in _single_form_pieces(curve, edges):
+            p_lo, p_hi = _piece_enclosure(curve, *piece)
             lo = [min(a, b) for a, b in zip(lo, p_lo)]
             hi = [max(a, b) for a, b in zip(hi, p_hi)]
         lo_a, hi_a = np.asarray(lo), np.asarray(hi)
