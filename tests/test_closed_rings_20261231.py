@@ -662,6 +662,32 @@ def test_a_joint_on_a_wrong_piece_is_refused(monkeypatch):
     assert to_dict(model) == before
 
 
+@pytest.mark.parametrize("off", [0., 1e-3])
+@pytest.mark.parametrize("target", ["sheet", "face"])
+def test_a_joint_beside_the_plane_of_the_deck_is_refused_in_time(target, off):
+    """Review 13: the coordinates of the deck lie 1 mm above it, and so does a joint made with them."""
+    from anygeometry import apply_imprint, plan_imprint
+    model = GeometryModel()
+    dome(model)
+    floor = deck(model)
+    sheet = model.add_sheet((floor,))
+    model.set_face_parameterization(floor, Plane((-1., -1., .6 + off), (6., 0., 0.), (0., 6., 0.)))
+    if target == "face":
+        fasten(model, floor, .9, .9)
+    else:
+        only = ConnectionIntent.CONTACT_ONLY
+        apply_imprint(model, plan_imprint(model, ("member", beam(model, (-.7, 2., .6), (-.7, 2., .9))), ("sheet", sheet), policy=only), policy=only)
+    far = far_beam(model)
+    parts = [*(model.handle("face", face) for face in sorted(model.faces)), model.handle("member", far)]
+    before = to_dict(model)
+    if off:
+        with pytest.raises(GeometryError, match="is not in the plane of the plate face:"):
+            plan_intersections(model, parts, policy=POLICY)
+        assert to_dict(model) == before
+    else:
+        cut(model, parts)
+
+
 def test_a_joint_on_an_edge_that_names_a_joint_of_the_deck_is_left_alone():
     """Review 11: it was taken for one of the deck and ended the call with a KeyError."""
     model = GeometryModel()

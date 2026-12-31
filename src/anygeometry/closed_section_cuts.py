@@ -865,6 +865,14 @@ class RingCuts:
         for plate in plates:
             for item in (model.attachments[identifier] for identifier in model._target_attachments.get(("face", plate), ())):
                 self.places[item.id] = tuple(map(float, model.face_point(plate, *(value.start for value in item.target_parameters))))
+        for plate in plates:                    # coordinates of its own can lie beside a plate; then its joints are not on its pieces
+            plane, limit = model.faces[plate].surface, min(ring.limit for ring in rings if ring.plate == plate)
+            normal = np.cross(plane.u_vector, plane.v_vector)
+            normal = normal / np.linalg.norm(normal)
+            for identifier in (*(item for item, point in self.sheets[plate] if point is not None),
+                               *(item for item in model._target_attachments.get(("face", plate), ()) if item in self.places)):
+                if not abs(float(normal @ np.subtract(self.places[identifier], plane.origin))) <= limit:
+                    raise _Definite(f"attachment:{identifier} is not in the plane of the plate face:{plate}")
         #: What every such joint fastens, where that is, and the tolerance it states.
         self.sources = {identifier: (_source_point(model, item), item.tolerance_used)
                         for identifier, item in ((identifier, model.attachments[identifier]) for identifier in self.places)}
