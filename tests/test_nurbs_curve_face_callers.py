@@ -1051,6 +1051,7 @@ def call_module(name, case):
     model, values = case.arguments()
     values.update(qualification=None, first_id=case.face, second_id=case.plate, vertex_id=1,
                   edge_id=model.faces[case.face].loop[0].edge,
+                  vertex=model.oriented_start_vertex(model.faces[case.face].loop[0]),
                   policy=IntersectionBatchPolicy(), faces=[case.face], handles=values['operands'],
                   volume=1., u=.5, v=.5)
     kinds = {case.face}, {model.faces[case.face]}, {values['handle']}
