@@ -64,8 +64,8 @@ What the fields mean, for strength or for a mesh, is for the caller to say. Cont
     judged by its control points, which hold it between them; if these do not decide it, it is no arc. Nor is any other curve: the
     general lines between two curved surfaces, and curves in the parameters of a surface. A straight line is an arc only where the
     arc between its ends is as good as straight.
-  - Lines that go on in one of these ways are one side, however an arc is divided. ``sides`` has them as before: each curved line is a
-    side there, and its ``length`` is that of a polyline, .04 % too short for a quarter of a circle.
+  - Lines that go on in one of these ways are one side, however an arc is divided. ``sides`` has them as before: each line that is not
+    straight within the tolerance is a side there, and its ``length`` is that of a polyline, .04 % too short for a quarter of a circle.
   - All plates of the field are on one axis, two by two: their radii within the smallest tolerance of them, the directions of their
     axes within 1e-7, and the axes themselves within that tolerance and 1e-7 of the radius, so that their normals agree as those of
     flat plates do. The lines are on the first cylinder within that tolerance and 1e-7 of the size of the field.
@@ -75,8 +75,8 @@ What the fields mean, for strength or for a mesh, is for the caller to say. Cont
     1 m with a radius of more than about 2000 km.
   - The angle is below a full turn by more than a place. A field that goes on all round has two loops and is a band, also with one
     stiffener along it, which is then ``inside``.
-  - A field with a doubt is none, unlike a flat rectangle; nor is one with an opening, a slanted end or a part of a cone. All these are
-    ``curved``, without numbers. What ends inside or meets it in a point is listed and changes nothing, as on a flat field.
+  - A field with a doubt is none, unlike a flat rectangle; nor is one with an opening, a slanted end or a part of a cone. These are
+    ``curved``, or ``unknown`` where the outline is not known, as before, without numbers. What ends inside or meets it in a point is listed and changes nothing, as on a flat field.
   - The radius has no sign. Where a field has one, :meth:`PlateDivision.normal` points away from the axis, so the hollow side is the one
     against it. The normal of the plate itself can point either way; compare the two for a pressure on one side of a plate.
 * **Surfaces.** A cone of one radius is a cylinder, and so is an extruded ellipse that is a circle seen along the extrusion. Other
@@ -113,6 +113,7 @@ from collections import defaultdict, deque
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from itertools import count
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -1342,16 +1343,18 @@ def _around(line, curves, axes, plate, rounding):
     if isinstance(curve, EllipticArc):
         u, v, begin, sweep = curve.u_vector, curve.v_vector, curve.start_angle, curve.sweep_angle
         at = lambda turn, size=1.: [a + size * (math.cos(turn) * b + math.sin(turn) * c) for a, b, c in zip(curve.center, u, v)]
-        wrong = (math.hypot(*own._radial(curve.center)) + max(abs(math.hypot(*u) - own.radius), abs(math.hypot(*v) - own.radius))
-                 + abs(_dot(u, v)) / own.radius)
-        if max(wrong, 2 * math.hypot(_dot(u, own.axis), _dot(v, own.axis))) <= tolerance < own.radius / 100:       # a circle round the axis
+        rises = _dot(u, own.axis), _dot(v, own.axis)
+        flat = [[a - rise * b for a, b in zip(vector, own.axis)] for vector, rise in zip((u, v), rises)]        # as seen along the axis
+        wrong = math.hypot(*own._radial(curve.center)) + max(abs(math.hypot(*vector) - own.radius) for vector in flat) + abs(_dot(*flat)) / own.radius
+        if max(wrong, 2 * math.hypot(*rises)) <= tolerance < own.radius / 100:       # a circle round the axis
             angle = math.copysign(sweep, sweep * _dot(_cross(u, v), axes[2]))
             return angle if math.dist(start, at(begin)) <= math.dist(start, at(begin + sweep)) else -angle
         # An ellipse, or on a slanted plane, or a short arc with a centre from three rounded points: as the spline that it is.
         count = math.ceil(abs(sweep) / (math.pi / 2)); half = sweep / count / 2
-        curve = NurbsCurve(2, (0., 0., 0., *(float(k) for k in range(1, count) for _twice in range(2)), *(float(count),) * 3),
-                           tuple(at(begin + k * half, 1. / math.cos(half) if k % 2 else 1.) for k in range(2 * count + 1)),
-                           tuple(math.cos(half) if k % 2 else 1. for k in range(2 * count + 1)))
+        curve = SimpleNamespace(
+            degree=2, knots=(0., 0., 0., *(float(k) for k in range(1, count) for _twice in range(2)), *(float(count),) * 3), domain=(0., count),
+            controls=[at(begin + k * half, 1. / math.cos(half) if k % 2 else 1.) for k in range(2 * count + 1)],
+            weights=[math.cos(half) if k % 2 else 1. for k in range(2 * count + 1)])
     if own.axis != axes[2]:
         axes = _frame(own.axis if _dot(own.axis, axes[2]) > 0. else tuple(-a for a in own.axis))
     centre = np.array(start) - own._radial(start)
@@ -1396,6 +1399,7 @@ def _spline_around(curve, axes, centre, radius, tolerance, start):
     ends = part(*left[0][:3])[0], part(*left[-1][:3])[-1]
     least, most = sorted(end[2] / end[3] for end in ends)
     squares, turnings = _product(degree, degree), _product(degree, degree - 1)
+    inner, outer = max(0., radius - tolerance), radius + tolerance
     total, ways = 0., [0., 0.]                      # the angle, and how far at most it goes each way
     while left:
         one, two, span, halved = left.pop()
@@ -1403,18 +1407,19 @@ def _spline_around(curve, axes, centre, radius, tolerance, start):
         first, last = values[0], values[-1]
         if abs(math.hypot(first[0], first[1]) / first[3] - radius) > tolerance or not least - tolerance <= first[2] / first[3] <= most + tolerance:
             return None
-        small, away, turning = radius * min(value[3] for value in values) ** 2, [0.] * (2 * degree + 1), [0.] * (2 * degree)
+        small, away, over, turning = radius * min(value[3] for value in values) ** 2, *([0.] * (2 * degree + more) for more in (1, 1, 0))
         if not small:
             return None
         for a, b, share in squares:
             p, q = values[a], values[b]
-            away[a + b] += share * (p[0] * q[0] + p[1] * q[1] - radius * radius * p[3] * q[3])
+            away[a + b] += share * (p[0] * q[0] + p[1] * q[1])
+            over[a + b] += share * p[3] * q[3]
         for a, b, share in turnings:
             p, q, r = values[a], values[b], values[b + 1]
             turning[a + b] += share * degree * (p[0] * (r[1] - q[1]) - p[1] * (r[0] - q[0]))
         steps = [sum(max(0., way * value) for value in turning) / len(turning) / small for way in (1., -1.)]
         ahead = [first[axis] / first[3] + last[axis] / last[3] for axis in (0, 1)]
-        if (max(map(abs, away)) <= tolerance * small and (min(steps) <= 1e-3 * tolerance or halved == 8)
+        if (all(inner * inner * b <= a <= outer * outer * b for a, b in zip(away, over)) and (min(steps) <= 1e-3 * tolerance or halved == 8)
                 and all(least - tolerance <= value[2] / value[3] <= most + tolerance for value in values)
                 and all(value[0] * ahead[0] + value[1] * ahead[1] > 0. for value in values)):       # on one side of the axis
             total += math.atan2(first[0] * last[1] - first[1] * last[0], first[0] * last[0] + first[1] * last[1])

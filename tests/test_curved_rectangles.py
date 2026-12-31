@@ -279,6 +279,35 @@ def test_a_centre_and_a_radius_that_are_wrong_together_count_together(off, one):
     shell.panel(low, high); field, = fields(shell.model).fields; assert (field.shape == "curved rectangle") == one
 
 
+@pytest.mark.parametrize("off, one", [(.009999, False), (.0098, True)])
+def test_a_tilt_makes_a_circle_narrower_as_seen_along_the_axis(off, one):
+    """Review: a place is 1 cm; the centre is off by a little less, and the tilt takes 2 micrometres more."""
+    model = GeometryModel(tolerance=replace(placed(1e-2).tolerance, surface_residual=.1)); shell = Shell(model=model)
+    for z in (0., HIGH):
+        u = math.sqrt(R * R - .0049 ** 2), 0., .0049; curve = ag.EllipticArc((-off, 0., z), u, (0., R, 0.), -.1, .2)
+        for angle, at in ((-.1, 0.), (.1, 1.)):
+            shell.known[angle, z] = model.add_point(*curve.evaluate(at))
+        ends = shell.point(-.1, z), shell.point(.1, z); shell.edges[frozenset(ends)] = model.add_curve(*ends, curve)
+    shell.panel(-.1, .1); field, = fields(model).fields; assert (field.shape == "curved rectangle") == one
+
+
+@pytest.mark.parametrize("wide, one", [(.21, True), (.214, False)])
+def test_a_cubic_arc_may_use_the_whole_tolerance(wide, one):
+    """Review: the usual cubic for an arc is out by 9.3 nm at .21 radians, and by 10.4 nm at .214; a place is 10 nm."""
+    model = GeometryModel(); shell = Shell(model=GeometryModel(tolerance=replace(model.tolerance, surface_residual=1e-7))); reach = 4 / 3 * math.tan(wide / 4) * R; low, high = shell.at(0., HIGH), shell.at(wide, HIGH)
+    ahead = lambda angle: math.cos(angle) * shell.over - math.sin(angle) * shell.side
+    curve = NurbsCurve(3, (0.,) * 4 + (1.,) * 4, [tuple(map(float, point)) for point in (low, low + reach * ahead(0.), high - reach * ahead(wide), high)])
+    ends = shell.point(0., HIGH), shell.point(wide, HIGH); shell.edges[frozenset(ends)] = shell.model.add_curve(*ends, curve)
+    shell.panel(high=wide); field, = fields(shell.model).fields; assert_rectangle(field, shell, wide) if one else assert_none(field)
+
+
+def test_an_ellipse_at_a_height_too_small_for_products_is_no_error():
+    """Review: a spline is refused with such a coordinate; the ellipse is not made into one."""
+    shell = Shell(model=GeometryModel(tolerance=ag.TolerancePolicy(length=1e-9, surface_residual=1e-6)))
+    curve = ag.EllipticArc((0., 0., 1e-160), (R, 0., 0.), (0., R + 1e-7, 0.), 0., .1); ends = shell.point(0., 0.), shell.point(.1, 0.)
+    shell.edges[frozenset(ends)] = shell.model.add_curve(*ends, curve); shell.panel(high=.1); fields(shell.model)
+
+
 @pytest.mark.parametrize("inside, one", [(8e-4, False), (2e-4, True)])
 def test_a_chord_between_ends_inside_the_cylinder_is_further_inside(inside, one):
     """Review: the middle of the chord is .7 mm nearer to the axis than its ends."""

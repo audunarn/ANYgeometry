@@ -55,8 +55,8 @@ A field on one cylinder with two straight sides along the axis and two arcs acro
 | `angle` | round the axis, in radians, above 0 and below a full turn |
 | `axis` | a point of the axis, at half of the length, and a unit direction. Which way it points says nothing |
 
-- `length` and `width` stay `None`: they are of flat rectangles. `sides` is as before, with one side for each curved line, so that an arc
-  in three pieces gives six sides. The `length` of such a side is that of 17 points; use `arc_width`. Which of the four sides a
+- `length` and `width` stay `None`: they are of flat rectangles. `sides` is as before, with one side for each line that is not straight within the
+  tolerance, so that an arc in three such pieces gives six sides. The `length` of such a side is that of 17 points; use `arc_width`. Which of the four sides a
   line is on follows from the axis: it is an arc if its two ends are at one height.
 - **Which side is hollow.** `radius` has no sign. `PlateDivision.normal(point)` points away from the axis in every field with a
   `radius`, however its cylinder is stored, so the hollow side is the one against it. The normal of the plate itself (`model.face_normal`) can point either way.
@@ -64,15 +64,15 @@ A field on one cylinder with two straight sides along the axis and two arcs acro
   ```python
   point, along = map(np.array, field.axis)
   out = at - point; out -= out @ along * along             # from the axis to the point `at` of the field
-  towards_axis = -np.array(division.normal(at))            # = -out / field.radius, within 2e-7 where plates have axes of their own
+  towards_axis = -np.array(division.normal(at))            # = -out / field.radius; nearly so over several plates, each with its own axis
   ```
 - **Tolerances** are those of flat rectangles: right angles within 1e-7 radians, that is 1e-7 of the length of each line; opposite sides within
   1e-4 of the shorter one, in metres and in radians. An arc can be a circle, an ellipse or a spline, in any number of pieces;
   other curves (the general lines between two curved surfaces, and curves in the parameters of a surface) do not count.
   A bow within the place tolerance does not count, as on a flat plate. A spline is judged by its control points, not by points on it.
 - **Nearly flat.** The surface decides: a plate on a cylinder is curved however shallow it is, and a plate on a plane never is.
-- **Not a curved rectangle:** cones, slanted ends, steps, openings, bands all round the axis, and fields with a doubt. They are `curved`, and
-  the four numbers are `None`.
+- **Not a curved rectangle:** cones, slanted ends, steps, openings, bands all round the axis, and fields with a doubt. The shape is
+  `curved` as before, or `unknown` where the outline is not known, and the four numbers are `None`.
 - **Which plates are joined** is for the planner to allow: it refuses many pairs of plates of one cylinder that are stored in different ways.
 
 A program that asks for `shape == "curved"` to find curved fields must also accept `"curved rectangle"`, or ask for `field.curved`.
