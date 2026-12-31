@@ -8,8 +8,8 @@ thousand boxes). One operation has many steps and one budget, which the same few
   a context variable only and ends with it.
 * **Key.** The model itself (the joint holds that model's own surface and path) and everything the proof reads, by
   content and never by revision: the edges at the vertex, the faces at
-  those edges with their whole boundaries, the end vertices, the tolerance policy, and the work limits that decide how
-  closely a root is isolated. The boxes left are not in it: they decide only whether the proof is reached.
+  those edges with their whole boundaries, the end vertices, the tolerance policy, and what decides how closely
+  a root is isolated: the work limits, and whether it is for mesh cells. The boxes left are not in it: they decide only whether the proof is reached.
 * **What is kept.** A joint that was proven, or that the vertex has none. Not kept: a refusal, a joint whose closer isolation
   failed (with more budget left it may succeed), a proof under a budget that has denied a box, and one during which the
   model changed. A joint from the memory charges nothing.
@@ -52,6 +52,7 @@ def _denied(work):
 
 
 def _key(model, vertex, edge_id):
+    from ._canonical_plate_joint import _FOR_CELLS
     from .model import GeometryModel
     if type(model) is not GeometryModel or edge_id not in model.edges:
         return None
@@ -66,7 +67,7 @@ def _key(model, vertex, edge_id):
         return None
     ends = [model.vertices[name] for name in sorted({end for edge in edges for end in (edge.start, edge.end)}.union((vertex,)))]
     work = CURRENT_WORK.get()
-    limits = None if work is None else (work.max_depth, getattr(work, 'max_newton_iterations', None))
+    limits = _FOR_CELLS.get(), None if work is None else (work.max_depth, getattr(work, 'max_newton_iterations', None))
     try:
         return id(model), definition_checksum((vertex, edge_id, around, faces_at, [(face.id, face.loop, face.holes, face.surface)
                                     for face in faces], edges, ends, model.tolerance, limits))

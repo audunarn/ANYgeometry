@@ -2262,7 +2262,8 @@ def validate_prepared_material_curvilinear_cells(model, regions, chords, cells, 
                 validate_local_approximation_allocation(model, local_approximation)
         try:
             from .curvilinear_reference_maps import _closed_fan_steps
-            with _closed_fan_steps(cancellation_check) as closed_check:
+            from ._canonical_plate_joint import joints_for_cells
+            with _closed_fan_steps(cancellation_check) as closed_check, joints_for_cells():
                 nodes, reference_uv, bounds, boundaries = certify_source_cells(model, regions, chords, rows, Q(error),
                     closed_check if closed_check is not None else proof_check,
                     face_error_limits=local_limits, local_limit_query=local_query,

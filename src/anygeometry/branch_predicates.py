@@ -1073,18 +1073,21 @@ def attempt(action, charged=lambda result: True):
     caches = "tight_x_cache", "chart_point_cache"
     for name in caches:
         setattr(own, name, ChainMap({}, getattr(work, name)))
+    counted, free = getattr(work, "counts_errors", False), True
     token = CURRENT_WORK.set(own)
     try:
         try:
             result = action() or None
+            if counted:                                         # the question is part of the attempt
+                free = result is None or own.denied > 0 or not charged(result)
         except PlaneNurbsNotCertified:
             result = None
         finally:
             CURRENT_WORK.reset(token)
         failed = result is None or own.denied > 0
-        free = failed or not charged(result)
+        free = failed or (free if counted else not charged(result))
     except BaseException:
-        if getattr(work, "counts_errors", False):
+        if counted:
             work.max_boxes -= spare - own.max_boxes + min(own.boxes, own.max_boxes)
         raise
     extra = spare - own.max_boxes + (min(own.boxes, own.max_boxes) if free else 0)

@@ -223,12 +223,12 @@ def _support_roots(curve, support, tolerance, check, *, certify_roots=True):
 def _line_range_roots(curve, plane, tolerance):
     """The parameters of ``_line_range_places``."""
     places = _line_range_places(curve, plane, tolerance)
-    return None if places is None else tuple(root for root, _stored, _moved in places)
+    return None if places is None else tuple(root for root, _stored, _place in places)
 
 
 def _line_range_places(curve, plane, tolerance):
     """Where a retained piece of a straight line meets the plane, from the exact distances of its exact ends: the stored
-    parameter and point, and a bound of the point's distance from the exact place.
+    parameter, the stored point and the exact place.
 
     ``None``: both ends, and so the whole piece, lie within the tolerance of the plane. Otherwise the crossing, or the
     end that comes within the tolerance without crossing. Neither the ends nor the normal may be rounded: far from the
@@ -247,33 +247,30 @@ def _line_range_places(curve, plane, tolerance):
     else:
         place = Fraction(0 if abs(start) < abs(end) else 1)
     root = float(place)
+    exact = curve.exact_point(place)
     stored = [Fraction(float(x)) for x in curve.evaluate(root)]
-    moved = [a-b for a, b in zip(stored, curve.exact_point(place))]
-    moved2 = exact_dot(moved, moved)
-    if away(stored)**2 > band2 or moved2 > Fraction(tolerance)**2:
+    moved = [a-b for a, b in zip(stored, exact)]
+    if away(stored)**2 > band2 or exact_dot(moved, moved) > Fraction(tolerance)**2:
         raise GeometryError('the meeting point of a straight line and a plane cannot be stored within the tolerance')
-    slack = 2*math.sqrt(float(moved2)) if moved2 else 0.                       # twice: far above every rounding of it
-    return ((root, tuple(map(float, stored)), slack),)
+    return ((root, tuple(map(float, stored)), exact),)
 
 
 def _line_range_hits(curve, domain, tolerance):
     """``_face_hits`` for a retained piece of a straight line and a planar face.
 
-    Whether the exact place is on the face is decided at the stored point, with the tolerance less and more the
-    distance between the two; refused where that makes a difference."""
+    A face of straight edges, arcs and section edges has an exact test, which gets the exact place, as for a line whose
+    ends are stored. The other faces have a float test, which gets the stored point, as for every other curve."""
+    from .support_curves import PlaneNurbsCurve
     places = _line_range_places(curve, domain.support, tolerance)
     if places is None:
         return None
-    hits = []
-    for root, stored, slack in places:
-        point = LinePath(stored, stored)
-        inside = domain.contains(point, 0., tolerance)
-        if slack and not (slack < tolerance and domain.contains(point, 0., tolerance-slack) is inside
-                          and domain.contains(point, 0., tolerance+slack) is inside):
-            raise GeometryError('the meeting point of a straight line and a face is undecided at the edge of the face')
-        if inside:
-            hits.append((root, tuple(curve.evaluate(root))))
-    return hits
+    edges = [path.curve for loop in domain.boundaries for path in loop]
+    exact = (all(type(edge) in (LinePath, EllipticArc) for edge in edges)
+             or any(isinstance(edge, PlaneNurbsCurve) for edge in edges))
+    chart = ExactPlane.from_plane(domain.support)
+    return [(root, tuple(curve.evaluate(root))) for root, stored, place in places
+            if (domain.contains_uv(chart.uv(place), tolerance) if exact
+                else domain.contains(LinePath(stored, stored), 0., tolerance))]
 
 
 def _legacy_cylinder_roots(curve, support, tolerance, check):

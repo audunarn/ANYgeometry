@@ -4,12 +4,14 @@ The cut itself is right, but the queries that follow it refused: the finer retry
 under their work account, a plate outline of straight and section edges had no containment, the straight edges of a
 leaning plate (``LineRange``) were unknown, and the joint's root was too wide for the cells at its end.
 """
+import math
 from fractions import Fraction as Q
 from types import SimpleNamespace
 
 import pytest
 
 from anygeometry import Plane
+from anygeometry._canonical_plate_joint import joints_for_cells
 from anygeometry.arrangement_geometry import LinePath
 from anygeometry.curves import LineRange
 from anygeometry.errors import GeometryError
@@ -117,11 +119,13 @@ def test_an_error_that_leaves_two_retries_is_counted_with_all_its_work():
             action = lambda: attempt(lambda: use(4, True), charged=unsure)
             action() if levels == 1 else attempt(action)
         assert local.extra_boxes == 4 and local.boxes == 0
-    local = Work(5, 32)
-    local.max_newton_iterations = 8
-    with under(_SamplingWork(local)):                                           # the question costs too, from the same budget
-        assert attempt(lambda: use(4, True), charged=lambda _result: use(2, True)) is None
-    assert local.boxes == 0 and local.extra_boxes == 5
+    for levels in (1, 2):                                                       # the question costs too, from the same budget
+        local = Work(5, 32)
+        local.max_newton_iterations = 8
+        with under(_SamplingWork(local)):
+            action = lambda: attempt(lambda: use(4, True), charged=lambda _result: use(2, True))
+            assert (action() if levels == 1 else attempt(action)) is None
+        assert local.boxes == 0 and local.extra_boxes == 5
     plain = Work(10, 32)
     with under(plain), pytest.raises(KeyError):                                 # outside a station query as before
         attempt(lambda: attempt(broken))
@@ -333,13 +337,27 @@ def test_a_retained_line_meets_a_face_where_the_line_between_its_ends_does():
         assert len(found) == count and found == pytest.approx(on_a_plate(plate, ends))
 
 
-def test_a_place_that_is_stored_on_the_other_side_of_the_limit_of_a_face_is_refused():
-    m, u = 2.**22, 2.**-30                                                      # the place is 1.25 u outside, stored at 1 u
-    plate = (m-20, -20., 0.), (m, -20., 0.), (m, 20., 0.), (m-20, 20., 0.)
-    with pytest.raises(GeometryError, match='undecided at the edge of the face'):
-        on_a_plate(plate, LineRange((m, 0., -5.), (m+2*u, 0., 3.)))
-    assert on_a_plate(plate, LineRange((m+8*u, 0., -5.), (m+10*u, 0., 3.))) == []
-    assert len(on_a_plate(plate, LineRange((m-8*u, 0., -5.), (m-6*u, 0., 3.)))) == 1
+def test_the_exact_place_decides_whether_it_is_on_the_face():
+    m, u = 2.**22, 2.**-30
+    square = (m-20, -20., 0.), (m, -20., 0.), (m, 20., 0.), (m-20, 20., 0.)
+    for start, end, count in ((0., 2., 0), (0., 1., 1), (8., 10., 0), (-8., -6., 1)):     # 1.25 u is outside, stored at 1 u
+        assert len(on_a_plate(square, LineRange((m+start*u, 0., -5.), (m+end*u, 0., 3.)))) == count
+    t = 1e-180
+    level = Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.))
+    from anygeometry.member_arrangements import _line_range_places
+    (_root, stored, place), = _line_range_places(LineRange((.5, t, -1.), (.5, math.nextafter(t, 1.), 3.)), level, t)
+    assert stored[1] == t < place[1]                                            # nothing vanishes in the exact place
+
+
+def test_the_exact_place_decides_on_a_face_with_a_section_edge_too():
+    from anygeometry.batch_intersections import MaterialDomain
+    from anygeometry.member_arrangements import _face_hits
+    loop, _first, _last = half_disc(0., .5, LinePath)
+    domain = MaterialDomain(1, Plane((0., 2.**22, .5), (1., 0., 0.), (0., 1., 0.)), (loop,))
+    across = lambda a, b: list(_face_hits(LineRange((0., a, 0.), (0., b, 1.5)), domain, 1e-9, lambda: None))
+    side = 1. if across(-.2, -.2) == [] else -1.                                # on which side of the chord the disc lies
+    assert across(side*-1.45e-9, side*-1.47e-9) == across(side*-2e-9, side*-2e-9) == []
+    assert len(across(side*-.9e-9, side*-.9e-9)) == len(across(side*.2, side*.2)) == 1
 
 
 def test_an_end_is_a_contact_by_its_distance_from_the_plane_and_not_by_the_parameter():
@@ -367,7 +385,7 @@ def test_the_joint_is_isolated_closely_enough_for_the_cells_at_its_end(points):
     model = applied(fixture(quadratic(.25), points, .25)[0])
     limit = Q(float(model.tolerance.effective_length(1.)))
     nodes = {}
-    with under(Work()):
+    with under(Work()), joints_for_cells():
         sides = list(section_sides(model))
     assert len(sides) >= 6
     for face, edge, ends, side in sides:
@@ -382,7 +400,7 @@ def test_a_joint_that_is_close_enough_is_not_touched():
     from anygeometry._canonical_plate_joint import plate_joint, source_joint
     model = applied(fixture(quadratic(.25), deck_plate(2.75), .25)[0])
     joints = 0
-    with under(Work()):
+    with under(Work()), joints_for_cells():
         for edge in model.edges.values():
             if isinstance(edge.curve, PlaneNurbsCurve):
                 for vertex in (edge.start, edge.end):
@@ -392,11 +410,25 @@ def test_a_joint_that_is_close_enough_is_not_touched():
     assert joints
 
 
+def test_every_other_question_gets_the_joint_as_it_is():
+    from anygeometry._canonical_plate_joint import plate_joint, source_joint
+    model = applied(fixture(quadratic(.25), frame_plate(6.5), .25)[0])
+    closer = 0
+    with under(Work()):
+        for edge in model.edges.values():
+            for vertex in (edge.start, edge.end) if isinstance(edge.curve, PlaneNurbsCurve) else ():
+                joint = source_joint(model, vertex, edge.id)
+                assert joint == plate_joint(model, vertex, edge.id)
+                with joints_for_cells():
+                    closer += source_joint(model, vertex, edge.id) != joint
+    assert closer
+
+
 def test_a_finer_joint_keeps_the_identity_and_lies_inside_the_first_one():
     from anygeometry._canonical_plate_joint import plate_joint, source_joint
     model = applied(fixture(quadratic(.25), frame_plate(6.5), .25)[0])
     changed = 0
-    with under(Work()):
+    with under(Work()), joints_for_cells():
         for edge in model.edges.values():
             if isinstance(edge.curve, PlaneNurbsCurve):
                 for vertex in (edge.start, edge.end):
@@ -599,13 +631,13 @@ def test_a_joint_that_could_not_be_isolated_closely_for_lack_of_budget_is_not_re
         for vertex in (edge.start, edge.end):
             with under(Work()) as work:
                 wide, enough = plate_joint(model, vertex, edge.id), work.boxes
-            with under(Work()):
+            with under(Work()), joints_for_cells():
                 close = source_joint(model, vertex, edge.id)
             if wide is not None and close.isolator != wide.isolator:
-                with proving_joints_once():
+                with proving_joints_once(), joints_for_cells():
                     with under(Work(enough)):
                         assert source_joint(model, vertex, edge.id).isolator == wide.isolator
-                    with under(Work()):
+                    with under(Work()), joints_for_cells():
                         assert source_joint(model, vertex, edge.id).isolator == close.isolator
                 return
     pytest.fail('no joint of this model needs the closer isolation')

@@ -7,6 +7,8 @@ complete exact definitions only, the one canonical joint symbol both source prot
 consume. Nothing here is persisted or trusted: a loaded model regenerates the joint from its definitions, and
 metadata, closeness or the same vertex id never grant identity.
 """
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from fractions import Fraction as Q
 import math
@@ -580,13 +582,27 @@ def plate_joint(model, vertex, edge_id, check=None):
     return PlateJoint(identity, lower, upper, isolator, full, tuple(proxies), line, root)
 
 
+_FOR_CELLS = ContextVar('anygeometry_joints_for_cells', default=False)
+
+
+@contextmanager
+def joints_for_cells():
+    """The certification of mesh cells: ``source_joint`` isolates the roots as closely as these need."""
+    token = _FOR_CELLS.set(True)
+    try:
+        yield
+    finally:
+        _FOR_CELLS.reset(token)
+
+
 def source_joint(model, vertex, edge_id, check=None):
-    """``plate_joint`` for the true source maps of mesh cells.
+    """``plate_joint`` for the true source maps of chords and mesh cells.
 
     A cell also needs the distance along the path from the stored station to the whole isolator to be worth no more
     than the length tolerance (``path_transport``). That bound uses the steepest slope of the whole path, so an
     isolator that is small enough for the joint can be too wide for the cell. Only then the same root is
     isolated more closely; if that does not help, the joint is returned as it is and the cell refuses.
+    Every other question gets the joint as it is (``joints_for_cells``), so that its published stations do not move.
     Within one station operation it is proven once (``plate_joint_memory``)."""
     from .plate_joint_memory import proven_joint
     return proven_joint(model, vertex, edge_id, check)
@@ -597,8 +613,8 @@ def _source_joint(model, vertex, edge_id, check):
     from .branch_predicates import refine_root
     from .regular_source_reference import path_transport
     joint = plate_joint(model, vertex, edge_id, check)
-    if joint is None:
-        return None, True
+    if joint is None or not _FOR_CELLS.get():
+        return joint, True
     tolerance = Q(float(model.tolerance.effective_length(1.)))
     fixed = path_transport(joint.full_curve, Q(0))
     rate = path_transport(joint.full_curve, Q(1)) - fixed                       # the bound is affine in the shift
