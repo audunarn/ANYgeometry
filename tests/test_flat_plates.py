@@ -522,6 +522,28 @@ def test_a_line_that_stays_off_a_cylinder_or_cone():
     assert off > 200
 
 
+@pytest.mark.parametrize("up", [1, -1])
+def test_a_slanted_cut_that_goes_past_the_stored_wall(up):
+    """Its highest place is between two of the places that the outline is known by."""
+    model = GeometryModel()
+    low, high = math.pi / 2 - 1.2, math.pi / 2 + 1.36
+    place = lambda t, z, off=0.0: (5 * math.cos(t), (3 + off) * math.sin(t), up * z)
+    cut = lambda t: 5 + 4 * math.sin(t)
+    a, b, c, d = model.add_points([place(low, 0), place(high, 0), place(high, cut(high)), place(low, cut(low))])
+    foot = model.add_curve(a, b, EllipticArc((0.0, 0.0, 0.0), (5.0, 0.0, 0.0), (0.0, 3.0, 0.0), low, high - low))
+    middle = (low + high) / 2                                      # the cut is a circle with radius 5
+    top = model.add_arc(d, model.add_point(*place(middle, cut(middle))), c)
+    face = model.add_face([foot, model.add_line(b, c), top, model.add_line(d, a)], surface=ExtrudedSurface(
+        EllipseDirectrix((0, 0, 0), (5, 0, 0), (0, 3, 0), low, high - low), (0, 0, 6 * up)))
+    plate = CurvedPlate(model, face)
+    for z in (4.0, 8.0, 8.99, 8.998, 8.9999):
+        point = place(math.pi / 2, z, 7e-4)
+        assert plate.nearest(point)[1][0] == pytest.approx(7e-4, abs=1e-8) and plate.at_least(point)[0] == pytest.approx(7e-4, abs=1e-8)
+    assert plate.nearest(place(math.pi / 2, 9.5))[1][0] == pytest.approx(.5, abs=.02)
+    lower, upper = plate.box()
+    assert max(abs(lower[2]), abs(upper[2])) >= 9
+
+
 def test_other_openings_are_not_measured(monkeypatch):
     """Of 40 oval openings only the four quarters of the near one are; the answers are the same as with it alone."""
     import anygeometry.flat_plates as module

@@ -139,16 +139,28 @@ class CurvedPlate:
         if beyond_edges(face.surface, loops, model.tolerance.length, boxed=False) is None:
             self._outline = self._laid_out(loops)
 
-    def _outline_points(self):
+    def _side_points(self):
         shares = np.linspace(0.0, 1.0, 17)[:, None]
-        return np.concatenate([curve[1] if curve is not None else start + shares * (end - start) if frame is None else frame.center + frame.radius * (
-            np.cos(frame.sweep * shares) * frame.e1 + np.sin(frame.sweep * shares) * frame.e2) for start, end, frame, curve in self._sides])
+        return [curve[1] if curve is not None else start + shares * (end - start) if frame is None else frame.center + frame.radius * (
+            np.cos(frame.sweep * shares) * frame.e1 + np.sin(frame.sweep * shares) * frame.e2) for start, end, frame, curve in self._sides]
+
+    def _outline_points(self):
+        return np.concatenate(self._side_points())
 
     def _as_large_as_the_face(self, wall):
         """The wall, or where the outline goes past what is stored of it, one that is long enough; the profile where it goes on."""
         points = self._outline_points()
         shares = np.asarray(wall.local_uv_many(points), dtype=float)
         low, high = np.minimum(shares.min(axis=0), 0.0), np.maximum(shares.max(axis=0), 1.0)
+        row = 0
+        for side in self._side_points():
+            part, row = shares[row:row + len(side)], row + len(side)
+            for way in (0, 1):
+                for sign in (-1.0, 1.0):
+                    top = int(np.argmax(sign * part[:, way]))
+                    if 0 < top < len(part) - 1:                    # the curve goes a little farther between two places
+                        end = part[top, way] + 2.0 * sign * np.abs(part[top - 1:top + 2, way] - part[top, way]).sum()
+                        low[way], high[way] = min(low[way], end), max(high[way], end)
         if low.min() >= -1.0e-9 and high.max() <= 1.0 + 1.0e-9:
             return wall
         ranges = [(start + a * (end - start), start + b * (end - start)) for (start, end), a, b in zip((wall.u_range, wall.v_range), low, high)]
@@ -353,6 +365,11 @@ class CurvedPlate:
             return self._wall_feet(points, -np.inf, np.inf)[1]
         return self._chart(points)[3] if isinstance(surface, (Cylinder, Cone)) else np.zeros(len(points))
 
+    @property
+    def by_formula(self):
+        """Whether distances need no search: a cylinder or cone with sides that are lines and arcs. Then many points cost little."""
+        return self._plate is None and isinstance(self._surface, (Cylinder, Cone)) and self._outline is not None and not self._curves
+
     def off_line(self, start, end):
         """Whether a straight line stays off the cylinder or cone, however far that goes on, by more than the length tolerance.
 
@@ -374,7 +391,7 @@ class CurvedPlate:
         places = [0.0, 1.0] + ([-linear / square] if square and 0.0 < -linear / square < 1.0 else [])
         values = np.array([np.sum((across[0] + at * way) ** 2) - (radii[0] + at * change) ** 2 for at in places])
         least = np.abs(values).min() / (np.linalg.norm(across, axis=1).max() + radii.max()) / math.hypot(1.0, slope)
-        return bool((values > 0).all() or (values < 0).all()) and least > 2.0 * self._model.tolerance.length
+        return bool(((values > 0).all() or (values < 0).all()) and least > 2.0 * self._model.tolerance.length)
 
     def nearest(self, points):
         """The nearest points of the face to ``points``, and the distances."""
