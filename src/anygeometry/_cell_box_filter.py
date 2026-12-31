@@ -354,6 +354,8 @@ def ahead_depth():
     proof asks for its limit itself, where it needs it."""
     from .plane_nurbs import CURRENT_WORK
     work = CURRENT_WORK.get()
+    if type(type(work)) is not type:                                     # a class of its own kind could answer itself
+        return None
     limit = 12 if work is None else getattr_static(work, 'max_depth', None)
     return min(12, limit) if type(limit) is int else None
 
@@ -424,7 +426,7 @@ def _pair(x):
     return type(x) is tuple and len(x) == 2 and all(map(_fraction, x)) and 0 <= x[0] <= x[1] <= 1
 
 
-_EXTRACTED = {}                                  # id of a control net -> surface fields, its own Bezier pieces, those compared with them
+_EXTRACTED = {}                                  # id of a control net -> surface fields and its own Bezier pieces
 
 
 def _parts(piece):
@@ -439,9 +441,9 @@ def _same_pieces(a, b, which):
 
 def _bezier_pieces(surface):
     """The Bezier pieces the exact proof uses for a surface with canonical literals, and a function telling whether some
-    of them are the pieces of the surface of now; None if they are not. The proof keeps them by the hash of a surface,
-    so after an edit in place they can be those of another one; here they are compared with an extraction of the very
-    objects the surface holds."""
+    of them are the pieces of the surface of now, or None. The proof keeps them by the hash of a surface, so after an
+    edit in place they can be those of another one; here they are compared with an extraction of the very objects the
+    surface holds. The proof has asked for its pieces before: nothing new is remembered for it here."""
     from . import _source_box_hull as hull
     from .nurbs_metric import _homogeneous
     fields, extract = hull._own_fields(surface), getattr(_homogeneous, '__wrapped__', None)
@@ -451,19 +453,16 @@ def _bezier_pieces(surface):
     if held is None or not all(map(is_, held[0], fields)):
         if len(_EXTRACTED) >= 16:
             _EXTRACTED.clear()
-        held = _EXTRACTED[id(fields[2])] = [fields, extract(surface), None]
+        held = _EXTRACTED[id(fields[2])] = fields, extract(surface)
     components = _homogeneous(surface)
-    if components is not held[2]:
-        if not _same_pieces(components, held[1], range(len(held[1][0]))):
-            return None
-        held[2] = components
     return components, lambda which: _same_pieces(components, held[1], which)
 
 
 def box_filter(support, boundary, centre_uv, xyz_side, centre_xyz, orientation, surface_error, quad_uv, quad_xyz, quad_side):
     """The filter for one fan, or None: only a straight side and corners inside the chart, on a regular surface with
     ordinary numbers, by exact type. The exact bound of a box charges nothing, calls nothing of the caller's and cannot
-    fail there. Whatever is not so, or would refuse here, is left to the proof, which may refuse earlier or not at all."""
+    fail there. Whatever is not so, or would refuse here, is left to the proof, which may refuse earlier or not at all.
+    To be called after the proof has calculated a bound in this fan: then the net and the pieces it keeps are there."""
     from .errors import GeometryError
     from .regular_source_reference import SourceNode, SourceSide
     if (type(boundary) is not SourceSide or boundary.curve is not None or type(orientation) is not int or orientation not in (1, -1)

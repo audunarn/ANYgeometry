@@ -765,7 +765,7 @@ def _certify_fan_subtriangle(support, boundary, centre_uv, xyz_side, centre_xyz,
     # for undecided boxes, for a refusal at the depth limit and for the largest accepted bound.
     from ._cell_box_filter import ACCEPT, SPLIT, UNDECIDED, Accepted, ahead_depth, box_filter, halves, quiet
     pending, examined, accepted = [((Q(0), Q(1)), (Q(0), Q(1)), 0, None)], 0, Accepted(lambda s, t: examine(s, t)[2])
-    lookup = UNDECIDED                                          # not asked for yet
+    lookup, bounded = UNDECIDED, False                          # not asked for yet; no exact bound yet
     while pending:
         if cancellation_check is not None and cancellation_check():
             raise GeometryError('source-curved reference map proof cancelled')
@@ -776,8 +776,8 @@ def _certify_fan_subtriangle(support, boundary, centre_uv, xyz_side, centre_xyz,
             raise GeometryError('source-curved cell proof box budget exhausted')
         verdict = UNDECIDED
         # The callback may have made NumPy raise where a rounding margin underflows, as the exact bound then does.
-        if lookup is not None and quiet():
-            if lookup is UNDECIDED:                             # after the first callback and charge
+        if bounded and lookup is not None and quiet():
+            if lookup is UNDECIDED:                             # after the first bound: what it needs is remembered by then
                 lookup = box_filter(support, boundary._side if type(boundary) is _SideMemo else boundary, centre_uv,
                                     xyz_side, centre_xyz, orientation, surface_error, quad_uv, quad_xyz, quad_side)
             if lookup is not None:
@@ -792,6 +792,7 @@ def _certify_fan_subtriangle(support, boundary, centre_uv, xyz_side, centre_xyz,
             continue
         if verdict == UNDECIDED:
             wedge, inconclusive_chart, discrepancy = examine(s, t)
+            bounded = bounded or discrepancy is not None
             if discrepancy is not None and discrepancy <= surface_error:
                 accepted.found(discrepancy)
                 continue

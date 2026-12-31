@@ -199,10 +199,19 @@ def _ordinary():
         orientation=1, surface_error=Q(1, 500), quad_xyz=xyz, quad_uv=tuple(n.box for n in nodes), quad_side=0, quad_nodes=nodes)
 
 
-def _both(monkeypatch, arguments, rest, budget=(400, 12), stop=None, act=lambda time: None):
-    """The outcomes with and without the filter, which must be the same."""
+def _forget():
+    """Nothing is remembered of any surface, neither by the proof nor by the filter."""
+    for held in (caps._NETS, hull._KNOWN, boxes._EXTRACTED):
+        held.clear()
+    nurbs_metric._homogeneous.cache_clear()
+
+
+def _both(monkeypatch, arguments, rest, budget=(400, 12), stop=None, act=lambda time: None, before=lambda: None):
+    """The outcomes with and without the filter, which must be the same. Each starts with nothing remembered."""
     outcomes = []
     for build in (boxes.box_filter, lambda *_: None):
+        _forget()
+        before()
         with monkeypatch.context() as patch, np.errstate():
             patch.setattr(boxes, 'box_filter', build)
             outcomes.append(_outcome(arguments, rest, budget, stop, act))
@@ -313,7 +322,7 @@ def test_no_boxes_far_beyond_those_of_the_proof(depth, orientation, monkeypatch)
         assert outcome[0][:2] == (GeometryError, 'source-curved cell Jacobian or approximation is not certified')
     else:
         assert outcome[0][0] is _FanApproximationInconclusive
-    assert 1 <= sum(looked) <= min(2**(depth+1)-1, 1024+8*outcome[2])
+    assert (orientation > 0) <= sum(looked) <= (orientation > 0)*min(2**(depth+1)-1, 1024+8*outcome[2])
 
 
 class _Limit(Q):
@@ -399,26 +408,60 @@ def test_pieces_remembered_for_another_net_with_the_same_hash(before, after, lim
     support = arguments[0]
     arguments[0] = support = NurbsSurface(3, 3, support.knots_u, support.knots_v, net(before))
     rest['surface_error'] = limit
-    first = hash(support)
-    derivative_intervals(support, (UNIT, UNIT))
-    object.__setattr__(support, 'controls', net(after))
-    assert hash(support) == first
-    _both(monkeypatch, arguments, rest, (400, depth))
+
+    def edited():
+        object.__setattr__(support, 'controls', net(before))
+        first = hash(support)
+        derivative_intervals(support, (UNIT, UNIT))
+        object.__setattr__(support, 'controls', net(after))
+        assert hash(support) == first
+    _both(monkeypatch, arguments, rest, (400, depth), before=edited)
+    edited()
     assert _look(arguments, rest) is None
+
+
+@pytest.mark.parametrize('case', ('net', 'pieces'))
+def test_a_refused_fan_leaves_nothing_remembered_for_the_next(case, monkeypatch):
+    """The proof remembers a net and its pieces by the hash of a surface. A fan refused before it asked for them must
+    leave none, or the next fan on the surface, edited to one of the same hash, would be proved with the old ones."""
+    if case == 'net':
+        line = (0.,)*4+(.28, .34, .42)+(1.,)*4
+        net = lambda z: tuple(tuple((i/6, j/6, z) for j in range(7)) for i in range(7))
+        support, limit = NurbsSurface(3, 3, line, line, net(2.**-61)), Q(3, 4)
+        name, first, second = 'controls', support.controls, net(1.)
+    else:
+        line = lambda x: (-1.,)*4+(x,)+(1.,)*4
+        net = tuple(tuple((i/4, j/3, 10.*(i == 4)+.1*((i*i-2*j) % 5)) for j in range(4)) for i in range(5))
+        support, limit = NurbsSurface(3, 3, line(-2.**-62), (0.,)*4+(1.,)*4, net), Q(1, 2)
+        name, first, second = 'knots_u', support.knots_u, line(-.5)
+    arguments, rest = _ordinary()
+    arguments[0], rest['surface_error'] = support, limit
+
+    def refused():
+        object.__setattr__(support, name, first)
+        before = hash(support)
+        outcome = _outcome(arguments, {**rest, 'orientation': -1}, (400, 0), None)
+        assert outcome[0][1] == 'source-curved cell Jacobian or approximation is not certified'
+        assert not caps._NETS and not nurbs_metric._homogeneous.cache_info().currsize
+        object.__setattr__(support, name, second)
+        assert hash(support) == before
+    assert _both(monkeypatch, arguments, rest, (400, 0), before=refused)[0] is _FanApproximationInconclusive
 
 
 def test_a_remembered_piece_edited_in_place(monkeypatch):
     arguments, rest = _ordinary()
     support = arguments[0]
     assert _look(arguments, rest) is not None
-    number = nurbs_metric._homogeneous(support)[2][0].coefficients[1][2]
-    held = number._numerator
-    number._numerator = held+number._denominator
-    try:
-        _both(monkeypatch, arguments, rest)
-        assert _look(arguments, rest) is None
-    finally:
-        number._numerator = held
+
+    def edited():
+        derivative_intervals(support, (UNIT, UNIT))
+        number = nurbs_metric._homogeneous(support)[2][0].coefficients[1][2]
+        number._numerator += number._denominator
+    _both(monkeypatch, arguments, rest, before=edited)
+    _forget()
+    edited()
+    assert _look(arguments, rest) is None
+    _forget()
     assert _look(arguments, rest) is not None
 
 
@@ -435,6 +478,9 @@ def _with_work(work, arguments, rest):
 @pytest.mark.parametrize('limit', (Q(1, 3), Q(1, 5), Q(1, 500)))
 def test_the_depth_of_a_budget_is_asked_where_the_proof_asks(limit, monkeypatch):
     """Looking ahead reads the limit without running anything, and does without it where it is not a plain number."""
+    class Unhashable(type):
+        __hash__ = None
+
     class Asked(Work):
         reads = 0
 
@@ -452,7 +498,8 @@ def test_the_depth_of_a_budget_is_asked_where_the_proof_asks(limit, monkeypatch)
         monkeypatch.setattr(boxes, 'box_filter', build)
         asked, none = Asked(), Work()
         none.max_depth = None
-        outcomes.append((_with_work(asked, arguments, rest), asked.reads, asked.boxes, _with_work(none, arguments, rest), none.boxes))
+        outcomes.append((_with_work(asked, arguments, rest), asked.reads, asked.boxes, _with_work(none, arguments, rest), none.boxes,
+                         _with_work(Unhashable('Budget', (Work,), {})(), arguments, rest)))
     assert outcomes[0] == outcomes[1]
 
 
@@ -481,15 +528,16 @@ def test_a_number_without_its_parts_is_met_where_the_proof_meets_it(place, part,
 def test_nothing_is_extracted_before_the_first_box_or_for_too_many_pieces(monkeypatch):
     line = (0.,)*4+tuple(k/17 for k in range(1, 17))+(1.,)*4
     arguments, rest = _ordinary()
-    arguments[0] = NurbsSurface(3, 3, line, line, tuple(tuple((i/19, j/19, 0.) for j in range(20)) for i in range(20)))
-    rest['orientation'], extracted = -1, []
+    arguments[0] = NurbsSurface(3, 3, line, line, tuple(tuple((i/19, j/19, .1*((i*i-2*j) % 5)) for j in range(20)) for i in range(20)))
+    extracted = []
     original = nurbs_metric.sub_patches_of
     monkeypatch.setattr(nurbs_metric, 'sub_patches_of', lambda *a: extracted.append(1) or original(*a))
-    assert _outcome(arguments, rest, (400, 12), 2)[0][1] == 'source-curved reference map proof cancelled'
-    assert not extracted                                            # the quad lies over 25 pieces
-    ordinary, rest = _ordinary()
-    ordinary[0] = NurbsSurface(3, 3, *(ordinary[0].knots_u,)*2, tuple(tuple((x, y, z+1/7) for x, y, z in row) for row in ordinary[0].controls))
-    assert _outcome(ordinary, rest, (400, 12), 1)[0][1] == 'source-curved reference map proof cancelled' and not extracted
+    cancelled = 'source-curved reference map proof cancelled'
+    _forget()
+    for turned in (-1, 1):                                          # no wedge is positive for -1: no bound is asked for
+        for stop, count in ((1, 0), (2, 0), (3, 0 if turned < 0 else 4), (9, 0 if turned < 0 else 4)):
+            assert _outcome(arguments, {**rest, 'orientation': turned}, (400, 12), stop)[0][1] == cancelled
+            assert len(extracted) == count                          # the quad lies over 25 pieces: only those of the proof
 
 
 def test_the_exact_bounds_at_the_end_are_few(monkeypatch):
