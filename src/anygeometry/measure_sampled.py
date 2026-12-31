@@ -362,13 +362,14 @@ class _InPlane(_Inside):
 
     def normal(self, at):
         true = np.cross(*self.axes)
-        if self.shown.faces[self.face_id].parameterization is None:
-            return self._towards(self._read_normal((0.5, 0.5)), true)
-        try:                    # the model's own numbers where they are right; the side is that of the display map at the point
-            true = self._towards(self._read_normal((0.5, 0.5)), true)[0]
+        if not abs(float(np.linalg.norm(true)) - 1.0) <= 1e-9:
+            raise GeometryError(f"the numbers of face {self.face_id} are too large or too small to compute a normal with")
+        try:                    # the model's own numbers where they are right
+            true, doubts = self._towards(self._read_normal((0.5, 0.5)), true)
         except GeometryError:
-            pass
-        return self._facing(true, at)
+            doubts = self._unsided()
+        # The side is that of the display map at the point.
+        return (true, doubts) if self.shown.faces[self.face_id].parameterization is None else self._facing(true, at)
 
 
 def _in_plane(geometry, face_id):

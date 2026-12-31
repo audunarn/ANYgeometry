@@ -850,11 +850,9 @@ def test_a_map_without_a_normal_at_its_middle_does_not_refuse_the_normal(display
     face = _around(model, low + [(x, -y, z) for x, y, z in reversed(low)], (0, 5, 6, 11))
     if display:
         model.set_face_parameterization(face, Plane((-1.5, -4, 0), (3, 0, 0), (0, 8, 0)))
-        made = measure(model, EntityRef("face", face), quantity="normal")
-        np.testing.assert_allclose(made.value, (0., 0., 1.), atol=1e-5)
-    else:
-        with pytest.raises(GeometryError, match="degenerate normal"):     # as the model itself: nothing tells the side
-            model.face_normal_many(face, ((.5, .5),))
+    made = measure(model, EntityRef("face", face), quantity="normal")
+    np.testing.assert_allclose(np.abs(made.value), (0., 0., 1.), atol=1e-5)
+    assert made.accuracy == "approximate" and (made.value[2] > 0. if display else "its side is uncertain" in made.note)
 
 
 def test_a_part_of_the_display_map_that_crosses_the_point_upside_down_leaves_the_side_uncertain():
