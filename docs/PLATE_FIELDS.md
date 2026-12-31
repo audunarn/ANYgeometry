@@ -64,7 +64,7 @@ A field on one cylinder with two straight sides along the axis and two arcs acro
   ```python
   point, along = map(np.array, field.axis)
   out = at - point; out -= out @ along * along             # from the axis to the point `at` of the field
-  towards_axis = -np.array(division.normal(at))            # = -out / field.radius; nearly so over several plates, each with its own axis
+  towards_axis = -np.array(division.normal(at))            # = -out / its length; nearly so over several plates, each with its own axis
   ```
 - **Tolerances** are those of flat rectangles: right angles within 1e-7 radians, that is 1e-7 of the length of each line; opposite sides within
   1e-4 of the shorter one, in metres and in radians. An arc can be a circle, an ellipse or a spline, in any number of pieces;

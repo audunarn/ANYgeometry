@@ -308,6 +308,29 @@ def test_an_ellipse_at_a_height_too_small_for_products_is_no_error():
     shell.edges[frozenset(ends)] = shell.model.add_curve(*ends, curve); shell.panel(high=.1); fields(shell.model)
 
 
+@pytest.mark.parametrize("back, one", [(.01025, False), (.0095, True)])
+def test_a_way_back_is_as_long_as_it_is_where_the_spline_is(back, one):
+    """Review: a place is 1 cm, and the end is 9.8 mm nearer to the axis than the cylinder of .6 m."""
+    model = GeometryModel(tolerance=replace(placed(1e-2).tolerance, surface_residual=.1)); shell = Shell(radius=.6, model=model)
+    inner = Shell(radius=.5902, model=model); stops = 0., .368, .368 - back / .6, .552, .8
+    for angle in (0., .8):
+        for z in (0., HIGH):
+            shell.known[angle, z] = model.add_point(*inner.at(angle, z))
+    curve = spline(inner, stops, (HIGH, HIGH + .001, HIGH + .004, HIGH + .008, HIGH))
+    for z, kind in ((0., spline(inner, (0., .8), 0.)), (HIGH, curve)):
+        ends = shell.point(0., z), shell.point(.8, z); shell.edges[frozenset(ends)] = model.add_curve(*ends, kind)
+    shell.panel(high=.8); field, = fields(model).fields; assert (field.shape == "curved rectangle") == one
+
+
+@pytest.mark.parametrize("out, one", [(1.8e-7, False), (8e-8, True)])
+def test_the_pieces_of_a_straight_side_go_one_way_also_as_seen_from_the_side(out, one):
+    """Review: the middle of a ruling is moved away from the axis; the two pieces turn by 1.8e-7, or 8e-8, radians."""
+    shell = Shell(model=GeometryModel(tolerance=replace(GeometryModel().tolerance, surface_residual=1e-6)))
+    shell.known[round(PITCH, 12), 2.] = shell.model.add_point(*shell.at(PITCH, 2., out))
+    shell.add([(0., 0.), (PITCH, 0.), (PITCH, 2.), (PITCH, HIGH), (0., HIGH)]); field, = fields(shell.model).fields
+    assert (field.shape == "curved rectangle") == one
+
+
 @pytest.mark.parametrize("inside, one", [(8e-4, False), (2e-4, True)])
 def test_a_chord_between_ends_inside_the_cylinder_is_further_inside(inside, one):
     """Review: the middle of the chord is .7 mm nearer to the axis than its ends."""

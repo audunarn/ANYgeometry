@@ -109,10 +109,11 @@ Codes of :class:`FieldDoubt`, with the operands that they concern:
 from __future__ import annotations
 
 import math
+from bisect import bisect_right
 from collections import defaultdict, deque
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
-from itertools import count
+from itertools import combinations, count
 from types import SimpleNamespace
 
 import numpy as np
@@ -1281,13 +1282,14 @@ def _rolled(loop, cells, plates, surfaces, curves, size):
         across, rise = math.hypot(two[0] - one[0], two[1] - one[1]), two[2] - one[2]
         if len(line.points) == 2 and across <= DIRECTION_TOLERANCE * abs(rise) + rounding:
             arc, way, angle = False, rise > 0, 0.
-            lean = slack((one[0] * two[1] - one[1] * two[0]) / first.radius / rise, abs(rise))
+            lean = (slack((one[0] * two[1] - one[1] * two[0]) / first.radius / rise, abs(rise)),                   # round the axis, and from it
+                    slack((math.hypot(two[0], two[1]) - math.hypot(one[0], one[1])) / rise, abs(rise)))
         else:
             angle = _around(line, curves, axes, plates[line.face], rounding)        # also of a curve that looks straight
             if not angle or abs(rise) > DIRECTION_TOLERANCE * first.radius * abs(angle) + rounding:
                 return ()
             arc, way = True, angle > 0
-            lean = slack(rise / first.radius / angle, first.radius * abs(angle))
+            lean = slack(rise / first.radius / angle, first.radius * abs(angle)), 0.
         if sides and sides[-1][:2] == [arc, way]:
             sides[-1][2:] = sides[-1][2] + angle, sides[-1][3], two, sides[-1][5] + [lean]
         else:
@@ -1298,7 +1300,8 @@ def _rolled(loop, cells, plates, surfaces, curves, size):
     if len(sides) != 4 or any(sides[i][0] == sides[i - 1][0] or sides[i][1] == sides[i - 2][1] for i in range(4)):
         return ()
     leans = [side[5] for side in sides]             # a corner differs from a right angle by the sum of the two that meet there
-    if any(abs(leans[i - 1][-1] + leans[i][0]) > DIRECTION_TOLERANCE or max(leans[i]) - min(leans[i]) > DIRECTION_TOLERANCE for i in range(4)):
+    if any(abs(leans[i - 1][-1][0] + leans[i][0][0]) > DIRECTION_TOLERANCE for i in range(4)) or any(
+            math.dist(one, two) > DIRECTION_TOLERANCE for side in leans for one, two in combinations(sorted(set(side)), 2)):
         return ()
     lengths, angles = [], []
     for arc, _way, angle, one, two, _leans in sides:
@@ -1395,11 +1398,13 @@ def _spline_around(curve, axes, centre, radius, tolerance, start):
 
     low, high = sorted(domain)
     stops = [low, *sorted({knot for knot in knots if low < knot < high}), high]
-    left = [(one, two, max(index for index, knot in enumerate(knots[:len(controls)]) if knot <= one), 0) for one, two in zip(stops, stops[1:])]
+    left = [(one, two, bisect_right(knots, one, 0, len(controls)) - 1, 0) for one, two in zip(stops, stops[1:])]
     ends = part(*left[0][:3])[0], part(*left[-1][:3])[-1]
     least, most = sorted(end[2] / end[3] for end in ends)
     squares, turnings = _product(degree, degree), _product(degree, degree - 1)
-    inner, outer = max(0., radius - tolerance), radius + tolerance
+    inner, outer = radius - tolerance, radius + tolerance
+    if inner <= 0.:
+        return None
     total, ways = 0., [0., 0.]                      # the angle, and how far at most it goes each way
     while left:
         one, two, span, halved = left.pop()
@@ -1407,9 +1412,7 @@ def _spline_around(curve, axes, centre, radius, tolerance, start):
         first, last = values[0], values[-1]
         if abs(math.hypot(first[0], first[1]) / first[3] - radius) > tolerance or not least - tolerance <= first[2] / first[3] <= most + tolerance:
             return None
-        small, away, over, turning = radius * min(value[3] for value in values) ** 2, *([0.] * (2 * degree + more) for more in (1, 1, 0))
-        if not small:
-            return None
+        away, over, turning = ([0.] * (2 * degree + more) for more in (1, 1, 0))
         for a, b, share in squares:
             p, q = values[a], values[b]
             away[a + b] += share * (p[0] * q[0] + p[1] * q[1])
@@ -1417,7 +1420,12 @@ def _spline_around(curve, axes, centre, radius, tolerance, start):
         for a, b, share in turnings:
             p, q, r = values[a], values[b], values[b + 1]
             turning[a + b] += share * degree * (p[0] * (r[1] - q[1]) - p[1] * (r[0] - q[0]))
-        steps = [sum(max(0., way * value) for value in turning) / len(turning) / small for way in (1., -1.)]
+        if not min(over) > 0.:
+            return None
+        nearest = math.sqrt(max(inner * inner, min(a / b for a, b in zip(away, over)))) * min(value[3] for value in values) ** 2
+        if not nearest:
+            return None
+        steps = [sum(max(0., way * value) for value in turning) / len(turning) / nearest for way in (1., -1.)]      # where it is
         ahead = [first[axis] / first[3] + last[axis] / last[3] for axis in (0, 1)]
         if (all(inner * inner * b <= a <= outer * outer * b for a, b in zip(away, over)) and (min(steps) <= 1e-3 * tolerance or halved == 8)
                 and all(least - tolerance <= value[2] / value[3] <= most + tolerance for value in values)
