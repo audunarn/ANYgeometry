@@ -305,7 +305,7 @@ class IntersectionReuse:
         if not self._lock.locked():              # else the report belongs to the call that uses the store
             self._report = _report(reason)
 
-    def _plan(self, model, policy, mode, native, plan, session_type=None):
+    def _plan(self, model, policy, mode, native, plan, session_type=None, note=None):
         """``plan(session)`` with a session on this store, or ``plan(None)``, the call without a store."""
         reason = _ineligible(model, policy, mode, native)
         if reason is not None:
@@ -315,9 +315,13 @@ class IntersectionReuse:
             return plan(None)
         try:
             session = (session_type or _Session)(self, model.tolerance, model)
+            if note is not None:
+                session.note, note.stored = note, True
             try:
                 return plan(session)
             except _InterimFailed as failure:
+                if note is not None:
+                    note.open = False
                 raise failure.args[0]
             finally:
                 self._report = _report(session.interrupted, session.counts)
@@ -861,6 +865,7 @@ class _Session:
         self.model = model
         self.tolerance = tolerance
         self.interrupted = None
+        self.note = None                         # the ``bounded_nurbs.CallNote`` of the call
         self.counts = {kind: [0, 0, 0] for kind in KINDS}
         self.switches = _switches()
         self.settings = _callback_settings()
@@ -892,6 +897,8 @@ class _Session:
                 self.poll(lambda: (interim.context.run(interim.callback, data), False)[1])
             except Exception as error:
                 raise _InterimFailed(error) from None
+            if self.note is not None:
+                self.note.look()
             if self.interrupted is not None:                     # the steps before and after would not fit together
                 raise _InterimFailed(GeometryError("the interim callback changed a planning setting"))
             interim.wait()

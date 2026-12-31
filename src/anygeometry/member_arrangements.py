@@ -637,7 +637,7 @@ def _selected(rows, keep, start, skipped):
 
 def plan_member_arrangements(model, selected, domains, traces, points, check, *,
                              include_axis_axis=True, include_axis_face=True, check_pair=None,
-                             domain_bounds=None, paired_endpoint_roots=None, skipped=None, reuse=None):
+                             domain_bounds=None, paired_endpoint_roots=None, skipped=None, reuse=None, clear=None):
     """Collect all original axis/axis and axis/material events before editing.
 
     ``skipped(count)`` charges ``count`` box tests at once (``account_skipped`` of the planner, which polls the
@@ -646,7 +646,8 @@ def plan_member_arrangements(model, selected, domains, traces, points, check, *,
     budget, whose refusal point is one box test, or with a tolerance policy of another class - every pair is tested one
     by one.
 
-    ``reuse`` is the planner's session on an ``IntersectionReuse``, which may answer the two predicates."""
+    ``reuse`` is the planner's session on an ``IntersectionReuse``, which may answer the two predicates.
+    ``clear(edge, face)``: a further proof that an edge does not come near a NURBS face, for a plan with closed cuts."""
     from .r4_angular_patch import angular_patch_enabled
     from .tolerance import TolerancePolicy
 
@@ -688,7 +689,7 @@ def plan_member_arrangements(model, selected, domains, traces, points, check, *,
             if isinstance(model.faces[face_id].surface, NurbsSurface):   # not the domain's: a Coons face may borrow a NURBS chart
                 # The member query's own reach, so a contact it cannot answer cannot be planned either. The box of
                 # the boundary curves below would miss a patch that bulges past them.
-                if edge_clear_of_face(model, edge_id, face_id):
+                if edge_clear_of_face(model, edge_id, face_id) or clear is not None and clear(edge_id, face_id):
                     continue
             elif np.any(hi1 < lo2-tolerance) or np.any(hi2 < lo1-tolerance):
                 continue

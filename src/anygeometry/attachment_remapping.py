@@ -201,7 +201,8 @@ def _projected_domain_box(domain):
                            np.max([box[1] for box in boxes], axis=0)))
 
 
-def remap_face_attachments(model,old_face,descendants,snapshots,check):
+def remap_face_attachments(model,old_face,descendants,snapshots,check,*,locate=None):
+    # ``locate(point)`` -> (face, target parameters): for a face with closed cuts, which has points only.
     # Descendant material domains and their effective tolerances are fixed
     # once the geometry modifications are complete, so each descendant face
     # is analyzed once per invocation. No cache survives this call.
@@ -226,7 +227,11 @@ def remap_face_attachments(model,old_face,descendants,snapshots,check):
         return hit[1]
     for role,attachment,paths in snapshots:
         candidates=[]
-        for face_id in sorted(descendants):
+        if locate is not None:
+            for _curve,point,source_interval in paths:
+                face_id,uv=locate(point)
+                candidates.append((face_id,source_interval,tuple(ParameterRange(value,value) for value in uv)))
+        for face_id in sorted(descendants) if locate is None else ():
             domain,tolerance,domain_box,point_domain_box=descendant_domain(face_id)
             for curve,point,source_interval in paths:
                 check()
