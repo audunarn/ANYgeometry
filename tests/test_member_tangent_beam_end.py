@@ -121,7 +121,7 @@ def test_the_beam_end_gets_one_contact(case):
 @pytest.mark.parametrize("case", AT_THE_END)
 def test_the_stations_are_the_exact_roots(case):
     _, _, line, support = _case(**case)
-    stations = _support_roots(line, support, TOLERANCE, lambda: None)
+    stations = _support_roots(line, support, TOLERANCE, lambda: None, takes_up=lambda station, end: True)
     roots, length = _reference_roots(line, support)
     inside = [root for root in roots if -1e-9 < root < 1 + 1e-9]
     assert len(stations) == len(inside)
@@ -203,14 +203,15 @@ def test_a_cancellation_is_never_swallowed_by_the_replacement(poll, monkeypatch)
 
     published = _legacy_cylinder_roots(line, support, TOLERANCE, lambda: None)  # the polls of the proof only
     with pytest.raises(R4MemberSupportRefusal, match="caller cancelled"):
-        module.certified_cylinder_stations(line, support, TOLERANCE, published, check, replace=True)
+        module.certified_cylinder_stations(line, support, TOLERANCE, published, check, replace=True,
+                                           takes_up=lambda station, end: True)
 
 
-def _near_the_end(top_of_face):
+def _near_the_end(top_of_face, start=(-3.0, -10.0), end=1e-5):
     """A line missing the unit cylinder by one ulp, and a face that ends ``top_of_face`` high."""
     y = math.nextafter(1.0, math.inf)
     model = GeometryModel()
-    a, b = model.add_point(-3.0, y, -10.0), model.add_point(1e-5, y, 1.0)
+    a, b = model.add_point(start[0], y, start[1]), model.add_point(end, y, 1.0)
     member = model.add_member([model.add_line(a, b)])
     support = Cylinder(origin=(0.0, 0.0, -1.0), axis=(0.0, 0.0, 1.0), radial_direction=(1.0, 0.0, 0.0), radius=1.0,
                        height=4.0, start_angle=math.pi / 3, sweep_angle=math.pi / 3)
@@ -227,6 +228,13 @@ def _near_the_end(top_of_face):
 
 def test_an_end_outside_the_face_does_not_stand_for_a_station_on_it():
     model, member = _near_the_end(0.99998)
+    with pytest.raises(R4MemberSupportRefusal):
+        _plan(model, member)
+
+
+def test_an_end_the_face_does_not_take_cannot_stand_for_a_station_it_takes():
+    # the end lies 1.25e-9 m above the face, the float station within it
+    model, member = _near_the_end(0.99999999875, start=(-3.0, -1.0), end=4e-10)
     with pytest.raises(R4MemberSupportRefusal):
         _plan(model, member)
 

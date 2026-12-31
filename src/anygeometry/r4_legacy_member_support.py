@@ -1249,7 +1249,7 @@ def certify_cylinder_support(curve, support, tolerance, published, check, *, cer
 
 
 def certified_cylinder_stations(curve, support, tolerance, published, check, *, certify_roots=True,
-                                replace=False):
+                                replace=False, takes_up=None):
     """``certify_cylinder_support``; a straight member's refused stations may be replaced by exact ones.
 
     Main's float finder is inaccurate where the line touches the support (a double root: two stations
@@ -1257,7 +1257,8 @@ def certified_cylinder_stations(curve, support, tolerance, published, check, *, 
     binary64.  It is returned only when the unchanged proof accepts it and every refused station belongs
     to one of them, or lies within the tolerance of an end on the support; else the refusal stands.
     ``replace`` is the caller's reading, taken before the float finder ran, that both R4 contexts were off:
-    only there does the caller itself take up an end that lies on the face.
+    only there does the caller itself take up an end that lies on the face.  A station that only an end
+    stands for is dropped only if ``takes_up(station, end)`` says the caller loses no contact by it.
     """
     raised = []
 
@@ -1275,13 +1276,13 @@ def certified_cylinder_stations(curve, support, tolerance, published, check, *, 
         # a caller's cancellation is never taken for a refusal of the proof, whatever its class
         stations = None
         if not raised and replace and _r4_contexts_off():
-            stations = _line_replacement(curve, support, tolerance, published, polled)
+            stations = _line_replacement(curve, support, tolerance, published, polled, takes_up)
         if raised or stations is None:
             raise
         return stations
 
 
-def _line_replacement(curve, support, tolerance, published, check):
+def _line_replacement(curve, support, tolerance, published, check, takes_up):
     """The proved replacement of ``published`` for a straight member, or ``None``."""
     from .arrangement_geometry import LinePath
 
@@ -1298,8 +1299,14 @@ def _line_replacement(curve, support, tolerance, published, check):
 
     try:
         with solve_contexts():
-            stations = _proved(lambda guarded: _same_contacts(curve, support, tolerance, published, guarded),
-                               _contexts_off_check(outside_solve(polled)))
+            found = _proved(lambda guarded: _same_contacts(curve, support, tolerance, published, guarded),
+                            _contexts_off_check(outside_solve(polled)))
+        stations = None
+        if found is not None:
+            stations, ends_only = found
+            for station, ends in ends_only:
+                if takes_up is None or not any(takes_up(station, end) for end in ends):
+                    return None
         if stations is not None:
             certify_cylinder_support(curve, support, tolerance, stations, polled)
     except R4MemberSupportRefusal:
@@ -1348,18 +1355,22 @@ def _same_contacts(curve, support, tolerance, published, check):
     ends = {Fraction(end) for end in (0, 1) if within(Fraction(end), Fraction(end))}
     length = sum((b-a)**2 for a, b in zip(exact_vector(curve.start), exact_vector(curve.end), strict=True))
     near = _scalar(tolerance)**2
+    ends_only = []
     for station in published:
         check()
         exact = _scalar(station)
-        if not (any(within(exact, root) for root in roots)
-                or any((exact-end)**2*length <= near and within(exact, end) for end in ends)):
+        if any(within(exact, root) for root in roots):
+            continue
+        taken = tuple(float(end) for end in ends if (exact-end)**2*length <= near and within(exact, end))
+        if not taken:
             return None
+        ends_only.append((float(station), taken))
     # one contact must be one point, or a stub of the member (or a double point) is left between the two
     for first, second in combinations(roots | ends, 2):
         check()
         if within(first, second):
             return None
-    return tuple(sorted(stations))
+    return tuple(sorted(stations)), tuple(ends_only)
 
 
 #: Owner decision 111 (both R4 contexts off): the caller's cancellation callback is polled once per this many
