@@ -162,13 +162,18 @@ def _shapes(records, model, deleted=(), points=(), loose=True, unknown=()):
     return made | {"rest": checksum(rest, whole)}
 
 
+def edited(record):
+    """Whether a feature that has made something is edited since."""
+    return record.state not in ("ok", "active", "frozen")
+
+
 def _edited(records):
     """The features that are edited since they have made something, where nobody has remembered what they were (``state_of``); and all
     that they have made or name now."""
     if any(BEFORE in record.parameters for record in records):
         return [], []
-    edited = [record for record in records if record.outputs and record.state not in ("ok", "active", "frozen")]
-    return edited, [ref for record in edited for ref in (*record.outputs.values(), *(
+    changed = [record for record in records if record.outputs and edited(record)]
+    return changed, [ref for record in changed for ref in (*record.outputs.values(), *(
         ref for refs in record.inputs.values() for ref in refs if not hasattr(ref, "feature_id")))]
 
 
@@ -191,17 +196,17 @@ def remember_state(records, state):
         holder.parameters[BEFORE] = state
 
 
-def _run_again(records, geometry, baseline, registry):
+def _run_again(records, geometry, baseline, registry, exact):
     """The shapes of what the features make from the first state, with the parameters that they had before they were edited; without the
-    ones after a feature that cannot be run, and empty without a first state."""
+    ones after a feature that cannot be run, and empty without a first state.  ``exact``: the records are as they were then."""
     from .features import _FULL_REPLAY_DIAGNOSTIC, FeatureOutputRef, FeatureRecord, _entity_closure_refs
     from .r4_trim_membership import deciding_document
     from .serialization import from_dict
     if baseline is None:
         return {}
-    state = next((record.parameters[BEFORE] for record in records if BEFORE in record.parameters), None)
-    edited, unknown = _edited(records)
-    if any(record.diagnostic == _FULL_REPLAY_DIAGNOSTIC for record in edited):
+    state = None if exact else next((record.parameters[BEFORE] for record in records if BEFORE in record.parameters), None)
+    changed, unknown = ([], []) if exact else _edited(records)
+    if any(record.diagnostic == _FULL_REPLAY_DIAGNOSTIC for record in changed):
         return {}                                                   # and nobody knows what was deleted
     olds = [record for record in records if record.outputs] if state is None else [FeatureRecord(
         feature_id=item["id"], kind=item["kind"], name=item["kind"], kind_version=item["version"], parameters=item["parameters"],
@@ -228,7 +233,7 @@ def _run_again(records, geometry, baseline, registry):
         record.state = "ok"
         done.append(record)
     made, touched = _shapes(done, model, loose=False, unknown=unknown), set()        # what is not known: what edited features and those after them have made
-    theirs, more = set(), {record.feature_id for record in edited}
+    theirs, more = set(), {record.feature_id for record in changed}
     outputs = {record.feature_id: _entity_closure_refs([ref for output in record.outputs.values() for ref in model.resolve_ref(output)], model) for record in done}
     while more:
         touched |= more
@@ -244,15 +249,17 @@ class ByHand:
 
     A model with a cut over an edge remembers the shape of what each feature has made, in the first of these cuts.  Where it does not
     know them yet, the features are run again as they were.  ``again`` has the features that the edit makes again, or None for all of
-    them from the first state, and ``gone`` the features that were deleted while there was no cut that remembers what they had made.
+    them from the first state, and ``was`` the features that have made
+    the model as it is, where some are edited or deleted since (``made_by``).
     """
 
-    def __init__(self, records, geometry, baseline, registry, again=None, gone=()):
+    def __init__(self, records, geometry, baseline, registry, again=None, was=None):
         self.records, self.geometry, self.baseline, self.registry, self.again = records, geometry, baseline, registry, again
         deleted = [item for record in records if record.kind == CUT for item in record.parameters.get(DELETED, ())]
         self.deleted = ([EntityRef(kind, int(identifier)) for kind, identifier, _feature in deleted],
                         [EntityRef(kind, int(identifier)) for kind, identifier, feature in deleted if feature == "geometry.point"])
-        self.olds = with_deleted(records, gone, geometry)
+        self.exact, there = was is not None, {record.feature_id for record in was or ()}
+        self.olds = [*was, *(record for record in records if record.outputs and record.feature_id not in there)] if self.exact else records
         self.known = next((record.parameters[SHAPES] for record in records if SHAPES in record.parameters), None)
         self.changed = set()
         if self.known is not None:
@@ -261,8 +268,8 @@ class ByHand:
     def after(self, working, replayed):
         """After the replay, where a cut goes over an edge for the first time, before anything is given to what it has made."""
         if self.known is None and (crosses(self.records, self.geometry) or crosses(replayed.values(), _Replayed(working, replayed))):
-            self.known = _run_again(self.olds, self.geometry, self.baseline, self.registry)
-            self._refuse(_shapes(self.olds, self.geometry, *self.deleted, loose=False, unknown=_edited(self.olds)[1]))
+            self.known = _run_again(self.olds, self.geometry, self.baseline, self.registry, self.exact)
+            self._refuse(_shapes(self.olds, self.geometry, *self.deleted, loose=False, unknown=() if self.exact else _edited(self.olds)[1]))
 
     def _refuse(self, now):
         self.changed = {key for key, value in now.items() if self.known.get(key, value) != value}
@@ -313,36 +320,18 @@ def remember_deleted(records, removed):
         left[0].parameters[DELETED] = left[0].parameters.get(DELETED, [])+refs
 
 
-def deleted_features(records, removed):
-    """The features themselves, where there is no cut that can remember them, each with the one that comes after it."""
-    if any(record.kind == CUT and record.feature_id not in removed for record in records):
-        return []
-    from .features import _FULL_REPLAY_DIAGNOSTIC
-    gone, left = [], list(records)
-    for record in [record for record in records if record.feature_id in removed]:
-        at = left.index(record)
-        left.pop(at)
-        old = deepcopy(record)
-        if old.diagnostic == _FULL_REPLAY_DIAGNOSTIC:               # another one was deleted, and this one is as it was
-            old.state, old.diagnostic = "ok", None
-        gone.append((old, left[at].feature_id if at < len(left) else None))
-    return gone
-
-
-def still_there(gone, records, geometry):
-    """Those of ``deleted_features`` whose edges and plates are still in the model."""
-    there = {record.feature_id for record in records}
-    store = {"vertex": geometry.vertices, "edge": geometry.edges, "face": geometry.faces}
-    return [(old, after) for old, after in gone if old.feature_id not in there and old.outputs
-            and all(ref.id in store[ref.kind] for ref in old.outputs.values())]
-
-
-def with_deleted(records, gone, geometry):
-    """The features with those of ``still_there``."""
-    records = list(records)
-    for old, after in reversed(still_there(gone, records, geometry)):
-        records.insert(next((i for i, record in enumerate(records) if record.feature_id == after), len(records)), old)
-    return records
+def made_by(was, replayed, working):
+    """The features that have made the model as it is after a replay, or None if these are the ones that it has: what deleted features have
+    made is still there where nothing was made again from the first state."""
+    store = {"vertex": working.vertices, "edge": working.edges, "face": working.faces}
+    olds, there = [record for record in replayed if record.outputs], {record.feature_id for record in replayed}
+    at, gone = 0, False
+    for record in was or ():
+        if record.feature_id not in there and all(ref.id in store[ref.kind] for ref in record.outputs.values()):
+            olds.insert(at, record)
+            gone = True
+        at = next((i+1 for i, old in enumerate(olds) if old.feature_id == record.feature_id), at)
+    return olds if gone else None
 
 
 def forget_deleted(records):

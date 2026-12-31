@@ -3032,23 +3032,95 @@ def test_a_plate_added_by_hand_is_not_lost_when_the_only_feature_is_deleted():
         second_cut(model, deck, EDGE)
 
 
-def test_deleted_features_are_remembered_only_until_the_next_replay_and_never_saved():
+def test_what_made_the_model_is_remembered_only_until_the_next_replay_and_never_saved():
     model = GeometryModel()
     deck = EntityRef("face", model.add_plate(model.add_points([(x, y, 0) for x, y in four_corners(0, 0, 10, 10)])))
     model.features.capture_baseline(model)
     sketch, cut = second_cut(model, deck, INSIDE)
     before = model.design_snapshot()
+    revision = model.revision
+    model.features.update(sketch.feature_id, parameters=dict(model.features.get(sketch.feature_id).parameters))
+    assert model.revision == revision and "was" not in before["features"] and "was" not in model.design_snapshot()["features"]
+    saved = to_dict(model)
     model.features.remove(cut.feature_id)
     model.features.remove(sketch.feature_id)
     assert model.regenerate_features().success
     after = model.design_snapshot()
-    assert [record.kind for record, _next in after["features"]["gone"]] == ["geometry.sketch.cut", "geometry.sketch.plane"]
-    assert "gone" not in json.dumps(to_dict(model))
+    assert [record.kind for record in after["features"]["was"]] == ["geometry.sketch.plane", "geometry.sketch.cut"]
+    assert to_dict(model)["features"].keys() == saved["features"].keys()
     model.restore_design(before)
-    assert "gone" not in model.design_snapshot()["features"]
+    assert "was" not in model.design_snapshot()["features"]
     model.restore_design(after)
     second_cut(model, deck, EDGE)
-    assert "gone" not in model.design_snapshot()["features"] and len(model.faces) == 1
+    assert "was" not in model.design_snapshot()["features"] and len(model.faces) == 1
+
+
+def test_a_stiffened_plate_is_added_to_a_transform_with_the_first_opening_in_one_update():
+    """Review round 21, finding 1: the stiffener goes along with its plate."""
+    from anygeometry.structural import AttachmentKind, ParameterRange
+    model = GeometryModel()
+    first, deck = (EntityRef("face", model.add_plate(model.add_points([(x+dx, y, 0) for x, y in four_corners(0, 0, 10, 10)]))) for dx in (30, 0))
+    points = model.add_points(((0, 5, 0), (10, 5, 0)))
+    beam = model.add_member((model.add_line(*points),), name="stiffener")
+    model.add_attachment(beam, AttachmentKind.MEMBER_ON_FACE, "face", deck.id, ParameterRange(0, 1), (ParameterRange(0, 1), ParameterRange.point(.5)))
+    model.features.capture_baseline(model)
+    move = model.features.append("geometry.transform", inputs={"entities": (first,)}, parameters={
+        "matrix": [[1, 0, 0, 0], [0, 1, 0, .5], [0, 0, 1, 0], [0, 0, 0, 1]]})
+    assert model.regenerate_features().success
+    model.features.update(move.feature_id, inputs={"entities": (first, deck)})
+    second_cut(model, deck, EDGE)
+    assert model.vertex_position(points[0])[1] == 5.5 and len(model.attachments) == 1
+
+
+@pytest.mark.parametrize("drawn_first", [True, False])
+def test_an_opening_on_what_a_deleted_feature_has_left_is_drawn_over_the_edge_later(drawn_first):
+    """Review round 21, finding 2."""
+    model = GeometryModel()
+    deck = EntityRef("face", model.add_plate(model.add_points([(x, y, 0) for x, y in four_corners(0, 0, 10, 10)])))
+    model.features.capture_baseline(model)
+    move = model.features.append("geometry.transform", inputs={"entities": (deck,)}, parameters={
+        "matrix": [[1, 0, 0, 0], [0, 1, 0, .5], [0, 0, 1, 0], [0, 0, 0, 1]]})
+    assert model.regenerate_features().success
+    model.features.remove(move.feature_id)
+    assert model.regenerate_features().success
+    if drawn_first:
+        drawing = SketchDefinition(dict(zip("0123", INSIDE)), tuple("0123"))
+        sketch = model.features.append("geometry.sketch.plane", parameters=drawing.to_parameters() | FLAT)
+        assert model.regenerate_features().success
+        model.features.append("geometry.sketch.cut", inputs={"target": (deck,), "profile": tuple(
+            FeatureOutputRef(sketch.feature_id, key, "edge") for key in sketch_wire_edge_keys(drawing)[0])},
+            parameters={"wire_sizes": [4], "wire_ids": [], "sketch_feature_id": sketch.feature_id})
+        assert model.regenerate_features().success
+    else:
+        sketch, _cut = second_cut(model, deck, INSIDE)
+    report = redraw(model, sketch, EDGE)
+    assert report.success, report.diagnostic
+    assert areas_of(model) == [98]
+
+
+def test_an_opening_is_edited_and_deleted_without_an_update_between():
+    model = GeometryModel()
+    deck = EntityRef("face", model.add_plate(model.add_points([(x, y, 0) for x, y in four_corners(0, 0, 10, 10)])))
+    model.features.capture_baseline(model)
+    sketch, cut = second_cut(model, deck, INSIDE)
+    model.features.update(sketch.feature_id, parameters=dict(sketch.parameters) | {"points": dict(zip("0123", four_corners(6, 6, 7, 7)))})
+    model.features.remove(cut.feature_id)
+    model.features.remove(sketch.feature_id)
+    assert model.regenerate_features().success
+    second_cut(model, deck, EDGE)
+
+
+def test_a_change_by_hand_is_found_also_in_what_is_edited_with_the_first_opening():
+    model = GeometryModel()
+    first, deck = (EntityRef("face", model.add_plate(model.add_points([(x+dx, y, 0) for x, y in four_corners(0, 0, 10, 10)]))) for dx in (30, 0))
+    model.features.capture_baseline(model)
+    shift = [[[1, 0, 0, 0], [0, 1, 0, y], [0, 0, 1, 0], [0, 0, 0, 1]] for y in (1, 2)]
+    move = model.features.append("geometry.transform", inputs={"entities": (first,)}, parameters={"matrix": shift[0]})
+    assert model.regenerate_features().success
+    model.move_point(model.edges[model.faces[first.id].loop[0].edge].start, 29, -1, 0)
+    model.features.update(move.feature_id, parameters={"matrix": shift[1]})
+    with pytest.raises(AssertionError, match="without a feature"):
+        second_cut(model, deck, EDGE)
 
 
 def test_an_opening_deleted_long_ago_does_not_count():

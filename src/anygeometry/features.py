@@ -1079,7 +1079,7 @@ class FeatureHistory:
             raise GeometryError("next feature ID must be a positive integer")
         self._next_id = int(next_id)
         self._owner: GeometryModel | None = None
-        self._gone: list = []                                       # see ``_cut_lineage.deleted_features``; not saved
+        self._was: list[FeatureRecord] | None = None                # what has made the model, if that is not ``_records``; not saved
         self.validate()
 
     def _bind_owner(self, owner: "GeometryModel") -> None:
@@ -1163,7 +1163,7 @@ class FeatureHistory:
             "baseline": self._baseline,
             "records": self._records,
             "next_id": self._next_id,
-            **({"gone": self._gone} if self._gone else {}),
+            **({} if self._was is None else {"was": self._was}),
         }
 
     def restore(self, snapshot: Mapping[str, Any]) -> None:
@@ -1174,7 +1174,7 @@ class FeatureHistory:
     def _restore_unchecked(self, snapshot: Mapping[str, Any]) -> None:
         self._baseline = deepcopy(snapshot.get("baseline"))
         self._records = deepcopy(list(snapshot.get("records", ())))
-        self._gone = deepcopy(list(snapshot.get("gone", ())))
+        self._was = deepcopy(snapshot.get("was"))
         raw_next = snapshot.get("next_id", 1)
         if isinstance(raw_next, bool) or not isinstance(raw_next, Integral):
             raise GeometryError("next feature ID must be a positive integer")
@@ -1214,7 +1214,11 @@ class FeatureHistory:
         from .serialization import to_dict
 
         baseline = to_dict(geometry, include_features=False)
-        self._apply_mutation(lambda: setattr(self, "_baseline", deepcopy(baseline)))
+
+        def apply() -> None:
+            self._baseline, self._was = deepcopy(baseline), None
+
+        self._apply_mutation(apply)
 
     def _capture_baseline_unchecked(
         self, geometry: "GeometryModel", *, force: bool = False
@@ -1226,7 +1230,7 @@ class FeatureHistory:
         from .serialization import to_dict
 
         self._baseline = to_dict(geometry, include_features=False)
-        self._gone = []
+        self._was = None
 
     def append(
         self,
@@ -1275,6 +1279,14 @@ class FeatureHistory:
 
         return deepcopy(self._get_record(feature_id))
 
+    def _state_before(self) -> list | None:
+        """Before an edit: keep the features that have made the model; and what a cut keeps of that in a saved file."""
+        from ._cut_lineage import edited, state_of
+        made = [record for record in self._records if record.outputs]
+        if self._was is None and made and not any(map(edited, made)):   # (edited: before the file was saved)
+            self._was = deepcopy(made)
+        return state_of(self._records)
+
     def _get_record(self, feature_id: int) -> FeatureRecord:
         for record in self._records:
             if record.feature_id == int(feature_id):
@@ -1298,9 +1310,8 @@ class FeatureHistory:
         )
 
         def apply() -> None:
-            from ._cut_lineage import deleted_features, remember_deleted, remember_state, state_of
-            state = state_of(self._records)
-            self._gone = self._gone+deleted_features(self._records, removed)
+            from ._cut_lineage import remember_deleted, remember_state
+            state = self._state_before()
             remember_deleted(self._records, removed)
             self._records[:] = [
                 item for item in self._records if item.feature_id not in removed
@@ -1321,8 +1332,8 @@ class FeatureHistory:
             return
 
         def apply() -> None:
-            from ._cut_lineage import remember_state, state_of
-            state = state_of(self._records)
+            from ._cut_lineage import remember_state
+            state = self._state_before()
             record.suppressed = made
             remember_state(self._records, state)
             record.state = FeatureStatus.PENDING.value
@@ -1354,8 +1365,8 @@ class FeatureHistory:
                 if not str(name).strip():
                     raise ValueError("a feature name cannot be empty")
                 record.name = str(name)
-            from ._cut_lineage import BEFORE, CUT, DELETED, MADE_OF, MARK, PIECES, SHAPES, current_inputs, remember_outline, remember_state, state_of
-            state = state_of(self._records)
+            from ._cut_lineage import BEFORE, CUT, DELETED, MADE_OF, MARK, PIECES, SHAPES, current_inputs, remember_outline, remember_state
+            was, state = self._was, self._state_before()
             made_of = remember_outline(record)
             if parameters is not None:
                 kept = {key: record.parameters[key] for key in (PIECES, MARK, MADE_OF, SHAPES, BEFORE, DELETED) if record.kind == CUT and key in record.parameters}
@@ -1378,6 +1389,8 @@ class FeatureHistory:
                 remember_state(self._records, state)
                 record.state = FeatureStatus.PENDING.value
                 record.diagnostic = None
+            else:
+                self._was = was
 
         self._apply_mutation(apply)
         return deepcopy(record)
@@ -1561,8 +1574,8 @@ class FeatureHistory:
             return
 
         def apply() -> None:
-            from ._cut_lineage import remember_state, state_of
-            state = state_of(self._records)
+            from ._cut_lineage import remember_state
+            state = self._state_before()
             self._records.pop(old)
             self._records.insert(target, record)
             remember_state(self._records, state)
@@ -1976,10 +1989,10 @@ class FeatureHistory:
         involved.
         """
 
-        from ._cut_lineage import ByHand, still_there
+        from ._cut_lineage import ByHand, made_by
         try:
             by_hand = ByHand(self._records, geometry, self._baseline, registry,
-                             {record.feature_id for record in self._records[dirty_index:]}, gone=self._gone)
+                             {record.feature_id for record in self._records[dirty_index:]}, was=self._was)
         except GeometryError as error:
             return RegenerationReport(False, (), diagnostic=str(error))
         # Only the explicit disposable-stage entry point may consume this
@@ -2310,14 +2323,14 @@ class FeatureHistory:
             # Topology is already installed in the disposable stage and was
             # qualified after execution. restore still copies and validates
             # all history fields; no borrowed mutable history escapes.
-            self.restore({"baseline":self._baseline,"records":replayed,"next_id":self._next_id,"gone":still_there(self._gone,replayed,working)})
+            self.restore({"baseline":self._baseline,"records":replayed,"next_id":self._next_id,"was":made_by(self._was,replayed,working)})
         else:
             staged = FeatureHistory(
                 baseline=self._baseline,
                 records=replayed,
                 next_id=self._next_id,
             )
-            staged._gone = still_there(self._gone, replayed, working)
+            staged._was = made_by(self._was, replayed, working)
             from .r4_trim_membership import deciding_document
             with deciding_document():           # publishing a replay, not a load
                 geometry.restore_design(
@@ -2483,7 +2496,7 @@ class FeatureHistory:
 
         from ._cut_lineage import ByHand
         try:
-            by_hand = ByHand(self._records, geometry, self._baseline, registry, gone=self._gone)
+            by_hand = ByHand(self._records, geometry, self._baseline, registry, was=self._was)
         except GeometryError as error:
             return RegenerationReport(False, (), diagnostic=str(error))
         baseline = (
@@ -2712,7 +2725,7 @@ class FeatureHistory:
             records=replayed,
             next_id=self._next_id,
         )
-        staged._gone = [] if replayed else self._gone               # without a feature, what they had made is still there
+        staged._was = None if replayed else made_by(self._was, (), working)
         from .r4_trim_membership import deciding_document
         with deciding_document():           # publishing a replay, not a load
             geometry.restore_design(
