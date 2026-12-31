@@ -16,6 +16,9 @@ All notable user-visible changes to ANYgeometry are documented here.
 - **Changed result (now refused):** `trim_face` refuses a hole that reaches over the outline of a flat plate by more than the length tolerance (`hole 0 is not
   strictly inside face 1: ...`), for lines and circular arcs. Circles over an edge could be accepted before, when no sampled point of them lay outside the plate.
   `punch_hole` has the same check; it accepted holes up to 10 mm over a slanted edge. Other faces and curves keep the check of sampled points.
+- **Fixed (error):** a flat plate against a cylinder, where the distance to the curve could not be bounded next to a fold, ended in a
+  `TypeError` (`multiple values for argument 'reason'`). It is now the refusal that was meant, `unproved_evaluation`, with
+  `cause: fold_distance_unproved` in its details.
 - **Changed limit, same results:** the planner's record of its own code and of the model's incidence may hold up to 120,000 objects, and as many
   references between them, instead of 100,000 of each. When it needs more, a plan that was asked to use worker processes is made without them. Measured with a plate and straight
   members of one axis edge: up to 785 members fit, before up to 45. Owner decision 333, 2026-12-30.
