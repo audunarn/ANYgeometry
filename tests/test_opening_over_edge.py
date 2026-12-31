@@ -3151,3 +3151,45 @@ def test_another_feature_comes_between_the_deletion_and_the_opening():
     assert model.regenerate_features().success
     second_cut(model, deck, EDGE)
     assert len(model.faces) == 4                                    # the deleted copy too, as it is without an opening over an edge
+
+
+@pytest.mark.parametrize("when", ["before the first opening over the edge", "after it", "after it, and another edit between"])
+def test_a_plate_that_a_feature_made_and_that_was_deleted_by_hand_does_not_come_back(when):
+    """Review round 22, finding 1."""
+    model = GeometryModel()
+    corners = model.add_points([(x, y, 0) for x, y in four_corners(0, 0, 10, 10)])
+    far = model.add_points([(x, y, 0) for x, y in four_corners(30, 0, 40, 10)])
+    rim = tuple(EntityRef("edge", model.add_line(far[i-1], far[i])) for i in range(4))
+    model.features.capture_baseline(model)
+    lines = [model.features.append("geometry.line", inputs={"start": (EntityRef("vertex", a),), "end": (EntityRef("vertex", b),)})
+             for a, b in zip(corners, (*corners[1:], corners[0]))]
+    other = model.features.append("geometry.face", inputs={"edges": rim})
+    deck = model.features.append("geometry.face", inputs={"edges": tuple(FeatureOutputRef(line.feature_id, "edge", "edge") for line in lines)})
+    sketch, _cut = second_cut(model, FeatureOutputRef(deck.feature_id, "face", "face"), INSIDE if when.startswith("before") else EDGE)
+    old = model.features.get(other.feature_id).outputs["face"]
+    model.remove_face(old.id)
+    if when.endswith("between"):
+        far_plate(model)                                            # does not make the plate again
+    if when.startswith("before"):                                   # begins with the sketch, and does not make the plate again
+        assert redraw(model, sketch, EDGE).success and areas_of(model) == [98]
+    areas = areas_of(model)                                         # (to_dict refuses such a model, as without an opening over an edge)
+    report = redraw(model, sketch, DEEPER)
+    assert not report.success and "without a feature (it was deleted)" in report.diagnostic
+    assert areas_of(model) == areas and old.id not in model.faces
+
+
+def test_a_plate_is_moved_and_divided_and_both_features_deleted_before_the_first_opening():
+    """Review round 22, finding 2."""
+    model = GeometryModel()
+    deck, other = (EntityRef("face", model.add_plate(model.add_points([(x+dx, y, 0) for x, y in four_corners(0, 0, 10, 10)]))) for dx in (0, 30))
+    model.features.capture_baseline(model)
+    shift = {"matrix": [[1, 0, 0, 0], [0, 1, 0, .5], [0, 0, 1, 0], [0, 0, 0, 1]]}
+    move = model.features.append("geometry.transform", inputs={"entities": (other,)}, parameters=shift)
+    split = model.features.append("geometry.split_face", inputs={"face": (other,)})
+    assert model.regenerate_features().success
+    model.features.remove(split.feature_id)
+    model.features.remove(move.feature_id)
+    assert model.regenerate_features().success
+    model.features.append("geometry.transform", inputs={"entities": (deck,)}, parameters=shift)
+    second_cut(model, deck, EDGE)
+    assert areas_of(model) == [99, 100]

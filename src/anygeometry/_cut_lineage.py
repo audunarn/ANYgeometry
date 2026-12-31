@@ -261,7 +261,7 @@ class ByHand:
         self.exact, there = was is not None, {record.feature_id for record in was or ()}
         self.olds = [*was, *(record for record in records if record.outputs and record.feature_id not in there)] if self.exact else records
         self.known = next((record.parameters[SHAPES] for record in records if SHAPES in record.parameters), None)
-        self.changed = set()
+        self.changed = self.gone = set()
         if self.known is not None:
             self._refuse(_shapes(records, geometry, *self.deleted))
 
@@ -272,8 +272,9 @@ class ByHand:
             self._refuse(_shapes(self.olds, self.geometry, *self.deleted, loose=False, unknown=() if self.exact else _edited(self.olds)[1]))
 
     def _refuse(self, now):
-        self.changed = {key for key, value in now.items() if self.known.get(key, value) != value}
         by_id = {record.feature_id: record for record in self.olds}
+        self.gone = {key for key in (str(record.feature_id) for record in self.records if record.outputs) if key in self.known and key not in now}
+        self.changed = self.gone | {key for key, value in now.items() if self.known.get(key, value) != value}
         for key in sorted(self.changed, key=lambda key: (key == "rest", len(key), key)):
             if key == "rest":
                 if self.again is None:
@@ -283,7 +284,7 @@ class ByHand:
             record = by_id[int(key.partition("<")[0])]
             if self._again(key) and not record.suppressed:
                 raise GeometryError(f"what feature {record.feature_id} ({record.name}) has made{', or was made from,' if '<' in key else ''} was changed without a feature "
-                                    "(a point was moved, a hole was made, or an edge or plate was divided or turned), and the edit would undo that; "
+                                    f"({'it was deleted' if key in self.gone else 'a point was moved, a hole was made, or an edge or plate was divided or turned'}), and the edit would undo that; "
                                     "take the change back before the edit")
 
     def _again(self, key):
@@ -301,7 +302,8 @@ class ByHand:
         if holder is None:
             return
         stay = {key for key in self.changed if not self._again(key)}
-        holder.parameters[SHAPES] = {key: self.known.get(key) if key in stay else value for key, value in _shapes(replayed, working).items()}
+        holder.parameters[SHAPES] = {key: self.known.get(key) if key in stay else value for key, value in _shapes(replayed, working).items()} | {
+            key: self.known[key] for key in stay & self.gone}
 
 
 def remember_deleted(records, removed):
@@ -323,11 +325,10 @@ def remember_deleted(records, removed):
 def made_by(was, replayed, working):
     """The features that have made the model as it is after a replay, or None if these are the ones that it has: what deleted features have
     made is still there where nothing was made again from the first state."""
-    store = {"vertex": working.vertices, "edge": working.edges, "face": working.faces}
     olds, there = [record for record in replayed if record.outputs], {record.feature_id for record in replayed}
     at, gone = 0, False
     for record in was or ():
-        if record.feature_id not in there and all(ref.id in store[ref.kind] for ref in record.outputs.values()):
+        if record.feature_id not in there and all(map(working.resolve_ref, record.outputs.values())):
             olds.insert(at, record)
             gone = True
         at = next((i+1 for i, old in enumerate(olds) if old.feature_id == record.feature_id), at)
