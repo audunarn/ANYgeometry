@@ -213,7 +213,7 @@ def test_the_reach_from_the_end_is_limited(slope, share, stands):
     found = _stands(line, support, (), FINE)
     assert (found is not None) == stands
     if stands:
-        assert found[0] == 1 and abs(found[2] - float(_farthest(line, support))) <= 1e-18
+        assert found[0] == 1 and abs(found[2][0] - float(_farthest(line, support))) <= 1e-18
 
 
 @pytest.mark.parametrize("tolerance", [1e-9, 1e-7, 1e-5])
@@ -250,7 +250,8 @@ def test_the_units_of_the_model_reach_the_rule_also_through_the_reuse_store_and_
         for options in ({}, {"reuse": store}):
             model, member = case(units)
             if stands:
-                assert _plan(model, member, **options).contacts[0].stands_for_distance > 1e-4
+                contact, = _plan(model, member, **options).contacts      # the distance itself is in metres
+                assert 1.4e-7 < contact.stands_for_distance < 1.6e-7
             else:
                 with pytest.raises(R4MemberSupportRefusal):
                     _plan(model, member, **options)
@@ -340,14 +341,124 @@ def test_another_member_between_contact_and_end_refuses():
         _plan(model, member, other)
 
 
-def test_an_edge_of_the_face_between_contact_and_end():
+@pytest.mark.parametrize("rims", [dict(below=1.3e-7 * math.sqrt(0.5)),            # the end is on the face, the contact not
+                                  dict(below=5e-9 * math.sqrt(0.5)),              # so too, five tolerances before the end
+                                  dict(above=-1.3e-7 * math.sqrt(0.5)),           # the contact is on the face, the end not
+                                  dict(below=1.3e-7 * math.sqrt(0.5), above=0.0)])  # ends on an edge, but crosses another
+def test_an_edge_of_the_face_between_contact_and_end_refuses(rims):
     line, support = LinePath(*ARM), _column(*COLUMN)
-    # the lower rim of the patch passes 1.3e-7 m before the end: the end is on the face, the contact is not
-    model, member = _patched(line, support, below=1.3e-7 * math.sqrt(0.5))
-    _only_end(_plan(model, member), line, support)  # as for the tripod, whose arms end on the mitre of two columns
-    # the upper rim there: the contact is on the face, the end is not
-    model, member = _patched(line, support, above=-1.3e-7 * math.sqrt(0.5))
+    model, member = _patched(line, support, **rims)
     with pytest.raises(R4MemberSupportRefusal):
+        _plan(model, member)
+
+
+def test_the_one_exception_a_member_that_ends_on_an_edge_with_its_contact_past_it():
+    # As the arms of the tripod at the mitre of two columns: the face begins at the end of the member and goes on from
+    # there, so none of it is between the exact contact and the end.
+    line, support = LinePath(*ARM), _column(*COLUMN)
+    model, member = _patched(line, support, below=0.0)
+    contact = _only_end(_plan(model, member), line, support)
+    assert 2.6e-7 < contact.stands_for_distance < 2.8e-7
+
+
+@pytest.mark.parametrize("units, metres", [("m", 1), ("mm", 0.001), ("cm", 0.01), ("in", 0.0254), ("ft", 0.3048)])
+def test_the_distance_is_in_metres_whatever_the_units_of_the_model(units, metres):
+    model, member, line, support = _case(6)
+    model.set_document_settings(units=units)
+    contact, = _plan(model, member).contacts
+    exact = _farthest(line, support)                       # in the units of the model
+    assert 0 <= Decimal(contact.contact_distances[0]) - exact <= exact * Decimal("1e-15")
+    exact *= Decimal(str(metres))
+    assert 0 <= Decimal(contact.stands_for_distance) - exact <= exact * Decimal("1e-15")
+
+
+def _two_columns(shift):
+    """The arm with its patch, and a copy of that patch ``shift`` metres towards the end of the arm (the finding of
+    review round 1). Their faces are not connected to each other. ``(model, member, first face, second face, the
+    distances of their exact contacts from the end)``"""
+    model, member, line, support = _arm()
+    first, = model.faces
+    moved = _column(tuple(np.asarray(support.origin) + (0.0, 0.0, shift)), support.axis, support.radial_direction)
+    copy, _ = _patched(line, moved)
+    corners = {vertex: model.add_point(*copy.vertex_position(vertex))
+               for edge in list(copy.edges.values())[1:] for vertex in (edge.start, edge.end)}
+    edges = {edge.id: model.add_curve(corners[edge.start], corners[edge.end], edge.curve) if type(edge.curve) is EllipticArc
+             else model.add_line(corners[edge.start], corners[edge.end]) for edge in list(copy.edges.values())[1:]}
+    face, = copy.faces.values()
+    second = model.add_face([edges[use.edge] for use in face.loop], corners=(0, 1, 2, 3), surface=moved)
+    return model, member, first, second, (_farthest(line, support), _farthest(line, moved))
+
+
+def _plan_and_survey(model, *members, **options):
+    """The plan or its refusal, and the survey, without connections between faces."""
+    policy = IntersectionBatchPolicy(face_connections=False, member_face_connections=True, **options)
+    operands = [*(model.handle("face", face) for face in model.faces), *(model.handle("member", item) for item in members)]
+    found = survey_intersections(model, operands, policy=policy)
+    try:
+        return plan_intersections(model, operands, policy=policy), found
+    except R4MemberSupportRefusal as error:
+        return error, found
+
+
+def test_the_replaced_contact_of_another_face_between_contact_and_end_refuses():
+    model, member, first, second, distances = _two_columns(1.3e-7)
+    assert abs(distances[0] - Decimal("2.69e-7")) < Decimal("1e-9") and abs(distances[1] - Decimal("1.39e-7")) < Decimal("1e-9")
+    error, found = _plan_and_survey(model, member)
+    assert isinstance(error, R4MemberSupportRefusal)
+    assert f"contact with face:{first} " in str(error) and f"face:{second} meets the member between the two" in str(error)
+    assert [contact.face_id for contact in found.contacts] == [second]
+    (refused,) = found.refused
+    assert refused.operands == (("member", member), ("face", first)) and refused.reason == str(error)
+
+
+@pytest.mark.parametrize("shift", [0.0, 3e-10])
+def test_contacts_within_the_tolerance_of_each_other_are_one_and_go_to_the_end_together(shift):
+    # as of two patches of one column that meet where the arm of the tripod ends
+    model, member, first, second, distances = _two_columns(shift)
+    assert abs(distances[0] - distances[1]) < Decimal(TOLERANCE)
+    plan, found = _plan_and_survey(model, member)
+    assert [(contact.face_id, contact.member_parameters) for contact in plan.contacts] == [
+        (face, ((member, 1.0),)) for face in (first, second)]
+    assert found.contacts == plan.contacts and not found.refused
+
+
+def test_the_survey_refuses_the_end_where_another_beam_meets_it_before():
+    model, member, line, _ = _arm()
+    x, y, z = line.end
+    other = model.add_member([model.add_line(model.add_point(x - 1, y, z - 1.3e-7), model.add_point(x + 1, y, z - 1.3e-7))])
+    error, found = _plan_and_survey(model, member, other, member_connections=True)
+    assert "edge:" in str(error).split("but")[1]
+    assert member not in {item for contact in found.contacts for item, _ in contact.member_parameters}
+    (refused,) = (item for item in found.refused if ("member", member) in item.operands)
+    assert refused.reason == str(error)
+
+
+def test_a_beam_that_divides_the_member_on_a_face_refuses_in_the_plan_and_in_the_survey():
+    # Beams are not connected to each other here. Both lie on one plate, whose arrangement divides them where they cross.
+    model, member, line, support = _arm()
+    column, = model.faces
+    x, y, z = line.end
+    away = np.asarray(line.end) - np.asarray(support.origin)
+    out = away - float(away @ np.asarray(support.axis)) * np.asarray(support.axis)
+    out = np.array((out[0], out[1], 0.0)) / math.hypot(out[0], out[1])
+    model.add_plate([model.add_point(x + a * out[0], y + a * out[1], z + h) for a, h in ((-2, -3), (2, -3), (2, 1), (-2, 1))])
+    other = model.add_member([model.add_line(*(model.add_point(x + a * out[0], y + a * out[1], z - 1.3e-7) for a in (-1, 1)))])
+    error, found = _plan_and_survey(model, member, other)
+    assert isinstance(error, R4MemberSupportRefusal) and "meets the member between the two" in str(error)
+    assert (member, 1.0) not in [item for contact in found.contacts for item in contact.member_parameters]
+    assert [item.reason for item in found.refused if ("member", member) in item.operands] == [str(error)]
+    # the other beam goes through the column: its arrangement is there, and is the one without the end that was left out
+    _, alone = _plan_and_survey(model, other)
+    (kept,), (same,) = ([item for item in survey.arrangements if item.face_id == column] for survey in (found, alone))
+    assert repr(kept) == repr(same)
+
+
+@pytest.mark.parametrize("beyond", [5e-10, -5e-10])
+def test_a_plate_within_the_tolerance_of_the_exact_contact_is_at_that_contact_and_refuses(beyond):
+    # on either side of it: the plate divides the member at the station of the contact, so that is not at the end
+    model, member, line, support = _arm()
+    plate = _plate_across(model, line.end[2] - float(_farthest(line, support)) - beyond, line.end[0], line.end[1])
+    with pytest.raises(R4MemberSupportRefusal, match=rf"face:{plate} meets the member between"):
         _plan(model, member)
 
 

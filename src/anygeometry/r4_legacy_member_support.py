@@ -1387,14 +1387,22 @@ def _same_contacts(curve, support, tolerance, published, check):
     return tuple(sorted(stations)), tuple(ends_only)
 
 
+#: The units of the automation protocol, in metres; in a model in any other unit no end stands for a contact.
+METRES = {unit: Fraction(metres) for unit, metres in
+          (("m", "1"), ("mm", "0.001"), ("cm", "0.01"), ("in", "0.0254"), ("ft", "0.3048"))}
 #: The farthest that the end of a member may be from a contact it stands for: 0.1 mm, in the units of the model.
-#: The units are those of the automation protocol; in a model in any other unit no end stands for a contact.
-END_REACH = {unit: Fraction(1, 10**4)/Fraction(metres) for unit, metres in
-             (("m", "1"), ("mm", "0.001"), ("cm", "0.01"), ("in", "0.0254"), ("ft", "0.3048"))}
+END_REACH = {unit: Fraction(1, 10**4)/metres for unit, metres in METRES.items()}
+
+
+def distance_in_metres(distance, units):
+    """A distance in the units of the model in metres, rounded up."""
+    exact = Fraction(distance)*METRES[units]
+    metres = float(exact)
+    return metres if Fraction(metres) >= exact else nextafter(metres, inf)
 
 
 def end_for_contacts(curve, support, tolerance, published, check, *, units="m"):
-    """``(end, stations, distance)`` when an end of a straight member stands for all its contacts; else ``None``.
+    """``(end, stations, distances)`` when an end of a straight member stands for all its contacts; else ``None``.
 
     For a line whose stations the proof refused, replacement included: a beam that ends where it touches the
     cylinder, and whose stored line has its exact contact a little short of that end.  Publishing the contact
@@ -1411,7 +1419,8 @@ def end_for_contacts(curve, support, tolerance, published, check, *, units="m"):
 
     The squared distance to the axis is convex along the line, so the whole line from each of them to the end is in
     the band.  An undecided distance counts as the larger one.  ``stations`` are the exact contacts, rounded, and
-    ``distance`` (metres, rounded up) is that of the farthest one.  Only with both R4 contexts off.
+    ``distances`` how far each of them is from the end, in the units of the model and rounded up; the farthest is first
+    in both.  Only with both R4 contexts off.
     """
     from .arrangement_geometry import LinePath
 
@@ -1461,12 +1470,15 @@ def _end_for_contacts(curve, support, tolerance, published, reach, check):
         check()
         if (mark-end)**2*length > limit or _outside(_value(coefficients, mark), lower, upper):
             return None
-    square = max((mark-end)**2 for mark in marks)*length
-    distance = sqrt(square)
-    while Fraction(distance)**2 < square:
-        distance = nextafter(distance, inf)
-    stations = tuple(min(1.0, max(0.0, float((root.lo+root.hi)/2))) for root in contacts)
-    return end, stations, distance
+    distances = []
+    for root in contacts:
+        square = max((mark-end)**2 for mark in (root.lo, root.hi))*length
+        distance = sqrt(square)
+        while Fraction(distance)**2 < square:
+            distance = nextafter(distance, inf)
+        distances.append((distance, min(1.0, max(0.0, float((root.lo+root.hi)/2)))))
+    distances.sort(key=lambda item: -item[0])
+    return end, tuple(station for _, station in distances), tuple(distance for distance, _ in distances)
 
 
 #: Owner decision 111 (both R4 contexts off): the caller's cancellation callback is polled once per this many

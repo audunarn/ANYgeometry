@@ -51,7 +51,7 @@ again, and those of the survey help the next plan.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -170,11 +170,12 @@ def _reach(domain, box):
 
 def _survey(model, faces, members, policy, seam_policy, session):
     from .batch_intersections import (
-        FacePointContact, _domain_bounds, _normalise_cells, _pair_paths, _synchronize_boundary_events)
+        FacePointContact, _domain_bounds, _normalise_cells, _pair_paths, _synchronize_boundary_events, _synchronize_member_events)
     from .boundary_contacts import bilinear_boundary, plane_boundary_contacts
     from .intersection_candidates import swept_face_pairs
     from .material_arrangement import (ArrangementPath, ArrangementPoint, MaterialDomain, arrange_material,
                                        plan_trace_seams)
+    from .member_arrangements import MemberAxisArrangement, MemberEndContact
     from .serialization import _decision_document as to_dict
     from .nurbs import NurbsSurface
     from .surfaces import CoonsSurface, Plane
@@ -373,8 +374,14 @@ def _survey(model, faces, members, policy, seam_policy, session):
                 except _REFUSALS as error:
                     refuse(error, ("face", first), ("face", second))
 
-    contacts, near_contacts = _member_contacts(model, axes, domains, corners, outlines, boxes, lengths, beside, elsewhere, traces,
-                                               points, session, listing, check, refuse, approximated)
+    contacts, near_contacts, stations = _member_contacts(model, axes, domains, corners, outlines, boxes, lengths, beside, elsewhere,
+                                                         traces, points, session, listing, check, refuse, approximated)
+    divided = tuple(MemberAxisArrangement(edge, axes[edge][0], axes[edge][1], tuple(sorted({0., 1., *stations[edge]})),
+                                          length(float(np.linalg.norm(axes[edge][2][1] - axes[edge][2][0]))))
+                    for edge in sorted({contact.edge_ids[0] for contact in contacts if type(contact) is MemberEndContact}))
+    contacts, near_contacts, _ = _clear_ends(
+        divided, contacts, near_contacts, traces.items(), points, refuse,
+        lambda edge: _beam_crossings(axes, edge, length, check) if policy.member_connections else ())
 
     if not listing:
         from ._whole_face_reach import refusal, unproved_contacts
@@ -389,7 +396,7 @@ def _survey(model, faces, members, policy, seam_policy, session):
                 if item[::-1] not in refused:            # a step above can have refused the pair, in the other order
                     refuse(refusal(*unproved, len(faces) + len(members) > 2), *item)
 
-    arrangements, loose, near_lines = [], [], []
+    made, loose, near_lines = {}, [], []
     options = {} if seam_policy == "baseline" else {"seam_policy": seam_policy}
 
     def arranged(face, domain, tolerance, area_tolerance):
@@ -400,27 +407,43 @@ def _survey(model, faces, members, policy, seam_policy, session):
         return step() if session is None else session.arrangement(
             domain, traces[face], points[face], tolerance, area_tolerance, seam_policy, check, step)
 
-    for face, domain in domains.items():
+    def arrange(face):
+        domain = domains[face]
         if not traces[face] and not points[face]:
-            continue
+            return
         tolerance, area_tolerance = length(lengths[face]), area(lengths[face])
         try:
             arrangement = arranged(face, domain, tolerance, area_tolerance)
             if arrangement is not None:          # None: a session that only lists the steps
-                arrangements.append(_normalise_cells(arrangement))
+                made[face] = _normalise_cells(arrangement)
         except _REFUSALS as error:
             refuse(error, ("face", face))
             own, near = tuple(path for path in traces[face] if not _on_boundary(domain, path, tolerance)), tuple(extra.pop(face, ()))
             loose.append((face, own + near))
             near_lines.extend((face, len(own) + place) for place in range(len(near)))
+
+    def synchronized():
+        arrangements = [made[face] for face in domains if face in made]
+        try:
+            return _synchronize_boundary_events(arrangements, check, ())
+        except _REFUSALS:
+            return arrangements
+
+    for face in domains:
+        arrange(face)
+    arrangements = synchronized()
+    if divided:                                  # as in the plan: again with the stations that the arrangements give a beam
+        contacts, near_contacts, left = _clear_ends(
+            _synchronize_member_events(arrangements, divided, check), contacts, near_contacts,
+            [(item.face_id, item.paths) for item in arrangements], points, refuse)
+        for face in [face for face in made if face in left]:
+            del made[face]
+            arrange(face)
+        arrangements = synchronized() if left else arrangements
     for face, paths in extra.items():            # ``extra`` has the lines of ``surveyed`` only
         if paths:
             loose.append((face, tuple(paths)))
             near_lines.extend((face, place) for place in range(len(paths)))
-    try:
-        arrangements = _synchronize_boundary_events(arrangements, check, ())
-    except _REFUSALS:
-        pass
     if model.revision != revision or to_dict(model)["checksum"]["value"] != checksum:
         raise GeometryError("geometry changed during intersection planning")
     return IntersectionSurvey(model.model_id, revision, tuple(arrangements), tuple(loose), tuple(contacts),
@@ -473,8 +496,7 @@ def _member_contacts(model, axes, domains, corners, outlines, boxes, lengths, be
     from .arrangement_geometry import LinePath, point_parameters
     from .curved_intersections import edge_clear_of_face
     from .material_arrangement import ArrangementPath, ArrangementPoint
-    from .member_arrangements import (MemberAxisArrangement, MemberEndContact, MemberPointContact, _axis_face_step,
-                                      _member_contact, _member_parameters, require_clear_ends)
+    from .member_arrangements import MemberPointContact, _axis_face_step, _member_contact, _member_parameters
     from .nurbs import NurbsSurface
     from .survey_crossings import ROUNDING, boxes_apart, leaves_its_side, pair_margin, warped_plate_hits
     from .tolerance import TolerancePolicy
@@ -555,22 +577,49 @@ def _member_contacts(model, axes, domains, corners, outlines, boxes, lengths, be
             except _REFUSALS as error:
                 for member in owners:
                     refuse(error, ("member", member), ("face", face))
-    # An end that stands for a contact close by, with another face between the two: refused in the plan, left out here.
-    dropped = set()
+    return tuple(contacts), tuple(near_contacts), stations
+
+
+def _beam_crossings(axes, edge, length, check):
+    """Where other beams meet the one of ``edge``, found as in the plan. Only for the check of an end: the survey has no
+    contacts between beams."""
+    from .arrangement_geometry import curve_junctions
+    from .member_arrangements import MemberPointContact
+    found = []
+    for other in axes:
+        pair = tuple(sorted((edge, other)))
+        (first, one), (second, two) = (axes[item][1:] for item in pair)
+        tolerance = max(length(float(np.linalg.norm(hi - lo))) for lo, hi in (one, two))
+        if other == edge or _apart(one, two, tolerance):
+            continue
+        check()
+        for ends in curve_junctions(first, second, tolerance=tolerance, cancellation_check=lambda: (check() or False)):
+            at = ends[pair.index(edge)]
+            found.append((at, MemberPointContact(None, tuple(axes[edge][1].evaluate(at)), (), pair, tolerance)))
+    return found
+
+
+def _clear_ends(divided, contacts, near_contacts, paths, points, refuse, crossings=lambda edge: ()):
+    """``contacts`` without each end that stands for a contact close by where another operand meets the beam between the
+    two: refused in the plan, so refused and left out here, also in ``points``. Then the places of ``near_contacts``, and the
+    faces that lost one. ``divided`` are the axes with their stations; ``crossings(edge)`` gives more of them."""
+    from .material_arrangement import ArrangementPoint
+    from .member_arrangements import MemberEndContact, require_clear_end
+    dropped, axes = {}, {axis.edge_id: axis for axis in divided}
     for place, contact in enumerate(contacts):
         if type(contact) is MemberEndContact:
-            edge, = contact.edge_ids
-            owners, curve, _ = axes[edge]
+            axis = axes[contact.edge_ids[0]]
             try:
-                require_clear_ends((MemberAxisArrangement(edge, owners, curve, tuple(stations[edge]), contact.world_tolerance),),
-                                   [contact, *(item for item in contacts if type(item) is not MemberEndContact)], traces.items())
+                more = crossings(axis.edge_id)
+                require_clear_end(replace(axis, split_parameters=(*axis.split_parameters, *(at for at, _ in more))), contact,
+                                  (*contacts, *(beam for _, beam in more)), paths)
             except _REFUSALS as error:
-                dropped.add(place)
-                points[contact.face_id].remove(ArrangementPoint(contact.position, owners))
-                for member in owners:
+                dropped[place] = contact.face_id
+                points[contact.face_id].remove(ArrangementPoint(contact.position, axis.member_ids))
+                for member in axis.member_ids:
                     refuse(error, ("member", member), ("face", contact.face_id))
-    near = [place - sum(item < place for item in dropped) for place in near_contacts]
-    return tuple(contact for place, contact in enumerate(contacts) if place not in dropped), tuple(near)
+    return (tuple(contact for place, contact in enumerate(contacts) if place not in dropped),
+            tuple(place - sum(item < place for item in dropped) for place in near_contacts), set(dropped.values()))
 
 
 def _on_boundary(domain, path, tolerance):

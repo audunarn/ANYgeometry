@@ -16,7 +16,7 @@ from .errors import GeometryError
 from .exact_predicates import exact_vector
 from .nurbs import NurbsSurface
 from .material_arrangement import (ArrangementPath, ArrangementPoint, _beside, _chord_bound, _clear_of, _clip, _closest,
-                                   on_face, segment_on_support)
+                                   _nearest_on, on_face, segment_on_support)
 from .r4_trim_membership import trim_membership_enabled
 from .structural import Orientation
 from .surfaces import Cone, Cylinder, ExtrudedSurface, Plane
@@ -41,7 +41,7 @@ class MemberPointContact:
 
     @property
     def stands_for_distance(self):
-        """0, or for a :class:`MemberEndContact` how far from ``position`` the exact contact is."""
+        """0, or for a :class:`MemberEndContact` how far from ``position`` the exact contact is, in metres."""
         return 0.
 
 
@@ -50,11 +50,14 @@ class MemberEndContact(MemberPointContact):
     """The end of a straight member that stands for a contact close by, where the member only touches a cylinder.
 
     ``position`` is the end, which lies on the face within the tolerance. The stored line has its exact contact with the
-    support of the face ``stands_for_distance`` metres (the farthest, if there are two) before it, and stays within the
-    tolerance of the support from there to the end. The exact contact can lie past an edge of the face that the member
-    ends on, as at the mitre of two columns.
+    support of the face ``stands_for_distance`` metres (the farthest, if there are two) before it, whatever the units of
+    the model, and stays within the tolerance of the support from there to the end. ``contact_distances`` has the
+    distance of each exact contact in the units of the model, the farthest first.
+    The face holds the line all the way from the exact contact to the end, with one exception: the member ends on an
+    edge of the face, as at the mitre of two columns, and the exact contact is past that edge (:func:`_ends_on_edge`).
     A type of its own, so the definition and checksum of every other contact are what they were."""
     stands_for_distance: float = dataclass_field(kw_only=True)
+    contact_distances: tuple[float, ...] = dataclass_field(kw_only=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -355,22 +358,23 @@ def _face_hits(curve, domain, tolerance, check, *, arc_vertices=None, units="m")
 def _end_hits(curve, domain, tolerance, check, units):
     """The hits of a line whose stations are refused, where one end stands for its contacts; else ``None``.
 
-    ``(end, position, distance)`` when the face holds the line from the contacts to the end, and when it holds the end
-    and none of the contacts: they are with its support, past the edge that the member ends on. A face that is clear of
-    that whole stretch has no hit. ``None`` for a face with another part of it: an edge comes in between."""
+    ``(end, position, distances)`` when the face holds the line from the contacts to the end, and when the line only
+    ends on an edge of the face (:func:`_ends_on_edge`) and the contacts are with its support, past that edge. A face
+    that is clear of that whole stretch has no hit. ``None`` for a face with another part of it: an edge comes in
+    between."""
     from .r4_legacy_member_support import end_for_contacts
     found = end_for_contacts(curve, domain.support, tolerance,
                              _legacy_cylinder_roots(curve, domain.support, tolerance, check), check, units=units)
     if found is None:
         return None
-    end, stations, distance = found
-    end = float(end)
-    far = max(stations, key=lambda station: abs(station - end))
+    end, stations, distances = found
+    end, far, distance = float(end), stations[0], distances[0]
     point = tuple(curve.evaluate(end))
     held = [on_face(domain, curve.evaluate(station), tolerance) for station in stations]
     if on_face(domain, point, tolerance):
-        whole = all(held) and _stays_on_face(curve, far, end, domain, tolerance)
-        return ((end, point, distance),) if whole or not any(held) else None
+        whole = (_stays_on_face(curve, far, end, domain, tolerance) if all(held) else
+                 not any(held) and _ends_on_edge(curve, far, end, domain, tolerance))
+        return ((end, point, distances),) if whole else None
     if any(held):
         return None
     chord = LinePath(tuple(curve.evaluate(far)), point)
@@ -379,54 +383,108 @@ def _end_hits(curve, domain, tolerance, check, units):
     return () if clear else None
 
 
+def _ends_on_edge(curve, far, end, domain, tolerance):
+    """Whether a line that ends on a face meets it only there, at an edge; its station ``far`` is off the face.
+
+    The end is within the tolerance of an edge, and from 4 times the tolerance before the end on, back to ``far``, the
+    line is proved to stay farther than the tolerance from every edge. So no part of the face is in between: neither an
+    edge that crosses the line before its end, nor one that it leaves at less than some 15 degrees. The arms of the
+    tripod need this: they end on the ring where two columns meet, at a corner of patches that lie beyond it."""
+    edges, point = [path.curve for loop in domain.boundaries for path in loop], np.asarray(curve.evaluate(end))
+    if not any(np.linalg.norm(_nearest_on(edge, point) - point) <= tolerance for edge in edges):
+        return False
+    start = curve.evaluate(far)
+    long = math.dist(start, point)
+    if long <= 4 * tolerance:
+        return True
+    last = tuple(curve.evaluate(end + (far - end) * (4 * tolerance / long)))
+    todo = [(LinePath(tuple(start), last), edge) for edge in edges]
+    for _ in range(512):                                     # a short piece near an arc is proved where the whole is not
+        if not todo:
+            return True
+        chord, edge = todo.pop()
+        if _clear_of(chord, edge, tolerance):
+            continue
+        if math.dist(chord.start, chord.end) <= tolerance / 16:
+            return False
+        middle = tuple(chord.evaluate(.5))
+        todo += [(LinePath(chord.start, middle), edge), (LinePath(middle, chord.end), edge)]
+    return False
+
+
 def _member_contact(model, face_id, edge_id, hit, parameters, tolerance):
-    """The contact of one hit ``(parameter, position)`` or ``(end, position, distance)`` of a member at a face.
+    """The contact of one hit ``(parameter, position)`` or ``(end, position, distances)`` of a member at a face.
 
     An end stands for a contact only at the member's own end, not at a node between two of its edges."""
     if len(hit) == 2:
         return MemberPointContact(face_id, hit[1], parameters, (edge_id,), tolerance)
-    end, position, distance = hit
+    from .r4_legacy_member_support import R4MemberSupportRefusal, distance_in_metres
+    end, position, distances = hit
+    distance = distance_in_metres(distances[0], model.units)
     edge = model.edges[edge_id]
     for use_id in model._edge_member_uses.get(edge_id, ()):
         member_id = model.member_edge_uses[use_id].member_id
         edges = [model.edges[model.member_edge_uses[item].edge_id] for item in model.members[member_id].edge_use_ids]
         if [node for item in edges for node in (item.start, item.end)].count(edge.end if end else edge.start) != 1:
-            from .r4_legacy_member_support import R4MemberSupportRefusal
             raise R4MemberSupportRefusal(
                 f"member support: member:{member_id} touches face:{face_id} {distance:.3g} m from a node between two of "
                 "its edges; only the member's own end can stand for a contact close by")
-    return MemberEndContact(face_id, position, parameters, (edge_id,), tolerance, stands_for_distance=distance)
+    return MemberEndContact(face_id, position, parameters, (edge_id,), tolerance, stands_for_distance=distance,
+                            contact_distances=distances)
 
 
 def require_clear_ends(axes, contacts, paths):
-    """Refuse a station of an axis between an end that stands for a contact close by and that contact.
+    """Refuse where another operand meets a member between an end that stands for a contact close by and that contact.
 
-    ``paths`` holds pairs ``(face, paths)``, for the message. A station within the tolerance of the end is that end."""
+    ``paths`` holds pairs ``(face, paths)``, for the message."""
     for contact in contacts:
-        if type(contact) is not MemberEndContact:
+        if type(contact) is MemberEndContact:
+            axis, = (axis for axis in axes if axis.edge_id == contact.edge_ids[0])
+            require_clear_end(axis, contact, contacts, paths)
+
+
+def require_clear_end(axis, contact, contacts, paths):
+    """As :func:`require_clear_ends`, for the one ``contact`` of ``axis``.
+
+    Two kinds of stations count: those of the axis, and the exact stations of the other contacts that an end stands for,
+    which the axis does not have. All is exact, up to the tolerance of the contact, within which two stations are one:
+    a station that close to the end is the end; one of the axis that close to the exact contact, on either side of it,
+    is at that contact, so the end is not where the two meet and it is refused; and other exact contacts that close to
+    this one are the same contact, as of two patches of one column, and go to the end together."""
+    edge_id = axis.edge_id
+    end = 1. if contact.position == tuple(axis.curve.evaluate(1.)) else 0.
+    length = sum((b-a)**2 for a, b in zip(exact_vector(axis.curve.start), exact_vector(axis.curve.end), strict=True))
+    near = Fraction(contact.world_tolerance)
+    own = [Fraction(distance) for distance in contact.contact_distances]
+    far = max(own) + near
+    crowded, names = False, set()
+    for station in axis.split_parameters:
+        if not near**2 < (Fraction(float(station))-Fraction(end))**2*length <= far**2:
             continue
-        edge_id, = contact.edge_ids
-        axis, = (axis for axis in axes if axis.edge_id == edge_id)
-        end = 1. if contact.position == tuple(axis.curve.evaluate(1.)) else 0.
-        length = sum((b-a)**2 for a, b in zip(exact_vector(axis.curve.start), exact_vector(axis.curve.end), strict=True))
-        near = Fraction(contact.world_tolerance)
-        far = Fraction(contact.stands_for_distance) + near
-        for station in axis.split_parameters:
-            if not near**2 < (Fraction(float(station))-Fraction(end))**2*length <= far**2:
-                continue
-            def there(point):
-                return math.dist(point, axis.curve.evaluate(float(station))) <= contact.world_tolerance
-            others = sorted({name for other in contacts if edge_id in other.edge_ids and there(other.position)
-                             for name in ((f"face:{other.face_id}",) if other.face_id is not None else
-                                          (f"edge:{item}" for item in other.edge_ids if item != edge_id))}
-                            | {f"face:{face}" for face, items in paths for path in items
-                               if set(path.member_ids) & set(axis.member_ids)
-                               and any(there(path.curve.evaluate(t)) for t in (0., 1.))})
-            from .r4_legacy_member_support import R4MemberSupportRefusal
-            raise R4MemberSupportRefusal(
-                f"member support: the end of member axis edge:{edge_id} stands for its contact with "
-                f"face:{contact.face_id} {contact.stands_for_distance:.3g} m before it, but "
-                f"{', '.join(others) or 'another operand'} meets the member between the two")
+        crowded = True
+
+        def there(point):
+            return math.dist(point, axis.curve.evaluate(float(station))) <= contact.world_tolerance
+        names.update(name for other in contacts if edge_id in other.edge_ids and there(other.position)
+                     for name in ((f"face:{other.face_id}",) if other.face_id is not None else
+                                  (f"edge:{item}" for item in other.edge_ids if item != edge_id)))
+        names.update(f"face:{face}" for face, items in paths for path in items
+                     if set(path.member_ids) & set(axis.member_ids)
+                     and any(there(path.curve.evaluate(t)) for t in (0., 1.)))
+    for other in contacts:
+        if other is contact or type(other) is not MemberEndContact or edge_id not in other.edge_ids:
+            continue
+        for distance in map(Fraction, other.contact_distances):
+            if (near < distance <= far and all(abs(distance-item) > near for item in own)
+                    if other.position == contact.position else length <= (far+distance)**2):     # at the other end
+                crowded = True
+                names.add(f"face:{other.face_id}")
+    if crowded:
+        from .r4_legacy_member_support import R4MemberSupportRefusal
+        raise R4MemberSupportRefusal(
+            f"member support: the end of member axis edge:{edge_id} stands for its contact with "
+            f"face:{contact.face_id} {contact.stands_for_distance:.3g} m before it, but "
+            f"{', '.join(sorted(names)) or 'another operand'} meets the member between the two")
 
 
 def _with_touching_ends(curve, domain, hits, tolerance):
