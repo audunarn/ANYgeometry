@@ -294,13 +294,35 @@ def test_a_column_at_such_a_place_is_refused_as_before(kind, error):
 
 def test_two_members_and_two_plates_that_are_not_joined():
     """Each member is in the plane of one plate; the place of the first contact is merged by a later one."""
-    model, faces, members, _place = build([[(0, 0, 0), (10, 0, 0), (10, 10, 0), (0, 10, 0)]], [[(0, 0, 0), (0, 0, -5)], [(0, 0, 0), (0, -5, 0)]])
+    model, faces, _members, _place = build([DECK], [])
+    members = [model.add_member([model.add_line(*model.add_points([(0, 0, 0), end]))]) for end in ((0, 0, -5), (0, -5, 0))]
     ring = model.add_points([(0, 0, 0), (10, 0, 0), (10, 0, 10), (0, 0, 10)])
     faces.append(model.add_face([model.add_line(a, b) for a, b in zip(ring, ring[1:] + ring[:1])], surface=Plane((0, 0, 0), (10, 0, 0), (0, 0, 10))))
     policy = replace(POLICY, face_connections=False, member_connections=False)
     apply_intersections(model, plan_intersections(model, operands(model), policy=policy), policy=policy)
     assert {(item.source_id, item.target_id) for item in model.attachments.values() if item.target_kind.value == "face"} == {
         (member, face) for member in members for face in faces}
+
+
+@pytest.mark.parametrize("turned", [False, True])
+def test_in_a_sheet_each_member_keeps_the_plate_that_it_meets(turned):
+    """Deck and wall are stitched from (5, 0, 0) on and have points of their own at the origin, as the two members have."""
+    model = GeometryModel()
+    a, b, far, near = model.add_points([(5, 0, 0), (10, 0, 0), (0, 0, 0), (0, 0, 0)])
+    common = model.add_line(a, b)
+
+    def plate(origin, corners, axis):
+        ring = [b, *model.add_points(corners), origin, a]
+        return model.add_face([common, *(model.add_line(p, q) for p, q in zip(ring, ring[1:]))], surface=Plane((0, 0, 0), (10, 0, 0), axis))
+    deck = plate(far, [(10, 10, 0), (0, 10, 0)], (0, 10, 0))
+    wall = plate(near, [(10, 0, 10), (0, 0, 10)], (0, 0, 10))
+    ends = [(0, 0, -5), (0, -5, 0)]                                               # the first meets the deck, the other the wall
+    members = [model.add_member([model.add_line(*model.add_points([(0, 0, 0), end]))]) for end in (ends[::-1] if turned else ends)]
+    model.add_sheet([deck, wall], orientations=[1, -1])
+    policy = replace(POLICY, face_connections=False, member_connections=False)
+    apply_intersections(model, plan_intersections(model, operands(model), policy=policy), policy=policy)
+    found = {(item.source_id, item.target_id) for item in model.attachments.values() if item.target_kind.value == "face"}
+    assert found == set(zip(members[::-1] if turned else members, (deck, wall)))
 
 
 def test_the_station_on_an_opening_of_a_notched_plate_names_the_place():

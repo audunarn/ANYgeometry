@@ -17,8 +17,9 @@ All notable user-visible changes to ANYgeometry are documented here.
   member that runs over the plate, or over one joined to it, up to that place; in a folded sheet, a member that meets another plate of the sheet at an
   angle there; curved members and curved plates; a member whose edge goes on past a corner that it only touches; plans with the experimental source
   stations. **Without a record:** where the plate has no face parameters for the place (the stored axes do not reach it, as in a tapered plate from
-  `add_plate` or a SAT plate with unit axes; or a triangle drawn from its lines), member and side get their common vertex, which joins them in a mesh,
-  but no attachment and no junction with the plate. A member at an angle there is refused, as before.
+  `add_plate` or a SAT plate with unit axes; or a triangle drawn from its lines), `apply_intersections` gives member and side their common vertex,
+  which joins them in a mesh, but no attachment and no junction with the plate. A member at an angle there is refused, as before; `apply_imprint`
+  answers as before.
 - **Fixed (wrong answer, missed joint):** short joints along an arc. A plate that dips a little past the end of a cylinder or cone wall, or whose
   side pokes a little through it, touches it along a short arc, and a member or a seam can end close to another cut. `apply_intersections` could
   leave wall and plate without a common edge there, or the wall loose from its neighbour on the rim, without a message (seen from 0.1 to 142 mm on

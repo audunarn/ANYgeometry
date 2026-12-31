@@ -52,14 +52,21 @@ def declare_member_contacts(model,contacts,check,*,sheet_target_ids=(), intent=C
         faces.intersection_update(incident)
         sheets={sheet for face in faces for use in model._face_structural_uses.get(face,())
                 for sheet in (model.face_uses[use].sheet_id,)}
-        selected={}
         order=sorted(faces)
-        if len(order)>1 and sheets:
-            met=set().union(*(faces_ for only,faces_ in map(touched,meeting[vertex]) if not only))
-            order.sort(key=lambda face: face not in met)
-        for face in order:
-            for use in model._face_structural_uses.get(face,()):
-                selected.setdefault(model.face_uses[use].sheet_id,face)
+        mixed=len(order)>1 and bool(sheets) and any(touched(contact)[0] for contact in meeting[vertex])
+        def plates(member):
+            """The plate of each sheet for a member: one that it meets, before one that another member meets."""
+            choice=order
+            if mixed:
+                met=[(faces_,member in {item for item,_ in contact.member_parameters}) for contact in meeting[vertex]
+                     for only,faces_ in (touched(contact),) if not only]
+                choice=sorted(order,key=lambda face: min((not own for faces_,own in met if face in faces_),default=2))
+            selected={}
+            for face in choice:
+                for use in model._face_structural_uses.get(face,()):
+                    selected.setdefault(model.face_uses[use].sheet_id,face)
+            return selected
+        selected={} if mixed else plates(None)
         only_touched={face for face in faces if all(
             only for only,faces_ in map(touched,meeting[vertex]) if face in faces_)}
         attachments=[]
@@ -74,7 +81,7 @@ def declare_member_contacts(model,contacts,check,*,sheet_target_ids=(), intent=C
             residual=float(np.linalg.norm(_member_point(model,member,parameter)-position))
             if residual>tolerance:
                 raise GeometryError('canonical member contact exceeds its qualified tolerance')
-            targets=[(sheet,face) for sheet,face in sorted(selected.items())]
+            targets=sorted((plates(member) if mixed else selected).items())
             targets.extend((None,face) for face in sorted(faces)
                            if not model._face_structural_uses.get(face))
             for sheet,face in targets:

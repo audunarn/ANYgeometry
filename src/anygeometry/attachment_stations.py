@@ -107,23 +107,25 @@ def outline_station(model, face_id, point, tolerance):
         return None
     if _chart(model, face_id) is not None:
         return None
-    places = np.linspace(0.0, 1.0, 33)
-    far = np.array([[off((float(u), float(v))) for v in places] for u in places])
-    around = np.pad(far, 1, constant_values=np.inf)
-    lowest = np.min([around[1 + a:34 + a, 1 + b:34 + b] for a in (-1, 0, 1) for b in (-1, 0, 1)], axis=0)
-    dips = sorted(map(tuple, np.argwhere(far <= lowest)), key=lambda place: far[place])
-    for row, column in dips:
-        uv, step = np.array([places[row], places[column]]), 1e-6
-        for _ in range(50):
-            here = np.asarray(model.face_point(face_id, *uv), dtype=float)
-            if np.linalg.norm(here - point) <= tolerance * 1e-3:
-                break
-            ways = np.where(uv > 0.5, -step, step)
-            slopes = np.column_stack([(np.asarray(model.face_point(face_id, *(uv + way)), dtype=float) - here) / way.sum()
-                                      for way in np.diag(ways)])
-            uv = np.clip(uv + np.linalg.lstsq(slopes, point - here, rcond=None)[0], 0.0, 1.0)
-        if off(uv) <= tolerance:
-            return tuple(map(float, uv))
+    for count in (9, 33):
+        places = np.linspace(0.0, 1.0, count)
+        grid = np.stack(np.meshgrid(places, places, indexing="ij"), axis=-1).reshape(-1, 2)
+        far = np.linalg.norm(model.evaluate_face_many(face_id, grid) - point, axis=1).reshape(count, count)
+        around = np.pad(far, 1, constant_values=np.inf)
+        lowest = np.min([around[1 + a:count + 1 + a, 1 + b:count + 1 + b] for a in (-1, 0, 1) for b in (-1, 0, 1)], axis=0)
+        dips = sorted(map(tuple, np.argwhere(far <= lowest)), key=lambda place: far[place])
+        for row, column in dips:
+            uv, step = np.array([places[row], places[column]]), 1e-6
+            for _ in range(50):
+                here = np.asarray(model.face_point(face_id, *uv), dtype=float)
+                if np.linalg.norm(here - point) <= tolerance * 1e-3:
+                    break
+                ways = np.where(uv > 0.5, -step, step)
+                slopes = np.column_stack([(np.asarray(model.face_point(face_id, *(uv + way)), dtype=float) - here) / way.sum()
+                                          for way in np.diag(ways)])
+                uv = np.clip(uv + np.linalg.lstsq(slopes, point - here, rcond=None)[0], 0.0, 1.0)
+            if off(uv) <= tolerance:
+                return tuple(map(float, uv))
     return None
 
 
