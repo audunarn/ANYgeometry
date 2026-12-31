@@ -268,3 +268,47 @@ def test_a_place_past_the_stored_axes_is_refused_by_name_as_for_a_column(other):
     with pytest.raises(AttachmentStationMismatch, match=rf"member {member} station \(6.0, 2.0, 0.0\) on face {deck} lies outside"):
         connect(model)
     assert not model.attachments
+
+
+@pytest.mark.parametrize("seed", [0, 3])
+@pytest.mark.parametrize("start, end", [((7, 8, 0), (6, 8, 0)), ((3, 7, 0), (4, 7, 0)), ((7, 6, 0), (6, 9, 0)),
+                                        ((4, 6, 0), (4, 9, 0)), ((3, 10, 0), (5, 12, 0))])
+def test_the_station_in_a_notch_names_the_place(start, end, seed):
+    """Without a stored plane the face parameters come from an iteration, which ended 1.46 m from (7, 8, 0)."""
+    place, model = turn(seed), GeometryModel()
+    corners = [(0, 0), (10, 0), (10, 10), (7, 10), (7, 6), (3, 6), (3, 10), (0, 10)]
+    ring = model.add_points([place((*p, 0)) for p in corners])
+    deck = model.add_face([model.add_line(a, b) for a, b in zip(ring, ring[1:] + ring[:1])])
+    member = model.add_member([model.add_line(*model.add_points([place(start), place(end)]))])
+    connect(model)
+    item, = [item for item in model.attachments.values() if item.kind.value == "member_through_face"]
+    assert (item.source_id, item.target_id) == (member, deck)
+    station = model.face_point(deck, *(span.start for span in item.target_parameters))
+    assert np.linalg.norm(station - place(start)) <= 1e-9
+
+
+def test_a_bent_member_on_an_inclined_plate_has_one_contact():
+    """Its two edges give the parameter of the bend with another last digit."""
+    model, (deck,), _members, _place = build([[(0, 1, 3), (10, 1, 13), (10, 11, 23), (0, 11, 13)]],
+                                             [[(10, 6, 23), (10, 6, 18), (15, 6, 23)]])
+    plan = plan_intersections(model, operands(model), policy=POLICY)
+    assert [item.face_id for item in plan.contacts if item.face_id is not None] == [deck]
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert [item.face_id for item in survey.contacts] == [deck]
+
+
+def test_a_stiffener_in_pieces_is_not_compared_with_itself_all_over(monkeypatch):
+    """24 panels and an axis with an edge in each: every piece ends on the sides of its neighbours."""
+    from anygeometry import member_arrangements
+    count, calls = 24, []
+    panels = [[(2 * k, 0, 0), (2 * k + 2, 0, 0), (2 * k + 2, 3, 0), (2 * k, 3, 0)] for k in range(count)]
+    model, _faces, _members, _place = build(panels, [[(2 * k, 1, 0) for k in range(count + 1)]])
+    ask = member_arrangements.point_parameters
+
+    def counted(*given, **more):
+        calls.append(1)
+        return ask(*given, **more)
+    monkeypatch.setattr(member_arrangements, "point_parameters", counted)
+    plan = plan_intersections(model, operands(model), policy=POLICY)
+    assert not [item for item in plan.contacts if item.face_id is not None]
+    assert len(calls) < 60 * count

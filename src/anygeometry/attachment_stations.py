@@ -88,6 +88,37 @@ def require_route_station(model, face_id, point, stored_uv, tolerance, *, member
 
 
 
+def outline_station(model, face_id, point, stored_uv, tolerance, *, member_id=None):
+    """The face parameters of a point on the outline of a face without a closed inverse, or a refusal.
+
+    ``face_local_uv`` finds them by iteration there, and on a flat face with a notch can end at another place. The outline
+    is the outside of the unit square: looked for along its four sides then."""
+    if _chart(model, face_id) is not None:
+        return stored_uv
+    point = np.asarray(point, dtype=float)
+
+    def off(uv):
+        return float(np.linalg.norm(np.asarray(model.face_point(face_id, *uv), dtype=float) - point))
+
+    if off(stored_uv) <= tolerance:
+        return stored_uv
+    places = np.linspace(0.0, 1.0, 129)
+    best = stored_uv
+    for side in (lambda t: (t, 0.0), lambda t: (1.0, t), lambda t: (t, 1.0), lambda t: (0.0, t)):
+        near = int(np.argmin([off(side(float(t))) for t in places]))
+        low, high = float(places[max(near - 1, 0)]), float(places[min(near + 1, 128)])
+        for _ in range(100):
+            third = (high - low) / 3.0
+            if off(side(low + third)) <= off(side(high - third)):
+                high -= third
+            else:
+                low += third
+        best = min((best, *(side(t) for t in (low, (low + high) / 2.0, high))), key=off)
+        if off(best) <= tolerance:
+            return best
+    raise AttachmentStationMismatch(face_id, point, model.face_point(face_id, *best), off(best), tolerance, member_id)
+
+
 def _has_native_angular_chart(face):
     surface, chart = face.surface, face.parameterization
     if chart is None or chart is surface:

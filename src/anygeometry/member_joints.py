@@ -4,7 +4,7 @@ from .entities import EntityRef
 from .structural import (AttachmentKind, AttachmentTargetKind, AttachmentEvidence,
     ConnectionIntent, JunctionKind, JunctionMemberUse, ParameterRange, Orientation)
 from .errors import GeometryError
-from .attachment_stations import require_route_station
+from .attachment_stations import _chart, outline_station, require_route_station
 
 
 def _member_point(model,member_id,parameter):
@@ -28,6 +28,14 @@ def declare_member_contacts(model,contacts,check,*,sheet_target_ids=(), intent=C
 
     grouped={}
     meeting={}
+    touches={}
+    def touched(contact):
+        """Whether it only touches, and the faces that came from its face."""
+        if id(contact) not in touches:
+            only=only_touches is not None and contact.face_id is not None and only_touches(contact)
+            touches[id(contact)]=(only,() if contact.face_id is None else
+                                  {ref.id for ref in model.resolve_ref(EntityRef('face',contact.face_id))})
+        return touches[id(contact)]
     for contact,vertex in contacts:
         meeting.setdefault(vertex,[]).append(contact)
         members,faces,authored_faces,tolerance=grouped.setdefault(vertex,(set(),set(),set(),contact.world_tolerance))
@@ -46,9 +54,8 @@ def declare_member_contacts(model,contacts,check,*,sheet_target_ids=(), intent=C
                 for sheet in (model.face_uses[use].sheet_id,)}
         selected={}
         order=sorted(faces)
-        if len(order)>1 and sheets and only_touches is not None:
-            met={ref.id for contact in meeting[vertex] if contact.face_id is not None and not only_touches(contact)
-                 for ref in model.resolve_ref(EntityRef('face',contact.face_id))}
+        if len(order)>1 and sheets:
+            met=set().union(*(faces_ for only,faces_ in map(touched,meeting[vertex]) if not only))
             order.sort(key=lambda face: face not in met)
         for face in order:
             for use in model._face_structural_uses.get(face,()):
@@ -77,6 +84,9 @@ def declare_member_contacts(model,contacts,check,*,sheet_target_ids=(), intent=C
                     target_residual = max(residual, chart_residual)
                 else:
                     uv=model.face_local_uv(face,position)
+                    if _chart(model,face) is None and any(
+                            only and face in faces_ for only,faces_ in map(touched,meeting[vertex])):
+                        uv=outline_station(model,face,position,uv,tolerance,member_id=member)
                     require_route_station(model,face,position,uv,tolerance,member_id=member)
                 sheet_target=sheet in sheet_target_ids
                 at_endpoint=parameter in (0.,1.)
@@ -92,8 +102,8 @@ def declare_member_contacts(model,contacts,check,*,sheet_target_ids=(), intent=C
                     provenance={'contract':'ANYGEOMETRY_ANALYTIC_MEMBER_JOINT_V1'}))
         members=tuple(sorted({member for member,_ in parameters}))
         pair=parameters
-        if len(members)>2 and endpoint and only_touches is not None:
-            pair={item for contact in meeting[vertex] if not only_touches(contact) for item in contact.member_parameters}
+        if len(members)>2 and endpoint:
+            pair={item for contact in meeting[vertex] if not touched(contact)[0] for item in contact.member_parameters}
         if len({member for member,_ in pair})==2 and any(parameter in (0.,1.) for _member,parameter in pair):
             source=next((member,parameter) for member,parameter in sorted(pair)
                         if parameter in (0.,1.))
