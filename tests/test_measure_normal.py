@@ -641,3 +641,99 @@ def test_an_ordinary_face_without_a_stored_surface_keeps_its_exact_normal(outlin
         made.model._put_entity("face", replace(made.model.faces[face.id], surface=CoonsSurface()))  # noqa: SLF001
     value, _point = _normal(made.model, face)
     assert abs(float(value @ made.turn[:, 2])) == pytest.approx(1., abs=1e-12)
+
+
+def _around(model, points, corners):
+    """A face without a stored surface, on straight edges round these points."""
+
+    ids = model.add_points(points)
+    edges = [OrientedEdge(model.add_line(a, b), True) for a, b in zip(ids, ids[1:] + ids[:1])]
+    return model.add_face_from_loop(edges, corners=corners)
+
+
+def test_the_point_of_an_exact_normal_is_the_one_the_normal_was_checked_at():
+    """Its foot on the plane of the edges was given instead, 1.1e-9 beside the face's own map."""
+
+    model, h = GeometryModel(), 8e-10
+    face = _around(model, [(x, y + 1e5, z) for x, y, z in (
+        (0, 0, 0), (.25, 0, h), (.75, 0, h), (1, 0, 0), (1, .25, h), (1, .75, h),
+        (1, 1, 0), (.75, 1, h), (.25, 1, h), (0, 1, 0), (0, .75, h), (0, .25, h))], (0, 3, 6, 9))
+    made = measure(model, EntityRef("face", face), quantity="normal")
+    assert made.accuracy == "exact" and made.value == (0., 0., 1.)
+    assert made.witnesses[0] == tuple(model.face_point(face, .5, .5).tolist())
+
+
+@pytest.mark.parametrize("turned", [False, True])
+@pytest.mark.parametrize("h", [2e-10, 0.])
+def test_an_exact_normal_is_that_on_both_sides_of_a_joint(h, turned):
+    """1e-5 rad on either side of a crease from joint to joint, and level in the mean of the two."""
+
+    model, y, d = GeometryModel(), 1e5, 2e-5
+    low = [(0, y, 0), (.5 - d, y - .5, 0), (.5, y, h), (.5 + d, y + .5, 0), (1, y, 0)]
+    points = low + [(x, b + 3, z) for x, b, z in reversed(low)]
+    face = _around(model, *((points[4:] + points[:4], (0, 1, 5, 6)) if turned else (points, (0, 4, 5, 9))))
+    made = measure(model, EntityRef("face", face), quantity="normal")
+    if h == 0.:                 # a joint of a level face is as good as any other point of it
+        assert made.accuracy == "exact" and made.witnesses[0][0] == pytest.approx(.5, abs=1e-12)
+        return
+    x = made.witnesses[0][0]
+    slopes = [h / d, -h / d] if abs(x - .5) <= 1e-9 else [h / d if x < .5 else -h / d] if abs(x - .5) < d else [0.]
+    off = max(np.linalg.norm(np.cross(made.value, np.array((-slope, 0, 1)))) for slope in slopes)
+    assert made.accuracy == "approximate" or off <= 1e-6
+
+
+@pytest.mark.parametrize("knot", [.1, .01, 1 / 3])
+def test_the_side_of_a_face_is_read_where_its_normal_is_given(knot):
+    """A folded strip: the middle of the display map is on another leg than the middle of the face's own map."""
+
+    model, profile = GeometryModel(), [(0, 0), (4, 0), (4, 1), (2, 1)]
+    face = _around(model, [(x, y, z) for y, row in ((0, profile), (1, profile[::-1])) for x, z in row], (0, 3, 4, 7))
+    reference = EntityRef("face", face)
+    plain = measure(model, reference, quantity="normal")
+    model.set_face_parameterization(face, NurbsSurface(
+        1, 1, (0, 0, knot, 2 * knot, 1, 1), (0, 0, 1, 1), tuple(((x, 0, z), (x, 1, z)) for x, z in profile)))
+    made = measure(model, reference, quantity="normal")
+    x, _y, z = made.witnesses[0]
+    assert z == 0. and made.accuracy == "approximate"
+    shown = model.face_normal_many(face, ((knot * x / 4, .5),))[0]
+    np.testing.assert_allclose(made.value, shown, atol=1e-9)
+    np.testing.assert_allclose(made.value, plain.value, atol=1e-9)
+
+
+@pytest.mark.parametrize("lift", [5e-7, 0.])
+def test_a_point_off_the_stored_plane_is_told(lift):
+    """Edges too far off the plane to be sampled in it: the points are those of the display map, also for a plane."""
+
+    model = GeometryModel(tolerance=TolerancePolicy(surface_residual=1e-5))
+    ids = model.add_points([(0, 0, 2e-6), (1, 0, 0), (1, 1, 0), (0, 1, 0)])
+    face = model.add_face([model.add_line(a, b) for a, b in zip(ids, ids[1:] + ids[:1])],
+                          surface=Plane((0, 0, 0), (1, 0, 0), (0, 1, 0)))
+    model.set_face_parameterization(face, Plane((0, 0, lift), (1, 0, 0), (0, 1, 0)))
+    point = EntityRef("vertex", model.add_point(.5, .5, lift))
+    reference = EntityRef("face", face)
+    for made in (measure(model, (point, reference)), measure(model, reference, quantity="normal")):
+        assert made.accuracy == "approximate" and "display map of face" in made.note
+
+
+def test_a_point_on_the_stored_plane_is_not_said_to_be_off_it():
+    model = GeometryModel()
+    face = _unit_square(model, Plane((0, 0, 0), (1, 0, 0), (0, 1, 0)), spline=True)
+    model.set_face_parameterization(face, Plane((0, 0, 0), (0, 1, 0), (1, 0, 0)))
+    made = measure(model, EntityRef("face", face), quantity="normal")
+    assert made.accuracy == "approximate" and "display map of face" not in made.note
+
+
+@pytest.mark.parametrize("surface", [None, Plane((0, 0, 0), (1, 0, 0), (0, 1, 0))])
+def test_the_side_of_a_flat_face_is_read_where_its_normal_is_given(surface):
+    """The display map makes a loop above the plate and is upside down at its own middle, at the top of the loop."""
+
+    model = GeometryModel()
+    face = _unit_square(model, surface, spline=surface is not None)
+    profile = [(0, 0), (.7, 0), (.7, .3), (.3, .3), (.3, .01), (1, .01), (1, 0)]
+    ends = (0, 0, .4, .45, .55, .6, .9, 1, 1)
+    model.set_face_parameterization(face, NurbsSurface(
+        1, 1, ends, (0, 0, 1, 1), tuple(((x, 0, z), (x, 1, z)) for x, z in profile)))
+    assert model.face_normal(face, .5, .5)[2] < -.9
+    made = measure(model, EntityRef("face", face), quantity="normal")
+    assert made.accuracy == "approximate"
+    np.testing.assert_allclose(made.value, (0., 0., 1.), atol=1e-9)

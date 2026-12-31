@@ -59,6 +59,7 @@ _DIRECTION = 1e-6       # radians a normal may be off
 _SMALLEST = 1e-30       # the least tolerance: they must not underflow either
 _LARGEST = 1e50         # fourth powers of lengths are formed
 _OWN = 16               # points each way where a face's own map is asked for its normal
+_BESIDE = 1e-9          # of a side: as near a joint of its edges, the map is asked on both sides of it
 _CUTS = 9               # pieces an arc is first split into: at most 40 degrees each
 
 
@@ -777,15 +778,31 @@ def _on_own_map(geometry, face_id, region, normal):
 
     The edges lie in the plane to rounding only. Where the map is squeezed together the rounding shows as a slope, which can be
     anywhere: so the map is asked at each point itself, the ``(u, v)`` middle first and then the points farthest from the edges.
+    From a joint between two edges of a side a crease can run across the face. On it the map gives the slope of the one side,
+    of the other or a mean, so that there it is asked beside the crease too.
     """
+
+    joints = ([], [])
+    for k, side in enumerate(geometry.faces[face_id].sides()):
+        _chain, _lengths, total, cumulative, _edges = geometry._chain_data(side)  # noqa: SLF001
+        ends = cumulative[1:-1] / total
+        joints[k % 2].append(ends if k < 2 else 1.0 - ends)
+    joints = [np.concatenate(item) for item in joints]
+
+    def level(u, v):
+        _point, du, dv = geometry._topology_face_point_and_derivatives(face_id, u, v)  # noqa: SLF001
+        own = np.cross(du, dv)
+        length = float(np.linalg.norm(own))
+        return length > 0.0 and float(np.linalg.norm(np.cross(own / length, normal))) <= _DIRECTION
+
+    def beside(t, ends):
+        return (t - 2.0 * _BESIDE, t + 2.0 * _BESIDE) if np.any(np.abs(ends - t) <= _BESIDE) else (t,)
 
     def points(stations):
         found = []
         for u, v in stations:
-            point, du, dv = geometry._topology_face_point_and_derivatives(face_id, u, v)  # noqa: SLF001
-            own = np.cross(du, dv)
-            length = float(np.linalg.norm(own))
-            if length > 0.0 and float(np.linalg.norm(np.cross(own / length, normal))) <= _DIRECTION:
+            if level(u, v) and all(level(a, b) for a in beside(u, joints[0]) for b in beside(v, joints[1])):
+                point = np.asarray(geometry._topology_face_point(face_id, u, v), dtype=float)  # noqa: SLF001
                 foot, _height = region.foot(point)
                 if region.inside(foot):
                     found.append((region.clearance(foot), foot, point))
@@ -909,7 +926,7 @@ def exact_normal(geometry, face_id):
         try:
             for foot, point in _on_own_map(geometry, face_id, region, true):
                 if 8.0 * region.slack <= _DIRECTION * min(region.clearance(foot), shortest):
-                    return (true, (point if float(np.linalg.norm(point - foot)) <= pad else foot)), doubt
+                    return (true, point), doubt
         except GeometryError as reason:
             raise NotExact(f"face {face_id} has no map of its own to read a slope from ({reason})") from None
         raise NotExact(f"no point of face {face_id} could be proved to be inside it and level with its edges")

@@ -207,6 +207,13 @@ class _Inside:
     def normal(self, at):
         """The unit normal, in the direction of the model's own."""
 
+        shown = self._read_normal(at)
+        if self.surface is None:
+            return self._facing(shown, at)
+        self.confirm(at)
+        return self._towards(shown, _surface_normal(self.surface, self.points(at[None]), self.limit))
+
+    def _read_normal(self, at):
         u, v = map(float, at)
         try:
             shown = self.geometry.face_normal(self.face_id, u, v)
@@ -216,22 +223,26 @@ class _Inside:
             shown = self.geometry.face_normal_many(self.face_id, ((u, v),))[0]
         if not abs(float(np.linalg.norm(shown)) - 1.0) <= 1e-9:
             raise GeometryError(f"the numbers of face {self.face_id} are too large or too small to compute a normal with")
-        if self.surface is None:
-            return self._facing(shown)
-        self.confirm(at)
-        return self._towards(shown, _surface_normal(self.surface, self.points(at[None]), self.limit))
+        return shown
 
-    def _facing(self, normal):
-        """Also without its display map a face has the side the model shows."""
+    def _facing(self, normal, at):
+        """Also without its display map a face has the side the model shows: that of the display map where it is nearest."""
 
-        if self.shown is None:
+        if self.shown is None or self.shown.faces[self.face_id].parameterization is None:
             return normal
-        own, shown = (np.asarray(model.face_normal_many(self.face_id, ((0.5, 0.5),)), dtype=float)[0]
-                      for model in (self.geometry, self.shown))
-        turned = float(own @ shown)
-        if not abs(turned) >= 0.5:
+        point, whole = _Point(self.points(at[None])[0]), _Whole(self.shown, self.face_id)
+        samples = whole.sample()
+        nearest = [_Pair(distance, point, np.zeros(1), point.point[0], whole, samples[0][j], samples[1][j])
+                   for distance, _i, j in _starts(np.zeros((1, 1)), point.point, point.step(), *samples, whole.step())]
+        for pair in nearest:
+            pair.refine(_ROUNDS)
+        nearest.sort(key=lambda pair: pair.distance)
+        turned = np.asarray(self.shown.face_normal_many(self.face_id, [pair.at_b for pair in nearest]), dtype=float) @ normal
+        if nearest[0].distance <= _TRUE * float(np.linalg.norm(np.ptp(samples[1], axis=0))):
+            turned = turned[:1]                 # there it is; elsewhere the map can be on another part of a folded face
+        if not (np.all(turned >= 0.5) or np.all(turned <= -0.5)):
             raise GeometryError(f"the display map of face {self.face_id} does not follow its surface")
-        return np.copysign(1.0, turned) * normal
+        return np.copysign(1.0, turned[0]) * normal
 
     def _towards(self, shown, true):
         """A display map can lie on a surface and still not run along it."""
@@ -256,11 +267,29 @@ class _Inside:
         return uv, self.points(uv)
 
 
+class _Whole(_Inside):
+    """The whole of a face's map, whatever its trim."""
+
+    def _read(self):
+        self.low, self.high = np.zeros(2), np.ones(2)
+
+    def _kept(self, uv):
+        return uv[np.all((uv >= 0.0) & (uv <= 1.0), axis=1)]
+
+    def grid(self):
+        t = np.linspace(0.0, 1.0, 5 * _GRID + 1)
+        return np.stack(np.meshgrid(t, t, indexing="ij"), axis=-1).reshape(-1, 2)
+
+    def step(self):
+        return np.full(2, 0.2 / _GRID)
+
+
 class _InPlane(_Inside):
     """The inside of a flat face, along two directions of its plane and in parts of its size."""
 
     def __init__(self, geometry, face_id, origin, axes, size, coarse, loops):
         self.geometry, self.face_id, self.origin, self.axes, self.size = geometry, face_id, origin, axes, size
+        self.shown = geometry
         self.loops = [self.chart(loop) for loop in loops]
         self.low, self.high = self.loops[0].min(axis=0), self.loops[0].max(axis=0)
         self._read_bands([self.chart(loop) for loop in coarse])
@@ -271,9 +300,8 @@ class _InPlane(_Inside):
     def chart(self, points):
         return (points - self.origin) @ self.axes.T / self.size
 
-    def normal(self, _at):
-        shown = super().normal(np.asarray((0.5, 0.5)))
-        return self._towards(shown, np.cross(*self.axes))
+    def normal(self, at):
+        return self._facing(self._towards(self._read_normal((0.5, 0.5)), np.cross(*self.axes)), at)
 
 
 def _in_plane(geometry, face_id):
@@ -548,8 +576,10 @@ def _shown_on(geometry, face_id):
 
     face = geometry.faces[face_id]
     stored = stored_shape(face)
-    if face.parameterization is None or face.parameterization is stored or stored is None or isinstance(stored, Plane):
+    if face.parameterization is None or face.parameterization is stored or stored is None:
         return []
+    if isinstance(stored, Plane) and _in_plane(geometry, face_id) is not None:
+        return []                               # those were taken in the plane itself
     return [f"it can be on the display map of face {face_id}, which was only found to be within a millionth of the face's size "
             "from its surface"]
 
