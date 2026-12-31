@@ -2954,15 +2954,32 @@ def _witnessed_pair(first, second, model, tolerance, check, plan, point_contacts
         raise _WitnessRefusal() from error
 
 
-def _tip_alone(plane, cone, points, tolerance):
-    """Whether all that was found of a plate and a cone patch is the tip, and the plane passes it at a rounding.
+def _beside_end_tip(plane, cone, tolerance):
+    """Whether a plane passes the tip of a cone stored from its rim to its tip within reach, but not exactly through it.
 
-    A plane exactly through the tip has its rulings from exact arithmetic (``quadric_supports._plane_through_apex``)."""
-    if not points or not all(cone.at_apex(point) for point in points):
-        return False
+    The ordinary route can then find the tip alone and miss the two arms. A plane exactly through the tip has its rulings
+    from exact arithmetic (``quadric_supports._plane_through_apex``)."""
     from .quadric_supports import steep_section
+    if cone.support.radius_end != 0. or not cone.support.radius_start > 0.:
+        return False
     section = steep_section(plane.support, cone.support, tolerance)
-    return section is not None and 0 < abs(section.c) <= section.rounding
+    return section is not None and 0 < abs(section.c) <= 4 * tolerance * float(np.linalg.norm(plane.support.normal))
+
+
+def _require_ends_on_edges(faces, curves, tolerance):
+    """Refuse a section of a plate with a cone stored from its rim to its tip that stops inside both faces.
+
+    Close to the tip the section comes out of a chart read from the rim up to 1e-8 m off, and its ends miss the edges of the
+    panels: the pieces it cuts off would be dropped without a message."""
+    from .quadric_supports import NEAR_APEX_REFUSAL
+    edges = [path.curve for face in faces for loop in face.boundaries for path in loop]
+    for index, curve in enumerate(curves):
+        ends = [tuple(map(float, curve.evaluate(t))) for t in (0., 1.)]
+        if math.dist(*ends) <= tolerance:                       # closed, or no longer than the tolerance
+            continue
+        others = [other for k, other in enumerate(curves) if k != index]
+        if not all(any(point_parameters(other, end, tolerance=tolerance) for other in (*edges, *others)) for end in ends):
+            raise GeometryError(NEAR_APEX_REFUSAL)
 
 
 def _steep_curves(first, second, clip, candidates, tolerance, check, shared=()):
@@ -3537,9 +3554,13 @@ def _pair_paths_exact(first, second, model, tolerance, check, *, point_contacts=
                     point_contacts.append(tuple(point))
         return held
     # (without a list for contacts the ordinary answer stands: a contact in it could not be told)
-    # A plane past the tip of a cone at a rounding is met there in the tip alone, and its two rulings are not found.
+    if curves and {type(a), type(b)} == {Plane, Cone}:
+        side = a if isinstance(a, Cone) else b
+        if side.radius_end == 0. and side.radius_start > 0.:
+            _require_ends_on_edges((first, second), curves, tolerance)
+    # (beside the tip of a cone the ordinary route can find the tip and miss the two arms: what it found is no answer)
     pointed = not curves and point_contacts is not None and {type(a), type(b)} == {Plane, Cone}
-    if pointed and _tip_alone(*((first, second) if isinstance(a, Plane) else (second, first)), candidates, tolerance) or (
+    if pointed and _beside_end_tip(*((first, second) if isinstance(a, Plane) else (second, first)), tolerance) or (
             not record() and pointed):
         candidates.clear()
         with _timed_phase('intersection_clipping'):

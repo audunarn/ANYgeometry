@@ -8,13 +8,16 @@ and the check that no material is lost used the same sum. The expected areas are
 from __future__ import annotations
 
 import math
+import re
 from collections import Counter
 
 import numpy as np
 import pytest
 
-from anygeometry import ConnectionIntent, IntersectionBatchPolicy, apply_intersections, plan_intersections
+from anygeometry import ConnectionIntent, GeometryModel, IntersectionBatchPolicy, apply_intersections, plan_intersections
 from anygeometry.arrangement_geometry import LinePath
+from anygeometry.entities import OrientedEdge
+from anygeometry.errors import GeometryError
 from anygeometry.generators import cone
 from anygeometry.material_arrangement import ArrangementPath, MaterialDomain, arrange_material
 from anygeometry.surfaces import Cone
@@ -176,24 +179,59 @@ def _across(model, normal, off=0.):
                            for i, j in ((-1, -1), (1, -1), (1, 1), (-1, 1))))
 
 
+REFUSED = re.compile("passes close to the apex|stored and nominal boundary verdicts do not agree|retained trace is not proved")
+
+
 @pytest.mark.parametrize("panels", (4, 5, 6))
 @pytest.mark.parametrize("seed", range(6))
-def test_a_plate_past_the_point_at_a_rounding_is_never_missed(panels, seed):
-    """The plane was found to meet the cone in its point alone, and the two rulings it cuts were dropped without a message."""
+@pytest.mark.parametrize("off", (0., -1e-11, 3e-10))
+def test_a_plate_beside_the_point_is_never_missed(panels, seed, off):
+    """The plane was found to meet the cone in its point alone, and the two cuts were dropped without a message."""
     draw = np.random.default_rng(seed)
     angle, lean = draw.uniform(0., math.tau), draw.uniform(-.6, .6)
-    normal = np.array((math.cos(angle), math.sin(angle), lean))       # flatter than a ruling: two rulings are cut
+    normal = np.array((math.cos(angle), math.sin(angle), lean))       # flatter than a ruling: two cuts
     model = _cone(RIM, panels)
     whole = _true(model)
-    _across(model, normal)
+    _across(model, normal, off)
     try:
         _connect(model)
-    except Exception as refusal:
-        assert "refused" in str(refusal) or "arrangement" in str(refusal)
+    except GeometryError as refusal:
+        assert REFUSED.search(str(refusal)), str(refusal)
+        assert (off, seed) not in ((0., 1), (0., 2)), "cut before"
         return
     pieces = _pieces(model)
-    assert len(pieces) == panels+2 and all(tip for _, tip in pieces)
-    assert sum(area for area, _ in pieces) == whole
+    assert len(pieces) == panels+2
+    assert sum(area for area, _ in pieces) == pytest.approx(whole, abs=1e-7)
+
+
+def test_a_plate_beside_the_point_cuts_both_panels():
+    """Review 1: 1e-11 m from the point, past its rounding: five whole panels came back without a message."""
+    angle = 4.84890069456441
+    model = _cone(RIM, 5)
+    _across(model, (math.cos(angle), math.sin(angle), .770627771485355), -1e-11)
+    _connect(model)
+    assert len(_pieces(model)) == 7 and model.validate_topology() == ()
+
+
+@pytest.mark.parametrize("panels", (4, 5))
+@pytest.mark.parametrize("depth", (2e-9, 3.9e-9, 6e-9))
+def test_a_plate_that_takes_off_the_very_point_is_refused(panels, depth):
+    """The cut was found 1e-8 m off and ended on no edge: some panels stayed whole, others got a ruling, without a message."""
+    model = _cone(RIM, panels)
+    _across(model, (.05169537, .01268564, .99858233), -depth)
+    with pytest.raises(GeometryError, match="passes close to the apex"):
+        _connect(model)
+
+
+def test_a_full_turn_face_round_the_point_has_its_area():
+    """Review 1: one face round the whole cone, bounded by its rim alone, had the area 0 when stored from the rim."""
+    for first, last, level in ((RADIUS, 0., 0.), (0., RADIUS, HEIGHT)):
+        model, at = GeometryModel(), lambda k: (RADIUS*math.cos(k*math.pi/4), RADIUS*math.sin(k*math.pi/4), level)
+        points = model.add_points([at(k) for k in range(8)])
+        rim = [OrientedEdge(model.add_arc(points[k], points[k+1], points[(k+2) % 8]), True) for k in (0, 2, 4, 6)]
+        face = model.add_face_from_loop(rim, surface=Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), first, last, HEIGHT, 0., math.tau))
+        area = MaterialDomain.from_model(model, face).original_world_area(1e-11)
+        assert area == pytest.approx(math.pi*RADIUS*SLANT, abs=1e-9)
 
 
 def test_a_deck_on_the_point_only_touches_it():
