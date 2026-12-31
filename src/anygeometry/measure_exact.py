@@ -4,9 +4,13 @@ What is measured here is the entity itself, never a sample of it. The scope is
 kept small on purpose:
 
 * edges that are straight or circular arcs;
-* flat faces bounded by such edges, holes included;
-* cylinder and cone faces bounded by circles about the axis and by straight
-  generators, and only from a point.
+* flat faces bounded by such edges, holes included.
+
+A cylinder or cone face bounded by circles about the axis and by straight
+generators is calculated here as well, from a point only, and so is its normal
+and that of a flat face with a display map. These numbers come from the
+surface itself and not from samples, but they are not claimed to be exact: they
+are returned with the reason, and the caller marks them as approximate.
 
 Everything else raises :class:`NotExact` with the reason, and the caller gives
 a sampled number that is marked as approximate (:mod:`anygeometry.measure_sampled`).
@@ -663,10 +667,13 @@ def tolerance(geometry, references) -> tuple[float, float]:
 
 
 def exact_distance(geometry, first, second):
-    """``(point on first, point on second)``, the nearest pair, or :class:`NotExact`."""
+    """``((point on first, point on second), doubt)``, the nearest pair, or :class:`NotExact`.
+
+    ``doubt`` is empty, or says why the pair is calculated but not claimed to be exact.
+    """
 
     if first.kind == second.kind == "vertex":
-        return tuple(np.asarray(geometry.vertex_position(item.id), dtype=float) for item in (first, second))
+        return tuple(np.asarray(geometry.vertex_position(item.id), dtype=float) for item in (first, second)), ""
     tol, pad = tolerance(geometry, (first, second))
     e = 0.125 * tol
     curves: dict = {}
@@ -698,14 +705,19 @@ def exact_distance(geometry, first, second):
     else:
         for region in (a, b):
             if isinstance(region, RoundRegion):
-                raise NotExact(f"a face on a {region.kind} is exact from a point only")
+                raise NotExact(f"a face on a {region.kind} is calculated from a point only")
         _between(a if isinstance(a, _Curves) else a.curves, b.curves, best, e, pad)
         _over_face(a if isinstance(a, _Curves) else a.curves, b, best)
         if isinstance(a, _Region):
             _over_face(b.curves, a, best, True)
     if best.first is None or not (np.all(np.isfinite(best.first)) and np.all(np.isfinite(best.second))):
         _unsettled()
-    return (best.second, best.first) if swapped else (best.first, best.second)
+    doubt = _on_round(second if first.kind == "vertex" else first, b) if isinstance(b, RoundRegion) else ""
+    return ((best.second, best.first) if swapped else (best.first, best.second)), doubt
+
+
+def _on_round(reference, region):
+    return f"face {reference.id} is on a {region.kind}: the number is calculated on that surface, but not proved"
 
 
 # ------------------------------------------------------------------ normal
@@ -808,7 +820,10 @@ def _same_surface(stored, shown, near) -> bool:
 
 
 def exact_normal(geometry, face_id):
-    """``(unit normal, point proved to be inside the face)``, or :class:`NotExact`.
+    """``((unit normal, point inside the face), doubt)``, or :class:`NotExact`.
+
+    ``doubt`` is empty, or says why the normal is calculated but not claimed to be
+    exact: on a cylinder or cone, and for a face with a display map.
 
     For a face without a stored surface or on a plane, cylinder or cone, not for
     one with a ruled, Coons or NURBS map that is as good as flat, nor for one whose
@@ -836,6 +851,8 @@ def exact_normal(geometry, face_id):
             Plane(tuple(region.origin), tuple(region.e1), tuple(region.e2)) if bare else geometry.faces[face_id].surface,
             display, 0.125 * tol):
         raise NotExact(f"the display map of face {face_id} does not follow its surface")
+    doubt = ("" if flat and display is None else f"face {face_id} has a display map: its normal is calculated, but not proved" if flat
+             else _on_round(geometry.entity_ref("face", face_id), region))
     middle = np.asarray(geometry.face_point(face_id, 0.5, 0.5), dtype=float)
     foot, height = region.foot(middle)
 
@@ -872,10 +889,10 @@ def exact_normal(geometry, face_id):
             return True
 
     if height <= 0.125 * tol and region.inside(foot) and level(foot):
-        return true, (middle if height <= pad else foot)
+        return (true, (middle if height <= pad else foot)), doubt
     for point in _between_crossings(region) if flat else _between_rings(region):
         if regular(point) and region.inside(point) and level(point):
-            return (true if flat else sign * region.outward(point)), point
+            return ((true if flat else sign * region.outward(point)), point), doubt
     raise NotExact(f"no point of face {face_id} could be proved to be inside it")
 
 

@@ -520,10 +520,16 @@ def _quarter(holes=(), sweep=2. * math.pi):
     return model, face
 
 
+def _calculated(made):
+    """On a cylinder or cone, or beside a display map: marked as approximate, but not from samples, and as near as an exact one."""
+    return made.accuracy == "approximate" and "calculated" in made.note and "but not proved" in made.note
+
+
 def _to(model, face, point, expected):
     vertex = EntityRef("vertex", model.add_point(*map(float, point)))
     for pair in ((vertex, face), (face, vertex)):
         made = measure(model, pair)
+        assert _calculated(made), (made.accuracy, made.note)
         assert made.value == pytest.approx(expected, rel=0., abs=1e-9)
         p, q = (np.asarray(w) for w in made.witnesses)
         assert float(np.linalg.norm(p - q)) == pytest.approx(made.value, abs=1e-9)
@@ -614,11 +620,11 @@ def test_a_point_beyond_the_apex_of_a_cone_sector():
 # ------------------------------------------------------------------ refusals
 
 
-def test_curved_faces_are_approximate_for_anything_but_a_point():
+def test_curved_faces_are_sampled_for_anything_but_a_point():
     model, face = _quarter()                                                    # radius 2, 0 to 90 degrees, z 0 to 3
     line = EntityRef("edge", model.add_line(model.add_point(5, 5, -1), model.add_point(5, 5, 4)))
     made = _approximate(model, line, face, 5. * math.sqrt(2.) - 2.)
-    assert "exact from a point only" in made.note
+    assert "calculated from a point only" in made.note and not _calculated(made)
     _approximate(model, face, face, 0.)
     flat = EntityRef("face", model.add_face([
         model.add_line(a, b) for a, b in _ring(model, [(4, 0, 0), (6, 0, 0), (6, 2, 0)])]))
@@ -808,7 +814,7 @@ def test_samples_whose_distances_have_no_square_are_told_apart():
 
 @pytest.mark.parametrize("height", [2.**-52, 2.**-43, 2.**-30, 2.**-10])
 def test_a_point_on_a_shallow_cone_is_on_it(height):
-    """0.5, and exact: its height was read as that of the rim."""
+    """0.5, and called exact: its height was read as that of the rim."""
 
     model = GeometryModel()
     cone = Cone((0, 0, 1), (0, 0, 1), (1, 0, 0), 0, 2, height)
@@ -823,8 +829,8 @@ def test_a_point_on_a_shallow_cone_is_on_it(height):
         except GeometryError as error:
             assert "cannot measure the distance" in str(error) and height < 2.**-10
             continue
-        assert made.value <= (1e-9 if made.accuracy == "exact" else 1e-2)
-        assert made.accuracy == "exact" or height < 2.**-10
+        assert made.value <= (1e-9 if _calculated(made) else 1e-2)
+        assert made.accuracy == "approximate" and (_calculated(made) or height < 2.**-10)
 
 
 def test_an_intersection_curve_is_not_exact():
@@ -884,7 +890,7 @@ def test_a_ring_round_a_cone_or_cylinder_is_never_missed(cone, radius, z):
         except GeometryError as error:
             assert radius == 1e-5 and "cannot measure the distance" in str(error)
         else:
-            assert made.accuracy == "exact" and made.value <= max(1e-9, 1e-12 * z)
+            assert _calculated(made) and made.value <= max(1e-9, 1e-12 * z)
 
 
 def test_a_nearly_circular_ellipse_is_not_a_circle():
@@ -1212,7 +1218,7 @@ def test_a_short_notch_between_the_samples_of_a_trim_is_not_lost(round_face):
     except GeometryError as error:
         assert "does not follow its edges" in str(error)
     else:
-        assert made.accuracy == "approximate" and made.value > .2
+        assert made.accuracy == "approximate" and not _calculated(made) and made.value > .2
 
 
 # ------------------------------------------------------------------ against an independent truth

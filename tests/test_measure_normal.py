@@ -19,7 +19,7 @@ from anygeometry.operations import punch_hole
 from anygeometry.nurbs import NurbsCurve, NurbsSurface
 from anygeometry.surfaces import Cone, Cylinder, ExtrudedSurface, Plane, RuledSurface
 
-from test_measure_distance import (FRAMES, H, L_SHAPE, Q, RECTANGLE, _Built, _bow, _cylinder_face, _quarter, _quarter_shell, _skew_cylinder,
+from test_measure_distance import (FRAMES, H, L_SHAPE, Q, RECTANGLE, _Built, _bow, _calculated, _cylinder_face, _quarter, _quarter_shell, _skew_cylinder,
                                    _tube, _warped)
 from test_nurbs_section_faces import bow_below_deck, with_hole
 
@@ -39,10 +39,11 @@ def test_the_normal_of_a_part_of_a_full_turn_cylinder():
 # ------------------------------------------------------------------ normals
 
 
-def _normal(model, face, accuracy="exact"):
+def _normal(model, face, how="exact"):
     made = measure(model, face, quantity="normal")
     assert made.kind == "normal" and made.unit == "1" and len(made.witnesses) == 1
-    assert made.accuracy == accuracy and bool(made.note) == (accuracy != "exact"), made.note
+    assert made.accuracy == ("exact" if how == "exact" else "approximate") and bool(made.note) == (how != "exact"), made.note
+    assert _calculated(made) == (how == "calculated"), made.note
     assert float(np.linalg.norm(made.value)) == pytest.approx(1.)
     return np.asarray(made.value), np.asarray(made.witnesses[0])
 
@@ -57,7 +58,7 @@ def test_the_normal_of_a_tube_without_a_seam():
     made = measure(model, face, quantity="normal")
     (point,) = made.witnesses
     assert 0. <= point[2] <= 1. and math.hypot(*point[:2]) == pytest.approx(1.)
-    assert made.accuracy == "exact"
+    assert _calculated(made)
     np.testing.assert_allclose(made.value, (point[0], point[1], 0.), atol=1e-12)
 
 
@@ -84,7 +85,7 @@ def test_the_normal_of_an_l_shaped_plate():
 def test_the_normal_of_a_cylinder_plate_that_holds_its_middle_is_taken_there():
     model, face = _quarter(sweep=Q)
     before = model.face_normal(face.id, .5, .5)
-    value, point = _normal(model, face)
+    value, point = _normal(model, face, "calculated")
     # The model reads its normal by a difference of 1e-6 of the sweep: exact here, and as near as that before.
     np.testing.assert_allclose(value, (math.cos(H), math.sin(H), 0.), atol=1e-12)
     np.testing.assert_allclose(value, before, atol=1e-6)
@@ -93,7 +94,7 @@ def test_the_normal_of_a_cylinder_plate_that_holds_its_middle_is_taken_there():
 
 def test_the_normal_of_a_cylinder_plate_with_a_hole_at_its_middle():
     model, face = _quarter([[(.3, .5), (1.1, .5), (1.1, 2.5), (.3, 2.5)]], sweep=Q)
-    value, point = _normal(model, face)
+    value, point = _normal(model, face, "calculated")
     angle = math.atan2(point[1], point[0])
     assert not (.3 <= angle <= 1.1 and .5 <= point[2] <= 2.5)
     assert -1e-9 <= angle <= Q + 1e-9 and -1e-9 <= point[2] <= 3 + 1e-9
@@ -104,7 +105,7 @@ def test_the_normal_keeps_the_sign_of_the_surface():
     model = GeometryModel()
     support = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 2., 3., Q, -Q)          # runs backwards
     face = _cylinder_face(model, support, 2., 2., [(0., 0.), (H / 4, 0.), (H / 4, 3.), (0., 3.)])
-    value, point = _normal(model, face)
+    value, point = _normal(model, face, "calculated")
     np.testing.assert_allclose(value, -np.array((point[0], point[1], 0.)) / 2., atol=1e-6)
 
 
@@ -254,7 +255,7 @@ def test_no_normal_is_exact_at_an_apex():
     except GeometryError as error:
         assert "cannot measure the normal" in str(error)
     else:
-        assert np.linalg.norm(made.witnesses[0]) > 1e-3 or made.accuracy == "approximate"
+        assert np.linalg.norm(made.witnesses[0]) > 1e-3 or not (made.accuracy == "exact" or _calculated(made))
 
 
 @pytest.mark.parametrize("far", [1e6, 1e9, 1e11])
@@ -334,8 +335,8 @@ def test_a_plane_for_display_that_is_not_the_stored_one_leaves_no_exact_normal(s
     np.testing.assert_allclose(made.value, (0, 0, 1), atol=1e-12)
 
 
-@pytest.mark.parametrize("width, rise, accuracy", [(1e-5, 3e-11, "approximate"), (1e-3, 9e-11, "exact"), (1e-3, 9e-10, "approximate"), (1., 0., "exact")])
-def test_a_plane_a_face_is_only_shown_on_is_not_the_face(width, rise, accuracy):
+@pytest.mark.parametrize("width, rise, same", [(1e-5, 3e-11, False), (1e-3, 9e-11, True), (1e-3, 9e-10, False), (1., 0., True)])
+def test_a_plane_a_face_is_only_shown_on_is_not_the_face(width, rise, same):
     """The edges are the face where no surface is stored: 3e-6 rad off, and called exact."""
 
     model = GeometryModel()
@@ -343,8 +344,8 @@ def test_a_plane_a_face_is_only_shown_on_is_not_the_face(width, rise, accuracy):
     face = model.add_face([model.add_line(a, b) for a, b in zip(ids, ids[1:] + ids[:1])])
     model.set_face_parameterization(face, Plane((0, 0, 0), (1, 0, 0), (0, width, rise)))
     made = measure(model, EntityRef("face", face), quantity="normal")
-    assert made.accuracy == accuracy
-    assert np.linalg.norm(np.cross(made.value, (0, 0, 1))) <= (1e-6 if accuracy == "exact" else 1e-12)      # that of the edges
+    assert made.accuracy == "approximate" and _calculated(made) == same
+    assert np.linalg.norm(np.cross(made.value, (0, 0, 1))) <= (1e-6 if same else 1e-12)      # that of the edges
 
 
 @pytest.mark.parametrize("shown", [True, False])
@@ -401,10 +402,11 @@ def test_a_cylinder_for_display_with_a_skew_frame_is_not_the_stored_one():
     a, b, c, d = (model.add_point(*arc.evaluate(t)) for arc in arcs for t in (0, 1))
     face = model.add_face((model.add_curve(a, b, arcs[0]), model.add_line(b, d), model.add_curve(c, d, arcs[1]),
                            model.add_line(c, a)), surface=stored)
-    assert measure(model, EntityRef("face", face), quantity="normal").accuracy == "exact"
+    assert _calculated(measure(model, EntityRef("face", face), quantity="normal"))
     model.set_face_parameterization(face, Cylinder(stored.origin, (1, 1, 1), (1 + 1e-14, 1 - 1e-14, 1), 1, 1, -.5, 1))
     try:
-        assert measure(model, EntityRef("face", face), quantity="normal").accuracy == "approximate"
+        made = measure(model, EntityRef("face", face), quantity="normal")
+        assert made.accuracy == "approximate" and not _calculated(made)
     except GeometryError as error:
         assert "display map" in str(error) or "cannot measure the normal" in str(error)
 
@@ -420,14 +422,14 @@ def test_a_cylinder_or_cone_for_display_beside_the_stored_one_is_seen(stored, sh
     a, b, c, d, e, f = model.add_points(tuple(stored.evaluate(t, z)) for z in (0, 1) for t in (0, .5, 1))
     face = model.add_face((model.add_arc(a, b, c), model.add_line(c, f), model.add_arc(d, e, f), model.add_line(d, a)), surface=stored)
     ref = EntityRef("face", face)
-    assert measure(model, ref, quantity="normal").accuracy == "exact"
+    assert _calculated(measure(model, ref, quantity="normal"))
     model.set_face_parameterization(face, shown)
     try:
         made = measure(model, ref, quantity="normal")
     except GeometryError as error:
         assert "cannot measure the normal" in str(error)
     else:
-        assert made.accuracy == "approximate" and "display map" in made.note
+        assert made.accuracy == "approximate" and not _calculated(made) and "display map" in made.note
 
 
 def test_a_cylinder_that_only_touches_the_stored_one_at_the_samples_is_seen():
@@ -442,13 +444,13 @@ def test_a_cylinder_that_only_touches_the_stored_one_at_the_samples_is_seen():
         measure(model, EntityRef("face", face), quantity="normal")
 
 
-@pytest.mark.parametrize("shown, accuracy", [
-    (Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 0, 1, 0, Q), "exact"),
-    (Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, .2, .8, 0, Q), "exact"),          # a part of it
-    (Cone((0, 0, 1), (0, 0, -1), (1, 0, 0), 0, 1, 1, 0, -Q), "exact"),          # from the tip down
-    (Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 1e-5, 1, 0, Q), None),
+@pytest.mark.parametrize("shown, same", [
+    (Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 0, 1, 0, Q), True),
+    (Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, .2, .8, 0, Q), True),          # a part of it
+    (Cone((0, 0, 1), (0, 0, -1), (1, 0, 0), 0, 1, 1, 0, -Q), True),          # from the tip down
+    (Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 1e-5, 1, 0, Q), False),
 ])
-def test_the_normal_of_a_cone_with_its_tip_and_a_display_map(shown, accuracy):
+def test_the_normal_of_a_cone_with_its_tip_and_a_display_map(shown, same):
     model = GeometryModel()
     a, b, c, d = model.add_points(((1, 0, 0), (.6, .8, 0), (0, 1, 0), (0, 0, 1)))
     face = model.add_face((model.add_arc(a, b, c), model.add_line(c, d), model.add_line(d, a)),
@@ -460,27 +462,28 @@ def test_the_normal_of_a_cone_with_its_tip_and_a_display_map(shown, accuracy):
     try:
         made = measure(model, ref, quantity="normal")
     except GeometryError:
-        assert accuracy is None
+        assert not same
         return
-    assert made.accuracy == (accuracy or "approximate")
+    assert made.accuracy == "approximate" and _calculated(made) == same
     x, y, _z = made.witnesses[0]
-    if accuracy:
+    if same:
         turned = np.array((x, y, math.hypot(x, y))) / (math.hypot(x, y) * math.sqrt(2))
         assert min(np.linalg.norm(turned - made.value), np.linalg.norm(turned + made.value)) <= 1e-9
 
 
-@pytest.mark.parametrize("radius, start, accuracy", [(1., 0., "exact"), (1., .1, "exact"), (1. + 1e-6, 0., None)])
-def test_a_cylinder_for_display_must_be_the_stored_one(radius, start, accuracy):
+@pytest.mark.parametrize("radius, start, same", [(1., 0., True), (1., .1, True), (1. + 1e-6, 0., False)])
+def test_a_cylinder_for_display_must_be_the_stored_one(radius, start, same):
     """A part of the same cylinder may stand in for it; another one touches it at most."""
 
     model = GeometryModel()
     face = _quarter_shell(model)
     model.set_face_parameterization(face.id, Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), radius, 1, start, Q))
-    if accuracy:
-        assert measure(model, face, quantity="normal").accuracy == accuracy
+    if same:
+        assert _calculated(measure(model, face, quantity="normal"))
     else:
         try:
-            assert measure(model, face, quantity="normal").accuracy == "approximate"
+            made = measure(model, face, quantity="normal")
+            assert made.accuracy == "approximate" and not _calculated(made)
         except GeometryError as error:
             assert "display map" in str(error)
 
@@ -504,7 +507,7 @@ def test_a_slightly_skew_frame_does_not_turn_an_exact_normal(far, radius):
     point = np.array(made.witnesses[0])
     radial = point - (point @ axis) * axis
     error = np.linalg.norm(np.cross(radial / np.linalg.norm(radial), made.value))
-    assert made.accuracy == "approximate" or error <= 1e-6
+    assert made.accuracy == "approximate" and (not _calculated(made) or error <= 1e-6)
 
 
 def test_a_narrow_span_of_the_display_map_leaves_no_exact_normal():
@@ -524,7 +527,7 @@ def test_the_witness_of_a_normal_is_on_the_stored_plane():
     face = _unit_square(model, Plane((0, 0, 0), (1, 0, 0), (0, 1, 0)))
     model.set_face_parameterization(face, Plane((0, 0, 1e-4), (1, 0, 0), (0, 1, 0)))
     made = measure(model, EntityRef("face", face), quantity="normal")
-    assert made.accuracy == "exact" and made.witnesses[0][2] == 0. and made.value == (0., 0., 1.)
+    assert _calculated(made) and made.witnesses[0][2] == 0. and made.value == (0., 0., 1.)
 
 
 def test_a_cylinder_with_a_skew_frame_has_no_exact_normal():

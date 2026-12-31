@@ -1204,7 +1204,8 @@ def _exact_or_sampled(exact, sampled, what, names):
 
     with np.errstate(all="ignore"):         # what is not finite is refused by name
         try:
-            return exact(), "exact", ""
+            made, doubt = exact()
+            return made, "approximate" if doubt else "exact", doubt
         except NotExact as error:
             reason = str(error)
         except (GeometryError, ArithmeticError, ValueError) as error:
@@ -1260,15 +1261,18 @@ def measure(
     * ``"exact"``: measured on the entities themselves, faces as trimmed and
       with their holes. The distance is 0 where they touch or cross, and right
       to ``max(model length tolerance, 1e-12 * largest |coordinate|)``. This
-      covers vertices, straight and circular edges, flat faces bounded by
-      those, and a vertex against a cylinder or cone face bounded by circles
-      about its axis and straight generators
-      (:mod:`anygeometry.measure_exact`).
+      covers vertices, straight and circular edges, and flat faces bounded by
+      those (:mod:`anygeometry.measure_exact`); a normal is exact on such a
+      face without a display map.
     * ``"approximate"``: the distance between the two nearest points sampled on
       the entities, faces as trimmed as far as the trim is sampled
       (:mod:`anygeometry.measure_sampled`). The real distance can be smaller
       and, where a face or an intersection curve takes part, also larger.
       :attr:`Measurement.note` says why it is approximate and which of the two.
+      From a vertex to a cylinder or cone face bounded by circles about its
+      axis and straight generators, and for the normal of such a face or of a
+      flat one with a display map on its plane, the number is calculated on the
+      surface instead of sampled, and the note says so.
 
     The witnesses of a distance are the two nearest points, and the witness of
     a normal is the point of the face it is taken at. The normal is that
