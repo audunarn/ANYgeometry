@@ -307,12 +307,25 @@ def test_a_step_away_from_the_axis_turns_by_nothing(monkeypatch):
     assert real(loop, *given) and real([*loop[:at + 1], out, *loop[at + 1:]], *given) == ()
 
 
-def test_a_conic_span_of_almost_half_a_circle_has_weights_too_large_for_a_number():
-    shell = Shell(); shell.panel(); plate, = fields(shell.model).plates; line, axes = plate.lines[0], ((1., 0., 0.), (0., 1., 0.), (0., 0., 1.))
-    for big in (3, 1000, 10**400):
-        curve = RationalConicSpan((0, 0, 0), (R, 0, 0), (0, R, 0), (0, big)); item = replace(line, points=((R, 0., 0.), tuple(map(float, curve.exact_point(1)))))
-        found = _around(item, {line.face: {line.number: curve}}, axes, plate)
-        assert found == pytest.approx(2 * math.atan(big), abs=1e-12) if big < 1e9 else found is None
+@pytest.mark.parametrize("big", [3, 1000, 10**8])
+@pytest.mark.parametrize("x, y", [(0, 0), (30000, -20000)])
+def test_a_conic_span_of_almost_half_a_circle_is_an_arc(x, y, big):
+    """Review: its middle control point is far away, it is judged in quarter turns."""
+    shell = Shell(((x, y, 0), (0, 0, 1), (1, 0, 0))); wide = 2 * math.atan(big)
+    for z in (0., HIGH):
+        ends = shell.point(0., z), shell.point(wide, z); u, v = np.eye(3, dtype=int)[:2] * 6
+        shell.edges[frozenset(ends)] = shell.model.add_curve(*ends, RationalConicSpan((x, y, z), u.tolist(), v.tolist(), (0, big)))
+    shell.panel(high=wide); field, = fields(shell.model).fields; assert_rectangle(field, shell, wide)
+
+
+@pytest.mark.parametrize("a, b", [(0, .5), (.5, 1), (.2, 9), (9, .2), (1, 7), (2, 50), (50, 2), (1e8, 0), (1e8, 1e7), (0, 10**400), (10**400, 3)])
+def test_where_a_conic_span_begins_says_nothing(a, b):
+    shell = Shell(FAR); shell.panel(); plate, = fields(shell.model).plates; axes = shell.side, shell.over, shell.axis
+    curve = RationalConicSpan(tuple(shell.origin.tolist()), tuple((R * shell.side).tolist()), tuple((R * shell.over).tolist()), (a, b))
+    for ends in ((0, 1), (1, 0)):
+        line = replace(plate.lines[0], points=tuple(tuple(map(float, curve.exact_point(at))) for at in ends))
+        found = _around(line, {line.face: {line.number: curve}}, tuple(tuple(axis.tolist()) for axis in axes), plate)
+        turn = 2 * math.atan2(b, 1) - 2 * math.atan2(a, 1) if max(a, b) < 1e300 else (math.pi if b > a else 2 * math.atan(b) - math.pi); assert found == pytest.approx(turn if ends[1] else -turn, abs=1e-10)
 
 
 @pytest.mark.parametrize("scale", [1e155, 1e-200])

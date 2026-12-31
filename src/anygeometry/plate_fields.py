@@ -113,6 +113,7 @@ import math
 from bisect import bisect_right
 from collections import defaultdict, deque
 from dataclasses import dataclass, field, replace
+from fractions import Fraction
 from functools import lru_cache
 from itertools import combinations, count
 from types import SimpleNamespace
@@ -1356,11 +1357,18 @@ def _around(line, curves, axes, plate):
         return math.atan2(_dot(_cross(one, two), axes[2]), _dot(one, two))
     if isinstance(curve, RationalConicSpan):        # exact: the spline that it is
         a, b = curve.domain
-        try:
-            curve = SimpleNamespace(degree=2, knots=None, domain=(0., 1.), weights=[float(1 + a * a), float(1 + a * b), float(1 + b * b)],
-                                    controls=[tuple(map(float, point)) for point in curve._bezier_controls(0, 1)])
-        except OverflowError:                       # so near to half a circle that its middle control point is too far away
-            return None
+        parts = [(a, 1), (1, b)] if min(a, b) < 1 < max(a, b) else [(a, b)]
+        controls, weights = [], []
+        for a, b in parts:                          # by quarter turns, the second one from its other end: weights from 1 to 2
+            turned = max(a, b) > 1
+            if turned:
+                a, b = 1 / Fraction(a), 1 / Fraction(b)
+            found = replace(curve, radial=tuple(-x for x in curve.radial) if turned else curve.radial, domain=(a, b))._bezier_controls(0, 1)
+            skip = min(1, len(controls))            # the two have their common point once
+            controls += [tuple(map(float, point)) for point in found[skip:]]
+            weights += list(map(float, (1 + a * a, 1 + a * b, 1 + b * b)))[skip:]
+        curve = SimpleNamespace(degree=2, controls=controls, weights=weights, domain=(0., float(len(parts))),
+                                knots=(0.,) * 3 + (1.,) * (2 * len(parts) - 2) + (float(len(parts)),) * 3)
     if not isinstance(curve, (EllipticArc, NurbsCurve, BezierPath, SimpleNamespace)):
         return None
     if isinstance(curve, EllipticArc):
