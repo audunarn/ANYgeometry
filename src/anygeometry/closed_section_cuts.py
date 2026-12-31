@@ -856,8 +856,15 @@ class RingCuts:
         self.source = self.work = None
         self.faces = {face for ring in rings for face in (ring.plate, ring.shell)}
         self.bases, self.numbers = {}, {}
-        #: The coordinates for the pieces of every plate, from the plate as it is now: apply divides its edges first.
-        self.charts = {plate: _own_coordinates(model, plate) for plate in {ring.plate for ring in rings}}
+        # From every plate as it is now, for its pieces; apply divides its edges first, which changes the rounding of coordinates
+        # that are read from them: the coordinates, the joints of its sheet, and where all joints on it are.
+        plates = sorted({ring.plate for ring in rings})
+        self.charts = {plate: _own_coordinates(model, plate) for plate in plates}
+        self.sheets = {plate: tuple((item.id, point) for item, point in _on_sheet(model, plate)) for plate in plates}
+        self.places = {identifier: point for found in self.sheets.values() for identifier, point in found}
+        for plate in plates:
+            for item in (model.attachments[identifier] for identifier in model._target_attachments.get(("face", plate), ())):
+                self.places[item.id] = tuple(map(float, model.face_point(plate, *(value.start for value in item.target_parameters))))
 
     # what the general planner asks ------------------------------------------------------------------------
 
@@ -1036,7 +1043,6 @@ class _Application:
     def __init__(self, cuts, plan):
         self.cuts, self.plan = cuts, plan
         self.edges, self.kept, self.before, self.made = {}, {}, {}, {}
-        self.points = {}
         self.arrangements = {item.face_id: item for item in plan.arrangements if item.face_id in cuts.faces}
 
     def prepare(self, model):
@@ -1045,8 +1051,6 @@ class _Application:
             vertices = [model.add_point(*map(float, ring.curve.evaluate(t))) for t in ring.cuts[:-1]]
             for k, curve in enumerate(ring.pieces):
                 self.edges[ring.key, k] = model.add_curve(vertices[k], vertices[(k + 1) % len(vertices)], curve)
-        for plate in sorted({ring.plate for ring in self.cuts.rings}):
-            self.points[plate] = [(item.id, point) for item, point in _on_sheet(model, plate)]
         for shell in {ring.shell for ring in self.cuts.rings}:
             for path in self.arrangements[shell].paths:
                 if path.source_edge is not None:
@@ -1090,13 +1094,14 @@ class _Application:
     def record(self, model, face_id, loops, children, check):
         """The pieces of a face are stored. The points of its sheet that were on it go to the piece that holds them."""
         self.made[face_id] = tuple(loops), tuple(children)
-        for identifier, point in self.points.get(face_id, ()):
+        for identifier, point in self.cuts.sheets.get(face_id, ()):
             if point is None:
                 raise GeometryError(f"an attachment to the sheet of face:{face_id} is not carried by a closed cut")
-            child, item = self.locate(model, face_id, children, point, check)[0], model.attachments[identifier]
+            item = model.attachments[identifier]
+            child = self.locate(model, face_id, children, item, point, check)[0]
             model._put_structural("attachment", replace(item, **self.station(model, child, item, point)))
 
-    def locate(self, model, face_id, children, point, check):
+    def locate(self, model, face_id, children, item, point, check):
         """The pieces of a cut plate that hold a stored point: decided in exact numbers, with nothing moved and no tolerance.
 
         The straight edges of the pieces join without gaps, and the rings are proved clear of the point. So the point is
@@ -1104,7 +1109,7 @@ class _Application:
         outside the plate, where rounding put a point of its outline: then the nearest pieces have it."""
         if type(model.faces[children[0]].surface) is not Plane:
             raise GeometryError("a point on a curved face with a closed cut is not carried")
-        point = tuple(map(float, point))
+        point = self.cuts.places.get(item.id, tuple(map(float, point)))
         frame = self.cuts._frames[face_id]                  # the rings are in the frame of the whole plate; a piece can have another
         at = frame.uv(point)
         rings = [ring for ring in self.cuts.rings if ring.plate == face_id]
@@ -1143,6 +1148,8 @@ class _Application:
         """What changes in an attachment that a piece takes over: the coordinates of the same point on the piece. Those of
         before stay when the piece has them. Where rounding moves the point, the residual is measured anew, from the source
         to the new place; more than the tolerance of the joint: nothing is applied. A joint that states none (0) gets its residual as its tolerance."""
+        point = self.cuts.places.get(item.id, point)
+
         def moved(uv):
             return float(np.linalg.norm(np.subtract(model.face_point(child, *uv), point)))
         uv = tuple(value.start for value in item.target_parameters)
@@ -1159,10 +1166,11 @@ class _Application:
         if by:
             chart = face.surface if face.parameterization is None else face.parameterization
             size = _size(point) + (_size(chart.origin, chart.u_vector, chart.v_vector) if type(chart) is Plane else 0.)
-            residual = item.max_residual + by
+            slack = 4 * _EPS * size                                 # for the rounding of the measuring itself
+            residual = item.max_residual + by + slack
             source = _source_point(model, item)
             if source is not None:
-                residual = max(item.max_residual, float(np.linalg.norm(np.subtract(model.face_point(child, *uv), source))))
+                residual = max(item.max_residual, float(np.linalg.norm(np.subtract(model.face_point(child, *uv), source))) + slack)
             if by > 32 * _EPS * size or item.tolerance_used and residual > item.tolerance_used:
                 raise GeometryError(f"an attachment does not keep its place on the piece face:{child} of a closed cut")
             changes.update(max_residual=residual, tolerance_used=item.tolerance_used or residual)

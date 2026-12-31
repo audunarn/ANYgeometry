@@ -202,7 +202,7 @@ def _projected_domain_box(domain):
 
 
 def remap_face_attachments(model,old_face,descendants,snapshots,check,*,locate=None,station=None):
-    # For a face with closed cuts, which has points only: ``locate(point)`` -> [face, ..] and ``station(model, face,
+    # For a face with closed cuts, which has points only: ``locate(attachment, point)`` -> [face, ..] and ``station(model, face,
     # attachment, point)`` -> what changes in the attachment.
     # Descendant material domains and their effective tolerances are fixed
     # once the geometry modifications are complete, so each descendant face
@@ -230,7 +230,7 @@ def remap_face_attachments(model,old_face,descendants,snapshots,check,*,locate=N
         candidates=[]
         if locate is not None:
             for _curve,point,source_interval in paths:
-                candidates.extend((face_id,source_interval,point) for face_id in locate(point))
+                candidates.extend((face_id,source_interval,point) for face_id in locate(attachment,point))
         for face_id in sorted(descendants) if locate is None else ():
             domain,tolerance,domain_box,point_domain_box=descendant_domain(face_id)
             for curve,point,source_interval in paths:

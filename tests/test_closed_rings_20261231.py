@@ -517,6 +517,34 @@ def test_a_joint_is_measured_anew_when_rounding_moves_it(target):
         assert np.linalg.norm(np.subtract(spot, foot)) <= item.tolerance_used
 
 
+@pytest.mark.parametrize("target", ["sheet", "face"])
+def test_a_joint_is_measured_from_the_undivided_deck(target):
+    """Review 9: coordinates of four sides are rounded another way once the bulkhead has divided a side. The joint was compared
+    with that, not with where it was, and its residual was stored too small, by 2e-15 m."""
+    from anygeometry.surfaces import CoonsSurface
+    model = GeometryModel()
+    dome(model)
+    floor = deck(model, high=(6.4, 5.))
+    sheet = model.add_sheet((floor,))
+    plate(model, *upright(-.5, -2., 6., -1., 3.))
+    model.set_face_parameterization(floor, CoonsSurface())
+    spot = tuple(ParameterRange(value, value) for value in (.6, .4))
+    where = tuple(map(float, model.face_point(floor, .6, .4)))
+    if target == "face":
+        item = fasten(model, floor, .6, .4, tolerance=0.)
+    else:
+        item = model.ensure_attachment(beam(model, where, (*where[:2], 2.)), AttachmentKind.MEMBER_ENDPOINT_ON_SHEET,
+                                       AttachmentTargetKind.SHEET, sheet, ParameterRange(0., 0.), spot, sheet_id=sheet,
+                                       connection_intent=ConnectionIntent.CONNECT, evidence=AttachmentEvidence.EXACT, max_residual=0.,
+                                       tolerance_used=0., metadata={"face_sequence": [floor]})
+    identifier = getattr(item, "id", item)
+    cut(model, [model.handle("face", face) for face in sorted(model.faces)])
+    item = model.attachments[identifier]
+    face = item.target_id if target == "face" else item.metadata["face_sequence"][0]
+    away = np.linalg.norm(np.subtract(model.face_point(face, *(part.start for part in item.target_parameters)), where))
+    assert away <= item.max_residual <= item.tolerance_used <= 1e-13
+
+
 def test_a_point_outside_the_deck_by_rounding_goes_to_the_nearest_piece_only():
     """Review 7: it went to the piece beyond the bulkhead too, 0.47 nm away."""
     model = GeometryModel()
