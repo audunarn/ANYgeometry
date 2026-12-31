@@ -1110,7 +1110,7 @@ def _cell_reference_calculator_context():
         (plane, ('project','source_node','source_side','derivative_intervals','add','mul')),
         (maps._SideMemo, ('__init__','__getattr__','_ranges','box','derivative')),
         (maps, ('_source_box','_float_down','_float_up')),
-        (enclosure, ('source_enclosure','_context','_canonical_literals','_checked_literals','_same_fields','_all_of','_is_net_of','_keywords')),
+        (enclosure, ('source_enclosure','_context','_canonical_literals','_keywords')),
         (planar.ExactPlane, ('__init__','__post_init__','world','uv','uv_direction','offset')),
         (planar, ('_add','_sub','_scale','exact','exact_vector','exact_cross','exact_dot')),
         (metric, ('derivative_intervals','_homogeneous','_rect','_range',
@@ -1366,32 +1366,36 @@ def _sampling_guarded_work(work):
     return checked
 
 
-def _new_sampling_arithmetic():
+def _new_sampling_arithmetic(look=_anchor_watch):
     # Rows are closed over and only the opaque owner producer can populate its
     # namespace. Generic caller scratch cannot seed this producer's keys.
     rows, sources = {}, {}
     expected = _sampling_arithmetic_context()
     # A look at everything the anchor context reads, which may only find that nothing at all has changed since a
     # reading that passed; after any change, and with anything unusual in place, the context itself decides.
-    look_again,read_anchor = _anchor_watch,_sampling_anchor_context
-    unchanged = look_again(read_anchor)
-    expected_anchor = _sampling_anchor_context()
+    read_anchor = _sampling_anchor_context
+    unchanged = look(read_anchor)
+    expected_anchor = read_anchor()
+    looks = 8
     if not unchanged():
         unchanged = None
     anchor_used = False
     closed = False
     def guard(*,anchor=False,final=False):
-        nonlocal anchor_used,unchanged
+        nonlocal anchor_used,unchanged,looks
         if type(anchor) is not bool or type(final) is not bool:
             raise GeometryError('boundary sampling arithmetic guard selection changed')
         if closed:
             raise GeometryError('boundary sampling operation arithmetic context changed')
         if anchor or (final and anchor_used):
             if unchanged is None or not unchanged():
-                fresh = look_again(read_anchor)
+                looks -= looks > 0                      # where it changes at every step, it is only read
+                unchanged = None                        # kept only after a comparison that passed
+                fresh = look(read_anchor) if looks else None
                 if _sampling_anchor_context() != expected_anchor:
                     raise GeometryError('boundary sampling anchor calculator context changed')
-                unchanged = fresh if fresh() else None
+                if fresh is not None and fresh():
+                    unchanged = fresh
         if _sampling_arithmetic_context() != expected:
             raise GeometryError('boundary sampling operation arithmetic context changed')
         if anchor:
@@ -1433,8 +1437,9 @@ def _new_sampling_arithmetic():
         rows[cache_key] = value
         return value
     def cleanup():
-        nonlocal closed
+        nonlocal closed,unchanged
         closed = True
+        unchanged = None
         rows.clear();sources.clear()
     def close():
         if not closed:

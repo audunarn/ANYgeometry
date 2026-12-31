@@ -7,6 +7,7 @@ from math import ceil, isqrt
 import random
 import sys
 import threading
+import weakref
 from types import CodeType, FunctionType, ModuleType
 
 import pytest
@@ -222,12 +223,6 @@ def test_a_replaced_function_is_used_and_not_bypassed(name, monkeypatch):
 READING = prepared._sampling_anchor_context
 
 
-def _entries_before(cls):
-    """``class_entries`` before its shortcut for ordinary names."""
-    return tuple((name, value) for name, value in _class_metadata._NAMESPACE(cls).items()
-                 if not _class_metadata.python_entry(cls, name, value))
-
-
 def _held(rows):
     """The functions and classes in a reading."""
     found, stack = {}, [rows]
@@ -339,17 +334,19 @@ def test_the_look_asks_for_no_names():
     assert names(prepared._anchor_watch.__code__) == names(prepared._anchor_watch(READING).__code__) == set()
 
 
-def _asked(steps, look):
+def _never(_reading):
+    """A look that never finds anything unchanged: the guard then does what it did before there was a look."""
+    return lambda: False
+
+
+def _asked(steps, look, before=lambda: None):
     """What a guard says at every step, with this look before its reading, and how often it read."""
-    count, answers = [0], []
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(prepared, '_anchor_watch', look)
-        (_access, guard, _close, _pins), cleanup = prepared._new_sampling_arithmetic()
+    count, answers, undo = [0], [], [before()]
 
     def seen(frame, event, _argument):
         count[0] += event == 'call' and frame.f_code is READING.__code__
-    undo = []
     try:
+        (_access, guard, _close, _pins), cleanup = prepared._new_sampling_arithmetic(look)
         for step in steps:
             undo.append(step())
             sys.setprofile(seen)
@@ -358,19 +355,19 @@ def _asked(steps, look):
             finally:
                 sys.setprofile(None)
             answers.append(answer)
+        cleanup()
     finally:
         for back in reversed(undo):
             if back is not None:
                 back()
-        cleanup()
     return answers, count[0]
 
 
-def _same_answers(*steps):
+def _same_answers(*steps, before=lambda: None):
     """The guard with its look and the guard that always reads: the same answers. Returns them and the two counts."""
     READING()
-    answers, read = _asked(steps, prepared._anchor_watch)
-    expected, always = _asked(steps, lambda reading: lambda: False)
+    answers, read = _asked(steps, prepared._anchor_watch, before)
+    expected, always = _asked(steps, _never, before)
     assert answers == expected
     return answers, read, always
 
@@ -446,7 +443,7 @@ def test_an_unusual_key_meets_nothing_before_the_reading(name, time):
     """The key puts a changed binding back when it is met. What the reading asks for counts, and nothing else."""
     from anygeometry import branch_predicates
     outcomes = []
-    for look in (prepared._anchor_watch, lambda reading: lambda: False):
+    for look in (prepared._anchor_watch, _never):
         held, space = branch_predicates.Fraction, vars(prepared)
         key = _Meets(name, lambda: setattr(branch_predicates, 'Fraction', held))
 
@@ -489,7 +486,7 @@ def test_names_of_a_code_that_can_change_are_read_every_time():
     from anygeometry import nurbs_domain
     function, original = nurbs_domain.contains_loop, nurbs_domain.contains_loop.__code__
     outcomes = []
-    for look in (prepared._anchor_watch, lambda reading: lambda: False):
+    for look in (prepared._anchor_watch, _never):
         names = _Names(original.co_names)
         function.__code__ = original.replace(co_names=names)
         try:
@@ -515,14 +512,174 @@ def test_a_class_with_its_entries_in_another_order_is_read_again():
         assert _same_answers(_nothing, step, _nothing)[0] == [PASSED, REFUSED, REFUSED]
 
 
-def test_an_unusual_key_is_asked_the_long_way():
-    class Key(str):
-        __hash__ = str.__hash__
+def test_a_member_whose_type_compares_with_its_own_code():
+    class Flips(type):
+        same = False
+        __hash__ = type.__hash__
 
-        def __eq__(self, other):
-            return other == '__annotate_func__' or str.__eq__(self, other)
-    cls = type('Odd', (), {Key('z'): None, 'plain': 1})
-    assert _class_metadata.class_entries(cls) == _entries_before(cls)
+        def __eq__(cls, other):
+            return cls.same and other is staticmethod
+    from anygeometry import nurbs_section_faces
+    kind = Flips('Kind', (), {})
+
+    def member():
+        nurbs_section_faces._Chart.extra = kind()
+
+        def back():
+            del nurbs_section_faces._Chart.extra
+            Flips.same = False
+        return back
+    answers, *_ = _same_answers(_nothing, lambda: setattr(Flips, 'same', True), before=member)
+    assert answers[0] == PASSED and answers[1][0] is AttributeError
+
+
+@pytest.mark.parametrize('case', ('types', 'package', 'import'))
+def test_an_import_that_finds_something_else(case):
+    """Stand-ins that are there from the start and change their contents later."""
+    import types
+    from anygeometry import branch_predicates, nurbs_domain
+    stand_in = ModuleType(case)
+    if case == 'types':
+        vars(stand_in).update(vars(types))
+        before, later = _put_over(sys.modules, 'types', stand_in), _replace(stand_in, 'ModuleType', FunctionType)
+    elif case == 'package':
+        package = sys.modules['anygeometry']
+        vars(stand_in).update(vars(package))
+        extra = {'other'+key[11:]: module for key, module in list(sys.modules.items()) if key.startswith('anygeometry.')}
+
+        def before():
+            sys.modules.update(extra, other=stand_in)
+            prepared.__package__, held = 'other', prepared.__package__
+
+            def back():
+                prepared.__package__ = held
+                for key in (*extra, 'other'):
+                    del sys.modules[key]
+            return back
+        later = _replace(stand_in, 'branch_predicates', nurbs_domain)
+    else:
+        real, turned = builtins.__import__, []
+
+        def wrapper(name, *arguments, **options):
+            found = real(name, *arguments, **options)
+            if turned and name == 'types':
+                return stand_in
+            return found
+        stand_in.FunctionType, stand_in.ModuleType = FunctionType, FunctionType
+        before, later = _put_over(vars(builtins), '__import__', wrapper), lambda: turned.append(1) or turned.clear
+    answers, *_ = _same_answers(_nothing, later, before=before)
+    assert answers[0] == PASSED and answers[1][0] is (KeyError if case == 'package' else GeometryError)
+    assert branch_predicates is sys.modules['anygeometry.branch_predicates']
+
+
+def _put_over(space, key, value):
+    def step():
+        held = space[key]
+        space[key] = value
+        return lambda: space.__setitem__(key, held)
+    return step
+
+
+def test_other_rules_for_the_entries_of_python():
+    """A rule that hides an entry, and a rule whose default is a set that changes."""
+    from anygeometry import nurbs_section_faces
+    cls, original = nurbs_section_faces._Chart, _class_metadata.python_entry
+
+    def member():
+        cls.extra = 1
+        return lambda: delattr(cls, 'extra')
+    hides = _put_over(vars(_class_metadata), 'python_entry', lambda c, name, value: name == 'extra' or original(c, name, value))
+    assert _same_answers(_nothing, hides, _nothing, before=member)[0] == [PASSED, REFUSED, REFUSED]
+    known = set()
+
+    def rule():
+        rules, type_set = _class_metadata.class_entries, type.__setattr__
+        held, rules.__defaults__ = rules.__defaults__, (known,)
+        type_set(cls, '__annotations_cache__', {})
+
+        def back():
+            rules.__defaults__ = held
+            type.__delattr__(cls, '__annotations_cache__')
+            known.clear()
+        return back
+    if '__annotations_cache__' not in vars(cls):
+        assert _same_answers(_nothing, lambda: known.add('__annotations_cache__'), before=rule)[0] == [PASSED, REFUSED]
+
+
+@pytest.mark.parametrize('time', range(1, 8))
+def test_an_unusual_key_among_the_slots_of_a_class(time):
+    """``copyreg`` keeps names on a class that are compared with those of its bases, one by one."""
+    from anygeometry import nurbs_section_faces
+    outcomes = []
+    for look in (prepared._anchor_watch, _never):
+        def act():
+            raise RuntimeError('met')
+        key = _Meets('__slots__', act)
+        base = type('Base', (), {key: ()})
+        original = nurbs_section_faces._Chart
+        entries = {name: value for name, value in vars(original).items() if name not in ('__dict__', '__weakref__')}
+        before = _put_over(vars(nurbs_section_faces), '_Chart',
+                           type('_Chart', (base,), {**entries, '__slotnames__': []}))
+
+        def change():
+            key.left = time
+            return _put(vars(prepared), '_only_here', base)()
+        outcomes.append(_asked([_nothing, change, _nothing, _nothing], look, before)[0])
+    assert outcomes[0] == outcomes[1] and PASSED in outcomes[1]
+
+
+def test_making_a_guard_asks_for_no_new_name():
+    """An unusual key that stands before the look's own name in the module."""
+    def refuse():
+        raise RuntimeError('met')
+    key, space = _Meets('_anchor_watch', refuse), vars(prepared)
+
+    def before():
+        rest = dict(space)
+        space.pop('_anchor_watch')
+        space[key] = None
+        space['_anchor_watch'] = rest['_anchor_watch']
+        key.left = 1
+
+        def back():
+            key.left = None
+            for held in list(space):
+                if held is key:
+                    del space[held]
+        return back
+    assert _same_answers(_nothing, before=before)[0] == [PASSED]
+
+
+def test_the_look_is_given_up_where_something_changes_at_every_step():
+    looks = []
+
+    def look(reading):
+        looks.append(1)
+        return prepared._anchor_watch(reading)
+    changes = [_put(vars(prepared), f'_only_{k}', None) for k in range(30)]
+    answers, read = _asked(changes, look)
+    assert answers == [PASSED]*30 and read == 30 and len(looks) == 8
+
+
+def test_nothing_is_kept_alive_after_the_end():
+    class Kept:
+        pass
+    value, gone = Kept(), []
+    watcher, space = weakref.ref(value, lambda _: gone.append(1)), vars(prepared)
+    space['_kept'] = value
+    (_access, guard, _close, _pins), cleanup = prepared._new_sampling_arithmetic()
+    guard(anchor=True)
+    cleanup()
+    del space['_kept'], value
+    assert gone and watcher() is None and guard
+
+
+def test_the_helpers_of_a_shortcut_are_not_guarded(monkeypatch):
+    """No new refusal where such a function is replaced: decided by the owner (312)."""
+    prepared._cell_reference_calculator_context()
+    expected, original = prepared._cell_reference_calculator_context(), hull._is_net_of
+    monkeypatch.setattr(hull, '_is_net_of', lambda *arguments: original(*arguments))
+    assert prepared._cell_reference_calculator_context() == expected
 
 
 # --- the enclosure of a source box: literals of an unchanged surface are walked once ----------------------------
@@ -533,7 +690,7 @@ def test_literals_are_walked_once_and_again_for_any_other_field(options, monkeyp
     monkeypatch.setattr(hull, '_canonical_literals', lambda s: walked.append(1) or original(s))
     box = (.25, .5), (.125, .75)
     first = hull.source_enclosure(item, box)
-    assert walked == [1] and hull.source_enclosure(item, box) == first and walked == [1]
+    assert walked == [1, 1] and hull.source_enclosure(item, box) == first and walked == [1, 1]     # the second on the held objects
     changes = dict(controls=tuple(tuple((x+1., y, z) for x, y, z in row) for row in item.controls),
         weights=tuple(tuple(1.+i+j for j in range(len(row))) for i, row in enumerate(item.controls)),
         knots_u=tuple(3.*k for k in item.knots_u), knots_v=tuple(2.*k for k in item.knots_v), u_range=(0., .5), v_range=(.25, 1.))
@@ -543,7 +700,7 @@ def test_literals_are_walked_once_and_again_for_any_other_field(options, monkeyp
         try:
             before = len(walked)
             actual, expected = hull.source_enclosure(item, box), caps._nurbs_capabilities(item).enclosure(box)
-            assert actual == expected and len(walked) == before+1, name
+            assert actual == expected and len(walked) == before+2, name
         finally:
             object.__setattr__(item, name, original_value)
     assert hull.source_enclosure(item, box) == first
@@ -623,6 +780,31 @@ def test_the_first_refusal_after_the_box_is_that_of_the_net():
         object.__setattr__(item, 'weights', weights)
 
 
+def test_a_hook_put_in_by_the_box_is_not_met_before_the_net():
+    """As above, with a descriptor for a field the comparison of the net does not ask for."""
+    caps._NETS.clear()
+    item, box = surface(rational=True), ((.25, .5), (.125, .75))
+    hull.source_enclosure(item, box)
+    number, weights, reading = caps._nurbs_net(item)[0][0][0], item.weights, _Box(box)
+    held, cls = number._numerator, type(item)
+    slot = vars(cls)['knots_u']
+
+    class Weight(float):
+        def __hash__(self):
+            object.__setattr__(item, 'weights', weights)
+            cls.knots_u = property(lambda self: 1/0)
+            return hash(weights[0][0])
+    reading.act = lambda: object.__setattr__(item, 'weights', ((Weight(weights[0][0]), *weights[0][1:]), *weights[1:]))
+    del number._numerator
+    try:
+        refused = _result(hull.source_enclosure, item, reading)
+        assert refused[0] is AttributeError and '_numerator' in refused[1]
+    finally:
+        number._numerator = held
+        cls.knots_u = slot
+        object.__setattr__(item, 'weights', weights)
+
+
 def test_a_row_of_an_unusual_type_is_no_error():
     class Unhashable(type):
         __hash__ = None
@@ -666,8 +848,7 @@ def test_the_walk_reads_what_it_holds(monkeypatch):
         finally:
             object.__setattr__(item, 'knots_u', bad)
     monkeypatch.setattr(hull, '_canonical_literals', during)
-    assert hull._checked_literals(item) is None
-    assert hull._checked_literals(item) is None
+    assert hull._remember_parts(item) is None and hull._known_parts(item) is None
 
 
 @pytest.mark.parametrize('rational', (False, True))
