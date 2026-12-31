@@ -17,7 +17,8 @@ from .nurbs_intersection_curve import NurbsSurfaceIntersectionCurve
 from .plane_nurbs import CURRENT_WORK, PlaneNurbsNotCertified
 from .section_audit import _Curve, JOINT_BALL
 
-_STEPS = 4                              # contractions of one part of a curve
+_STEPS = 6                              # contractions of one part of a curve, at most
+_NESTED = 29, 18, 9, 3                  # parts of a segment at its stations, 2**-n of it, from which shorter ones are found
 
 
 def _charge():
@@ -87,16 +88,38 @@ class Proof:
 
     def tube(self, i, low, high):
         """A box, in fractions of the knot spans, that holds the graph of segment ``i`` for free coordinates in ``[low, high]``."""
+        _charge()
+        return self._tube(i, low, high)
+
+    def _tube(self, i, low, high):
         from .nurbs_surface_intersection._intervals import Interval
         from .nurbs_surface_intersection._section_points import contract
-        _charge()
         key = i, low, high
         if key not in self._tubes:
-            made = contract(self.graphs.pair(i), self.free[i], Interval(low, high), self.regions[i], _STEPS)
-            if made is None:
-                raise GeometryError('a part of the curve is lost')
+            made, free = self._around(i, low, high), self.free[i]
+            size = max(b - a for k, (a, b) in enumerate(made) if k != free)
+            for _ in range(_STEPS):
+                made = contract(self.graphs.pair(i), free, Interval(low, high), made, 1)
+                if made is None:
+                    raise GeometryError('a part of the curve is lost')
+                last, size = size, max(b - a for k, (a, b) in enumerate(made) if k != free)
+                if 2 * size > last or size < Fraction(1, 1 << 46):
+                    break
             self._tubes[key] = made
         return self._tubes[key]
+
+    def _around(self, i, low, high):
+        """A box that holds the part of the graph: at a station that of the next longer part there, one of a fixed row, else all."""
+        free, (k0, k1) = self.free[i], self.graphs.knots[i][self.free[i]]
+        ends = [tuple((value - k0) / (k1 - k0) for value in self.stations[j][free]) for j in (i, i + 1)]
+        ends.sort()
+        length = ends[1][1] - ends[0][0]
+        for power in _NESTED:
+            step = length / (1 << power)
+            for part in ((ends[0][0], ends[0][0] + step), (ends[1][1] - step, ends[1][1])):
+                if part[0] <= low and high <= part[1] and part != (low, high):
+                    return self._tube(i, *part)
+        return self.regions[i]
 
     def _over(self, i, j):
         """How far segment ``i``'s box is certified past its station ``j``, as a value of its free coordinate: up to there every common
