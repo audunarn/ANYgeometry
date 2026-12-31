@@ -4,9 +4,9 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
-- **Fixed (wrong result):** a flat plate through a cone that ends in a point could lose cone tips without a message, when the cone is stored from its
-  rim to its point, as `generators.cone(2, 0, 2)` makes it. With four panels and a deck at half height 15.55 of 17.77 m2 were left; with 3, 6, 12 or
-  16 panels the cut was refused. The angle jumps at the point, and the area of a piece left that jump out. Such cones are now cut like those stored from
+- **Fixed (wrong result, refusal):** a flat plate through a cone that ends in a point was refused, or could lose cone tips without a message, when the
+  cone is stored from its rim to its point, as `generators.cone(2, 0, 2)` makes it. With four panels and a deck at half height 15.55 of 17.77 m2 were
+  left; with 3, 6, 12 or 16 panels the cut was refused. The angle jumps at the point, and the area of a piece left that jump out. Such cones are now cut like those stored from
   the point. Cuts less than about 1 cm below the point may be refused. The section with a plate is calculated from the point, which can change the
   last digits of a cut that was right before.
 - **Fixed (wrong result):** a plate whose plane passes within four tolerances (4e-9 m) of the point of a cone stored from its rim to its point could
