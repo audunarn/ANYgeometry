@@ -3266,9 +3266,10 @@ def _side_crossings(support, side, tolerance):
             return
         stem = -(float(linear) + math.copysign(math.sqrt(float(root)), float(linear)))
         stations = [float(rest) / stem if stem else 0., *([stem / float(square)] if square else [])]
-        # between two crossings the side is this deep behind the surface: no more than a touch if within the tolerance
-        if square and float(root) <= 2 * float(radius + abs(slope * w)) * tolerance * abs(float(square)):
-            return
+        if square > 0:      # between the crossings the side is behind the surface: a touch if in the middle within the tolerance
+            wide, reach = abs(radius + slope * (w - linear / square * d)), exact(tolerance)
+            if wide <= reach or root <= (2 * wide - reach) * reach * square:
+                return
     for station in stations:
         if 0 < station < 1:
             yield tuple(float(a + exact(station) * d) for a, d in zip(start, along))

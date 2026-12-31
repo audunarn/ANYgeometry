@@ -347,6 +347,15 @@ def test_where_a_side_passes_through_a_plate_a_pipe_or_a_cone():
     plate = Plane((.25, 0., 0.), (0., 1., 0.), (0., 0., 1.))
     for support, stations in ((pipe, (-1., 1.)), (funnel, (-1.5, 1.5)), (plate, (.25,))):
         assert sorted(_side_crossings(support, side, 1e-9)) == pytest.approx([(x, 0., .5) for x in stations], abs=1e-12)
+    # Review 10: the depth of a dip is measured with the radius where the side dips, not with that at its start.
+    pointed = Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 50., 0., 100., 0., math.tau)
+    widening = Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 6., 10., 0., math.tau)
+    for wall, radius, slope, z in ((pointed, .5, -.5, 99.), (widening, 5., .5, 8.)):
+        for depth, tilt, count in ((5e-10, 0., 0), (3e-9, 0., 2), (1e-6, 0., 2), (5e-10, .9*slope, 2)):     # tilted it goes deeper
+            start, end = ((radius - depth, y, z + tilt*y) for y in (-2000., 30.))
+            assert len(list(_side_crossings(wall, LinePath(start, end), 1e-9))) == count
+    steep = LinePath((1e-6, 0., 101.), (1e-6, 0., 99.))         # steeper than the wall: through it 2e-6 m from the point
+    assert [point[2] for point in _side_crossings(pointed, steep, 1e-9)] == pytest.approx([100. + 2e-6, 100. - 2e-6], abs=1e-9)
     for height, count in ((1. - 1e-10, 0), (1. - 1e-7, 2), (1. + 1e-7, 0)):      # a touch, a chord, past the pipe
         assert len(list(_side_crossings(pipe, LinePath((-2., height, .5), (2., height, .5)), 1e-9))) == count
 
