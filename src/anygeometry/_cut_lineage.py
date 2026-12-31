@@ -3,15 +3,16 @@
 A replay of the feature history cuts the plate again. The number of pieces, and of parts of a plate edge, can then differ, so
 the roles that ``features`` compares one to one do not apply. The rules here are:
 
-* a piece keeps its number (``face/1``) when it is the only one that has a part of the plate's own outline in common with the old
-  piece of that number, and most of it.  A piece that an edit divides leads to all its parts, which get new numbers.  A new
-  piece that holds parts of several old ones joins them, and is made only if they are alike;
+* names follow the plate: what counts is the area that an old and a new piece have in common.  A piece keeps its number
+  (``face/1``) when it holds the plate of the old piece of that number, and no other does.  A piece that an edit divides leads
+  to all its parts, which get new numbers.  A new piece that holds plate of several old ones joins them, and is made only if
+  they are alike;
 * that a piece gets a little plate from the one beside it, where the line of the opening between them has moved, is neither:
-  both still lie beside their line, and the part is at most half of what each has kept;
+  both still lie beside their line, and the area is at most half of what each of them has kept;
 * the one piece of a plate leads to all new ones; all lead to the one piece that is left, if they are alike;
-* where no part of the outline is in common, as when a strip moves by more than its width or the plate itself has moved, the
-  lines of the opening beside a piece tell which it is.  A piece that is known in neither way gets a new number, and a number
-  that is gone leads to the pieces that hold a part of what it named, if any;
+* where nothing is in common, as when a narrow strip moves by more than its width or the plate itself has moved, the lines of
+  the opening beside a piece tell which it is.  A piece that is known in neither way gets a new number, and a number that is
+  gone leads to the pieces that hold a part of what it named, if any;
 * a part of a plate edge leads to the part in its place when the edge has the same parts as before, else to the parts that
   it overlaps, and the points between the old parts lead nowhere;
 * an edge of the plate on a line of the opening leads to the edges of the plate on that line now;
@@ -26,11 +27,14 @@ from dataclasses import dataclass, fields, replace
 
 import numpy as np
 
-from .arrangement_geometry import curve_junctions, freeze_edge, point_parameters
+from .arrangement_geometry import LinePath, curve_junctions, freeze_edge, point_parameters
+from .curves import DegenerateArcError, arc_frame
 from .entities import EntityRef
 from .errors import GeometryError
-from .material_arrangement import MaterialDomain
+from .exact_curves import EllipticArc
+from .material_arrangement import ArrangementPath, MaterialDomain
 from .structural import MemberEdgeUse, Orientation, ParameterRange
+from .surfaces import Plane
 
 CUT = "geometry.sketch.cut"
 PIECES = "pieces"
@@ -38,18 +42,19 @@ PIECES = "pieces"
 
 @dataclass(frozen=True)
 class PlateSides:
-    """The corners of the plate, and what of its own outline is beside each piece (see ``_known``)."""
+    """The corners of the plate, which of its edges are beside each piece, and the outline of each piece (see ``_known``)."""
 
     corners: list
     edges: dict
-    outline: dict
+    outlines: dict
+    support: object = None
 
 
 def _known(record):
     """What a cut that has divided its plate remembers in its parameters, for later edits and for a saved file.
 
     ``lines``: for each piece, by its output key, the lines of the opening beside it and where on the line that begins.
-    ``outline``: the parts of the plate's own outline beside each piece, each by its start, middle and end.
+    ``outlines``: the outline of each piece and of its holes; a line by its ends, an arc by its start, middle and end.
     ``edges``: the edges of the plate beside each piece, as places in the loops of the plate, which have their corners at ``plate``.
     ``renamed``: for each key that is not in use any more, the keys of the pieces that hold a part of what it named.
     """
@@ -57,7 +62,7 @@ def _known(record):
     return ({key: {(owner, name): at for owner, name, at in lines} for key, lines in known.get("lines", {}).items()},
             {key: list(names) for key, names in known.get("renamed", {}).items()},
             PlateSides(known.get("plate", []), {key: {tuple(place) for place in places} for key, places in known.get("edges", {}).items()},
-                       known.get("outline", {})))
+                       known.get("outlines", {})))
 
 
 def _remember(record, lines, renamed, plate):
@@ -66,7 +71,8 @@ def _remember(record, lines, renamed, plate):
                   for key, beside in sorted(lines.items())},
         "plate": [[list(corner) for corner in loop] for loop in plate.corners],
         "edges": {key: [list(place) for place in sorted(places)] for key, places in sorted(plate.edges.items())},
-        "outline": {key: [[list(point) for point in part] for part in parts] for key, parts in sorted(plate.outline.items())},
+        "outlines": {key: [[[list(point) for point in part] for part in loop] for loop in loops]
+                     for key, loops in sorted(plate.outlines.items())},
         "renamed": {key: list(names) for key, names in sorted(renamed.items())}}
 
 
@@ -111,45 +117,103 @@ def _notch_edges(record, model, features):
     return made
 
 
-def _common_length(first, second, tolerance):
-    """The length that two parts of an outline, each given by its start, middle and end, have in common."""
-    (a, m, b), (c, n, d) = (np.asarray(part, dtype=float) for part in (first, second))
+def outline_part(curve):
+    """What is remembered of a line or a circular arc of an outline: two or three points on it."""
+    return [tuple(map(float, curve.evaluate(t))) for t in ((0., 1.) if isinstance(curve, LinePath) else (0., .5, 1.))]
 
-    def circle(p, q, r):
-        u, v = q-p, r-p
-        across = np.cross(u, v)
-        square = float(across @ across)
-        if np.sqrt(square) <= tolerance*float(np.linalg.norm(v)):
-            return None
-        centre = p+(np.cross(across, u)*float(v @ v)+np.cross(v, across)*float(u @ u))/(2*square)
-        return centre, across/np.sqrt(square), float(np.linalg.norm(p-centre))
-    one, two = circle(a, m, b), circle(c, n, d)
-    if (one is None) != (two is None):
-        return 0.
-    near = 100*tolerance
-    if one is None:
-        length = float(np.linalg.norm(b-a))
-        along = (b-a)/length
-        if any(float(np.linalg.norm(p-a-along*float((p-a) @ along))) > near for p in (c, d)):
-            return 0.
-        low, high = sorted((float((c-a) @ along), float((d-a) @ along)))
-        return max(0., min(high, length)-max(low, 0.))
-    (centre, axis, radius), (other, other_axis, other_radius) = one, two
-    if (float(np.linalg.norm(centre-other)) > near or abs(radius-other_radius) > near
-            or float(np.linalg.norm(np.cross(axis, other_axis)))*radius > near):
-        return 0.
-    across, up = (a-centre)/radius, np.cross(axis, (a-centre)/radius)
 
-    def turn(p):
-        return float(np.arctan2((p-centre) @ up, (p-centre) @ across)) % (2*np.pi)
-    end = turn(b)
-    start, stop = (turn(c), turn(d)) if float(axis @ other_axis) > 0 else (turn(d), turn(c))
-    spans = [(start, stop)] if start < stop else [(start, 2*np.pi), (0., stop)]
-    return radius*sum(max(0., min(high, end)-max(low, 0.)) for low, high in spans)
+def _domain(outlines, support, tolerance):
+    """The piece with these remembered outlines, or None where it is not in the plane of the plate any more."""
+    def curve(part):
+        if len(part) == 3:
+            try:
+                frame = arc_frame(*part)
+            except DegenerateArcError:                              # too flat to be told from a line
+                return LinePath(tuple(part[0]), tuple(part[2]))
+            return EllipticArc(frame.center, frame.radius*frame.e1, frame.radius*frame.e2, 0., frame.sweep)
+        return LinePath(*map(tuple, part))
+    origin, normal = np.asarray(support.origin), np.asarray(support.normal)
+    if any(abs(float((np.asarray(point)-origin) @ normal)) > 100*tolerance for loop in outlines for part in loop for point in part):
+        return None
+    return MaterialDomain(0, support, tuple(tuple(ArrangementPath(curve(part)) for part in loop) for loop in outlines))
+
+
+def _common_area(first, second, tolerance):
+    """The area that two plates in one plane have in common; 0. only if they have nothing in common.
+
+    It is bounded by parts of their outlines.  Between two places where one outline meets the other, a part bounds it when the
+    points beside it are in both plates on one side and not on the other.  That is asked away from the middle, where a round
+    line often touches; and a place where they only touch may be found from one of the two lines only, so both are asked.
+    """
+    if first is None or second is None:
+        return 0.
+    boxes = [np.array([path.curve.bounds() for loop in domain.boundaries for path in loop]) for domain in (first, second)]
+    lower, upper = np.maximum(*(box[:, 0].min(axis=0) for box in boxes)), np.minimum(*(box[:, 1].max(axis=0) for box in boxes))
+    if np.any(lower > upper+100*tolerance):
+        return 0.
+    normal = np.asarray(first.support.normal, dtype=float)
+
+    def holds(domain, point):
+        outer, *holes = domain.boundaries
+        at = domain.support.local_uv(point)
+        return (domain.contains_loop(outer, at, tolerance, boundary=False)
+                and not any(domain.contains_loop(hole, at, tolerance, boundary=True) for hole in holes))
+    curves = [[path.curve for loop in domain.boundaries for path in loop] for domain in (first, second)]
+    meet = {}
+    for own in (0, 1):
+        for i, curve in enumerate(curves[own]):
+            for k, line in enumerate(curves[1-own]):
+                for here, there in curve_junctions(curve, line, tolerance=tolerance):
+                    meet.setdefault((own, i), set()).add(float(here))
+                    meet.setdefault((1-own, k), set()).add(float(there))
+    parts, origin = [], None
+    for own, (one, other) in enumerate(((first, second), (second, first))):
+        for i, curve in enumerate(curves[own]):
+            at = sorted({0., 1., *meet.get((own, i), ())})
+            inward = None                                           # the side of the line that the plate is on: 1. is left
+            for a, b in zip(at, at[1:]):
+                start, middle, end = (np.asarray(curve.evaluate(t), dtype=float) for t in (a, (a+b)/2, b))
+                length = max(float(np.linalg.norm(end-start)), float(np.linalg.norm(end-middle)))
+                if length <= 100*tolerance:
+                    continue
+                t = a+.382*(b-a)
+                beside, tangent = curve.evaluate(t), np.subtract(curve.evaluate(t+1e-6*(b-a)), curve.evaluate(t-1e-6*(b-a)))
+                step = np.cross(normal, tangent)*(10*tolerance/float(np.linalg.norm(tangent)))
+                if inward is None:
+                    inward = 1. if holds(one, beside+step) else -1.
+                if not holds(other, beside+inward*step):
+                    continue
+                if own and not holds(other, beside-inward*step):    # on both outlines: taken with the first
+                    continue
+                origin = start if origin is None else origin
+                parts.append(inward*_swept_area(start-origin, middle-origin, end-origin, normal))
+    return max(sum(parts), tolerance**2) if parts else 0.
+
+
+def _area(domain):
+    """The area of a plate: of its outline without its holes."""
+    normal, sizes = np.asarray(domain.support.normal, dtype=float), []
+    for loop in domain.boundaries:
+        points = [[np.asarray(path.curve.evaluate(t), dtype=float) for t in (0., .5, 1.)] for path in loop]
+        sizes.append(abs(sum(_swept_area(*(point-points[0][0] for point in part), normal) for part in points)))
+    return sizes[0]-sum(sizes[1:])
+
+
+def _swept_area(start, middle, end, normal):
+    """The signed area between the origin and a line or a circular arc."""
+    chord = end-start
+    width, height = float(np.linalg.norm(chord))/2, float(np.linalg.norm(middle-(start+end)/2))
+    area = float(np.cross(start, end) @ normal)/2
+    if height > 1e-12*max(width, height):
+        half = 2*np.arctan2(height, width)                          # of the angle of the arc
+        radius = (width*width+height*height)/(2*height)
+        side = np.sign(float(np.cross(middle-start, end-middle) @ normal))
+        area += side*radius*radius*(half-np.sin(half)*np.cos(half))
+    return float(area)
 
 
 def _beside_the_same_plate(now, before, tolerance):
-    """A test whether a new and an old piece, with no part of the outline in common, are beside the same edges of the plate."""
+    """A test whether a new and an old piece, with nothing in common, are beside the same edges of the plate."""
     same = [len(loop) for loop in now.corners] == [len(loop) for loop in before.corners]
     unchanged = same and all(max(abs(a-b) for a, b in zip(p, q)) <= tolerance
                              for new, old in zip(now.corners, before.corners) for p, q in zip(new, old))
@@ -176,12 +240,14 @@ def name_pieces(sides, plate, previous, renamed, before, tolerance):
         return ["face"], {}
     olds = {key: lines for key, lines in previous.items() if key != "face"}                # that is the whole plate
     new = {i: lines for i, lines in enumerate(sides)}
-    common = {(i, key): sum(_common_length(p, q, tolerance) for p in plate.outline[i] for q in before.outline.get(key, ()))
-              for i in new for key in olds}
-    common = {pair: length for pair, length in common.items() if length > 100*tolerance}
+    now = {i: _domain(outlines, plate.support, tolerance) for i, outlines in plate.outlines.items()}
+    then = {key: _domain(before.outlines[key], plate.support, tolerance) for key in olds if key in before.outlines}
+    common = {(i, key): _common_area(now[i], then[key], tolerance) for i in new for key in then}
+    # a strip as narrow as the rounding of a line that has not moved is nothing
+    common = {(i, key): area for (i, key), area in common.items() if area > 100*tolerance*np.sqrt(_area(now[i]))}
     parent = {}
-    for (i, key), length in sorted(common.items(), key=lambda item: (item[1], item[0][1])):
-        parent[i] = key                                             # the longest is the last
+    for (i, key), _size in sorted(common.items(), key=lambda item: (item[1], item[0][1])):
+        parent[i] = key                                             # the largest is the last
 
     def moved_with_its_line(i, key):
         """The new piece has some plate of the old piece ``key`` because the line between two pieces has moved a little."""
@@ -377,36 +443,9 @@ def cut_lineage(records, replayed, geometry, working, baseline=()):
 
 
 def _covering(old_model, olds, new_model, output):
-    """Whether the new piece ``output`` holds a part of the old faces ``olds``.
-
-    What two faces have in common is bounded by parts of their outlines.  So beside the middle of a part of an outline, between two
-    places where it meets the other outline, there is a point that is in both faces.
-    """
+    """Whether the new piece ``output`` holds a part of the old faces ``olds``."""
     tolerance = new_model.tolerance.length
-
-    def region(model, face):
-        domain = MaterialDomain.from_model(model, face)
-        outer, *holes = domain.boundaries
-
-        def holds(point):
-            at = domain.support.local_uv(point)
-            return (domain.contains_loop(outer, at, tolerance, boundary=False)
-                    and not any(domain.contains_loop(hole, at, tolerance, boundary=True) for hole in holes))
-        return holds, [path.curve for loop in domain.boundaries for path in loop], np.asarray(domain.support.normal)
-
-    def common(first, second):
-        for holds, curves, normal, others in ((*first, second[1]), (*second, first[1])):
-            for curve in curves:
-                at = sorted({0., 1., *(float(t) for other in others for t, _s in curve_junctions(curve, other, tolerance=tolerance))})
-                for a, b in zip(at, at[1:]):
-                    middle, along = curve.evaluate((a+b)/2), np.subtract(curve.evaluate(b), curve.evaluate(a))
-                    length = float(np.linalg.norm(along))
-                    if length > 100*tolerance:
-                        step = np.cross(normal, along)*(10*tolerance/length)
-                        if any(first[0](point) and second[0](point) for point in (middle+step, middle-step)):
-                            return True
-        return False
-    return any(common(region(old_model, old.id), region(new_model, new.id))
+    return any(_common_area(MaterialDomain.from_model(old_model, old.id), MaterialDomain.from_model(new_model, new.id), tolerance)
                for new in new_model.resolve_ref(output) for old in olds)
 
 
@@ -474,13 +513,43 @@ def move_owners(geometry, working, leads, divided):
 
 
 def drop_loose_tags(model, records):
-    """The mark of an edge part in an opening is gone when a plate with openings uses the part that is in its place now."""
+    """Take the mark of an edge part in an opening from the edges that lie in none now: a replay hands it on with the edge.
+
+    ``records``: the features of the replay by their number.
+    """
     from ._opening_over_edge import LOOSE_EDGE_TAG
-    pieces = {ref.id for record in records if record.kind == CUT
-              for output in record.outputs.values() for ref in model.resolve_ref(output)}
-    for ref in [ref for ref, tags in model.tags.items() if LOOSE_EDGE_TAG in tags]:
-        if ref.kind == "edge" and pieces.intersection(model.faces_using_edge(ref.id)):
+    marked = [ref for ref, tags in model.tags.items() if LOOSE_EDGE_TAG in tags and ref.kind == "edge"]
+    openings = [_opening(record, model, records) for record in records.values() if marked and record.kind == CUT and record.outputs]
+    for ref in marked:
+        middle = freeze_edge(model, ref.id).evaluate(.5)
+        if not any(pieces.isdisjoint(model.faces_using_edge(ref.id)) and holds(middle) for pieces, holds in openings):
             model.untag(ref, LOOSE_EDGE_TAG)
+
+
+def _opening(record, model, records):
+    """The faces that a cut has left, and a test whether a point is in one of its outlines."""
+    from ._opening_over_edge import oriented_path
+    from .sketch_cut import face_sketch_plane
+    from .sketch_entities import _order_sketch_contour
+    pieces = {ref.id for output in record.outputs.values() for ref in model.resolve_ref(output) if ref.id in model.faces}
+    if not pieces:
+        return pieces, lambda point: False
+    plane = face_sketch_plane(model, min(pieces))
+    lines = [tuple(ref.id for ref in model.resolve_ref(records[item.feature_id].outputs[item.output_key] if hasattr(item, "feature_id") else item))
+             for item in record.inputs["profile"]]
+    sizes = [int(size) for size in record.parameters.get("wire_sizes", ())] or [len(lines)]
+    rings, at = [], 0
+    for size in sizes:
+        edges = [edge for line in lines[at:at+size] for edge in line]
+        rings.append(tuple(oriented_path(model, use) for use in _order_sketch_contour(model, edges)))
+        at += size
+    domain = MaterialDomain(0, Plane(plane.origin, plane.x_axis, plane.y_axis), tuple(rings))
+    tolerance = model.tolerance.length
+
+    def holds(point):
+        return (abs(float(np.subtract(point, plane.origin) @ domain.support.normal)) <= 4*tolerance
+                and any(domain.contains_loop(ring, plane.local(point), tolerance, boundary=True) for ring in rings))
+    return pieces, holds
 
 
 def _divide_member(model, member, olds, news):

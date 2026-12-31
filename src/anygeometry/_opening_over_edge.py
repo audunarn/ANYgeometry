@@ -273,7 +273,7 @@ def cut_over_edge(model, face_id, outlines, plane, _require_clear_loops):
     The pieces that are left, for each the lines of the outlines beside it (``lines_beside``, by edge), and the plate's own
     outline beside them (``PlateSides``, by the number of the piece).
     """
-    from ._cut_lineage import PlateSides
+    from ._cut_lineage import PlateSides, outline_part
     from .attachment_remapping import capture_face_attachments, remap_face_attachments
     from .batch_intersections import _child_support, _face_arrangement_tolerance
     face = model.faces[face_id]
@@ -339,11 +339,15 @@ def cut_over_edge(model, face_id, outlines, plane, _require_clear_loops):
         return lines_beside([cells.paths[index].curve for loop in loops for index, _forward in loop], lines, tolerance)
     # Its own outline tells a piece apart; the openings within it may be moved to another piece.
     sides = tuple(beside([cell.outer]) or beside(cell.holes) for cell in cells.kept)
-    of_plate = [[cells.paths[index] for loop in (cell.outer, *cell.holes) for index, _forward in loop
-                 if cells.paths[index].source_edge in uses] for cell in cells.kept]
+    of_plate = [{cells.paths[index].source_edge for loop in (cell.outer, *cell.holes) for index, _forward in loop} & set(uses)
+                for cell in cells.kept]
+
+    def outline(loop):
+        parts = [(outline_part(cells.paths[index].curve), forward) for index, forward in loop]
+        return [part if forward else part[::-1] for part, forward in parts]
     return tuple(children), sides, PlateSides(
-        plate_corners, {i: {uses[path.source_edge][:2] for path in paths} for i, paths in enumerate(of_plate)},
-        {i: [[tuple(map(float, path.curve.evaluate(t))) for t in (0., .5, 1.)] for path in paths] for i, paths in enumerate(of_plate)})
+        plate_corners, {i: {uses[edge][:2] for edge in edges} for i, edges in enumerate(of_plate)},
+        {i: [outline(loop) for loop in (cell.outer, *cell.holes)] for i, cell in enumerate(cells.kept)}, cells.domain.support)
 
 
 def _parts_of_sheet(model, sheet):

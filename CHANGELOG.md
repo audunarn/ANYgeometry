@@ -9,8 +9,8 @@ All notable user-visible changes to ANYgeometry are documented here.
   faces that replace it (outputs `face/0`, `face/1`, ...), with its properties, tags and groups, each loose part of a sheet in a sheet of its own. Edges are split for the plates
   and members on them; each part in the opening has the tag `cut_opening_edge`. Refused by name: other curves over an edge, an opening
   that cuts nothing, covers the whole plate or touches an edge only in a point. An edited sketch can move the opening between inside, over an edge and right across.
-  A piece keeps its number as long as it has most of the plate's own outline in common with the piece before (or, where nothing is in common, lies beside the same lines of
-  the opening); a piece that an edit divides leads to all its parts, and pieces that hold parts of several old ones join them. Refused by name: an edit that joins pieces on unlike sheets or
+  A piece keeps its number as long as it holds the plate of the piece before (or, where nothing is in common, lies beside the same lines of
+  the opening); a piece that an edit divides leads to all its parts, and pieces that hold much of several old ones join them. Refused by name: an edit that joins pieces on unlike sheets or
   with unlike metadata. A cut that has divided the plate stores in its parameters (`pieces`) what each piece lies beside.
   An opening inside the plate gives the same model as before, byte for byte. A slot in some directions, whose smooth corner was taken for a crossing, is no longer refused.
 - **Changed result (now refused):** `trim_face` refuses a hole that reaches over the outline of a flat plate by more than the length tolerance (`hole 0 is not

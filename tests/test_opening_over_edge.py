@@ -831,16 +831,78 @@ def test_pieces_that_each_hold_a_part_of_both_old_ones_are_joined_and_not_mixed_
         assert set(model.features.resolve(key, model)) == pieces
 
 
+@pytest.mark.parametrize("alike", [True, False])
+def test_much_plate_that_goes_from_one_piece_to_the_other_joins_them(alike):
+    """The opening is bent far to the right in its middle: 27.5 of the 40 m2 on the right are then in the left piece."""
+    straight = ((4, -1), (6, -1), (6, 1), (6, 9), (6, 11), (4, 11), (4, 9), (4, 1))
+    bent = ((4, -1), (6, -1), (9.5, 1), (9.5, 9), (6, 11), (4, 11), (9, 9), (9, 1))
+    model, *_rest, sketch, cut = authored(straight)
+    keys = [FeatureOutputRef(cut.feature_id, key, "face") for key in ("face/0", "face/1")]
+    if not alike:
+        for key, name in zip(keys, ("left", "right")):
+            model.add_sheet([model.features.resolve(key, model)[0].id], name=name)
+    report = redraw(model, sketch, bent)
+    assert report.success == alike
+    if alike:
+        pieces = set(model.features.get(cut.feature_id).outputs.values())
+        assert len(pieces) == 2 and all(set(model.features.resolve(key, model)) <= pieces for key in keys)
+        assert set(model.features.resolve(keys[1], model)) == pieces
+    else:
+        assert "on different sheets" in str(report.diagnostic)
+
+
+def test_the_area_that_two_pieces_have_in_common():
+    from anygeometry._cut_lineage import _area, _common_area, _domain
+    from anygeometry.surfaces import Plane
+
+    def circle(x, y, radius):
+        turn = [(x+radius*np.cos(a), y+radius*np.sin(a), 0.) for a in np.radians(range(0, 361, 60))]
+        return [[turn[0:3], turn[2:5], turn[4:7]]]
+
+    def box(x0, y0, x1, y1):
+        points = [(x0, y0, 0.), (x1, y0, 0.), (x1, y1, 0.), (x0, y1, 0.)]
+        return [[list(pair) for pair in zip(points, points[1:]+points[:1])]]
+    half = np.pi/2
+    for first, second, area in (
+            (box(0, 0, 4, 4), box(2, 1, 9, 3), 4), (box(0, 0, 4, 4), box(0, 0, 4, 4), 16), (box(0, 0, 4, 4), box(4, 0, 5, 4), 0),
+            (box(0, 0, 4, 4), box(1, 0, 2, 4), 4), (box(0, 0, 4, 4), circle(4, 2, 1), half), (box(0, 0, 4, 4), circle(3, 2, 1), 2*half),
+            (circle(8.5, 1, 2.5), circle(6.5, 1, .5), half/2), (circle(0, 0, 1), circle(0, 0, 1), 2*half),
+            (box(0, 0, 4, 4), circle(5, 2, 1), 0), (box(0, 0, 4, 4)+circle(2, 2, 1), box(0, 0, 2, 4), 8-half)):
+        plates = [_domain(loops, Plane((0, 0, 0), (1, 0, 0), (0, 1, 0)), 1e-9) for loops in (first, second)]
+        assert all(_common_area(one, one, 1e-9) == pytest.approx(_area(one), abs=1e-9) for one in plates)
+        assert _common_area(*plates, 1e-9) == pytest.approx(area, abs=1e-7)
+        assert _common_area(*plates[::-1], 1e-9) == pytest.approx(area, abs=1e-7)
+
+
+def test_a_part_in_the_opening_keeps_its_mark_when_the_plate_beside_it_has_an_opening_too():
+    model, shared, _deck, web, sketch, _cut = authored(EDGE)
+    points = ((1, 1), (2, 1), (2, 2), (1, 2))
+    drawn = SketchDefinition(dict(zip("0123", points)), tuple("0123"))
+    source = model.features.append("geometry.sketch.plane", parameters=drawn.to_parameters() | {
+        "plane": {"origin": [0, 0, 0], "normal": [0, 1, 0], "x_axis": [1, 0, 0]}})
+    model.features.append("geometry.sketch.cut", parameters={
+        "wire_sizes": [4], "wire_ids": [], "sketch_feature_id": source.feature_id}, inputs={
+        "target": (FeatureOutputRef(web.feature_id, "face", "face"),),
+        "profile": tuple(FeatureOutputRef(source.feature_id, key, "edge") for key in sketch_wire_edge_keys(drawn)[0])})
+    assert model.regenerate_features().success
+    for shape, marks in ((moved(EDGE, 1), [False, True, False]), (INSIDE, [False]), (EDGE, [False, True, False])):
+        assert redraw(model, sketch, shape).success
+        for state in (model, reload(model)):
+            assert [LOOSE in state.tags_for(EntityRef("edge", edge)) for edge in now(state, shared, "edge")] == marks
+
+
 def test_the_metadata_of_a_plate_stays_on_what_is_left_of_it():
     model, *_rest, sketch, cut = authored(moved(ACROSS, 3.9))
     left, right = (FeatureOutputRef(cut.feature_id, key, "face") for key in ("face/0", "face/1"))
     for key, name in ((left, "P1"), (right, "P2")):
         model.set_face_metadata(model.features.resolve(key, model)[0].id, {"plate_code": name})
-    assert redraw(model, sketch, ACROSS).success
+    for step in (2, .1):                                            # not by more than the width of the strip at a time
+        assert redraw(model, sketch, moved(ACROSS, step)).success
     assert [dict(model.faces[model.features.resolve(key, model)[0].id].metadata) for key in (left, right)] == [
         {"plate_code": "P1"}, {"plate_code": "P2"}]
     assert not redraw(model, sketch, INSIDE).success                 # one plate cannot have both
-    assert redraw(model, sketch, moved(ACROSS, 3.9)).success
+    for step in (2, 3.9):
+        assert redraw(model, sketch, moved(ACROSS, step)).success
     assert redraw(model, sketch, ((7.9, -1), (10.1, -1), (10.1, 11), (7.9, 11))).success     # nothing is left of the right piece
     ref, = model.features.resolve(left, reload(model))
     assert dict(reload(model).faces[ref.id].metadata) == {"plate_code": "P1"}

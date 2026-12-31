@@ -221,7 +221,7 @@ def _cut_and_name(geometry,face_id,wire_edges,previous=None,renamed=(),before=No
             sides=[{place[edge]:at for edge,at in lines.items()} for lines in sides]
             names,divided=name_pieces(sides,plate,previous or {},renamed,before or PlateSides([],{},{}),geometry.tolerance.length)
             return (dict(sorted((name,EntityRef('face',piece)) for name,piece in zip(names,pieces))),
-                    dict(zip(names,sides)),PlateSides(plate.corners,*({names[i]:of[i] for i in of} for of in (plate.edges,plate.outline))),
+                    dict(zip(names,sides)),PlateSides(plate.corners,*({names[i]:of[i] for i in of} for of in (plate.edges,plate.outlines))),
                     divided)
         # Face mutation currently requires three edges per trim loop. Split a
         # private boundary copy, leaving the driving sketch and its output
