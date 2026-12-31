@@ -122,7 +122,7 @@ class _Inside:
 
     surface, limit = None, 0.0      # the stored surface, where a display map stands in for it
     shown = None                    # the model with the face's display map, where that was taken away
-    outline = None                  # the same face in its plane, where its map lies over a notch too
+    outline = None                  # the same face in its plane, where it is nearly flat
 
     def __init__(self, geometry, face_id):
         self.geometry, self.face_id = geometry, face_id
@@ -214,12 +214,10 @@ class _Inside:
             raise GeometryError(f"the display map of face {self.face_id} could not be shown to follow its surface")
 
     def keep_to(self, plane):
-        """The map between the edges of a notched plate can lie over the notch, and turn over to come back."""
+        """The map between the edges of a notched plate can lie over the notch, and turn over to come back: those points are left out."""
 
-        turned = np.cross(*self.geometry.face_derivatives_many(self.face_id, self.grid())) @ np.cross(*plane.axes)
-        if not (np.all(turned >= 0.0) or np.all(turned <= 0.0)):
-            self.outline = plane
-            self.grid()
+        self.outline = plane
+        self.grid()
 
     def doubts(self):
         """What is to be said of the points: with a stored surface and a display map of its own, they are evaluated by that."""
@@ -270,9 +268,10 @@ class _Inside:
                 break
         # A map that turns over near by can pass the point twice, or have a strip there that was not found.
         away, extent = samples[1] - point.point, float(np.linalg.norm(np.ptp(samples[1], axis=0)))
+        on = [pair.at_b for pair in nearest if pair.distance <= max(_CLOSE * extent, nearest[0].distance)]
         beside = ((np.linalg.norm(away, axis=1) <= _AROUND * extent + nearest[0].distance)
                   & (np.abs(away @ normal) <= _LEVEL * extent + nearest[0].distance))
-        sure = sure and bool(np.all(side * self._turned(samples[0][beside], normal) >= -_CLOSE))
+        sure = sure and bool(np.all(side * self._turned(np.vstack((on, samples[0][beside])), normal) >= -_CLOSE))
         return side * normal, self._sided() if sure else self._unsided()
 
     def _turned(self, uv, normal):
@@ -670,10 +669,20 @@ def sampled_normal(geometry, face_id):
     at = np.asarray((0.5, 0.5))
     if flat:
         at = inside.chart(np.asarray(geometry.face_point(face_id, 0.5, 0.5), dtype=float))
-    if not len(inside._kept(at[None])):  # noqa: SLF001
-        inside = inside.outline or inside       # its map can have the other side up there
+    moved = not len(inside._kept(at[None]))  # noqa: SLF001
+    if moved:
         at = _deepest(inside)
-    normal, doubts = inside.normal(at)
+    found, reason = [], None
+    for part in (inside, inside.outline):
+        # Of a nearly flat face also in its plane: its map can have no normal there, or another side up than at its middle.
+        if part is not None and (moved or not found):
+            try:
+                found.append(part.normal(at if part is inside else part.chart(inside.points(at[None]))[0]))
+            except GeometryError as error:
+                reason = reason or error
+    if not found:
+        raise reason
+    normal, doubts = found[0] if float(found[0][0] @ found[-1][0]) > 0.0 else found[-1]
     known = "the point it is taken at is inside the trim only as far as the trim was sampled"
     return (normal, inside.points(at[None])[0]), "; ".join((known, *inside.doubts(), *doubts))
 

@@ -829,6 +829,39 @@ def test_a_slightly_warped_plate_with_a_re_entrant_corner_is_not_flattened():
     assert x > 0. and y > 0. and (x + 3. * y < 2. or 3. * x + y < 2.) and made.value[2] == pytest.approx(1.)
 
 
+@pytest.mark.parametrize("inner", [.99, .9, .5])
+def test_a_nearly_flat_gusset_is_not_measured_beyond_its_re_entrant_corner(inner):
+    """Its own map turns over only just beyond that corner."""
+
+    model = GeometryModel()
+    ids = model.add_points([(0, 0, 0), (2, 0, 0), (inner, inner, 2e-6), (0, 2, 0)])
+    face = model.add_face([model.add_line(a, b) for a, b in zip(ids, ids[1:] + ids[:1])])
+    x, y, z = inner + .01, inner + .01, 2e-6
+    assert _on(model, EntityRef("face", face), (x, y, z)) == pytest.approx(
+        ((2 - inner) * (x - inner) + inner * (y - inner)) / math.hypot(2 - inner, inner), abs=1e-6)
+
+
+@pytest.mark.parametrize("display", [True, False])
+def test_a_map_without_a_normal_at_its_middle_does_not_refuse_the_normal(display):
+    """A slightly warped plate with jogged ends; with a display map, that tells the side."""
+
+    model = GeometryModel()
+    low = [(-1.5, -4, 2e-6), (.5, -1, 0), (0, -2, 0), (0, -6, 0), (-.5, -7, 0), (1.5, -4, 2e-6)]
+    face = _around(model, low + [(x, -y, z) for x, y, z in reversed(low)], (0, 5, 6, 11))
+    if display:
+        model.set_face_parameterization(face, Plane((-1.5, -4, 0), (3, 0, 0), (0, 8, 0)))
+        made = measure(model, EntityRef("face", face), quantity="normal")
+        np.testing.assert_allclose(made.value, (0., 0., 1.), atol=1e-5)
+    else:
+        with pytest.raises(GeometryError, match="degenerate normal"):     # as the model itself: nothing tells the side
+            model.face_normal_many(face, ((.5, .5),))
+
+
+def test_a_part_of_the_display_map_that_crosses_the_point_upside_down_leaves_the_side_uncertain():
+    _model, _face, made = _shown_on_strips((0, 0, .5, .65, .7, 1, 1), [(0, 0), (.45, 0), (1, 0), (1, .055), (0, -.045)])
+    assert abs(made.value[2]) == 1. and "its side is uncertain" in made.note
+
+
 def test_the_side_read_from_a_ruled_display_map_is_said_to_be_so():
     model, p = GeometryModel(), [(0, 0, 0), (1, 0, 0), (1, 1, 1), (0, 1, 0)]
     ids = model.add_points(p)
