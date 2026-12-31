@@ -1365,7 +1365,10 @@ def _around(line, curves, axes, plate):
                 a, b = 1 / Fraction(a), 1 / Fraction(b)
             found = replace(curve, radial=tuple(-x for x in curve.radial) if turned else curve.radial, domain=(a, b))._bezier_controls(0, 1)
             skip = min(1, len(controls))            # the two have their common point once
-            controls += [tuple(map(float, point)) for point in found[skip:]]
+            try:
+                controls += [tuple(map(float, point)) for point in found[skip:]]
+            except OverflowError:                   # a place too far away for a number, also of a control point alone
+                return None
             weights += list(map(float, (1 + a * a, 1 + a * b, 1 + b * b)))[skip:]
         curve = SimpleNamespace(degree=2, controls=controls, weights=weights, domain=(0., float(len(parts))),
                                 knots=(0.,) * 3 + (1.,) * (2 * len(parts) - 2) + (float(len(parts)),) * 3)

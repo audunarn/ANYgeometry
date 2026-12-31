@@ -328,6 +328,16 @@ def test_where_a_conic_span_begins_says_nothing(a, b):
         turn = 2 * math.atan2(b, 1) - 2 * math.atan2(a, 1) if max(a, b) < 1e300 else (math.pi if b > a else 2 * math.atan(b) - math.pi); assert found == pytest.approx(turn if ends[1] else -turn, abs=1e-10)
 
 
+@pytest.mark.parametrize("u, v, domain", [
+    ((6, 0, 10**308), (0, 6, 10**308), (0, 1)), ((6, 0, 10**308), (0, 6, 10**308), (1, 0)), ((-6, 0, 10**308), (0, 6, -10**308), (10**9, 1)),
+    ((6, 0, 10**308), (0, 6, 10**308), (0, 10**9)), ((10**308, 0, 0), (0, 10**308, 0), (.5, 2)), ((10**400, 0, 0), (0, 6, 0), (0, 1))])
+def test_a_conic_span_with_places_too_large_for_a_number_is_no_arc(u, v, domain):
+    """Review: its points can be numbers, but not the control point between them."""
+    shell = Shell(); shell.panel(); plate, = fields(shell.model).plates; line = replace(plate.lines[0], points=((6., 0., 0.), (0., 6., 0.)))
+    curve = RationalConicSpan((0, 0, 0), u, v, domain)
+    assert _around(line, {line.face: {line.number: curve}}, ((1., 0., 0.), (0., 1., 0.), (0., 0., 1.)), plate) is None
+
+
 @pytest.mark.parametrize("scale", [1e155, 1e-200])
 def test_only_the_ratios_of_the_weights_of_a_spline_count(scale):
     """Review: the squares of these are too large, or too small, for a number."""
