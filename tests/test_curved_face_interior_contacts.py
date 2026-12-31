@@ -1360,8 +1360,11 @@ def test_domes_through_many_openings_of_one_deck(off, kept):
     if kept:
         assert plan_intersections(model, operands(model), policy=POLICY).arrangements == ()
     else:
-        with pytest.raises(GeometryError, match=INTERIOR):
-            plan_intersections(model, operands(model), policy=POLICY)
+        # the cut closes in the bulge: since the closed cuts it is made, beside the 16 openings and the three other domes
+        plan = plan_intersections(model, operands(model), policy=POLICY)
+        assert {item.face_id: [len(cell.holes) for cell in item.cells] for item in plan.arrangements} == {1: [17, 0], 4: [1, 0]}
+        apply_intersections(model, plan, policy=POLICY)
+        assert len(model.faces) == 7 and model.validate_topology() == ()
 
 
 def lines(points, forward=True):

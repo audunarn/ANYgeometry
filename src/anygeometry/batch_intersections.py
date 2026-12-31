@@ -4064,6 +4064,8 @@ def _prepare_intersections(model, operands, *, policy, route,
             question = policy.cancellation_check if _note is None else lambda: _note.truth(_note.ask(policy.cancellation_check))
             if (question() if _reuse is None else _reuse.poll(question)):
                 raise GeometryError("intersection planning cancelled")
+            if _rings is not None:
+                _rings.asked(model, _note)
             if r4_faces is not None and (model.revision != revision or any(
                     face_id not in model.faces or model.faces[face_id] is not face
                     for face_id, face in r4_faces.items())):
@@ -4484,7 +4486,7 @@ def _prepare_intersections(model, operands, *, policy, route,
     if _rings is not None:
         if plan_type is not IntersectionPlan or route is not None or _seam_policy != "baseline":
             raise GeometryError("closed cuts are planned on the ordinary route only")
-        plan_type, options = _rings.plan_type, dict(closed_cuts=_rings)
+        plan_type, options = _rings.plan_type, dict(closed_cuts=_rings.shown())
     plan = plan_type(model.model_id,revision,checksum,handles,policy,arrangements,axes,contacts,
                      face_contacts=tuple(face_contacts),**options)
     plan=replace(plan,content_checksum=_plan_content(plan))
@@ -5785,8 +5787,10 @@ def _apply_intersections(model, plan, *, policy, _accept=None, _rings=None):
     if not isinstance(plan, IntersectionPlan):
         raise TypeError("apply_intersections needs an IntersectionPlan")
     if plan.closed_cuts is not None and _rings is None:
-        return plan.closed_cuts.apply(model, plan, _policy(policy), lambda rings: _apply_intersections(
-            model, plan, policy=policy, _accept=_accept, _rings=rings))
+        from importlib import import_module
+        return import_module('.closed_section_cuts', __package__).apply_plan(
+            model, plan, _policy(policy), lambda rings: _apply_intersections(
+                model, plan, policy=policy, _accept=_accept, _rings=rings))
     effective = _policy(policy)
     resolve_planning_mode(effective)                # an invalid mode is refused on every route
     resolve_seam_policy(effective)                  # so is an invalid seam policy (RS-0)

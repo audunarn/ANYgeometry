@@ -64,12 +64,20 @@ def call_note(model, operands, handles, policy, mode, seam):
     from .entities import EntityRef
     from .identity import EntityHandle
     from .preparation_epochs import _epoch_plan_required
-    if (type(policy) is not IntersectionBatchPolicy or policy.intent is not ConnectionIntent.CONNECT
-            or policy.face_connections is not True or mode != 'exact' or seam != 'baseline'):
+    # Exact types first: a class of the caller's own can run code of the caller when it is compared.
+    if type(policy) is not IntersectionBatchPolicy or any(type(value) is not str for value in (mode, seam)) or any(
+            type(value) is not str and value is not None for value in (policy.planning_mode, policy.seam_policy)):
         return None
-    # An operand of another class can run code of the caller when it is read.
+    if (policy.intent is not ConnectionIntent.CONNECT or policy.face_connections is not True or mode != 'exact' or seam != 'baseline'
+            or any(type(value) is not bool for value in (policy.member_connections, policy.member_face_connections))
+            or any(value is not None and (type(value) is not int or value < 1)
+                   for value in (policy.max_predicates, policy.max_candidate_pairs))):
+        return None
     if not all(type(value) in (EntityHandle, EntityRef, int) or type(value) is tuple and list(map(type, value)) == [str, int]
                for value in operands):
+        return None
+    if any(type(handle.kind) is not str for handle in handles) or any(
+            handle.kind not in ('face', 'sheet', 'member') for handle in handles):
         return None
     faces = {handle.id for handle in handles if handle.kind == 'face'}
     for handle in handles:
@@ -143,7 +151,7 @@ def _candidate(model, handles, policy, qualification, *, require_cells, note=Non
     from .face_check_memory import caller_says
     examined = [0]
     if note is not None:
-        note.source, note.counts = checksum, lambda: (examined[0], 0)
+        note.source, note.counts = checksum, lambda: (examined[0], len(handles)*(len(handles)-1)//2)
     # Several plates ask for each pair and each half edge. Without a callback no code but this call runs meanwhile, so the
     # source is then compared at the start and at the end only; with one, at every question, as for one plate.
     alone = [False]

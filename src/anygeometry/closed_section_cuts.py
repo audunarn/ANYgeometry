@@ -55,6 +55,7 @@ from .nurbs import _IDENTITY, CurveOnSurface, NurbsSurface, _float_down, _float_
 from .nurbs_section_faces import _Chart, _is_segment_pcurve, _piece_rect
 from .planar_exact import ExactPlane
 from .plane_nurbs import charge_box, charge_split
+from .section_audit import _charging
 from .support_curves import PlaneNurbsCurve
 from .surfaces import Plane
 
@@ -174,16 +175,21 @@ def _gap2(first, second):
 
 def _clear(first, second, limit, check):
     """Whether two sets of pieces are proved farther apart than ``limit``; at 0 it is enough that they do not meet."""
-    pending, left, bound = [(one, two) for one in first for two in second], PAIR_LIMIT, limit * limit * (1 + 1e-14)
-    halvings = SPLIT_LIMIT
-    while pending:
+    rest, pending = ((one, two) for one in first for two in second), []
+    left, halvings, bound = PAIR_LIMIT, SPLIT_LIMIT, limit * limit * (1 + 1e-14)
+    while True:
+        if not pending:
+            following = next(rest, None)
+            if following is None:
+                return True
+            pending.append(following)
         check()
         left -= 1
+        if left < 0:
+            return False
         one, two = pending.pop()
         if _gap2(one, two) > bound:
             continue
-        if left < 0:
-            return False
         halvings -= (one if one.size >= two.size else two)._halves is None
         if halvings < 0:
             return False
@@ -194,7 +200,6 @@ def _clear(first, second, limit, check):
                 pending.extend((one, half) for half in two.halves())
         except _Undecided:
             return False
-    return True
 
 
 # ------------------------------------------------------------------------------------------------ closed loops
@@ -260,7 +265,9 @@ def _turns(loop, place, check):
     left, polygon, ends = TURN_LIMIT, [], []
     for item in loop:
         if item.line is not None:
-            if not _segment_misses(*item.line, place):
+            check()
+            left -= 1
+            if left < 0 or not _segment_misses(*item.line, place):
                 return None
             polygon.extend(item.line)
             ends.append(item.ends)
@@ -269,12 +276,12 @@ def _turns(loop, place, check):
         while pending:
             check()
             left -= 1
+            if left < 0:
+                return None
             piece = pending.pop()
             if _apart_boxes(piece.low, piece.high, place):
                 boxes.append((piece.low, piece.high))
                 continue
-            if left < 0:
-                return None
             try:
                 pending.extend(reversed(piece.halves()))
             except _Undecided:
@@ -762,10 +769,23 @@ def find_rings(model, handles, question):
 # ------------------------------------------------------------------------------------------------ the plan
 
 
+@dataclass(frozen=True, slots=True)
+class ClosedCut:
+    """What a plan shows of a closed cut: the faces, the curve and where it is divided. Apply reads nothing of it."""
+    plate: int
+    shell: int
+    curve: PlaneNurbsCurve
+    parameters: tuple[float, ...]
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class RingPlan(IntersectionPlan):
     """A plan with closed cuts. Only the plan that the planner gave out can be applied, no copy of it."""
-    closed_cuts: object = field(default=None, repr=False, compare=False, metadata={"definition": False})
+    closed_cuts: tuple[ClosedCut, ...] = field(default=(), repr=False, metadata={"definition": False})
+
+
+#: id(plan) -> (weak reference to it, (its model, its signature, what it shows, its :class:`RingCuts`)), as for the bounded plans.
+_PLANS = {}
 
 
 class RingCuts:
@@ -775,8 +795,7 @@ class RingCuts:
 
     def __init__(self, model, rings, passed, reach, frames, senses):
         self.rings, self.passed, self._reach, self._frames, self.senses = rings, passed, reach, frames, senses
-        self.source = self.plan = self.signature = None
-        self.model = ref(model)
+        self.source = self.work = None
         self.faces = {face for ring in rings for face in (ring.plate, ring.shell)}
         self.bases, self.numbers = {}, {}
 
@@ -787,7 +806,20 @@ class RingCuts:
 
     def beam_apart(self, edge_id, face_id, check):
         """Row 7: a beam that is not clear of a NURBS face by boxes alone. Without the proof it is left to today's refusal."""
-        return self._reach.edge_apart(edge_id, face_id, check)
+        with _charging(self.work):
+            return self._reach.edge_apart(edge_id, face_id, check)
+
+    @staticmethod
+    def asked(model, note):
+        """After every question to the caller: a change ends the call at once, also one that would be taken back later."""
+        if not note.open:
+            raise GeometryError("the policy changed during intersection planning")
+        if model.revision != note.revision or model._transaction_journal is not None:
+            note.open = False
+            raise GeometryError("geometry changed during intersection planning")
+
+    def shown(self):
+        return tuple(ClosedCut(ring.plate, ring.shell, ring.curve, ring.cuts) for ring in self.rings)
 
     def start(self, model, arrangements, domains, tolerances):
         """Step 3: a face that only a ring cuts starts as one piece: all its own loops, with their own directions."""
@@ -813,7 +845,9 @@ class RingCuts:
         if any(type(item.support) is Plane for item in whole) or any(
                 type(item.support) is not Plane for item in arrangements if item.face_id in self.faces):
             raise GeometryError("a face with a closed cut has another arrangement than was proved")
-        return tuple(self._with_rings(model, item, check) if item.face_id in self.faces else item for item in (*arrangements, *whole))
+        with _charging(self.work):
+            return tuple(self._with_rings(model, item, check) if item.face_id in self.faces else item
+                         for item in (*arrangements, *whole))
 
     def _cell_boundary(self, face_id, paths, cell):
         """The boundary of a piece of a plate before any ring is put in."""
@@ -869,24 +903,28 @@ class RingCuts:
                 [[ring.whole(side, outward is along)], *(boundary.loops[1 + k] for k in inner)])))
         return replace(arrangement, paths=tuple(paths), cells=tuple(cell for cell, _ in cells), certified=False)
 
-    # the finished plan ------------------------------------------------------------------------------------
-
-    def issue(self, plan):
+    def issue(self, model, plan):
+        """Enters the plan in the register: it, and no copy of it, can be applied to this model."""
         from .bounded_nurbs import _signature
-        self.plan, self.signature = ref(plan), _signature(plan)
-        self._reach = None
+        self._reach, key = None, id(plan)
+        _PLANS[key] = ref(plan, lambda _weak: _PLANS.pop(key, None)), (ref(model), _signature(plan), plan.closed_cuts, self)
         return plan
 
-    def apply(self, model, plan, policy, run):
-        """``run(application)``, for exactly the plan that was given out; each face is checked once meanwhile."""
-        from .bounded_nurbs import _signature
-        if self.plan is None or self.plan() is not plan or self.model() is not model or _signature(plan) != self.signature:
-            raise GeometryError("a plan with closed cuts was copied, changed or belongs to another model")
-        if model._transaction_journal is not None:
-            raise GeometryError("a plan with closed cuts is applied only through the committed owner path")
-        faces = [model.handle("face", face) for face in sorted(self.faces) if face in model.faces]
-        with checking_faces_once(model, faces, policy):
-            return run(Application(self, plan))
+
+def apply_plan(model, plan, policy, run):
+    """``run(application)``, for exactly the plan that was given out; each face is checked once meanwhile."""
+    from .bounded_nurbs import _signature
+    found = _PLANS.get(id(plan))
+    if found is None or found[0]() is not plan or type(plan) is not RingPlan:
+        raise GeometryError("a plan with closed cuts was copied, changed or belongs to another model")
+    owner, signature, shown, cuts = found[1]
+    if owner() is not model or plan.closed_cuts is not shown or _signature(plan) != signature:
+        raise GeometryError("a plan with closed cuts was copied, changed or belongs to another model")
+    if model._transaction_journal is not None:
+        raise GeometryError("a plan with closed cuts is applied only through the committed owner path")
+    faces = [model.handle("face", face) for face in sorted(cuts.faces) if face in model.faces]
+    with checking_faces_once(model, faces, policy):
+        return run(Application(cuts, plan))
 
 
 class _Holder:
@@ -1097,9 +1135,13 @@ def plan_after_refusal(model, handles, policy, note, refusal, plan_rest):
             CURRENT_WORK.reset(token)
         if cuts is None:
             return None
-        cuts.source = source
+        cuts.source, cuts.work = source, work
         try:
-            return cuts.issue(plan_rest(cuts))
+            plan = plan_rest(cuts)
+            cuts.asked(model, note)
+            if not note.same_policy():
+                raise GeometryError("the policy changed during intersection planning")
+            return cuts.issue(model, plan)
         except GeometryError as reason:
             if not note.open:
                 raise

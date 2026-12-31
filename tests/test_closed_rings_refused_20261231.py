@@ -400,6 +400,119 @@ def test_what_the_caller_raises_in_the_second_try_comes_out(entered):
     assert told(error)[0] == ("GeometryError", "intersection planning cancelled")
 
 
+def test_a_change_that_is_taken_back_ends_the_second_try(entered):
+    """Review 1: a pillar exactly through the cut. With the switch for members off for a while it was passed over."""
+    x = 2 + math.sqrt(2.)                                   # on the cut at 1.5 m
+    makes = round_dome, lambda model: deck(model, 1.5), lambda model: beam(model, (x, 2., 1.), (x, 2., 2.))
+    refused(*makes)
+    free = asked(makes, lambda caller, count: False)[0].count
+    seen = []
+    for first in range(0, free, max(1, free // 12)):
+        def act(caller, count, first=first):
+            if entered:
+                seen.append(count)
+            object.__setattr__(caller.policy, "member_face_connections", not first < count <= first + 14)
+        _caller, result = asked(makes, act)
+        assert isinstance(result, GeometryError)
+    assert seen
+
+
+def test_a_transaction_that_is_opened_by_the_callback_ends_the_second_try(entered):
+    held = []
+
+    def act(caller, count):
+        if entered and not held:
+            held.append(caller.model.transaction())
+            held[0].__enter__()
+    caller = Caller(act)
+    chosen = policy(cancellation_check=caller)
+    model = caller.model = build(*WITH_BEAM)
+    before = to_dict(model)
+    with pytest.raises(GeometryError, match="changed during intersection planning"):
+        plan_intersections(model, operands(model), policy=chosen)
+    assert entered and held
+    stop = ValueError("stop")
+    held[0].__exit__(ValueError, stop, None)
+    assert to_dict(model) == before
+
+
+class Kind(str):
+    """A kind of the caller's own class, which counts how often it is compared."""
+    asked = 0
+    __hash__ = str.__hash__
+
+    def __eq__(self, other):
+        Kind.asked += 1
+        return str.__eq__(self, other)
+
+
+def test_a_kind_of_the_callers_own_class_is_compared_as_often_as_today(today):
+    from anygeometry.identity import EntityHandle
+    model, counts = build(*ALONE), []
+    for run in (lambda function: function(), today):
+        Kind.asked = 0
+        plan = run(lambda: plan_intersections(
+            model, [EntityHandle(model.model_id, Kind("face"), face) for face in (1, 2)], policy=POLICY))
+        counts.append((Kind.asked, plan.content_checksum))
+    assert counts[0] == counts[1] and counts[0][0]
+
+
+def test_the_limit_of_pairs_of_the_bounded_route_ends_the_call(today, entered):
+    makes = dome, deck, lambda model: deck(model, 3.)
+    few = policy(max_candidate_pairs=2)
+    assert refused(*makes, policy=few) == today(lambda: refused(*makes, policy=few)) and not entered
+
+
+def test_the_work_of_the_insertion_is_on_the_account(monkeypatch):
+    """Every box of a curve is charged, also those made after the first step."""
+    from anygeometry import closed_section_cuts
+    from anygeometry.plane_nurbs import CURRENT_WORK
+    seen, first = [], closed_section_cuts._clear_of
+    monkeypatch.setattr(closed_section_cuts, "_clear_of", lambda *args: (seen.append(CURRENT_WORK.get()), first(*args))[1])
+    planned(*WITH_BEAM)
+    assert len(seen) >= 4 and seen[0] is not None and all(work is seen[0] for work in seen)
+    cells = closed_section_cuts.RingCuts._cell_boundary
+
+    def spend(self, *args):
+        CURRENT_WORK.get().boxes = 10 ** 9
+        return cells(self, *args)
+    monkeypatch.setattr(closed_section_cuts.RingCuts, "_cell_boundary", spend)
+    assert "budget exhausted" in refused(*WITH_BEAM)
+
+
+def test_an_invalid_request_or_policy_keeps_the_answer_of_today(today, entered):
+    model = build(*ALONE)
+    odd = [*operands(model), model.handle("edge", 1)]
+    for signal in (None, lambda: True):
+        rows = []
+        for run in (lambda function: function(), today):
+            with pytest.raises(GeometryError) as error:
+                run(lambda: plan_intersections(model, odd, policy=policy(cancellation_check=signal)))
+            rows.append(str(error.value))
+        assert rows[0] == rows[1]
+    for name, value in (("member_face_connections", 0), ("member_connections", 1), ("max_predicates", 10. ** 9)):
+        broken = policy()
+        broken.__setstate__([value if item.name == name else getattr(broken, item.name) for item in fields(broken)])
+        assert refused(*WITH_BEAM, policy=broken) == today(lambda: refused(*WITH_BEAM, policy=broken))
+    assert not entered
+
+
+def test_the_limits_of_a_question_hold(monkeypatch):
+    from anygeometry import closed_section_cuts as cuts
+    monkeypatch.setattr(cuts, "PAIR_LIMIT", 50)
+    low, high = ([cuts._Piece(cuts._segment_box((0., y), (1., y)), 0., 1.) for _ in range(7)] for y in (0., 5.))
+    asked = []
+    assert cuts._clear(low, high, 1., lambda: asked.append(1)) and len(asked) == 49
+    asked.clear()
+    assert not cuts._clear(low * 100, high, 1., lambda: asked.append(1)) and len(asked) == 51
+    corners = (0, 0), (4, 0), (4, 4), (0, 4)
+    square, inside = [cuts._line_item(corners[k], corners[(k + 1) % 4]) for k in range(4)], ((1., 1.), (1., 1.))
+    monkeypatch.setattr(cuts, "TURN_LIMIT", 3)
+    assert cuts._turns(square, inside, lambda: None) is None
+    monkeypatch.setattr(cuts, "TURN_LIMIT", 4)
+    assert cuts._turns(square, inside, lambda: None) == 1
+
+
 def test_a_call_inside_the_callback_has_an_account_of_its_own(entered):
     def act(caller, count):
         if count == 1:
@@ -534,6 +647,22 @@ def test_only_the_plan_that_was_given_out_is_applied():
     model.add_point(9., 9., 9.)
     with pytest.raises(GeometryError, match="stale"):
         apply_intersections(model, plan, policy=POLICY)
+
+
+def test_what_a_plan_shows_of_its_cuts_decides_nothing():
+    """Review 1: apply read geometry that the plan showed, and a copy could enter itself as the plan."""
+    model = build(*WITH_BEAM)
+    plan = plan_intersections(model, operands(model), policy=POLICY)
+    before = to_dict(model)
+    shown, = plan.closed_cuts
+    assert (shown.plate, shown.shell, len(shown.parameters)) == (2, 1, 13) and not hasattr(shown, "issue")
+    with pytest.raises(AttributeError):
+        shown.plate = 7
+    for changed in ((), (shown, shown), (replace(shown, plate=1, shell=2),)):
+        object.__setattr__(plan, "closed_cuts", changed)
+        with pytest.raises(GeometryError, match="was copied, changed"):
+            apply_intersections(model, plan, policy=POLICY)
+    assert to_dict(model) == before
 
 
 def _apply_damaged(monkeypatch, damage):
