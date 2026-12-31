@@ -1574,6 +1574,333 @@ def test_an_edit_does_not_undo_a_change_that_no_feature_has_made(make, what, edi
     assert content(model) == before
 
 
+def deck_and_web(first="deck", notch=((2, -1), (4, -1), (4, 1), (2, 1))):
+    """A plate with a notch and an upright plate on the notched edge, all by features; ``first`` is the one that is made first."""
+    model = GeometryModel()
+    model.features.capture_baseline(model)
+    at = [FeatureOutputRef(model.features.append("geometry.point", parameters={"position": list(p)}).feature_id, "point", "vertex")
+          for p in ((0, 0, 0), (10, 0, 0), (10, 10, 0), (0, 10, 0), (10, 0, -3), (0, 0, -3))]
+    line = [FeatureOutputRef(model.features.append("geometry.line", inputs={"start": (at[a],), "end": (at[b],)}).feature_id, "edge", "edge")
+            for a, b in ((0, 1), (1, 2), (2, 3), (3, 0), (1, 4), (4, 5), (5, 0))]
+    edges = {"deck": tuple(line[:4]), "web": (line[0], *line[4:])}
+    made = {name: model.features.append("geometry.face", inputs={"edges": edges[name]}) for name in sorted(edges, key=lambda name: name != first)}
+    sketch, _cut = second_cut(model, FeatureOutputRef(made["deck"].feature_id, "face", "face"), notch)
+    return model, at, line, made["web"], sketch
+
+
+DEEPER = ((2, -1), (4, -1), (4, 2), (2, 2))
+
+
+def far_plate(model, *at):
+    points = tuple(FeatureOutputRef(model.features.append("geometry.point", parameters={"position": [x, y, 0]}).feature_id, "point", "vertex")
+                   for x, y in at or ((30, 0), (40, 0), (40, 10), (30, 10)))
+    plate = model.features.append("geometry.plate", inputs={"vertices": points})
+    assert model.regenerate_features().success
+    return plate, points
+
+
+def refused(model, sketch, points, *why):
+    model = reload(model)
+    parameters = model.features.get(sketch.feature_id).parameters
+    model.features.update(sketch.feature_id, parameters=dict(parameters) | {"points": {str(i): p for i, p in enumerate(points)}})
+    before = content(model)
+    report = model.regenerate_features()
+    assert not report.success and any(text in report.diagnostic for text in why), report.diagnostic
+    assert content(model) == before
+
+
+@pytest.mark.parametrize("cut_inside", [False, True])
+@pytest.mark.parametrize("what", ["hole", "two plates", "divided edge"])
+def test_an_edit_does_not_undo_what_was_done_to_a_plate_far_away(what, cut_inside):
+    from anygeometry.operations import punch_hole, split_face_at
+    model, (sketch,) = box_cuts(((2, -1, 4, 1),))
+    plate, _points = far_plate(model)
+    if cut_inside:
+        _, plate = second_cut(model, FeatureOutputRef(plate.feature_id, "face", "face"), ((32, 2), (33, 2), (33, 3), (32, 3)))
+    face, = now(model, plate)
+    if what == "hole":
+        punch_hole(model, face, (37, 5, 0), 1.)
+    elif what == "two plates":
+        split_face_at(model, face, 1, .7)
+    else:
+        model.split_edge(edge_there(model, (35, 10)).id, .5)
+    refused(model, sketch, DEEPER, "without a feature")
+
+
+@pytest.mark.parametrize("edit", [DEEPER, tuple((x+4, y) for x, y in DEEPER)])
+@pytest.mark.parametrize("first", ["deck", "web"])
+@pytest.mark.parametrize("what", ["hole", "corner", "divided edge", "division of the shared edge"])
+def test_an_edit_does_not_undo_what_was_done_to_the_plate_beside_the_cut(what, first, edit):
+    from anygeometry.operations import punch_hole
+    model, at, line, web, sketch = deck_and_web(first)
+    face, = now(model, web)
+    if what == "hole":
+        punch_hole(model, face, (5, 0, -1.5), .5)
+    elif what == "corner":
+        point, = model.features.resolve(at[4], model)
+        model.move_point(point.id, 10, 0, -4)
+        model = reload(model)                                       # that point is not made again: the plate keeps it
+        assert redraw(model, sketch, edit).success
+        assert np.allclose(model.vertex_position(model.features.resolve(at[4], model)[0].id), (10, 0, -4))
+        assert {tuple(model.vertex_position(v)) for v in (point.id,)} <= {
+            tuple(model.vertex_position(model.edges[use.edge].start)) for use in model.faces[now(model, web)[0]].loop} | {
+            tuple(model.vertex_position(model.edges[use.edge].end)) for use in model.faces[now(model, web)[0]].loop}
+        return
+    elif what == "divided edge":
+        edge, = model.features.resolve(line[5], model)
+        model.split_edge(edge.id, .5)
+    else:
+        model.split_edge(edge_there(model, (7, 0)).id, .5)
+    refused(model, sketch, edit, "without a feature")
+
+
+@pytest.mark.parametrize("first", ["deck", "web"])
+def test_the_plate_beside_the_cut_keeps_its_properties(first):
+    model, _at, _line, web, sketch = deck_and_web(first)
+    face, = now(model, web)
+    model.set_face_metadata(face, {"thickness": 12})
+    model.tag(EntityRef("face", face), "web")
+    model.add_sheet((face,), name="W")
+    model = reload(model)
+    assert redraw(model, sketch, DEEPER).success
+    face, = now(model, web)
+    assert dict(model.faces[face].metadata) == {"thickness": 12} and tagged(model, "web") == [EntityRef("face", face)]
+    sheet, = model.sheets.values()
+    assert [model.face_uses[use].face_id for use in sheet.face_use_ids] == [face]
+
+
+@pytest.mark.parametrize("kind", ["copy", "mirror"])
+@pytest.mark.parametrize("first", ["deck", "web"])
+def test_a_copy_of_the_plate_beside_the_cut_keeps_what_it_was_given_or_the_edit_is_refused(first, kind):
+    model, _at, _line, web, sketch = deck_and_web(first)
+    parameters = {"matrix": [[1, 0, 0, 0], [0, 1, 0, -5], [0, 0, 1, 0], [0, 0, 0, 1]]} if kind == "copy" else {
+        "plane_point": [0, -5, 0], "plane_normal": [0, 1, 0]}
+    copy = model.features.append(f"geometry.{kind}", inputs={"entities": (FeatureOutputRef(web.feature_id, "face", "face"),)}, parameters=parameters)
+    assert model.regenerate_features().success
+
+    def copied():
+        refs = [ref for ref in model.features.get(copy.feature_id).outputs.values() if ref.kind == "face"]
+        return [face for ref in refs for face in model.resolve_ref(ref)]
+    face, = copied()
+    model.tag(face, "it")
+    model.set_face_metadata(face.id, {"thickness": 7})
+    model.add_sheet((face.id,), name="S")
+    model = reload(model)
+    assert redraw(model, sketch, DEEPER).success
+    assert tagged(model, "it") == copied() and dict(model.faces[copied()[0].id].metadata) == {"thickness": 7}
+    sheet, = model.sheets.values()
+    assert [model.face_uses[use].face_id for use in sheet.face_use_ids] == [copied()[0].id]
+    edge = next(EntityRef("edge", use.edge) for use in model.faces[copied()[0].id].loop
+                if model.vertex_position(model.edges[use.edge].start)[2] == model.vertex_position(model.edges[use.edge].end)[2] == 0)
+    model.tag(edge, "one part")                                     # of the copy of the divided edge
+    refused(model, sketch, ((2, 1), (4, 1), (4, 2), (2, 2)), "it is not certain what")
+
+
+@pytest.mark.parametrize("kind", ["copy", "mirror"])
+def test_the_copy_of_a_corner_of_the_opening_moves_with_the_opening(kind):
+    model, _at, _line, web, sketch = deck_and_web("deck", ((8, -1), (10, -1), (10, 1), (8, 1)))
+    parameters = {"matrix": [[1, 0, 0, 0], [0, 1, 0, -5], [0, 0, 1, 0], [0, 0, 0, 1]]} if kind == "copy" else {
+        "plane_point": [0, -5, 0], "plane_normal": [0, 1, 0]}
+    copy = model.features.append(f"geometry.{kind}", inputs={"entities": (FeatureOutputRef(web.feature_id, "face", "face"),)}, parameters=parameters)
+    assert model.regenerate_features().success
+    model = reload(model)
+    report = redraw(model, sketch, ((7, -1), (10, -1), (10, 1), (7, 1)))
+    assert report.success, report.diagnostic
+    y = -5 if kind == "copy" else -10
+    assert any(np.allclose(model.vertex_position(ref.id), (7, y, 0)) for ref in model.features.get(copy.feature_id).outputs.values() if ref.kind == "vertex")
+
+
+@pytest.mark.parametrize("kind", ["point", "line", "plate"])
+@pytest.mark.parametrize("make", ["plain", "from the cut on"])
+def test_a_later_feature_can_be_deleted(make, kind):
+    if make == "plain":
+        model, face = plate()
+        model.features.capture_baseline(model)
+        sketch, cut = second_cut(model, EntityRef("face", face), ((2, -1), (4, -1), (4, 1), (2, 1)))
+    else:
+        model, (sketch,) = box_cuts(((2, -1, 4, 1),))
+    before = (len(model.faces), len(model.edges), len(model.vertices))
+    points = [model.features.append("geometry.point", parameters={"position": [20+i, i*i, 0]}) for i in range(3)]
+    ports = tuple(FeatureOutputRef(point.feature_id, "point", "vertex") for point in points)
+    if kind == "line":
+        model.features.append("geometry.line", inputs={"start": ports[:1], "end": ports[1:2]})
+    elif kind == "plate":
+        model.features.append("geometry.plate", inputs={"vertices": ports})
+    assert model.regenerate_features().success
+    model = reload(model)
+    model.features.remove(points[0].feature_id, cascade=True)
+    model = reload(model)
+    report = model.regenerate_features()
+    assert report.success, report.diagnostic
+    assert (len(model.faces), len(model.edges), len(model.vertices)) == (before[0], before[1], before[2]+2)
+    model.add_point(50, 0, 0)                                       # what was added by hand is still not lost
+    assert redraw(model, sketch, DEEPER).success or make == "plain"
+    if make == "plain":
+        refused(model, sketch, DEEPER, "added later")
+
+
+@pytest.mark.parametrize("what", ["deleted plate", "divided edge", "deleted edge"])
+def test_an_edit_does_not_bring_back_what_was_taken_away_from_the_first_state(what):
+    model, face = plate()
+    other = model.add_plate(model.add_points(((30, 0, 0), (40, 0, 0), (40, 10, 0), (30, 10, 0))))
+    line = model.add_line(model.add_point(50, 0, 0), model.add_point(50, 9, 0))
+    model.features.capture_baseline(model)
+    sketch, _cut = second_cut(model, EntityRef("face", face), ((2, -1), (4, -1), (4, 1), (2, 1)))
+    if what == "deleted plate":
+        model.remove_face(other)
+    elif what == "divided edge":
+        model.split_edge(model.faces[other].loop[0].edge, .5)
+    else:
+        model.remove_edge(line)
+    refused(model, sketch, DEEPER, "without a feature", "surviving entity")
+
+
+@pytest.mark.parametrize("plain", [False, True])
+def test_an_opening_can_be_moved_over_a_corner_or_an_edge_that_something_else_uses(plain):
+    from anygeometry.face_measures import face_area_centroid
+    def made(box):
+        if plain:
+            model, face = plate()
+            corners = [EntityRef("vertex", vertex) for vertex in sorted(model.vertices)]
+            line = edge_there(model, (5, 10))
+            model.features.capture_baseline(model)
+            target = EntityRef("face", face)
+        else:
+            model, _ = box_cuts(())
+            assert model.regenerate_features().success
+            records = model.features.records
+            target = FeatureOutputRef(records[-1].feature_id, "face", "face")
+            line, = (FeatureOutputRef(record.feature_id, "edge", "edge") for record in records if record.kind == "geometry.line"
+                     and model.features.resolve(FeatureOutputRef(record.feature_id, "edge", "edge"), model) == (edge_there(model, (5, 10)),))
+        x0, y0, x1, y1 = box
+        wall = model.features.append("geometry.extrude", inputs={"edges": (line,)}, parameters={"vector": [0, 0, 2]})
+        assert model.regenerate_features().success
+        sketch, cut = second_cut(model, target, ((x0, y0), (x1, y0), (x1, y1), (x0, y1)))
+        return model, sketch, cut
+    for first, then in (((3, 6, 5, 8), (3, 6, 5, 11)), ((3, -1, 5, 2), (3, 8, 5, 11)), ((8, -1, 10, 11), (8, -1, 10, 9))):
+        model, sketch, cut = made(first)
+        model = reload(model)
+        x0, y0, x1, y1 = then
+        report = redraw(model, sketch, ((x0, y0), (x1, y0), (x1, y1), (x0, y1)))
+        assert report.success, (first, then, report.diagnostic)
+        new, _, _cut = made(then)
+        areas = [sorted(round(float(face_area_centroid(it, face)[0]), 9) for face in it.faces) for it in (model, new)]
+        assert areas[0] == areas[1]
+        from anygeometry.operations import punch_hole
+        wall = next(face for face in model.faces if abs(model.face_normal(face, .5, .5)[2]) < .5)
+        punch_hole(model, wall, tuple(np.mean([model.vertex_position(model.edges[use.edge].start) for use in model.faces[wall].loop], axis=0)), .2)
+        x0, y0, x1, y1 = first
+        refused(model, sketch, ((x0, y0), (x1, y0), (x1, y1), (x0, y1)), "without a feature", "face structure", "not be as")
+
+
+def wall_on_the_notched_edge(plain, box):
+    """A wall is made from the edge after the notch: one part of the wall for each part of the edge."""
+    if plain:
+        model, face = plate()
+        line = edge_there(model, (5, 0))
+        model.features.capture_baseline(model)
+        target = EntityRef("face", face)
+    else:
+        model, _ = box_cuts(())
+        assert model.regenerate_features().success
+        target = FeatureOutputRef(model.features.records[-1].feature_id, "face", "face")
+        line = FeatureOutputRef(next(record.feature_id for record in model.features.records if record.kind == "geometry.line"), "edge", "edge")
+    x0, y0, x1, y1 = box
+    sketch, _cut = second_cut(model, target, ((x0, y0), (x1, y0), (x1, y1), (x0, y1)))
+    wall = model.features.append("geometry.extrude", inputs={"edges": (line,)}, parameters={"vector": [0, 0, 2]})
+    assert model.regenerate_features().success, model.features.get(wall.feature_id).diagnostic
+    return model, sketch, wall
+
+
+def wall_at(model, x):
+    """The part of the wall whose lower edge has its middle at ``x``."""
+    face, = (face for face in model.faces if any(np.allclose(model.sample_edge(use.edge, [.5])[0], (x, 0, 2)) for use in model.faces[face].loop))
+    return EntityRef("face", face)
+
+
+@pytest.mark.parametrize("plain", [False, True])
+@pytest.mark.parametrize("what", ["nothing", "tag", "sheet", "metadata", "group", "member"])
+def test_what_is_on_a_wall_from_a_divided_edge_does_not_go_to_another_part_of_it(what, plain):
+    def give(model, x):
+        wall = wall_at(model, x)
+        if what == "tag":
+            model.tag(wall, "it")
+        elif what == "sheet":
+            model.add_sheet((wall.id,), name="it")
+        elif what == "metadata":
+            model.set_face_metadata(wall.id, {"thickness": 9})
+        elif what == "group":
+            model.add_to_group("it", [wall])
+        elif what == "member":
+            model.add_member((next(use.edge for use in model.faces[wall.id].loop
+                                   if np.allclose(model.sample_edge(use.edge, [.5])[0], (x, 0, 2))),), name="it")
+    inside, notch, moved = (2, 2, 4, 3), (2, -1, 4, 1), (3, -1, 6, 1)
+    for first, then, x in ((notch, inside, 1), (notch, inside, 7), (inside, notch, 5)):
+        model, sketch, _wall = wall_on_the_notched_edge(plain, first)
+        give(model, x)
+        x0, y0, x1, y1 = then
+        points = ((x0, y0), (x1, y0), (x1, y1), (x0, y1))
+        if what == "nothing":
+            model = reload(model)
+            report = redraw(model, sketch, points)
+            assert report.success, report.diagnostic
+            assert sum(abs(model.face_normal(face, .5, .5)[2]) < .5 for face in model.faces) == (1 if then == inside else 3)
+        else:
+            refused(model, sketch, points, "it is not certain what", "would not be as", "lacks one exact")
+    model, sketch, _wall = wall_on_the_notched_edge(plain, notch)   # the same parts in another place
+    give(model, 7)
+    x0, y0, x1, y1 = moved
+    if plain and what != "nothing":
+        refused(model, sketch, ((x0, y0), (x1, y0), (x1, y1), (x0, y1)), "first state")
+        return
+    model = reload(model)
+    report = redraw(model, sketch, ((x0, y0), (x1, y0), (x1, y1), (x0, y1)))
+    assert report.success, report.diagnostic
+    wall = wall_at(model, 8)
+    if what == "tag":
+        assert tagged(model, "it") == [wall]
+    elif what == "metadata":
+        assert [dict(model.faces[face].metadata) for face in sorted(model.faces) if model.faces[face].metadata] == [{"thickness": 9}]
+        assert dict(model.faces[wall.id].metadata) == {"thickness": 9}
+    elif what == "group":
+        assert model.resolve_ref(next(iter(model.groups["it"]))) == (wall,)
+
+
+def test_an_edit_where_openings_cross_outside_the_plate_that_is_left():
+    model, _ = box_cuts(())
+    target = FeatureOutputRef(model.features.records[-1].feature_id, "face", "face")
+    sketches = []
+    for (x0, y0, x1, y1), pick in (((-1, 3.5, 11, 4.5), 0), ((7, -1, 8.5, 11), 0), ((0, 3, 9.5, 9.5), None)):
+        sketch, cut = second_cut(model, target, ((x0, y0), (x1, y0), (x1, y1), (x0, y1)))
+        sketches.append(sketch)
+        if pick is not None:
+            target = FeatureOutputRef(cut.feature_id, sorted(model.features.get(cut.feature_id).outputs)[pick], "face")
+    model = reload(model)
+    report = redraw(model, sketches[0], ((-1, 4), (11, 4), (11, 5), (-1, 5)))
+    assert report.success, report.diagnostic
+    assert not any(not model.edges_using_vertex(vertex) and not model.control_edges_using_vertex(vertex) and np.allclose(
+        model.vertex_position(vertex)[1], 3.5) for vertex in model.vertices)
+
+
+@pytest.mark.parametrize("middle,goes", [((5, 10), True), ((10, 5), True), ((0, 5), True), ((1, 0), True), ((7, 0), True), ((2, .5), False)])
+def test_a_point_tied_to_an_edge_that_stays_as_it_is_does_not_stop_an_edit(middle, goes):
+    from anygeometry.structural import AttachmentEvidence, AttachmentKind, ParameterRange
+    model, (sketch,) = box_cuts(((2, -1, 4, 1),))
+    edge = edge_there(model, middle)
+    place = model.sample_edge(edge.id, [.3])[0]
+    model.add_attachment(None, AttachmentKind.VERTEX_ON_EDGE, "edge", edge.id, ParameterRange.point(0), (ParameterRange.point(.3),),
+                         source_kind="vertex", source_id=model.add_point(*place), evidence=AttachmentEvidence.EXACT)
+    model = reload(model)
+    if not goes:
+        refused(model, sketch, DEEPER, "attachments")
+        return
+    report = redraw(model, sketch, DEEPER)
+    assert report.success, report.diagnostic
+    tie, = model.attachments.values()
+    assert np.allclose(model.sample_edge(tie.target_id, [tie.target_parameters[0].start])[0], place)
+    assert tie.target_id == edge_there(model, middle).id
+
+
 def test_a_change_of_another_plate_does_not_stop_an_edit():
     model = GeometryModel()
     model.features.capture_baseline(model)
