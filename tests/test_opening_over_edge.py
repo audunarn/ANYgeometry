@@ -1127,11 +1127,14 @@ def test_a_beam_on_a_part_of_a_wall_does_not_grow_without_a_word():
     marked, = (ref for ref, tags in model.tags.items() if f"{LOOSE}:{cut.feature_id}" in tags)
     lone = reload(model)
     beam = lone.add_member((marked.id,), name="on the open part")
+    lone.features.update(sketch.feature_id, parameters=dict(lone.features.get(sketch.feature_id).parameters) | {
+        "points": {str(i): p for i, p in enumerate(((.4, .3), (1.6, .3), (1.6, .7), (.4, .7)))}})
     kept = content(lone)
-    report = redraw(lone, sketch, moved(small, -.6)[:1]+((1.6, .3), (1.6, .7), (.4, .7)))
+    report = lone.regenerate_features()
     assert not report.success and "is on a part of a plate edge only" in str(report.diagnostic)
+    assert content(lone) == kept and beam_ends(lone, beam) == [[2, .3], [2, .7]]
     lone.features.update(sketch.feature_id, parameters=model.features.get(sketch.feature_id).parameters)
-    assert lone.regenerate_features().success and beam_ends(lone, beam) == [[2, .3], [2, .7]] and kept
+    assert lone.regenerate_features().success and beam_ends(lone, beam) == [[2, .3], [2, .7]]
     # a beam along the whole wall goes along, whatever parts the wall has
     parts = sorted([marked.id, *wall_edges(model, now(model, cut)[0], 2)], key=lambda edge: -model.sample_edge(edge, [.5])[0][1])
     beam = model.add_member(tuple(parts), name="along the wall")
@@ -1164,12 +1167,102 @@ def test_a_beam_on_a_part_of_the_edge_that_an_edit_leaves_as_it_is():
 
 
 def test_a_sketch_that_cannot_be_read_is_told_in_the_report():
-    model, *_rest, sketch, _cut = authored(((4, -1), (4.5, -1), (4.5, 11), (4, 11)))
-    before = content(model)
-    model.features.update(sketch.feature_id, parameters=FLAT | {"version": "bad"})
-    report = model.regenerate_features()
-    assert not report.success and f"feature {sketch.feature_id} failed" in str(report.diagnostic)
-    assert len(model.faces) == 3 and before
+    from dataclasses import replace
+    model, *_rest, inside = authored(moved(INSIDE, 3))
+    drawing = named_boxes([("A", 2, 4, 11)])
+    sketch, _cut = named_cut(model, inside, drawing, ("A",))
+    one_end = replace(drawing, entities=(replace(drawing.entities[0], points=("A0",)), *drawing.entities[1:]))
+    for parameters in ({"version": "bad"}, one_end.to_parameters()):
+        model.features.update(sketch.feature_id, parameters=parameters | FLAT)
+        before = content(model)
+        report = model.regenerate_features()
+        assert not report.success and f"feature {sketch.feature_id} failed" in str(report.diagnostic)
+        assert content(model) == before
+    model.features.update(sketch.feature_id, parameters=drawing.to_parameters() | FLAT)
+    assert model.regenerate_features().success and len(model.faces) == 3
+
+
+def box_cuts(boxes):
+    """The plate with one cut after another, each with a rectangle ``(x, y, x, y)`` of its own."""
+    model = GeometryModel()
+    model.features.capture_baseline(model)
+    corners = [FeatureOutputRef(model.features.append("geometry.point", parameters={"position": [x, y, 0]}).feature_id, "point", "vertex")
+               for x, y in ((0, 0), (SIDE, 0), (SIDE, SIDE), (0, SIDE))]
+    sides = tuple(FeatureOutputRef(model.features.append("geometry.line", inputs={"start": (a,), "end": (b,)}).feature_id, "edge", "edge")
+                  for a, b in zip(corners, corners[1:]+corners[:1]))
+    target = FeatureOutputRef(model.features.append("geometry.face", inputs={"edges": sides}).feature_id, "face", "face")
+    sketches = []
+    for x0, y0, x1, y1 in boxes:
+        sketch, cut = second_cut(model, target, ((x0, y0), (x1, y0), (x1, y1), (x0, y1)))
+        target = FeatureOutputRef(cut.feature_id, "face", "face")
+        sketches.append(sketch)
+    return model, sketches
+
+
+def redraw_box(model, sketch, box):
+    x0, y0, x1, y1 = box
+    report = redraw(model, sketch, ((x0, y0), (x1, y0), (x1, y1), (x0, y1)))
+    assert report.success, report.diagnostic
+
+
+def edge_there(model, middle):
+    """The edge of a plate, or part of one in an opening, with this middle."""
+    of_plates = {use.edge for face in model.faces.values() for loop in (face.loop, *face.holes) for use in loop}
+    edge, = (edge for edge in model.edges if np.allclose(model.sample_edge(edge, [.5])[0], (*middle, 0))
+             and (edge in of_plates or LOOSE in model.tags_for(EntityRef("edge", edge))))
+    return EntityRef("edge", edge)
+
+
+def tagged(model, name):
+    return sorted(ref for ref, tags in model.tags.items() if name in tags)
+
+
+@pytest.mark.parametrize("boxes,which,box,middles", [
+    # the bottom of a wall with two later notches, when the upper one moves inside
+    (((2, -1, 4, 4), (1, .4, 3, .8), (1, 2, 3, 2.4)), 2, (.4, 2, 1.6, 2.4), [(2, .2), (2, .6), (4, 2)]),
+    # one notch moves past another one, there and back
+    (((6, -1, 8, 1), (2, -1, 4, 1)), 1, (9, -1, 9.5, 1), [(7, 0), (6, .5), (8, .5)]),
+    (((6, -1, 8, 1), (9, -1, 9.5, 1)), 1, (2, -1, 4, 1), [(7, 0), (6, .5), (8, .5)]),
+    # two openings share a line, and one of them moves away
+    (((2.25, 3, 3.75, 5), (3.75, 3.75, 4.25, 4.75)), 0, (7, 3.5, 8.75, 4.5), [(3.75, 4.25), (4.25, 4.25)]),
+    (((1, -1, 2.75, 1.5), (2.25, 1.5, 2.75, 2.25)), 0, (8.25, -1, 9, 4), [(2.5, 1.5), (2.5, 2.25)]),
+    (((.75, -1, 2.5, 4), (6.5, -1, 7.5, 3.75), (2.5, -1, 4, 2.25)), 0, (5.25, -1, 6, 3.75), [(2.5, 1.125)]),
+    # another opening has divided the drawn line
+    (((6.25, -1, 7.75, 3.5), (4.25, -1, 6.25, 2.5), (2.75, -1, 4.75, 3.75)), 0, (6.5, -1, 8, 3.5), [(5.5, 2.5), (4.5, 2.5)]),
+    # a wall is the drawn line itself until a notch crosses it
+    (((1.5, -1, 3.25, .5), (7.75, 2.5, 9.75, 3.75), (9, 2.25, 9.75, 2.75)), 0, (8.25, -1, 9, 4), [(9.375, 2.5), (9.75, 3.25)]),
+])
+def test_what_is_on_a_part_that_stays_is_on_that_part_only(boxes, which, box, middles):
+    model, sketches = box_cuts(boxes)
+    refs = {middle: edge_there(model, middle) for middle in middles}
+    for middle, ref in refs.items():
+        model.tag(ref, str(middle))
+    redraw_box(model, sketches[which], box)
+    model = reload(model)
+    for middle, ref in refs.items():
+        now_there = edge_there(model, middle)
+        assert model.resolve_ref(ref) == (now_there,) and tagged(model, str(middle)) == [now_there]
+
+
+def test_what_is_on_a_wall_does_not_go_to_the_loose_line_of_the_sketch():
+    model, sketches = box_cuts(((1.5, -1, 3.25, .5), (7.75, 2.5, 9.75, 3.75), (9, 2.25, 9.75, 2.75)))
+    model.tag(edge_there(model, (8.375, 2.5)), "wall")                                     # from 7.75 to 9
+    redraw_box(model, sketches[0], (8.25, -1, 9, 4))
+    assert tagged(reload(model), "wall") == [edge_there(model, (8, 2.5))]                  # the rest is not there any more
+
+
+def test_a_beam_that_stays_keeps_its_direction_when_another_opening_gets_the_same_line():
+    model, sketches = box_cuts(((5.75, -1, 7.25, 3), (4.75, -1, 5.5, .5)))
+    from anygeometry.structural import Orientation
+    beam = model.add_member((edge_there(model, (5.5, .25)).id,), name="wall")
+
+    def axis():
+        use = model.member_edge_uses[model.members[beam].edge_use_ids[0]]
+        return model.sample_edge(use.edge_id, [0., 1.] if use.orientation is Orientation.FORWARD else [1., 0.]).tolist()
+    before = axis()
+    for box in ((5.5, -1, 7, 3), (5.75, -1, 7.25, 3), (5.5, -1, 7, 3)):
+        redraw_box(model, sketches[0], box)
+        assert axis() == before
 
 
 @pytest.mark.parametrize("direct", [True, False])

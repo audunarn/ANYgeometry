@@ -2099,9 +2099,10 @@ class FeatureHistory:
         edge_directions: Dict[EntityRef, bool] = {}
         new_by_id = {record.feature_id: record for record in replayed}
         working_history = working.replacement_history()
-        from ._cut_lineage import cut_lineage, move_owners
+        from ._cut_lineage import cut_lineage, move_owners, turned_edges
         try:
             leads, _, divided = cut_lineage(self._records, new_by_id, geometry, working)
+            edge_directions.update(dict.fromkeys(turned_edges(geometry, working, leads), True))
             for (feature_id, key), old_items in previous_outputs.items():
                 new_binding = new_by_id[feature_id].outputs.get(key)
                 descendants = (
