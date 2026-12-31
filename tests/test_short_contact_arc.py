@@ -335,7 +335,7 @@ def loose_edges(model):
             and np.linalg.norm(freeze_edge(model, a).evaluate(.5) - freeze_edge(model, b).evaluate(.5)) <= TOLERANCE]
 
 
-def plate_across_a_hole(seed, inside, *, start=-4., second_hole=False):
+def plate_across_a_hole(seed, inside, *, start=-4., second_hole=False, first=None, last=None, member=None):
     """A plate whose joint runs ``inside`` within the rim of a hole of radius 1: the rim is nearer than the tolerance there."""
     turn, origin = frame(seed)
 
@@ -343,6 +343,8 @@ def plate_across_a_hole(seed, inside, *, start=-4., second_hole=False):
         return tuple(map(float, origin + turn @ np.array((x, y, z))))
 
     model = GeometryModel()
+    if first is not None:
+        model.add_plate(model.add_points([place(*point) for point in first]))
     flat = model.add_plate(model.add_points([place(x, y, 0.) for x, y in ((-3, -3), (3, -3), (3, 3), (-3, 3))]))
     punch_hole(model, flat, place(0., 0., 0.), 1.)
     y = 1. - inside
@@ -351,6 +353,10 @@ def plate_across_a_hole(seed, inside, *, start=-4., second_hole=False):
         punch_hole(model, other, place(0., y, 1.), y)
     else:
         model.add_plate(model.add_points([place(x, y, z) for x, z in ((start, -1), (4, -1), (4, 1), (start, 1))]))
+    if last is not None:
+        model.add_plate(model.add_points([place(*point) for point in last]))
+    if member is not None:
+        model.add_member([model.add_line(*model.add_points([place(*point) for point in member]))])
     return model
 
 
@@ -475,3 +481,31 @@ def test_two_rims_that_pass_within_the_tolerance_are_never_loose(inside):
             continue
         assert not loose_edges(model)
     assert refused
+
+
+CUTTER = ((0., .5, -.6), (0., 1.5, -.6), (0., 1.5, .6), (0., .5, .6))
+
+
+@pytest.mark.parametrize("options", [
+    {"last": CUTTER}, {"first": CUTTER}, {"last": tuple((1e-5, y, z) for _, y, z in CUTTER)},
+    {"last": tuple((0., max(y, 1.), z) for _, y, z in CUTTER)}, {"last": tuple((0., min(y, 1.), z) for _, y, z in CUTTER)},
+    {"member": ((0., .5, 0.), (0., 1.5, 0.))}, {"member": ((0., 1., -.5), (0., 1., .5))}, {"member": ((0., .5, -.01), (0., 1.5, .01))}],
+    ids=["cutter", "cutter first", "beside the middle", "from the rim", "to the rim", "member", "member along the plate", "slanted member"])
+@pytest.mark.parametrize("inside", [2e-10, 9e-10])
+def test_a_divided_gap_in_a_joint_is_never_left_open(inside, options):
+    """A third plate or a member divides the rim, the seam or both between the ends of the joint, some of them only when
+    the vertices are merged at the end."""
+    for seed in range(3):
+        model = plate_across_a_hole(seed, inside, **options)
+        try:
+            apply_intersections(model, plan_intersections(model, [
+                *(model.handle("face", f) for f in sorted(model.faces)), *(model.handle("member", f) for f in sorted(model.members))],
+                policy="connect"), policy="connect")
+        except GeometryError:
+            continue
+        assert not loose_edges(model)
+        turn, origin = frame(seed)
+        for edge in model.edges:                            # nothing short on the joint belongs to one face only
+            ends = (freeze_edge(model, edge).evaluate(np.array((0., 1.))) - origin) @ turn
+            if np.linalg.norm(ends[1] - ends[0]) < 1e-4 and np.abs(ends - (0., 1., 0.)).max() < 1e-4:
+                assert len(model.faces_using_edge(edge)) != 1

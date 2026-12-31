@@ -919,13 +919,59 @@ def _takes_place_of(first, second, tolerance):
         np.linalg.norm(one[:2]-ends, axis=1).max() for ends in (two[:2], two[1::-1])) <= tolerance)
 
 
-def _on_one_place(first, second, tolerance):
-    """Whether two pieces with the same ends seem to lie within the tolerance of each other; only used to refuse."""
-    stations = np.asarray((.25, .5, .75))
-    one, two = first.evaluate(stations), second.evaluate(stations)
-    return bool(min(np.linalg.norm(one-other, axis=1).max() for other in (two, two[::-1])) <= tolerance
-                or any(all(point_parameters(curve, point, tolerance=tolerance) for point in points)
-                       for curve, points in ((first, two), (second, one))))
+def _refuse_loose_joints(model, joints, planned_faces, curves, tolerances, check):
+    """Refuse where the joint of two faces stops at one vertex and goes on from another, and in between each face has
+    edges of its own that stay within the tolerance of each other: the faces are loose there.
+
+    Both sides are followed from one end of the joint to the next, however each of them is divided. A face that uses
+    an edge of either side has a thin cell between them; that is not loose. Edges that are only near are no joint."""
+    from .material_arrangement import _closest
+    ends = {}
+    for edge_id, owners in joints:
+        for ref in ((edge_id,) if edge_id in model.edges else
+                    (item.id for item in model.resolve_ref(EntityRef("edge", edge_id)))):
+            for pair in ((a, b) for a in owners for b in owners if a < b and a in tolerances and b in tolerances):
+                ends.setdefault(pair, set()).update((model.edges[ref].start, model.edges[ref].end))
+
+    def curve(edge_id):
+        if edge_id not in curves:
+            curves[edge_id] = freeze_edge(model, edge_id)
+        return curves[edge_id]
+
+    def onward(vertex, own, other, last=None):
+        for edge_id in model.topological_edges_using_vertex(vertex):
+            faces = planned_faces(edge_id)
+            if edge_id != last and own in faces and other not in faces:
+                edge = model.edges[edge_id]
+                yield edge_id, edge.end if edge.start == vertex else edge.start
+
+    def lies_on(edge_id, corner, other, tolerance):
+        points = (np.asarray(model.vertex_position(corner)), *curve(edge_id).evaluate(np.asarray((.5, .25, .75))))
+        return all(np.linalg.norm(other.evaluate(_closest(other, point)[0])-point) <= tolerance for point in points)
+
+    for (a, b), corners in ends.items():
+        tolerance = min(tolerances[a], tolerances[b])
+        for start in sorted(corners):
+            todo, seen = [(*one, *two) for one in onward(start, a, b) for two in onward(start, b, a)], set()
+            while todo:
+                check()
+                state = todo.pop()
+                if state in seen:
+                    continue
+                seen.add(state)
+                first, one, second, two = state
+                if set(model.faces_using_edge(first)) & set(model.faces_using_edge(second)):
+                    continue
+                ahead = lies_on(first, one, curve(second), tolerance)
+                if not ahead and not lies_on(second, two, curve(first), tolerance):
+                    continue
+                if one != two:                      # the side whose edge ends on the other one goes on
+                    todo.extend([(*x, second, two) for x in onward(one, a, b, first)] if ahead else
+                                [(first, one, *y) for y in onward(two, b, a, second)])
+                elif one not in corners:
+                    todo.extend((*x, *y) for x in onward(one, a, b, first) for y in onward(two, b, a, second))
+                elif one != start:
+                    raise GeometryError("a joint did not become one edge of both of its faces")
 
 
 def _normalise_cells(arrangement):
@@ -5182,7 +5228,6 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
         exact_contacts = {}
         certified_cells = []
         joint_faces = {}
-        cell_edges = {}
         for arrangement in plan.arrangements:
             check()
             tolerance = arrangement.world_tolerance
@@ -5195,8 +5240,6 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
             else:
                 mapping = {index: edge(path, arrangement.face_id,index) for index, path in enumerate(arrangement.paths)}
             held = {mapping[index].edge for cell in arrangement.cells for loop in (cell.outer, *cell.holes) for index, _ in loop}
-            for edge_id in held:
-                cell_edges[edge_id] = min(tolerance, cell_edges.get(edge_id, tolerance))
             for index, path in enumerate(arrangement.paths):
                 if path.owners:
                     joint_faces.setdefault(mapping[index].edge, (path.owners, set()))[1].add(arrangement.face_id)
@@ -5303,32 +5346,6 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
                 joint_ids.add(apply_cone_interior_contact(model,cone_contact,children,check))
         if any(owner in tolerances_by_face and owner not in used for owners, used in joint_faces.values() for owner in owners):
             raise GeometryError("a joint did not become one edge of both of its faces")
-        # Whatever the cause: where the joint of two faces stops at one point and goes on from another, and each face has
-        # an edge of its own between them on one place, they are loose there. (A face that uses both edges has a thin cell
-        # between them.) Edges that are only near each other are no joint.
-        joints_at = {}
-        for edge_id, (owners, _) in joint_faces.items():
-            if edge_id in model.edges:
-                for corner in (model.edges[edge_id].start, model.edges[edge_id].end):
-                    joints_at.setdefault(corner, set()).update((a, b) for a in owners for b in owners if a != b)
-        spans = {}
-        for edge_id in sorted(cell_edges):
-            if edge_id in model.edges:
-                ends = frozenset((model.edges[edge_id].start, model.edges[edge_id].end))
-                if all(corner in joints_at for corner in ends):
-                    spans.setdefault(ends, []).append(edge_id)
-        for ends, same in spans.items():
-            if len(same) < 2:
-                continue
-            both = set.intersection(*(joints_at[corner] for corner in ends))
-            for position, first in enumerate(same):
-                for second in same[:position]:
-                    check()
-                    if (any((a, b) in both for a in planned_faces(first) for b in planned_faces(second))
-                            and not set(model.faces_using_edge(first)) & set(model.faces_using_edge(second))
-                            and _on_one_place(edge_curves[first], edge_curves[second],
-                                              min(cell_edges[first], cell_edges[second]))):
-                        raise GeometryError("a joint did not become one edge of both of its faces")
         if cone_interiors:
             raise GeometryError("paired cone graph is missing its two-cell arrangement")
         if any(set(owners)!={pair[0],pair[1]} for pair,owners in notched_caps.items()):
@@ -5485,6 +5502,9 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
             for edge_id in sorted(joint_ids):
                 declare_joint_edge(model,edge_id,
                     model.tolerance.effective_length(model.edge_length(edge_id)))
+        # Whatever the cause, and after every merge of vertices and edges.
+        _refuse_loose_joints(model, ((edge_id, owners) for edge_id, (owners, _) in joint_faces.items()),
+                             planned_faces, edge_curves, tolerances_by_face, check)
         if certified_cells:
             # T-b/D8 E2a (S10): every vertex of the batch is mapped now (later arrangements, member and
             # face contacts can merge vertices of earlier faces); the persisted cells of every
