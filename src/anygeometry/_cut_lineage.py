@@ -7,8 +7,9 @@ the roles that ``features`` compares one to one do not apply. The rules here are
   (``face/1``) when it holds the plate of the old piece of that number, and no other does.  A piece that an edit divides leads
   to all its parts, which get new numbers.  A new piece that holds plate of several old ones joins them, and is made only if
   they are alike;
-* that a piece gets a little plate from the one beside it, where the line of the opening between them has moved, is neither:
-  both still lie beside their line, and the area is at most half of what each of them has kept;
+* that a piece gets a little plate from the one on the other side of an opening, because this opening has moved, is neither:
+  both still lie beside the opening, the area is at most half of what each of them has kept, and the piece has plate of no
+  third one;
 * the one piece of a plate leads to all new ones; all lead to the one piece that is left, if they are alike;
 * where nothing is in common, as when a narrow strip moves by more than its width or the plate itself has moved, the lines of
   the opening beside a piece tell which it is.  A piece that is known in neither way gets a new number, and a number that is
@@ -171,7 +172,7 @@ def _common_area(first, second, tolerance):
         for i, curve in enumerate(curves[own]):
             at = sorted({0., 1., *meet.get((own, i), ())})
             inward = None                                           # the side of the line that the plate is on: 1. is left
-            for a, b in zip(at, at[1:]):
+            for a, b in sorted(zip(at, at[1:]), key=lambda part: part[0]-part[1]):       # told best beside the longest part
                 start, middle, end = (np.asarray(curve.evaluate(t), dtype=float) for t in (a, (a+b)/2, b))
                 length = max(float(np.linalg.norm(end-start)), float(np.linalg.norm(end-middle)))
                 if length <= 100*tolerance:
@@ -230,10 +231,11 @@ def _beside_the_same_plate(now, before, tolerance):
     return test
 
 
-def name_pieces(sides, plate, previous, renamed, before, tolerance):
+def name_pieces(sides, plate, previous, renamed, before, wires, tolerance):
     """``(keys, leads)``: the output keys of the pieces of a cut, and for each old key that is gone the keys of what holds its plate.
 
     ``sides`` and ``plate`` know the new pieces by their number, ``previous`` and ``before`` the old ones by their key.
+    ``wires`` has the number of the opening for each line.
     A key is not used again for another piece, so what named an old piece that is gone finds none and is refused.
     """
     if len(sides) == 1:
@@ -249,13 +251,17 @@ def name_pieces(sides, plate, previous, renamed, before, tolerance):
     for (i, key), _size in sorted(common.items(), key=lambda item: (item[1], item[0][1])):
         parent[i] = key                                             # the largest is the last
 
-    def moved_with_its_line(i, key):
-        """The new piece has some plate of the old piece ``key`` because the line between two pieces has moved a little."""
+    def openings(lines):
+        return {wires[line] for line in lines}
+
+    def moved_with_its_opening(i, key):
+        """The new piece has some plate of the old piece ``key`` because the opening between two pieces has moved a little."""
         mine = parent[i]
-        rest = [j for j in new if parent.get(j) == key and set(new[j]) & set(olds[key])]
-        return bool(rest) and bool(set(new[i]) & set(olds[mine])) and 2*common[i, key] <= min(
-            common[i, mine], max(common[j, key] for j in rest))
-    held = {pair for pair in common if parent[pair[0]] == pair[1] or not moved_with_its_line(*pair)}
+        between = openings(new[i]) & openings(olds[mine]) & openings(olds[key])
+        rest = [j for j in new if parent.get(j) == key and between & openings(new[j])]
+        return (bool(rest) and {pair[1] for pair in common if pair[0] == i} == {mine, key}
+                and 2*common[i, key] <= min(common[i, mine], max(common[j, key] for j in rest)))
+    held = {pair for pair in common if parent[pair[0]] == pair[1] or not moved_with_its_opening(*pair)}
 
     def ranked(items):
         return sorted(items, key=lambda key: min(items[key].items(), default=(1 << 30, 0.)))
@@ -512,17 +518,20 @@ def move_owners(geometry, working, leads, divided):
     renew_sheets(working, children)
 
 
-def drop_loose_tags(model, records):
+def drop_loose_tags(model, records, before):
     """Take the mark of an edge part in an opening from the edges that lie in none now: a replay hands it on with the edge.
 
-    ``records``: the features of the replay by their number.
+    ``records``: the features of the replay by their number.  ``before``: the model that is replayed.  An edge that had the mark
+    there has it from a cut that is no feature, unless a feature has a piece of plate beside it now.
     """
     from ._opening_over_edge import LOOSE_EDGE_TAG
     marked = [ref for ref, tags in model.tags.items() if LOOSE_EDGE_TAG in tags and ref.kind == "edge"]
     openings = [_opening(record, model, records) for record in records.values() if marked and record.kind == CUT and record.outputs]
     for ref in marked:
         middle = freeze_edge(model, ref.id).evaluate(.5)
-        if not any(pieces.isdisjoint(model.faces_using_edge(ref.id)) and holds(middle) for pieces, holds in openings):
+        beside = [not pieces.isdisjoint(model.faces_using_edge(ref.id)) for pieces, _holds in openings]
+        if (any(beside) or LOOSE_EDGE_TAG not in before.tags_for(ref)) and not any(
+                holds(middle) and not own for own, (_pieces, holds) in zip(beside, openings)):
             model.untag(ref, LOOSE_EDGE_TAG)
 
 

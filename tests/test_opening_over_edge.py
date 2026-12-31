@@ -851,6 +851,61 @@ def test_much_plate_that_goes_from_one_piece_to_the_other_joins_them(alike):
         assert "on different sheets" in str(report.diagnostic)
 
 
+@pytest.mark.parametrize("alike", [True, False])
+@pytest.mark.parametrize("one_outline", [True, False])
+def test_plate_does_not_go_past_the_piece_between_two_openings_without_a_word(one_outline, alike):
+    """Two openings, or the legs of one, move by 1.5 m: the left piece reaches plate of the right one, past the middle one."""
+    def strip(x):
+        return ((x, -1), (x+.25, -1), (x+.25, 11), (x, 11))
+
+    def legs(x):
+        return ((x, -1), (x+.25, -1), (x+.25, 9), (x+1, 9), (x+1, -1), (x+1.25, -1), (x+1.25, 11), (x, 11))
+
+    def definition(points):
+        return SketchDefinition({str(i): p for i, p in enumerate(points)}, tuple(map(str, range(len(points)))))
+
+    def corners(model, face):
+        return [tuple(model.vertex_position(model.oriented_start_vertex(use))[:2]) for use in model.faces[face].loop]
+    model, *_rest, inside = authored(moved(INSIDE, 3))
+    shapes = [(legs(2), legs(3.5))] if one_outline else [(strip(2), strip(3.5)), (strip(3), strip(4.5))]
+    change, profile, sizes = [], [], []
+    for points, later in shapes:
+        sketch = model.features.append("geometry.sketch.plane", parameters=definition(points).to_parameters() | {
+            "plane": {"origin": [0, 0, 0], "normal": [0, 0, 1], "x_axis": [1, 0, 0]}})
+        keys = sketch_wire_edge_keys(definition(points))[0]
+        profile += [FeatureOutputRef(sketch.feature_id, key, "edge") for key in keys]
+        sizes.append(len(keys))
+        change.append((sketch, later))
+    cut = model.features.append("geometry.sketch.cut", parameters={"wire_sizes": sizes}, inputs={
+        "target": (FeatureOutputRef(inside.feature_id, "face", "face"),), "profile": tuple(profile)})
+    assert model.regenerate_features().success
+    outputs = model.features.get(cut.feature_id).outputs
+    right, = (key for key, ref in outputs.items() if max(x for x, _y in corners(model, ref.id)) == 10)
+    right, old = FeatureOutputRef(cut.feature_id, right, "face"), Polygon(corners(model, outputs[right].id))
+    if not alike:
+        model.set_face_metadata(model.features.resolve(right, model)[0].id, {"plate_code": "C"})
+    for sketch, points in change:
+        model.features.update(sketch.feature_id, parameters=dict(model.features.get(sketch.feature_id).parameters) | {
+            "points": {str(i): p for i, p in enumerate(points)}})
+    report = model.regenerate_features()
+    assert report.success == alike
+    if alike:
+        holding = {ref for ref in model.features.get(cut.feature_id).outputs.values()
+                   if Polygon(corners(model, ref.id)).intersection(old).area > 1e-6}
+        assert len(holding) >= 2 and set(model.features.resolve(right, model)) == holding
+    else:
+        assert "with different metadata" in str(report.diagnostic)
+
+
+def test_the_mark_of_a_cut_that_is_no_feature_stays_when_another_plate_is_edited():
+    model, *_rest, sketch, _cut = authored(EDGE)
+    other = model.add_plate(model.add_points([(20, 0, 0), (30, 0, 0), (30, 10, 0), (20, 10, 0)]))
+    apply_sketch_cut(model, other, [draw(model, rectangle(24, -1, 26, 1))])
+    marked, = (ref for ref, tags in model.tags.items() if LOOSE in tags and model.sample_edge(ref.id, [.5])[0][0] > 20)
+    assert redraw(model, sketch, moved(EDGE, 1)).success
+    assert LOOSE in reload(model).tags_for(marked)
+
+
 def test_the_area_that_two_pieces_have_in_common():
     from anygeometry._cut_lineage import _area, _common_area, _domain
     from anygeometry.surfaces import Plane
@@ -872,6 +927,12 @@ def test_the_area_that_two_pieces_have_in_common():
         assert all(_common_area(one, one, 1e-9) == pytest.approx(_area(one), abs=1e-9) for one in plates)
         assert _common_area(*plates, 1e-9) == pytest.approx(area, abs=1e-7)
         assert _common_area(*plates[::-1], 1e-9) == pytest.approx(area, abs=1e-7)
+    tip = [(10., .1, 0.), (0., 0., 0.), (10., 0., 0.)]              # cut a micrometre from its sharp corner
+    for first in range(3):
+        turned = tip[first:]+tip[:first]
+        plates = [_domain(loops, Plane((0, 0, 0), (1, 0, 0), (0, 1, 0)), 1e-9) for loops in (
+            [[list(pair) for pair in zip(turned, turned[1:]+turned[:1])]], box(1e-6, -1, 12, 1))]
+        assert _common_area(*plates, 1e-9) == pytest.approx(.5, abs=1e-6)
 
 
 def test_a_part_in_the_opening_keeps_its_mark_when_the_plate_beside_it_has_an_opening_too():

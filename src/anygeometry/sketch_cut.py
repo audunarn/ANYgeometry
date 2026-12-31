@@ -219,7 +219,8 @@ def _cut_and_name(geometry,face_id,wire_edges,previous=None,renamed=(),before=No
             pieces,sides,plate=cut_over_edge(geometry,face_id,outlines,face_sketch_plane(geometry,face_id),_require_clear_loops)
             place={edge:i for i,edge in enumerate(edge for edges in wire_edges for edge in edges)}
             sides=[{place[edge]:at for edge,at in lines.items()} for lines in sides]
-            names,divided=name_pieces(sides,plate,previous or {},renamed,before or PlateSides([],{},{}),geometry.tolerance.length)
+            names,divided=name_pieces(sides,plate,previous or {},renamed,before or PlateSides([],{},{}),
+                                      [i for i,edges in enumerate(wire_edges) for edge in edges],geometry.tolerance.length)
             return (dict(sorted((name,EntityRef('face',piece)) for name,piece in zip(names,pieces))),
                     dict(zip(names,sides)),PlateSides(plate.corners,*({names[i]:of[i] for i in of} for of in (plate.edges,plate.outlines))),
                     divided)
