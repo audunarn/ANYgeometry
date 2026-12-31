@@ -551,6 +551,9 @@ class FlatPlate:
         length = float(np.linalg.norm(end - start))
         if not length:
             return 0.0 if self.nearest(start)[1][0] <= self.tolerance else None
+        heights = (np.array([start, end]) - self.origin) @ self.axes[2]
+        if abs(heights).min() > 2.0 * self.tolerance and heights.prod() > 0:
+            return None
         way = (end - start) / length
         a, flat_way = self._flat(start), self.axes[:2] @ way
         # It comes onto the plate where it goes through the plane, or in the plane where it crosses or touches a side.

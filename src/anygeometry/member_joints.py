@@ -124,17 +124,26 @@ def declare_member_contacts(model,contacts,check,*,sheet_target_ids=(), intent=C
                     provenance={'contract':'ANYGEOMETRY_ANALYTIC_MEMBER_JOINT_V1'}))
         return parameters,sheets,attachments,attached
 
-    def recorded(member,parameter,sheet,face,uv):
-        """An attachment like the one of :func:`through` that the member has at that station already, for example from
-        ``apply_imprint``; or None."""
-        near=lambda ranges,values: len(ranges)==len(values) and all(
-            max(abs(item.start-value),abs(item.end-value))<=model.tolerance.parameter for item,value in zip(ranges,values))
-        kind,target=((AttachmentKind.MEMBER_ENDPOINT_ON_SHEET,(AttachmentTargetKind.SHEET,sheet)) if sheet in sheet_target_ids
-                     else (AttachmentKind.MEMBER_THROUGH_FACE,(AttachmentTargetKind.FACE,face)))
+    def recorded(member,parameter,vertex,sheet,face,tolerance):
+        """An attachment like the one of :func:`through` that the member has already at that vertex, also to another face of
+        the sheet; for example from ``apply_imprint``, or from before the member was turned. Or None."""
+        faces={other for edge in model.edges_using_vertex(vertex) for other in model.faces_using_edge(edge)
+               if any(model.face_uses[use].sheet_id==sheet for use in model._face_structural_uses.get(other,()))} | {face}
+        position=model.vertex_position(vertex)
+        def there(item):
+            on=item.metadata.get('face_sequence',()) if item.target_kind is AttachmentTargetKind.SHEET else (item.target_id,)
+            uv=tuple(value.start for value in item.target_parameters)
+            try:
+                return (len(uv)==2 and all(value.start==value.end for value in (item.member_range,*item.target_parameters))
+                        and abs(item.member_range.start-parameter)<=model.tolerance.parameter
+                        and any(np.linalg.norm(model.face_point(other,*uv)-position)<=tolerance for other in on if other in faces))
+            except GeometryError:
+                return False
+        kind,target,targets=((AttachmentKind.MEMBER_ENDPOINT_ON_SHEET,AttachmentTargetKind.SHEET,{sheet}) if sheet in sheet_target_ids
+                             else (AttachmentKind.MEMBER_THROUGH_FACE,AttachmentTargetKind.FACE,faces))
         return next((item.id for item in map(model.attachments.get,sorted(model._member_attachments.get(member,())))
-                     if item.kind is kind and (item.target_kind,item.target_id)==target and item.connection_intent==intent
-                     and item.member_range is not None and near((item.member_range,),(parameter,))
-                     and near(item.target_parameters,uv)),None)
+                     if item.kind is kind and item.target_kind is target and item.target_id in targets and item.connection_intent==intent
+                     and item.member_range is not None and there(item)),None)
 
     def touch(vertex,contact,attached):
         """The attachments of a contact that only touches, for the members without one there."""
@@ -153,7 +162,7 @@ def declare_member_contacts(model,contacts,check,*,sheet_target_ids=(), intent=C
                 if found is not None:
                     attached.append((member,parameter,target))
                     sheet=target[1] if target[0]=='sheet' else None
-                    known=recorded(member,parameter,sheet,*found)
+                    known=recorded(member,parameter,vertex,sheet,found[0],contact.world_tolerance)
                     yield (member,parameter),target,(known if known is not None else through(
                         member,parameter,sheet,*found,residual,contact.world_tolerance))
 

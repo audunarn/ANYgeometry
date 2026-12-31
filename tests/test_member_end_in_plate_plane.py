@@ -13,7 +13,7 @@ from anygeometry.entities import EntityRef, OrientedEdge
 from anygeometry.exact_curves import EllipticArc
 from anygeometry.intersections import apply_imprint, plan_imprint
 from anygeometry.nurbs import NurbsSurface
-from anygeometry.surfaces import CoonsSurface, Plane
+from anygeometry.surfaces import CoonsSurface, Cylinder, Plane
 
 POLICY = IntersectionBatchPolicy()
 DECK = [(0, 0, 0), (10, 0, 0), (10, 10, 0), (0, 10, 0)]
@@ -434,6 +434,37 @@ def test_an_attachment_from_a_single_connect_is_not_made_twice(single_first, she
         connect_once()
         assert len(model.attachments) == 1
     assert len(model.junctions) == 1
+
+
+@pytest.mark.parametrize("as_sheet", [False, True])
+@pytest.mark.parametrize("deck_first", [False, True])
+@pytest.mark.parametrize("round_wall", [False, True])
+def test_a_member_turned_into_the_plane_keeps_its_record_to_the_sheet(round_wall, deck_first, as_sheet):
+    """It was attached to the fold of deck and wall while it ran out of one of their planes."""
+    model = GeometryModel()
+    a, b, c, d = model.add_points([(0, 0, 0), (10, 0, 0), (10, 10, 0), (0, 10, 0)])
+    e, f = model.add_points([(10, 0, 5), (0, 0, 5)])
+    fold = model.add_arc(a, model.add_point(5, 5, 0), b) if round_wall else model.add_line(a, b)
+    top = model.add_arc(e, model.add_point(5, 5, 5), f) if round_wall else model.add_line(e, f)
+
+    def deck():
+        return model.add_face([fold, model.add_line(b, c), model.add_line(c, d), model.add_line(d, a)], surface=Plane((0, 0, 0), (10, 0, 0), (0, 10, 0)))
+
+    def wall():
+        return model.add_face([model.add_line(a, f), top, model.add_line(e, b), fold], surface=(
+            Cylinder((5, 0, 0), (0, 0, 1), (1, 0, 0), 5.0, 5.0) if round_wall else Plane((0, 0, 0), (0, 0, 5), (10, 0, 0))))
+
+    sheet = model.add_sheet([deck(), wall()] if deck_first else [wall(), deck()])
+    end = model.add_point(14, 0 if round_wall else 4, 3 if round_wall else 0)
+    member = model.add_member([model.add_line(b, end)])
+    handles = [("member", member), *([("sheet", sheet)] if as_sheet else [("face", face) for face in model.faces])]
+    connect_these(model, *handles)
+    before = len(model.attachments), len(model.junctions)
+    model.move_point(end, 14, 0, 0)
+    for _ in range(2):
+        connect_these(model, *handles)
+        # Through a round wall the turned member runs square, so that it gets main's own joint there, with a record of that face.
+        assert before == (1, 1) and (len(model.attachments), len(model.junctions)) == ((2, 2) if round_wall and deck_first else (1, 1))
 
 
 def test_a_record_that_no_longer_fits_the_plate_is_made_again():

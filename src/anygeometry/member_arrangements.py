@@ -13,6 +13,7 @@ from .exact_curves import EllipticArc, CylinderIntersectionCurve
 from .branch_curves import BezierQuadricCurve
 from .quadric_curves import QuadricIntersectionCurve
 from .errors import GeometryError
+from .line_ranges import LineRange
 from .exact_predicates import exact_vector
 from .nurbs import NurbsSurface
 from .material_arrangement import (ArrangementPath, ArrangementPoint, _beside, _chord_bound, _clear_of, _clip, _closest,
@@ -593,11 +594,10 @@ def with_an_end_near_a_side(laid):
         faces.setdefault(item[2], []).append(number)
     for numbers in faces.values():
         sides = [path.curve for loop in laid[numbers[0]][3].boundaries for path in loop]
-        # A side that is no line is clear of what is off all boxes of its pieces, or off its ellipse. Not a number for a line without
-        # length: that one counts as near.
+        # A side that is no line is clear of what is off its box, or off its chords by more than it can be itself. Not a number for a
+        # line without length: that one counts as near.
         curved = [number for number, side in enumerate(sides) if type(side) is not LinePath]
-        boxes = [np.array([piece.bounds() for piece in _pieces(sides[number])], dtype=float) for number in curved]
-        ellipses = [_around_ellipse(sides[number]) if type(sides[number]) is EllipticArc else None for number in curved]
+        boxes = np.array([sides[number].bounds() for number in curved], dtype=float).reshape(-1, 2, 3)
         lines = np.array([(*side.start, *side.end) if type(side) is LinePath else (np.nan,)*6 for side in sides], dtype=float).reshape(-1, 2, 3)
         ways, room = lines[:, 1]-lines[:, 0], max(1, 100_000//max(1, len(sides)))
         sizes, scales = (ways**2).sum(axis=1), np.abs(lines).sum(axis=(1, 2))
@@ -613,29 +613,38 @@ def with_an_end_near_a_side(laid):
                 off = ends-lines[:, 0]
                 off -= np.clip((off*ways).sum(axis=3)/sizes, 0., 1.)[..., None]*ways
                 clear = (off**2).sum(axis=3) > (wide+1e-12*scales)**2
-            for number, box, ellipse in zip(curved, boxes, ellipses):
-                near = wide+1e-12*np.abs(box).sum(axis=(1, 2)).max()
-                clear[:, :, number] = ((ends < box[:, 0]-near[..., None]) | (ends > box[:, 1]+near[..., None])).any(axis=3).all(axis=2)
-                if ellipse is not None:
-                    centre, back, least = ellipse
-                    clear[:, :, number] |= abs(np.linalg.norm((ends[:, :, 0]-centre) @ back, axis=2)-1.)*least > near[:, :, 0]
+            wide = wide+1e-12*np.abs(boxes).sum(axis=(1, 2))
+            clear[:, :, curved] = ((ends < boxes[:, 0]-wide[..., None]) | (ends > boxes[:, 1]+wide[..., None])).any(axis=3)
+            for place, number in enumerate(curved):
+                near = np.nonzero(~clear[:, :, number])
+                if len(near[0]) and type(sides[number]) in (BezierPath, EllipticArc, LineRange):
+                    clear[(*near, number)] = _off_chords(ends[:, :, 0][near], sides[number]) > wide[(*near, place)]
             kept += [number for number, all_clear in zip(some, clear.all(axis=(1, 2))) if not all_clear]
     return [laid[number] for number in sorted(kept)]
 
 
-def _pieces(curve):
-    """A Bezier curve in eight pieces, whose boxes lie closer around it; another curve as it is."""
-    pieces = [curve]
-    for _ in range(3 if type(curve) is BezierPath else 0):
-        pieces = [half for piece in pieces for half in piece._split(.5)]
-    return pieces
+def _off_chords(places, curve):
+    """How far places are at least from a spline, an elliptic arc or a line range: from its chords, less what it can be off them."""
+    if type(curve) is BezierPath:
+        # A piece of a Bezier curve is in the hull of its controls.
+        pieces = [curve]
+        for _ in range(5):
+            pieces = [half for piece in pieces for half in piece._split(.5)]
+        controls = np.array([piece.controls for piece in pieces], dtype=float)
+        starts, stops = controls[:, 0], controls[:, -1]
+        away = _off_segments(controls, starts[:, None], stops[:, None]).max()
+    else:
+        count = 64 if type(curve) is EllipticArc else 1
+        points = np.asarray(curve.evaluate(np.linspace(0., 1., count+1)), dtype=float)
+        starts, stops = points[:-1], points[1:]
+        away = 0. if count == 1 else (curve.sweep_angle/count)**2/8.*(np.linalg.norm(curve.u_vector)+np.linalg.norm(curve.v_vector))
+    return np.concatenate([_off_segments(places[low:low+1000, None], starts, stops).min(axis=1) for low in range(0, len(places), 1000)])-away
 
 
-def _around_ellipse(curve):
-    """The centre of an ellipse, the matrix that makes it the unit circle, and its least half axis: a point that this puts
-    ``off`` that circle is ``off`` times that half axis from the ellipse, at least."""
-    axes = np.column_stack((curve.u_vector, curve.v_vector)).astype(float)
-    return np.asarray(curve.center, dtype=float), np.linalg.pinv(axes).T, float(np.linalg.svd(axes, compute_uv=False)[-1])
+def _off_segments(places, starts, stops):
+    ways, off = stops-starts, places-starts
+    sizes = (ways**2).sum(axis=-1)
+    return np.linalg.norm(off-np.clip((off*ways).sum(axis=-1)/np.where(sizes > 0., sizes, 1.), 0., 1.)[..., None]*ways, axis=-1)
 
 
 def member_runs(on_outline, traces):

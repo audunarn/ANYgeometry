@@ -401,6 +401,19 @@ def test_a_wall_that_is_larger_than_what_is_stored_of_it(ranges, monkeypatch):
     assert CurvedPlate(model, face).nearest(points)[1] == pytest.approx([7e-4, 7e-4, 0], abs=1e-8)
 
 
+def test_a_line_beside_the_plane_needs_no_measurement(monkeypatch):
+    """A stiffener 0.4 mm above a deck cannot come onto it, whatever openings the deck has."""
+    model = GeometryModel()
+    plate = flat_plate(model, model.add_plate(model.add_points([(0, 0, 0), (8, 0, 0), (8, 5, 0), (0, 5, 0)])))
+    asked, real = [], type(plate).nearest
+    monkeypatch.setattr(type(plate), "nearest", lambda self, points: asked.append(1) or real(self, points))
+    for way in (1, -1):
+        assert plate.first_contact((1, 1, way * 4e-4), (7, 1, way * 4e-4)) is None and plate.first_contact((1, 1, way * 4e-4), (7, 1, way)) is None
+    assert not asked
+    assert plate.first_contact((1, 1, 4e-4), (7, 1, -4e-4)) == pytest.approx(3) and plate.first_contact((1, 1, 0), (7, 1, 1)) == 0
+    assert plate.first_contact((1, 1, .9 * plate.tolerance), (7, 1, 1)) == 0
+
+
 def test_other_openings_are_not_measured(monkeypatch):
     """Of 40 oval openings only the four quarters of the near one are; the answers are the same as with it alone."""
     import anygeometry.flat_plates as module
