@@ -4,6 +4,19 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Fixed (wrong answer, missed joint):** short joints along an arc. A plate that dips a little past the end of a cylinder or cone wall, or whose
+  side pokes a little through it, touches it along a short arc, and a member or a seam can end close to another cut. `apply_intersections` could
+  leave wall and plate without a common edge there, or the wall loose from its neighbour on the rim, without a message (seen from 0.1 to 142 mm on
+  walls of about a metre). Three causes: the end of a short arc was found twice, as the end and as a station beside it, and was taken for a
+  crossing; a short circular joint was compared through the circle of three rounded points, which is another circle, and was stored twice; the same
+  for a short piece of a divided rim. **Changed result:** these contacts are joined, also many that were refused with `arrangement contains an
+  unresolved bridge`. A new joint so short that three points do not give its circle is stored as an `EllipticArc` instead of an `Arc`. The same for a plate that
+  passes inside the rim of a hole closer than the tolerance: between the two points where its joint meets the rim it now uses the edge of the
+  rim (it had an edge of its own there, 3 to 90 micrometres long). **Refused:**
+  a contact that would still be left out of a face, which was returned undivided or with a hole beside the joint: `arrangement contains an
+  unresolved bridge`, `a cell beside a joint is too small for the tolerances of this face` (joints of a millimetre on a face of kilometres, or in
+  a model in millimetres on a face of metres) or `a joint did not become one edge of both of its faces`
+  (also where a joint stops and goes on, and its two faces hold different edges on the place between).
 - **Fixed (error):** a flat plate against a cylinder, where the distance to the curve could not be bounded next to a fold, ended in a
   `TypeError` (`multiple values for argument 'reason'`). It is now the refusal that was meant, `unproved_evaluation`, with
   `cause: fold_distance_unproved` in its details.

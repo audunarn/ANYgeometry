@@ -1145,13 +1145,20 @@ def _point_parameters_main(curve, point, *, tolerance=1e-10):
     Inverting a regularized branch at its transition can amplify an angular
     rounding error. The immutable endpoint definition is an independent exact
     candidate and must not be lost (or misclassified as an interior station).
+    A root is that endpoint when the whole piece of the curve between them fits
+    in the tolerance, as in planar_stations and in the merge of split parameters:
+    the parameter error of a root grows as 1/length on a short curve.
     """
     point=np.asarray(point,dtype=float)
-    endpoints=tuple(t for t in (0.,1.) if np.linalg.norm(curve.evaluate(t)-point)<=tolerance)
-    roots=_point_parameters(curve,point,tolerance=tolerance)
-    values=[]
-    for parameter in (*endpoints,*roots):
-        snapped=next((t for t in endpoints if abs(parameter-t)<=128*np.finfo(float).eps),parameter)
+    values=[t for t in (0.,1.) if np.linalg.norm(curve.evaluate(t)-point)<=tolerance]
+    endpoints=tuple(values)
+    def reaches(t,parameter):
+        low,high=curve.bounds(min(t,parameter),max(t,parameter))
+        return np.linalg.norm(high-low)<=tolerance
+    for parameter in _point_parameters(curve,point,tolerance=tolerance):
+        snapped=next((t for t in endpoints if abs(parameter-t)<=128*np.finfo(float).eps),None)
+        if snapped is None:
+            snapped=next((t for t in endpoints if reaches(t,parameter)),parameter)
         if snapped not in values:
             values.append(snapped)
     return tuple(values)

@@ -659,10 +659,13 @@ def test_no_line_runs_through_a_notch(offset):
     _cone(model, 2., 1., 1., move=lambda p: shift + turn @ p, turn=lambda d: turn @ d)
     _radial(model, .7, [(.05, .1), (4., .1), (4., .31), (.8, .31), (.8, .37), (4., .37), (4., .9), (.05, .9)], offset,
             move=lambda p: shift + turn @ p)
+    if offset >= 1e-6:                                           # the ordinary route draws the line through the notch, where
+        with pytest.raises(GeometryError, match="unresolved bridge|too small"):       # the plate has no cell beside it
+            _plan(model)
+        return
     curves = _shared(_plan(model))
     z = [float((turn.T @ (np.asarray(c.evaluate(t)) - shift))[2]) for c in curves for t in (0., 1.)]
-    if offset < 1e-6:                                            # above that the ordinary route has an answer, right or wrong
-        assert sorted(z) == pytest.approx([.1, .31, .37, .9], abs=2e-9)
+    assert sorted(z) == pytest.approx([.1, .31, .37, .9], abs=2e-9)
 
 
 @pytest.mark.parametrize("fold", [0., 1e-9, .4, math.pi / 2, 2.5])
