@@ -10,8 +10,8 @@ from anygeometry.exact_curves import EllipticArc
 from anygeometry.extrusions import EllipseDirectrix
 from anygeometry.flat_plates import CurvedPlate, flat_plate
 from anygeometry.line_ranges import LineRange
-from anygeometry.nurbs import NurbsCurve
-from anygeometry.surfaces import Cone, CoonsSurface, Cylinder, ExtrudedSurface
+from anygeometry.nurbs import NurbsCurve, NurbsSurface
+from anygeometry.surfaces import Cone, CoonsSurface, Cylinder, ExtrudedSurface, RuledSurface
 
 
 def frame(seed):
@@ -125,8 +125,11 @@ def test_other_curves_are_measured_as_they_are(seed):
                 inside, outside = plate.nearest([place(*(point - gap * off)), place(*(point + gap * off))])[1]
                 assert inside < 1e-9 and outside == pytest.approx(gap, abs=1e-9)
     with pytest.raises(GeometryError, match="straight sides"):
-        plate.first_contact(place(0, 0, 1), place(0, 0, -1))
-    assert not plate.exact
+        plate.first_contact(place(1.5, 1, 1), place(1.5, 1, -1))
+    # A line that is not near the curves is decided: above the plate, through it elsewhere, along a straight side.
+    assert not plate.decides(place(1.5, 1, 1), place(1.5, 1, -1)) and plate.decides(place(1.5, 1, 4e-4), place(1.5, 1, 1))
+    assert plate.first_contact(place(1.5, 1, 4e-4), place(1.5, 1, 1)) is None
+    assert plate.first_contact(place(2.2, 1, 1), place(2.2, 1, -1)) == pytest.approx(1, abs=1e-12)
 
 
 def polygon_distance(ring, point):
@@ -230,8 +233,8 @@ def test_only_what_a_side_or_a_whole_range_does_not_decide_is_projected(kind, mo
     assert CurvedPlate(model, face).nearest([place(.5, 1, gap), place(1.6 + gap, 1), place(-gap, 1)])[1] == pytest.approx(
         [gap * (1 if kind == "cylinder" else .8), *[2 * math.sin(gap / 2) * (1.5 if kind == "cylinder" else 1.75)] * 2], abs=1e-9)
     assert CurvedPlate(other, stepped).nearest([place(1 + gap, 1)])[1][0] > 3e-4
-    with pytest.raises(TypeError):
-        CurvedPlate(other, stepped).nearest([place(.8, 2)])                                    # beside the step
+    assert CurvedPlate(other, stepped).nearest([place(.8, 2)])[1] == pytest.approx(                    # beside the step
+        [2 * math.sin(.15) * (1.5 if kind == "cylinder" else 2.5)], rel=.02)
 
 
 def test_a_curved_plate_with_an_opening():
@@ -293,11 +296,106 @@ def test_an_extruded_wall_is_measured_square_to_it(vector, other, first, sweep, 
 
 
 @pytest.mark.parametrize("vector, other, first, sweep, point, distance", [
-    ((6, 0, 3), 5, -.5, 1, (10.99873167, 0, 3.00003666), 6e-4), ((0, 9, 3), 5, -.5, 1, (4.38898262, 6.60246724, 3.00006463), 7e-4)])
-def test_small_gaps_to_a_slanted_wall(vector, other, first, sweep, point, distance, monkeypatch):
+    ((6, 0, 3), 5, -.5, 1, (10.99873167, 0, 3.00003666), 6e-4), ((0, 9, 3), 5, -.5, 1, (4.38898262, 6.60246724, 3.00006463), 7e-4),
+    ((0, 0, 3), 2, 0, math.pi / 2, (5 * math.cos(1.1) + 7.5e-4 * 2 * math.cos(1.1) / math.hypot(5 * math.sin(1.1), 2 * math.cos(1.1)),
+                                    2 * math.sin(1.1) + 7.5e-4 * 5 * math.sin(1.1) / math.hypot(5 * math.sin(1.1), 2 * math.cos(1.1)), 1.5), 7.5e-4)])
+def test_small_gaps_to_slanted_and_oval_walls(vector, other, first, sweep, point, distance, monkeypatch):
     model, face, _place = wall(vector, other, first, sweep)
     monkeypatch.setattr(GeometryModel, "project_to_face_many", None)
     assert CurvedPlate(model, face).nearest([point])[1] == pytest.approx(distance, abs=2e-8)
+
+
+def opening(model, face, place, middle, size, count=32):
+    """Cuts a round opening from splines out of a face: ``place`` gives points for two coordinates of the surface."""
+    round_ = lambda t: np.array(place(middle[0] + size[0] * math.cos(t), middle[1] + size[1] * math.sin(t)))
+    slope = lambda t: (round_(t + 1e-5) - round_(t - 1e-5)) / 2e-5 * (math.tau / count) / 3
+    turns = [k * math.tau / count for k in range(count)]
+    ring = [model.add_point(*round_(t)) for t in turns]
+    edges = [model.add_spline(ring[k], [model.add_point(*(round_(t) + slope(t))), model.add_point(*(round_(t + math.tau / count) - slope(t + math.tau / count)))],
+                              ring[(k + 1) % count]) for k, t in enumerate(turns)]
+    model._put_entity("face", replace(model.faces[face], holes=(*model.faces[face].holes, tuple(OrientedEdge(edge, True) for edge in edges))))
+
+
+def tank(kind, first=0.0, sweep=math.tau):
+    """A wall 10 high, or one that goes round, with two rims; ``add_face`` makes none like that, the distances take it."""
+    model, half = GeometryModel(), {"oval": 2.0}.get(kind, 5.0)
+    radius = lambda up: 5 + .1 * up if kind == "cone" else 5.0
+    place = lambda t, up: (radius(up) * math.cos(t), radius(up) * half / 5 * math.sin(t), up)
+    turns = [first + sweep * k / 4 for k in range(5)]
+    low, high = ([model.add_point(*place(t, up)) for t in (turns[:4] if sweep == math.tau else turns)] for up in (0, 10))
+    ring = lambda points, up: [model.add_curve(points[k], points[(k + 1) % len(points)], EllipticArc(
+        (0.0, 0.0, float(up)), (radius(up), 0.0, 0.0), (0.0, radius(up) * half / 5, 0.0), turns[k], sweep / 4)) for k in range(4)]
+    under, over = [OrientedEdge(e, True) for e in ring(low, 0)], [OrientedEdge(e, False) for e in ring(high, 10)[::-1]]
+    start = (math.cos(low_turn := min(first, first + sweep) - .2), math.sin(low_turn), 0) if sweep != math.tau else (1, 0, 0)
+    surface = {"cylinder": lambda: Cylinder((0, 0, 0), (0, 0, 1), start, 5.0, 10.0), "cone": lambda: Cone((0, 0, 0), (0, 0, 1), start, 5.0, 6.0, 10.0),
+               "oval": lambda: ExtrudedSurface(EllipseDirectrix((0, 0, 0), (5, 0, 0), (0, 2, 0), first, sweep), (0, 0, 10))}[kind]()
+    if sweep != math.tau:
+        ends = OrientedEdge(model.add_line(low[-1], high[-1]), True), OrientedEdge(model.add_line(low[0], high[0]), False)
+        return model, model.add_face_from_loop([*under, ends[0], *over, ends[1]], surface=surface), place
+    away = model.add_points([(50, 0, 0), (51, 0, 0), (51, 1, 0), (50, 1, 0)])
+    face = model.add_face([model.add_line(a, b) for a, b in zip(away, away[1:] + away[:1])])                     # to be put in its place
+    model._put_entity("face", replace(model.faces[face], loop=tuple(under), holes=(tuple(over),), corners=(), surface=surface))
+    return model, face, place
+
+
+@pytest.mark.parametrize("kind", ["cylinder", "cone", "oval"])
+@pytest.mark.parametrize("first, sweep, middle", [(0, math.tau, 2.0), (0, math.tau, 0.5), (3.0, math.tau, 6.0), (-2.2, 4.4, 1.0), (2.2, -4.4, 1.0)])
+def test_a_wall_with_a_round_opening(kind, first, sweep, middle, monkeypatch):
+    """The outline is laid out flat, also where the wall goes round; nothing is projected, which would cut the opening into chords."""
+    model, face, place = tank(kind, first, sweep)
+    opening(model, face, place, (middle, 5), (.3, 1.5))
+    opening(model, face, place, (middle + .7, 5), (.2, 1))
+    monkeypatch.setattr(GeometryModel, "project_to_face_many", None)
+    ours = CurvedPlate(model, face)
+    around = lambda t, size: place(middle + size * .3 * math.cos(t), 5 + size * 1.5 * math.sin(t))
+    rim = np.array([around(t, 1) for t in np.linspace(0, math.tau, 40001)])
+    for t in np.linspace(.05, 6.2, 40):
+        inside, outside = around(t, 1 - 5e-4), around(t, 1 + 5e-4)
+        distances = ours.nearest([inside, outside])[1]
+        assert distances == pytest.approx([np.linalg.norm(rim - inside, axis=1).min(), 0], abs=2e-5) and distances[0] > 1e-4
+    random = np.random.default_rng(3)
+    turns, heights = first + sweep * random.uniform(0, 1, 40), random.uniform(0, 10, 40)
+    points = np.array([place(*item) for item in zip(turns, heights)]) * np.column_stack([1 + random.uniform(-1.2, .2, 40)] * 2 + [np.ones(40)])
+    t, up = (grid.ravel() for grid in np.meshgrid(first + sweep * np.linspace(0, 1, 1201), np.linspace(0, 10, 201)))
+    on = np.ones(len(t), dtype=bool)
+    for shift, size in ((middle, (.3, 1.5)), (middle + .7, (.2, 1))):
+        for turn in (-math.tau, 0, math.tau):
+            on &= ((t + turn - shift) / size[0]) ** 2 + ((up - 5) / size[1]) ** 2 >= 1
+    out = 5 + .1 * up[on] if kind == "cone" else 5.0
+    cloud = np.column_stack([out * np.cos(t[on]), out * (.4 if kind == "oval" else 1) * np.sin(t[on]), up[on]])
+    expected = np.array([np.linalg.norm(cloud - point, axis=1).min() for point in points])
+    found = ours.nearest(points)[1]
+    assert (found <= expected + 1e-4).all() and (found >= expected - .06).all()
+
+
+def test_the_other_side_of_an_oval_wall_with_an_opening():
+    """The nearest place of the whole wall is in the opening, the nearest of the face is across from it."""
+    model, face, place = tank("oval", -2.2, 4.4)
+    corners = [model.add_point(*place(*corner)) for corner in ((.8, 2), (2.15, 2), (2.15, 8), (.8, 8))]
+    side = lambda a, b, first, sweep, up: model.add_curve(a, b, EllipticArc((0.0, 0.0, up), (5.0, 0.0, 0.0), (0.0, 2.0, 0.0), first, sweep))
+    ring = [side(corners[0], corners[1], .8, 1.35, 2.0), model.add_line(corners[1], corners[2]), side(corners[2], corners[3], 2.15, -1.35, 8.0), model.add_line(corners[3], corners[0])]
+    model._put_entity("face", replace(model.faces[face], holes=(tuple(OrientedEdge(edge, True) for edge in ring),)))
+    nearest, distance = CurvedPlate(model, face).nearest([(0, .1, 5)])
+    assert distance == pytest.approx([2.1], abs=1e-6) and nearest[0] == pytest.approx((0, -2, 5), abs=1e-3)
+
+
+@pytest.mark.parametrize("kind", ["ruled", "nurbs"])
+def test_a_flat_plate_on_another_surface_with_a_round_opening(kind):
+    """It is measured as one on a plane: 0.75 mm inside the rim, where chords lie across the opening."""
+    model = GeometryModel()
+    face = model.add_plate(model.add_points([(0, 0, 0), (10, 0, 0), (10, 10, 0), (0, 10, 0)]))
+    rim = lambda t, r=2.0: (5 + r * math.cos(t), 5 + r * math.sin(t), 0)
+    ring = model.add_points([rim(k * math.pi / 2) for k in range(4)])
+    holes = tuple(OrientedEdge(model.add_arc(ring[k], model.add_point(*rim((k + .5) * math.pi / 2)), ring[(k + 1) % 4]), True) for k in range(4))
+    knots = (0, 0, 1, 1)
+    flat = {"ruled": {"surface": RuledSurface([(0, 0, 0), (10, 0, 0)], [(0, 10, 0), (10, 10, 0)])},
+            "nurbs": {"surface": None, "parameterization": NurbsSurface(1, 1, knots, knots, (((0, 0, 0), (0, 10, 0)), ((10, 0, 0), (10, 10, 0))))}}[kind]
+    model._put_entity("face", replace(model.faces[face], holes=(holes,), **flat))
+    assert flat_plate(model, face).nearest([rim(math.pi / 64, 2 - 7.5e-4)])[1] == pytest.approx(7.5e-4, abs=1e-12)
+    if kind == "nurbs":                                                                       # one that bulges is not flat
+        bulged = NurbsSurface(2, 1, (0, 0, 0, 1, 1, 1), knots, tuple(((x, 0, up), (x, 10, up)) for x, up in ((0, 0), (5, 1), (10, 0))))
+        model._put_entity("face", replace(model.faces[face], parameterization=bulged))
+        assert flat_plate(model, face) is None
 
 
 def test_the_tip_of_a_cone_with_one_rim_is_part_of_it():
@@ -327,7 +425,7 @@ def test_retained_lines_are_straight_sides():
     corners = [(0., 0., 0.), (10., 0., 0.), (10., 10., 0.), (0., 10., 0.)]
     ring = model.add_points(corners)
     face = model.add_face([model.add_curve(ring[k], ring[(k + 1) % 4], LineRange(corners[k], corners[(k + 1) % 4])) for k in range(4)])
-    assert flat_plate(model, face).exact and flat_plate(model, face).first_contact((-1, 5, 0), (3, 5, 0)) == pytest.approx(1, abs=1e-12)
+    assert flat_plate(model, face).decides((-1, 5, 0), (3, 5, 0)) and flat_plate(model, face).first_contact((-1, 5, 0), (3, 5, 0)) == pytest.approx(1, abs=1e-12)
 
 
 def test_an_edit_of_the_model_does_not_change_a_plate():

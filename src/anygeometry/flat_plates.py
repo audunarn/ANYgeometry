@@ -5,7 +5,7 @@ itself is measured, not a polygon in it and not the parameters of the face, so a
 notch, and the stored axes need not cover the plate. Straight sides and arcs are exact; other curves are read in
 at least ``CURVE_POINTS`` places, and in finer steps where they are nearest.
 ``GeometryModel.project_to_face_many`` takes any face, but divides arcs into chords and needs parameters; for a face that is
-not flat :class:`CurvedPlate` uses it."""
+not flat or on a cylinder, a cone or an extruded wall :class:`CurvedPlate` uses it."""
 from __future__ import annotations
 
 import math
@@ -17,7 +17,8 @@ from .arrangement_geometry import freeze_edge
 from .curves import Arc, Spline, Straight, sample_spline
 from .errors import GeometryError
 from .line_ranges import LineRange
-from .surfaces import Cone, CoonsSurface, Cylinder, ExtrudedSurface, Plane
+from .nurbs import NurbsSurface
+from .surfaces import Cone, CoonsSurface, Cylinder, ExtrudedSurface, Plane, RuledSurface
 
 __all__ = ["CURVE_POINTS", "CurvedPlate", "FlatPlate", "flat_plate"]
 
@@ -28,8 +29,9 @@ def flat_plate(model, face_id):
     """The :class:`FlatPlate` of a face as the model is now, or None where it is not flat. A later edit does not change it."""
     face = model.faces[face_id]
     sides = _sides(model, face)
-    # A surface of its own can leave the plane of its outline; one that is made from the outline, or from curves in the plane, cannot.
-    if not (face.surface is None or isinstance(face.surface, (Plane, CoonsSurface))):
+    # A surface of its own can leave the plane of its outline.
+    made_from = [_made_from(surface) for surface in (face.surface, face.parameterization)]
+    if None in made_from:
         return None
     ends, arcs, curves = [], [], []
     for start, end, frame, curve in sides:
@@ -37,8 +39,7 @@ def flat_plate(model, face_id):
         arcs.append(frame)
         curves.append(curve)
     corners = [point for pair in ends for point in pair] + [point for curve in curves if curve is not None for point in curve[1]]
-    if isinstance(face.surface, CoonsSurface) and face.surface.has_boundaries:
-        corners += [*face.surface.bottom, *face.surface.right, *face.surface.top, *face.surface.left]
+    corners += [point for points in made_from for point in points]
     corners += [frame.center + frame.radius * (math.cos(turn) * frame.e1 + math.sin(turn) * frame.e2)
                 for frame in arcs if frame is not None for turn in (frame.sweep / 3, frame.sweep * 2 / 3)]
     corners = np.array(corners)
@@ -47,6 +48,19 @@ def flat_plate(model, face_id):
     if np.abs((corners - origin) @ axes[2]).max() > model.tolerance.length:
         return None
     return FlatPlate(origin, axes, ends, arcs, model.tolerance.length, curves)
+
+
+def _made_from(surface):
+    """Points of a surface that are in one plane only if all of it is; none for one made from the outline; None if it is never flat."""
+    if surface is None or isinstance(surface, Plane) or isinstance(surface, CoonsSurface) and not surface.has_boundaries:
+        return []
+    if isinstance(surface, CoonsSurface):
+        return [*surface.bottom, *surface.right, *surface.top, *surface.left]
+    if isinstance(surface, RuledSurface):
+        return [*surface.first_boundary, *surface.second_boundary]
+    if isinstance(surface, NurbsSurface):
+        return [point for row in surface.controls for point in row]
+    return None
 
 
 def _sides(model, face):
@@ -85,89 +99,119 @@ def _stations(sample, breaks=()):
 class CurvedPlate:
     """A face on any surface: its distance as ``project_to_face_many`` gives it, but never more than that from its sides.
 
-    On a cylinder, a cone and an extruded wall the nearest place is the foot of the perpendicular or on a side. That
-    projection takes long there, and on an extruded wall it is no perpendicular. So the foot is calculated, and where the
-    range of the sides says whether it is on the face nothing is projected. What the projection refuses is refused."""
+    On a cylinder, a cone and an extruded wall the nearest place is the foot of a perpendicular or on a side. That
+    projection takes long there, divides the sides into chords, and on an extruded wall is no perpendicular. So the foot is
+    calculated, and the outline, laid out flat, says whether it is on the face. Only where the outline cannot be laid out, as
+    for a cone with one rim, the projection decides, and what it refuses is refused."""
 
     def __init__(self, model, face_id):
         self._model, self._face, face = model, face_id, model.faces[face_id]
-        self._sides, self._surface, self._range = _sides(model, face), face.surface, None
-        if isinstance(face.surface, (Cylinder, Cone)):
-            loops = [[(freeze_edge(model, use.edge), use.forward) for use in loop] for loop in (face.loop, *face.holes)]
-            # Only where the sides enclose the face: a cone with one rim goes on to its tip.
-            if (all(curve is None for *_side, curve in self._sides)
-                    and beyond_edges(face.surface, loops, model.tolerance.length, boxed=False) is None):
-                self._range = self._range_of(face, self._rings_and_rulings(face))
-        elif isinstance(face.surface, ExtrudedSurface):
+        self._sides, self._surface, self._outline, self._profile, self._around = _sides(model, face), face.surface, None, None, None
+        if not isinstance(face.surface, (Cylinder, Cone, ExtrudedSurface)):
+            return
+        if isinstance(face.surface, ExtrudedSurface):
             wall, self._way = face.surface, np.asarray(face.surface.vector, dtype=float)
             along = self._way / np.linalg.norm(self._way)
 
-            def seen(places):
+            def seen(shares):
                 """The profile as it is seen along the extrusion, where the wall is a curve."""
-                points = np.asarray(wall.directrix.point(wall.u_range[0] + np.asarray(places) * (wall.u_range[1] - wall.u_range[0])), dtype=float)
+                shares = np.asarray(shares, dtype=float)
+                points = np.asarray(wall.evaluate_many(np.column_stack([shares, 0 * shares])), dtype=float)
                 return points - (points @ along)[:, None] * along
 
-            self._profile = _stations(seen)
-            self._range = self._range_of(face, self._profiles_and_rulings(face))
+            stations, points, _sample = profile = _stations(seen)
+            size = np.linalg.norm(np.diff(points, axis=0), axis=1).sum()
+            self._sizes = np.array([size, abs(wall.v_range[1] - wall.v_range[0]) * np.linalg.norm(self._way)])
+            self._around = size if np.linalg.norm(points[0] - points[-1]) <= model.tolerance.length else None
             corners = [point for start, end, _frame, curve in self._sides for point in ((start, end) if curve is None else curve[1])]
             if np.abs(wall.local_uv_many(np.array(corners)) - .5).max() > .5 + 1.0e-9:
-                self._profile = self._range = None                 # an outline that goes past the stored wall
+                return                                             # an outline that goes past the stored wall
+            self._profile = profile
+        else:
+            self._around = math.tau * self._radius()
+        loops = [[(freeze_edge(model, use.edge), use.forward) for use in loop] for loop in (face.loop, *face.holes)]
+        # Only where the sides enclose the face: a cone with one rim goes on to its tip.
+        if beyond_edges(face.surface, loops, model.tolerance.length, boxed=False) is None:
+            self._outline = self._laid_out(loops)
 
-    def _range_of(self, face, sides):
-        """``(low, high, low, high, whole)`` of the outer sides, each with ``(from, to, from, to)``; ``whole``: the face is all of it.
-        None where a side is neither along the one nor the other parameter, or they do not close."""
-        if sides is None:
+    def _radius(self):
+        surface = self._surface
+        return surface.radius if isinstance(surface, Cylinder) else max(surface.radius_start, surface.radius_end)
+
+    def _flat(self, points):
+        """Places of the surface laid out flat: along it and around it."""
+        if isinstance(self._surface, ExtrudedSurface):
+            return (np.asarray(self._surface.local_uv_many(points), dtype=float) * self._sizes)[:, ::-1]
+        heights, angles, _feet, _distance, radii = self._chart(np.asarray(points, dtype=float))
+        if radii.min() <= self._model.tolerance.length:
+            raise ZeroDivisionError                                # the tip of a cone has no angle
+        return np.column_stack([heights, angles * self._radius()])
+
+    def _laid_out(self, loops):
+        """The sides laid out flat, as :func:`_crossings` takes them; None where one meets a tip.
+
+        The count of crossings goes along the surface, so a rim that goes round counts too."""
+        small, sides, curves, row = self._model.tolerance.length, [], [], 0
+        try:
+            for loop in loops:
+                first = at = None
+                for number, (_curve, forward) in enumerate(loop):
+                    start, end, frame, curve = self._sides[row]
+                    row += 1
+                    if curve is not None:
+                        sample = curve[2]
+                    elif frame is None:
+                        sample = lambda places, start=start, way=end - start: start + np.asarray(places)[:, None] * way
+                    else:
+                        sample = lambda places, f=frame: f.center + f.radius * (
+                            np.cos(f.sweep * np.asarray(places))[:, None] * f.e1 + np.sin(f.sweep * np.asarray(places))[:, None] * f.e2)
+                    stations = np.linspace(0.0, 1.0, 65) if curve is None else curve[0]
+                    places = self._flat(sample(stations))
+                    if self._around:
+                        places[:, 1] = np.unwrap(places[:, 1], period=self._around)
+                    enters, leaves = (0, -1) if forward else (-1, 0)
+                    if at is not None and self._around:
+                        places[:, 1] += self._around * round((at[1] - places[enters, 1]) / self._around)
+                    if first is None:
+                        first = places[enters].copy()
+                    else:
+                        places[enters] = at                        # the same corner, or a ray can pass between the two
+                    if number == len(loop) - 1:
+                        turns = round((places[leaves, 1] - first[1]) / self._around) if self._around else 0
+                        if abs(turns) > 1:
+                            return None
+                        places[leaves] = first + (0.0, turns * (self._around or 0.0))
+                    at = places[leaves].copy()
+                    if np.ptp(places, axis=0).min() <= small:
+                        sides.append((places[0], places[-1], None))
+                        continue
+
+                    def laid(shares, sample=sample, stations=stations, known=places[:, 1].copy()):
+                        found = self._flat(sample(shares))
+                        if self._around:
+                            found[:, 1] += self._around * np.round((np.interp(shares, stations, known) - found[:, 1]) / self._around)
+                        return found
+
+                    if curve is None:
+                        stations, middle, _sample = _stations(laid)
+                        middle[0], middle[-1] = places[0], places[-1]
+                        places = middle
+                    curves.append((stations, places, laid))
+        except ZeroDivisionError:
             return None
-        places, sizes = sides
-        first, second = np.array(places)[:, :2], np.array(places)[:, 2:]
-        low, high, bottom, top = first.min(), first.max(), second.min(), second.max()
-        if np.any((np.ptp(first, axis=1) > sizes[0]) & (np.ptp(second, axis=1) > sizes[1])) or abs(first[-1, 1] - first[0, 0]) > sizes[0]:
-            return None
-        # All of it, when each side runs along one of its four borders and they are met once: no step, no opening.
-        on_border = [(np.abs(first - border).max(axis=1) <= sizes[0]) | (np.abs(second - level).max(axis=1) <= sizes[1])
-                     for border, level in ((low, bottom), (high, top))]
-        whole = (not face.holes and (on_border[0] | on_border[1]).all()
-                 and abs(np.abs(np.diff(first, axis=1)).sum() - 2 * (high - low)) <= len(places) * sizes[0]
-                 and abs(np.abs(np.diff(second, axis=1)).sum() - 2 * (top - bottom)) <= len(places) * sizes[1])
-        return low, high, bottom, top, bool(whole)
+        return sides, curves
 
-    def _rings_and_rulings(self, face):
-        """Angles and heights of the outer sides of a cylinder or cone, and how near two of each are the same."""
-        axis, small, places = self._surface.axis, self._model.tolerance.length, []
-        for use, (start, end, frame, _curve) in zip(face.loop, self._sides):
-            if not use.forward:
-                start, end = end, start
-            heights, angles = self._chart(np.array([start, end]))[:2]
-            if frame is None:
-                turn = math.remainder(angles[1] - angles[0], math.tau)
-            else:
-                off = frame.center - self._surface.origin
-                if max(abs(frame.e1 @ axis), abs(frame.e2 @ axis)) > 1.0e-9 or np.linalg.norm(off - off @ axis * axis) > small:
-                    return None
-                turn = math.copysign(frame.sweep, frame.sweep * (np.cross(frame.e1, frame.e2) @ axis) * (1 if use.forward else -1))
-            angle = angles[0] if not places else places[-1][1]
-            places.append((angle, angle + turn, *heights))
-        radius = self._surface.radius if isinstance(self._surface, Cylinder) else max(self._surface.radius_start, self._surface.radius_end)
-        return places, (small / max(radius, small), small)
-
-    def _profiles_and_rulings(self, face):
-        """The same of an extruded wall: the shares of its profile and of its vector."""
-        wall, small, places = self._surface, self._model.tolerance.length, []
-        sizes = small / np.linalg.norm(np.diff(self._profile[1], axis=0), axis=1).sum(), small / np.linalg.norm(self._way)
-        if np.linalg.norm(self._profile[1][0] - self._profile[1][-1]) <= small:
-            return None                                            # it goes round: its start is its end
-        for use, (start, end, frame, curve) in zip(face.loop, self._sides):
-            points = np.array([start, end]) if curve is None else curve[1][::16]
-            if frame is not None:
-                turns = np.linspace(0.0, frame.sweep, 17)[:, None]
-                points = frame.center + frame.radius * (np.cos(turns) * frame.e1 + np.sin(turns) * frame.e2)
-            shares = np.asarray(wall.local_uv_many(points), dtype=float)
-            straight = np.ptp(shares, axis=0) <= sizes
-            if not straight.any() or np.linalg.norm(wall.evaluate_many(shares) - points, axis=1).max() > small:
-                return None
-            shares = shares[[0, -1]] if use.forward else shares[[-1, 0]]
-            places.append((*shares[:, 0], *shares[:, 1]))
-        return places, sizes
+    def _on_face(self, places):
+        """Whether places of the surface laid out flat are inside the outline."""
+        inside = np.zeros(len(places), dtype=bool)
+        for turn in (-1, 0, 1) if self._around else (0,):
+            there = places + (0.0, turn * (self._around or 0.0))
+            inside ^= _crossings(there, *self._outline)
+            for curve in self._outline[1]:
+                near = np.flatnonzero(_off_box(there, curve[1]) == 0)
+                if len(near):
+                    inside[near] ^= _on_curve(there[near], *curve, inside=True)[1]
+        return inside
 
     def _chart(self, points):
         """The heights and angles of the feet of the perpendiculars onto the cylinder or cone, the feet, and their distances."""
@@ -184,8 +228,9 @@ class CurvedPlate:
                   + radii[:, None] * (np.cos(angles)[:, None] * surface.radial_direction + np.sin(angles)[:, None] * other))
         return feet, angles, places, np.abs(out - first - slope * heights) / math.hypot(1.0, slope), radii
 
-    def _wall_feet(self, points, low, high):
-        """The nearest places of an extruded wall between two shares of its vector: feet, distances, and which are there."""
+    def _wall_feet(self, points, low, high, number=0):
+        """The nearest places of an extruded wall between two shares of its vector: feet, distances, and their shares.
+        With a ``number`` not the nearest of the whole profile but the one at its next nearest dip, and how near its chord is."""
         wall, (stations, seen, sample) = self._surface, self._profile
         size = np.linalg.norm(self._way)
         along = self._way / size
@@ -195,62 +240,100 @@ class CurvedPlate:
         # The share of the vector that is square to a point, at each place of the profile.
         shares = ((points @ along)[:, None] - profile @ along) / size / length
         fits = (np.minimum(shares[:, :-1], shares[:, 1:]) <= high) & (np.maximum(shares[:, :-1], shares[:, 1:]) >= low)
+        least = np.zeros(len(points))
+        if number:
+            apart = np.linalg.norm(_on_chords(across[:, None], seen[None, :-1], np.diff(seen, axis=0)[None]) - across[:, None], axis=2)
+            apart[~fits] = np.inf
+            wide = np.pad(apart, ((0, 0), (1, 1)), constant_values=np.inf)
+            dips = np.where((apart <= wide[:, :-2]) & (apart <= wide[:, 2:]), apart, np.inf)
+            cell = np.argsort(dips, axis=1, kind="stable")[:, min(number, dips.shape[1]) - 1]
+            least = dips[np.arange(len(points)), cell]
+            fits &= np.abs(np.arange(apart.shape[1]) - cell[:, None]) <= 1
         at = _on_curve(across, stations, seen, sample, allowed=fits)[2]
         profile = np.asarray(wall.evaluate_many(np.column_stack([at, np.zeros(len(at))])), dtype=float)
-        shares = ((points - profile) @ along) / size / length
-        feet = np.asarray(wall.evaluate_many(np.column_stack([at, shares])), dtype=float)
-        return feet, np.linalg.norm(feet - points, axis=1), (low <= shares) & (shares <= high), at
+        shares = np.column_stack([at, ((points - profile) @ along) / size / length])
+        feet = np.asarray(wall.evaluate_many(shares), dtype=float)
+        return feet, np.linalg.norm(feet - points, axis=1), shares, least
 
-    def _known(self, points):
-        """The nearest points and distances, and which of them are not decided: those are the nearest on a side."""
-        best, away = np.zeros((len(points), 3)), np.full(len(points), np.inf)
-        for start, end, frame, curve in self._sides if len(points) else ():
-            arc = None if frame is None else (frame.center, frame.radius, frame.e1, frame.e2, frame.sweep, ())
-            found = _on_side(points, start, end, arc) if curve is None else _on_curve(points, *curve)[0]
-            _take(best, away, np.arange(len(points)), found, points)
-        if not len(points) or self._range is None:
-            return best, away, np.ones(len(points), dtype=bool)
-        low, high, bottom, top, whole = self._range
-        if isinstance(self._surface, ExtrudedSurface):
-            feet, _distance, inside, at = self._wall_feet(points, bottom, top)
-            inside &= (low <= at) & (at <= high)
-        else:
+    def _take_feet(self, points, best, away, rows, number, on_face):
+        """Takes the feet on an extruded wall that are on the face: of ``number`` 0 the nearest ones, else the others that can be nearer
+        than what is known. Gives the rows without."""
+        while len(rows):
+            feet, distance, shares, least = self._wall_feet(points[rows], 0.0, 1.0, number)
+            nearer = distance < away[rows]
+            taken = np.zeros(len(rows), dtype=bool)
+            taken[nearer] = on_face(shares[nearer], feet[nearer])
+            _take(best, away, rows[taken], feet[taken], points)
+            if not number:
+                return rows[~taken]
+            rows, number = rows[(least < away[rows]) & ~taken], number + 1
+        return rows
+
+    def _known(self, points, on_face=None):
+        """The nearest points and distances, and whether they are decided: if not, those are the nearest on a side."""
+        best, away, rows = np.zeros((len(points), 3)), np.full(len(points), np.inf), np.arange(len(points))
+        if self._outline is not None:
+            on_face = lambda shares, _feet: self._on_face((shares * self._sizes)[:, ::-1])
+        wall = isinstance(self._surface, ExtrudedSurface) and on_face is not None
+        # A foot that is on the face is the nearest place; only for the other points the sides are measured.
+        if wall:
+            rows = self._take_feet(points, best, away, rows, 0, on_face)
+        elif self._outline is not None and len(points):
             heights, angles, feet, _distance, radii = self._chart(points)
-            inside = (bottom <= heights) & (heights <= top) & ((angles - low) % math.tau <= high - low) & (radii > 0)
-        if whole:
-            _take(best, away, np.flatnonzero(inside), feet[inside], points)
-        return best, away, inside & (not whole)
+            taken = radii > 0
+            taken[taken] = self._on_face(np.column_stack([heights, angles * self._radius()])[taken])
+            _take(best, away, rows[taken], feet[taken], points)
+            rows = rows[~taken]
+        for start, end, frame, curve in self._sides if len(rows) else ():
+            if curve is None:
+                arc = None if frame is None else (frame.center, frame.radius, frame.e1, frame.e2, frame.sweep, ())
+                _take(best, away, rows, _on_side(points[rows], start, end, arc), points)
+        _take_curves(best, away, rows, [curve for *_side, curve in self._sides if curve is not None], points)
+        if wall:
+            self._take_feet(points, best, away, rows, 1, on_face)
+        return best, away, wall or self._outline is not None or not len(points)
 
     def at_least(self, points):
         """Distances that points have at least, at once; zero where nothing is known."""
         points, surface = np.asarray(points, dtype=float).reshape(-1, 3), self._surface
+        if self._outline is not None:
+            return self._known(points)[1]
         if isinstance(surface, Plane):
             return np.abs((points - surface.origin) @ surface.normal)
-        if isinstance(surface, ExtrudedSurface) and self._profile is None:
-            return np.zeros(len(points))
-        if isinstance(surface, ExtrudedSurface) and not (self._range and self._range[4]):
+        if self._profile is not None:
             return self._wall_feet(points, -np.inf, np.inf)[1]
-        if not isinstance(surface, (Cylinder, Cone, ExtrudedSurface)):
-            return np.zeros(len(points))
-        _best, away, open_ = self._known(points)
-        return np.where(open_, self._chart(points)[3], away) if open_.any() else away
+        return self._chart(points)[3] if isinstance(surface, (Cylinder, Cone)) else np.zeros(len(points))
 
     def nearest(self, points):
         """The nearest points of the face to ``points``, and the distances."""
         points = np.asarray(points, dtype=float).reshape(-1, 3)
         if not np.isfinite(points).all():
             raise GeometryError("the points must be finite")
-        best, away, open_ = self._known(points)
-        rest = np.flatnonzero(open_)
-        if len(rest) and isinstance(self._surface, ExtrudedSurface) and self._profile is not None:
-            feet, distance, inside, _at = self._wall_feet(points, 0.0, 1.0)
-            rest = np.flatnonzero(inside & (distance < away))
-            if len(rest):                                          # a foot counts where it is on the face
-                on_face = self._model.project_to_face_many(self._face, feet[rest])[2] <= self._model.tolerance.length
-                _take(best, away, rest[on_face], feet[rest[on_face]], points)
-        elif len(rest):
-            _take(best, away, rest, self._model.project_to_face_many(self._face, points[rest])[0], points)
+        best, away, decided = self._known(points, None if self._profile is None else lambda _shares, feet: (
+            self._model.project_to_face_many(self._face, feet)[2] <= self._model.tolerance.length if len(feet) else []))
+        if not decided:                                            # on an extruded wall a foot counts where the projection leaves it
+            _take(best, away, np.arange(len(points)), self._model.project_to_face_many(self._face, points)[0], points)
         return best, away
+
+
+def _crossings(places, sides, curves):
+    """Whether places in the plane are inside sides that are lines or arcs, and the chords of other ones."""
+    x, y = places.T
+    inside = np.zeros(len(places), dtype=bool)
+    for a, b, arc in sides:
+        if arc is None:
+            crosses = (a[1] > y) != (b[1] > y)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                at = a[0] + (y - a[1]) * (b[0] - a[0]) / (b[1] - a[1])
+            inside ^= crosses & (x < at)
+            continue
+        center, radius, _e1, _e2, _sweep, pieces = arc
+        half = np.sqrt(np.maximum(radius ** 2 - (y - center[1]) ** 2, 0.0))
+        for low, high, side in pieces:
+            inside ^= ((low > y) != (high > y)) & (x < center[0] + side * half)
+    for _stations, points, _sample in curves:
+        inside ^= _crossed(places[:, None], points[:-1], points[1:]).sum(axis=1) % 2 == 1
+    return inside
 
 
 def _take(best, away, rows, found, points):
@@ -258,6 +341,21 @@ def _take(best, away, rows, found, points):
     distance = np.linalg.norm(found - points[rows], axis=1)
     nearer = distance < away[rows]
     best[rows[nearer]], away[rows[nearer]] = found[nearer], distance[nearer]
+
+
+def _off_box(points, places):
+    """How far points are at least from a curve through ``places``, by the box around them and a step."""
+    step = np.linalg.norm(np.diff(places, axis=0), axis=1).max()
+    return np.linalg.norm(np.maximum(0.0, np.maximum(places.min(axis=0) - step - points, points - places.max(axis=0) - step)), axis=1)
+
+
+def _take_curves(best, away, rows, curves, points):
+    """:func:`_take` for the nearest places of curves, the near ones first; one that is further off is not measured."""
+    off = [_off_box(points[rows], curve[1]) for curve in curves] if len(rows) else []
+    for number in sorted(range(len(off)), key=lambda number: off[number].min()):
+        near = rows[off[number] < away[rows]]
+        if len(near):
+            _take(best, away, near, _on_curve(points[near], *curves[number])[0], points)
 
 
 def _on_curve(places, stations, points, sample, inside=False, allowed=None):
@@ -354,28 +452,17 @@ class FlatPlate:
     def _flat(self, point):
         return (np.asarray(point, dtype=float) - self.origin) @ self.axes[:2].T
 
-    def _inside(self, places):
-        x, y = places.T
-        inside = np.zeros(len(places), dtype=bool)
-        for a, b, arc in self._sides:
-            if arc is None:
-                crosses = (a[1] > y) != (b[1] > y)
-                with np.errstate(divide="ignore", invalid="ignore"):
-                    at = a[0] + (y - a[1]) * (b[0] - a[0]) / (b[1] - a[1])
-                inside ^= crosses & (x < at)
-                continue
-            center, radius, _e1, _e2, _sweep, pieces = arc
-            half = np.sqrt(np.maximum(radius ** 2 - (y - center[1]) ** 2, 0.0))
-            for low, high, side in pieces:
-                inside ^= ((low > y) != (high > y)) & (x < center[0] + side * half)
-        for _stations, points, _sample in self._curves:
-            inside ^= _crossed(places[:, None], points[:-1], points[1:]).sum(axis=1) % 2 == 1
-        return inside
-
-    @property
-    def exact(self):
-        """Whether all sides are straight or arcs."""
-        return not self._curves
+    def decides(self, start, end):
+        """Whether :meth:`first_contact` can tell for a line: only straight sides and arcs are where it is near the plate."""
+        heights = np.array([(np.asarray(point, dtype=float) - self.origin) @ self.axes[2] for point in (start, end)])
+        a, b = self._flat(start), self._flat(end)
+        if not self._curves or np.abs(heights).min() > self.tolerance and heights.prod() > 0:
+            return True
+        if abs(heights[1] - heights[0]) > self.tolerance:          # only the part of it that is so near the plane
+            low, high = np.clip(np.sort((np.array([-1.0, 1.0]) * self.tolerance - heights[0]) / (heights[1] - heights[0])), 0.0, 1.0)
+            a, b = a + low * (b - a), a + high * (b - a)
+        return all(np.linalg.norm(_on_chords(points, a, (b - a)[None]) - points, axis=1).min()
+                   > 4.0 * np.linalg.norm(np.diff(points, axis=0), axis=1).max() for _stations, points, _sample in self._curves)
 
     def nearest(self, points):
         """The nearest points of the plate to ``points``, and the distances."""
@@ -384,24 +471,23 @@ class FlatPlate:
             raise GeometryError("the points must be finite")
         relative = points - self.origin
         places, heights = relative @ self.axes[:2].T, relative @ self.axes[2]
-        inside, on_curves = self._inside(places), []
+        inside = _crossings(places, self._sides, self._curves)
         for curve in self._curves if len(places) else ():
-            found, between, _at = _on_curve(places, *curve, inside=True)
-            on_curves.append(found)
-            inside ^= between
+            near = np.flatnonzero(_off_box(places, curve[1]) == 0)
+            if len(near):
+                inside[near] ^= _on_curve(places[near], *curve, inside=True)[1]
         best, away = places.copy(), np.where(inside, 0.0, np.inf)
         rest = np.flatnonzero(~inside)
-        for found in (*(_on_side(places[rest], *side) for side in self._sides if len(rest)), *(found[rest] for found in on_curves)):
-            distance = np.linalg.norm(found - places[rest], axis=1)
-            nearer = distance < away[rest]
-            best[rest[nearer]], away[rest[nearer]] = found[nearer], distance[nearer]
+        for side in self._sides if len(rest) else ():
+            _take(best, away, rest, _on_side(places[rest], *side), places)
+        _take_curves(best, away, rest, self._curves, places)
         return self.origin + best @ self.axes[:2], np.hypot(heights, away)
 
     def first_contact(self, start, end):
         """The length along the line from ``start`` to ``end`` at which it first is on the plate, within the length
-        tolerance of the model; or None. For a plate with straight sides and arcs only."""
-        if self._curves:
-            raise GeometryError("the first contact needs straight sides and arcs")
+        tolerance of the model; or None. Only where the line :meth:`decides`."""
+        if not self.decides(start, end):
+            raise GeometryError("the first contact needs straight sides and arcs near the line")
         start, end = np.asarray(start, dtype=float), np.asarray(end, dtype=float)
         length = float(np.linalg.norm(end - start))
         if not length:
