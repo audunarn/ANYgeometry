@@ -242,8 +242,8 @@ class Proof:
         In a box around the station the two pieces meet in one graph. The certificate has the other three coordinates strictly inside
         the box for every value of the free one, so the graph leaves the box at the two ends of the free interval only. A way along it
         from the station is the curve, where the curve has a segment in that piece. The curve then stays the graph up to the end of the
-        box: no end of the curve is in the box, and it does not leave the piece. For the box passes a knot line only if the station is on
-        it, and then that coordinate is strictly monotone. Every other way leaves a chart, or the piece, at the station: a coordinate
+        box: no other end of the curve is in the box, and it does not leave the piece. For the box passes a knot line only if the box of
+        the station touches it, and then that coordinate is strictly monotone. Every other way leaves a chart, or the piece, at the station: a coordinate
         that is at an edge there is strictly monotone."""
         from .nurbs_surface_intersection._certificate import _Pair, certify_prepared
         from .nurbs_surface_intersection._intervals import Interval
@@ -251,6 +251,8 @@ class Proof:
         graphs, station = self.graphs, self.stations[j]
         ends = [self._in_charts(self.stations[end]) for end in (0, self.count) if end != j]
         lines = (*graphs.first.spans, *graphs.second.spans)
+        if any((line[0][0], line[-1][1]) != tuple(map(Fraction, bounds)) for line, bounds in zip(lines, self.ranges)):
+            return []                                                   # an edge of a chart inside a polynomial piece
         beside = {way: (i, tuple(line.index(knots) for line, knots in zip(lines, graphs.knots[i])))
                   for way, i in ((1, j), (-1, j - 1)) if 0 <= i < self.count}
         choices = [[k for k, (a, b) in enumerate(line) if a <= low and high <= b] for line, (low, high) in zip(lines, station)]
