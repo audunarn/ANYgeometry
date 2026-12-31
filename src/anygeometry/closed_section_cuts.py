@@ -865,7 +865,9 @@ class RingCuts:
         for plate in plates:
             for item in (model.attachments[identifier] for identifier in model._target_attachments.get(("face", plate), ())):
                 self.places[item.id] = tuple(map(float, model.face_point(plate, *(value.start for value in item.target_parameters))))
-        self.sources = {identifier: _source_point(model, model.attachments[identifier]) for identifier in self.places}
+        #: What every such joint fastens, where that is, and the tolerance it states.
+        self.sources = {identifier: (_source_point(model, item), item.tolerance_used)
+                        for identifier, item in ((identifier, model.attachments[identifier]) for identifier in self.places)}
 
     # what the general planner asks ------------------------------------------------------------------------
 
@@ -1044,6 +1046,7 @@ class _Application:
     def __init__(self, cuts, plan):
         self.cuts, self.plan = cuts, plan
         self.edges, self.kept, self.before, self.made = {}, {}, {}, {}
+        self.joints = {}                    # an attachment that a piece of a plate has: the one of before that it comes from
         self.arrangements = {item.face_id: item for item in plan.arrangements if item.face_id in cuts.faces}
 
     def prepare(self, model):
@@ -1101,6 +1104,11 @@ class _Application:
             item = model.attachments[identifier]
             child = self.locate(model, face_id, children, item, point, check)[0]
             model._put_structural("attachment", replace(item, **self.station(model, child, item, point)))
+            self.carried(identifier, (identifier,))
+
+    def carried(self, identifier, identifiers):
+        """The joint is now these, one for each piece that holds its point."""
+        self.joints.update(dict.fromkeys(identifiers, identifier))
 
     def locate(self, model, face_id, children, item, point, check):
         """The pieces of a cut plate that hold a stored point: decided in exact numbers, with nothing moved and no tolerance.
@@ -1169,7 +1177,7 @@ class _Application:
             size = _size(point) + (_size(chart.origin, chart.u_vector, chart.v_vector) if type(chart) is Plane else 0.)
             slack = 4 * _EPS * size                                 # for the rounding of the measuring itself
             residual = item.max_residual + by + slack
-            source = _source_point(model, item)
+            source = self.cuts.sources[item.id][0]                  # a merge of vertices since is measured at the end
             if source is not None:
                 residual = max(item.max_residual, float(np.linalg.norm(np.subtract(model.face_point(child, *uv), source))) + slack)
             if by > 32 * _EPS * size or item.tolerance_used and residual > item.tolerance_used:
@@ -1226,24 +1234,22 @@ class _Application:
     def _measure_joints(self, model, check):
         """The joints on the plates, after every merge of vertices: a merge can move what a joint fastens. Then its residual is
         the distance as it is now, and more than its tolerance (for a joint that states none: than rounding) is refused."""
-        for item in sorted(model.attachments.values(), key=lambda item: item.id):
-            root = next((identifier for identifier in (item.id, *(number for kind, number in item.lineage if kind == "attachment"))
-                         if self.cuts.sources.get(identifier) is not None), None)
-            if root is None:
-                continue
-            check()
-            before, now = self.cuts.sources[root], _source_point(model, item)
+        for identifier, root in sorted(self.joints.items()):
+            item = model.attachments.get(identifier)
+            if item is None:
+                raise GeometryError(f"attachment:{identifier} on a plate with a closed cut is lost")
             face_id = item.target_id if item.target_kind is AttachmentTargetKind.FACE else item.metadata["face_sequence"][0]
+            check()
+            (before, stated), now = self.cuts.sources[root], _source_point(model, item)
+            if before is None or now is not None and tuple(map(float, now)) == tuple(map(float, before)):
+                continue
             if now is None:
                 raise GeometryError(f"an attachment on the piece face:{face_id} of a closed cut has lost its source")
-            rounding = 32 * _EPS * _size(before)
-            if np.linalg.norm(np.subtract(now, before)) <= rounding:
-                continue
             station = model.face_point(face_id, *(value.start for value in item.target_parameters))
             residual = float(np.linalg.norm(np.subtract(station, now))) + 4 * _EPS * _size(before)
-            if residual > (item.tolerance_used or rounding):
+            if residual > (stated or 32 * _EPS * _size(before)):
                 raise GeometryError(f"an attachment on the piece face:{face_id} of a closed cut is moved off it by another contact of the call")
-            model._put_structural("attachment", replace(item, max_residual=residual, tolerance_used=item.tolerance_used or residual))
+            model._put_structural("attachment", replace(item, max_residual=residual, tolerance_used=stated or residual))
 
     def _ring_turns(self, loop, side):
         """Which way round a loop runs that is a whole ring; ``None`` for another loop."""

@@ -558,6 +558,74 @@ def test_a_joint_is_measured_after_the_last_merge(target, stated, first, fits):
     assert not model.validate_topology() and not model._validate_structural()
 
 
+def _start(model, member):
+    return model.edges[model.member_edge_uses[model.members[member].edge_use_ids[0]].edge_id].start
+
+
+def _fastened(model, face, spot, vertex, residual, tolerance, **other):
+    item = model.ensure_attachment(None, AttachmentKind.VERTEX_ON_FACE, AttachmentTargetKind.FACE, face, ParameterRange(0., 0.),
+                                   tuple(ParameterRange(value, value) for value in spot), source_kind="vertex", source_id=vertex,
+                                   connection_intent=ConnectionIntent.CONNECT, max_residual=residual, tolerance_used=tolerance,
+                                   evidence=AttachmentEvidence.VERIFIED_APPROXIMATE if tolerance else AttachmentEvidence.EXACT, **other)
+    return getattr(item, "id", item)
+
+
+def _all_joints_are_as_good_as_they_say(model):
+    found = [item for item in model.attachments.values() if item.kind is AttachmentKind.VERTEX_ON_FACE]
+    for item in found:
+        station = model.face_point(item.target_id, *(part.start for part in item.target_parameters))
+        assert np.linalg.norm(np.subtract(station, model.vertex_position(item.source_id))) <= item.max_residual <= item.tolerance_used
+    return len(found)
+
+
+def test_every_copy_of_a_joint_is_measured_with_its_own_source():
+    """Review 11: a joint on the bulkhead line has a copy on each side. The copy took an older joint of its lineage for the one it
+    comes from, found the end where that one was, and kept 0.751 nm where it is 0.95 nm."""
+    model = GeometryModel()
+    dome(model)
+    floor = deck(model)
+    plate(model, *upright(-.625, -2., 6., -1., 3.))
+    first = beam(model, (-.625, -.62499999905, .6), (-1.625, -.625, -.4))
+    second = beam(model, (-.625, -.62499999925, .6), (-.625, -.62499999925, -.4))
+    older = _fastened(model, floor, (.0625, .0625), _start(model, first), .951e-9, 1e-9)
+    _fastened(model, floor, (.0625, .0625), _start(model, second), .751e-9, 1e-9, lineage=(("attachment", older),))
+    cut(model, operands(model))
+    assert _all_joints_are_as_good_as_they_say(model) == 4
+
+
+def test_a_joint_without_a_tolerance_does_not_take_a_merge_for_rounding():
+    """Review 11: the merge came before the joint was given its piece, and rounding moved its place there: 0.5 nm became its tolerance."""
+    from anygeometry.surfaces import CoonsSurface
+    model = GeometryModel()
+    dome(model)
+    floor = deck(model, high=(6.4, 5.))
+    model.set_face_parameterization(floor, CoonsSurface())
+    x, y, z = map(float, model.face_point(floor, .0625, .4))
+    beam(model, (x, y + 5e-10, z), (-.8, -1., z))
+    _fastened(model, floor, (.0625, .4), _start(model, beam(model, (x, y, z), (-.8, 5., z))), 0., 0.)
+    before = to_dict(model)
+    plan = plan_intersections(model, operands(model), policy=POLICY)
+    with pytest.raises(GeometryError, match="is moved off it by another contact of the call"):
+        apply_intersections(model, plan, policy=POLICY)
+    assert to_dict(model) == before
+
+
+def test_a_joint_on_an_edge_that_names_a_joint_of_the_deck_is_left_alone():
+    """Review 11: it was taken for one of the deck and ended the call with a KeyError."""
+    model = GeometryModel()
+    dome(model)
+    floor = deck(model)
+    pillar = beam(model, (-.625, -.625, .6), (-.625, -.625, 2.))
+    first = _fastened(model, floor, (.0625, .0625), _start(model, pillar), 0., 0.)
+    edge = model.member_edge_uses[model.members[pillar].edge_use_ids[0]].edge_id
+    model.ensure_attachment(None, AttachmentKind.VERTEX_ON_EDGE, AttachmentTargetKind.EDGE, edge, ParameterRange(0., 0.),
+                            (ParameterRange(0., 0.),), source_kind="vertex", source_id=_start(model, pillar), max_residual=0., tolerance_used=0.,
+                            connection_intent=ConnectionIntent.CONNECT, evidence=AttachmentEvidence.EXACT, lineage=(("attachment", first),))
+    cut(model, operands(model))
+    assert _all_joints_are_as_good_as_they_say(model) == 4                                              # the foot divides the deck in four there
+    assert not model.validate_topology() and not model._validate_structural()
+
+
 @pytest.mark.parametrize("target", ["sheet", "face"])
 def test_a_joint_is_measured_from_the_undivided_deck(target):
     """Review 9: coordinates of four sides are rounded another way once the bulkhead has divided a side. The joint was compared

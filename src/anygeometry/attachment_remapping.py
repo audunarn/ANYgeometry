@@ -201,9 +201,9 @@ def _projected_domain_box(domain):
                            np.max([box[1] for box in boxes], axis=0)))
 
 
-def remap_face_attachments(model,old_face,descendants,snapshots,check,*,locate=None,station=None):
+def remap_face_attachments(model,old_face,descendants,snapshots,check,*,locate=None,station=None,carried=None):
     # For a face with closed cuts, which has points only: ``locate(attachment, point)`` -> [face, ..] and ``station(model, face,
-    # attachment, point)`` -> what changes in the attachment.
+    # attachment, point)`` -> what changes in the attachment; ``carried(identifier, identifiers)`` is told what it has become.
     # Descendant material domains and their effective tolerances are fixed
     # once the geometry modifications are complete, so each descendant face
     # is analyzed once per invocation. No cache survives this call.
@@ -292,6 +292,8 @@ def remap_face_attachments(model,old_face,descendants,snapshots,check,*,locate=N
             identifier=attachment.id if index==0 else model._allocate_structural('attachment')
             model._put_structural('attachment',replace(attachment,id=identifier,**changes))
             identifiers.append(identifier)
+        if carried is not None:
+            carried(attachment.id,identifiers)
         for junction_id in sorted(model._attachment_junctions.get(attachment.id,())):
             junction=model.junctions[junction_id]
             expanded=tuple(dict.fromkeys(identifier for old in junction.attachment_ids
