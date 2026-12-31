@@ -51,6 +51,7 @@ class Work:
         self.budget_refusal = False  # a topology refusal whose EVERY entry came from such checks
         self.tight_x_cache = {}      # support_curves._tight_x results by value, per plan; only misses are charged
         self.chart_point_cache = {}  # support_curves._exact_point results by value, per plan
+        self.memory = None           # a dict shared by the pairs of one audit; what is found there is charged again
 
     def take(self) -> bool:
         self.boxes += 1
@@ -100,8 +101,11 @@ def _box_gap2(first, second) -> Fraction:
 
 
 def _offsets(box, w, x):
-    values = [_dot(w, [c - y for c, y in zip(corner, x)]) for corner in _corners(*box)]
-    return min(values), max(values)
+    low = high = 0                                              # a linear function is extreme axis by axis
+    for weight, a, b, y in zip(w, *box, x):
+        first, second = weight * (Fraction(a) - y), weight * (Fraction(b) - y)
+        low, high = low + min(first, second), high + max(first, second)
+    return low, high
 
 
 # ------------------------------------------------------------------ curve-like entities
@@ -124,15 +128,18 @@ class _Section(_Curve):
         return np.asarray(self.curve.evaluate(float(t)), dtype=float)
 
     def box(self, a, b):
-        lower, upper = self.curve.bounds(min(a, b), max(a, b))
-        return _ex(lower), _ex(upper)
+        from ._audit_memory import curve_value
+        a, b = min(a, b), max(a, b)
+        lower, upper = curve_value('box', self.curve, (a, b), lambda: tuple(map(_ex, self.curve.bounds(a, b))))
+        return lower, upper
 
     def monotone(self, a, b, w):
         from .branch_predicates import projection_monotone
         return projection_monotone(self.curve.subcurve(a, b), w)
 
     def tangent(self, t):
-        return np.asarray(self.curve.derivative(t), dtype=float)
+        from ._audit_memory import curve_value
+        return curve_value('tangent', self.curve, t, lambda: np.asarray(self.curve.derivative(t), dtype=float))
 
 
 class _Piece(_Section):
@@ -192,7 +199,8 @@ class _ChartSegment(_Curve):
                      for l, h in zip(lo, hi))
 
     def box(self, a, b):
-        lower, upper, _sigma = self.surface.patch_bounds(self.chart_box(a, b), self.net)
+        from ._audit_memory import patch_box
+        lower, upper = patch_box(self.surface, self.chart_box(a, b), self.net)
         return list(lower), list(upper)
 
     def monotone(self, a, b, w):
@@ -258,6 +266,11 @@ def _curve_of(model, edge_id):
         return _Section(model, edge_id)
     if isinstance(curve, Straight):
         return _Line(model, edge_id)
+    if type(curve).__name__ == 'LineRange':
+        # a retained part of a line: between its own exact ends, which the stored vertices round
+        line = _Line(model, edge_id)
+        line.a, line.b = list(curve.exact_point(0)), list(curve.exact_point(1))
+        return line
     if (isinstance(curve, CurveOnSurface) and curve.transform == _IDENTITY and curve.pcurve.degree == 1
             and len(curve.pcurve.controls) == 2):
         return _ChartSegment(model, edge_id)
@@ -316,7 +329,7 @@ def _joint_within(curve, a, b, at_start, x, w, limit, side, work, radius, final:
 
 
 def _within(box, x, radius2) -> bool:
-    return all(sum((c - y) ** 2 for c, y in zip(corner, x)) <= radius2 for corner in _corners(*box))
+    return sum(max((Fraction(a) - y) ** 2, (Fraction(b) - y) ** 2) for a, b, y in zip(*box, x)) <= radius2
 
 
 def _joint_curves(first, pa, second, pb, vertex, tolerance, angular, work) -> bool:
@@ -425,8 +438,9 @@ def _span_joint(first, pa, second, pb, vertex, tolerance, angular, work, memo) -
     return memo[key]
 
 
-def _curve_plane_clean(curve, plane, shared, tolerance, angular, work) -> bool:
-    """A curve entity against a plane face (the whole plane, conservative)."""
+def _curve_plane_clean(curve, plane, shared, tolerance, angular, work, beside=None) -> bool:
+    """A curve entity against a plane face (the whole plane, conservative). ``beside(piece, box)`` may clear a piece, away from
+    shared vertices, that is not clear of the plane."""
     from .section_faces import _cross, _exact
     n = _cross(_exact(plane.u_vector), _exact(plane.v_vector))
     d = _dot(n, _exact(plane.origin))
@@ -445,12 +459,14 @@ def _curve_plane_clean(curve, plane, shared, tolerance, angular, work) -> bool:
                 return False
             vertex = next((v for v in shared if curve.end_param(v) in piece), None)
             if vertex is None:
-                low, high = _offsets(curve.box(*piece), n, [Fraction(0)] * 3)
-                ok = (low - d > tol * norm_n) or (high - d < -tol * norm_n)
+                box = curve.box(*piece)
+                low, high = _offsets(box, n, [Fraction(0)] * 3)
+                ok = (low - d > tol * norm_n) or (high - d < -tol * norm_n) or beside is not None and beside(piece, box)
                 if not ok:
                     middle = curve.point(.5 * sum(piece))
                     gap = abs(float(_dot(n, _ex(middle)) - d)) / float(norm_n)
-                    if gap + 1e-6 * float(tol) + 8 * np.finfo(float).eps * float(np.max(np.abs(middle)) or 1.0) < float(tol):
+                    if gap + 1e-6 * float(tol) + 8 * np.finfo(float).eps * float(np.max(np.abs(middle)) or 1.0) < float(tol) and (
+                            beside is None or not beside((.5 * sum(piece),) * 2, curve.box(*(.5 * sum(piece),) * 2))):
                         return False                            # a proven near-contact with the plane
             else:
                 ok = _joint_plane(curve, piece, vertex, n, d, norm_n, tol, angular, work)
@@ -466,6 +482,16 @@ def _curve_plane_clean(curve, plane, shared, tolerance, angular, work) -> bool:
             del verdicts[piece]
             _halve(spans, piece)
     return False
+
+
+def _along(line, plane, tolerance) -> bool:
+    """Both ends of a line, longer than two joint balls, are within half the tolerance of the plane: only its place in the
+    plane can keep it apart from a face (``_curve_plane_clean`` cannot certify such a line)."""
+    from .section_faces import _cross, _exact
+    n, tol2 = _cross(_exact(plane.u_vector), _exact(plane.v_vector)), Fraction(float(tolerance)) ** 2
+    heights = [_dot(n, [x - y for x, y in zip(point, _exact(plane.origin))]) for point in (line.a, line.b)]
+    return (all(4 * h * h <= tol2 * _dot(n, n) for h in heights)
+            and sum((x - y) ** 2 for x, y in zip(line.a, line.b)) > (2 * JOINT_BALL) ** 2 * tol2)
 
 
 def _joint_plane(curve, piece, vertex, n, d, norm_n, tol, angular, work) -> bool:
@@ -532,10 +558,21 @@ def _box_segment_far(box, frame, tol2) -> bool:
     return total > tol2
 
 
-def _line_face_clean(line, model, face, shared, tolerance, angular, work) -> bool:
+def _within_trim(check, model, face, tolerance, work) -> bool:
+    """``check(None)`` over the chart box of a NURBS face; if that is not certified, ``check(outside)``, which may drop the chart
+    rectangles certified to hold no point of the face: the contract is about the face, not about its box."""
+    from ._trimmed_area import outside_face
+    if check(None):
+        return True
+    with _charging(work):
+        return check(lambda rect: outside_face(model, face, rect, tolerance, work))
+
+
+def _line_face_clean(line, model, face, shared, tolerance, angular, work, outside=None) -> bool:
     """A straight line against a NURBS face: face patches (exact sub-patch hulls over the face's chart box)
     separated from the line pieces, or, at a shared vertex, a joint: the line departs along ``w`` (the
     surface normal at the vertex, oriented along the line) and the patch intrudes at most the tolerance."""
+    from ._audit_memory import patch_box
     surface = face.surface
     net = surface.exact_net()
     tol = Fraction(float(tolerance))
@@ -550,7 +587,7 @@ def _line_face_clean(line, model, face, shared, tolerance, angular, work) -> boo
         rect, depth = pending.pop()
         if not work.take():
             return False
-        lower, upper, _sigma = surface.patch_bounds(rect, net)
+        lower, upper = patch_box(surface, rect, net)
         box = (list(lower), list(upper))
         joint = next((v for v, (cu, cv) in chart.items()
                       if rect[0][0] <= cu <= rect[0][1] and rect[1][0] <= cv <= rect[1][1]), None)
@@ -558,6 +595,11 @@ def _line_face_clean(line, model, face, shared, tolerance, angular, work) -> boo
             if _box_segment_far(box, _segment_frame(line.a, line.b), tol2):
                 continue
         elif _joint_line_patch(line, joint, rect, surface, chart[joint], tol, angular, work):
+            continue
+        beside = None if joint is not None else _beside_joint(line, chart, rect, surface, tol2)
+        if beside is not None and _joint_line_patch(line, beside, rect, surface, chart[beside], tol, angular, work):
+            continue
+        if outside is not None and outside(rect):
             continue
         if depth >= work.max_depth:
             return False
@@ -568,6 +610,18 @@ def _line_face_clean(line, model, face, shared, tolerance, angular, work) -> boo
             for vs in ((v0, vm), (vm, v1)):
                 pending.append(((us, vs), depth + 1))
     return True
+
+
+def _beside_joint(line, chart, rect, surface, tol2):
+    """A joint of the line within the tolerance of a point of the patch: no smaller patch can be farther than the tolerance from
+    the line, so only the joint rule can clear it. (The vertex's chart point is rounded and may lie just beside the patch.)"""
+    for vertex, point in chart.items():
+        nearest = [min(max(Fraction(x), Fraction(low)), Fraction(high)) for x, (low, high) in zip(point, rect)]
+        if any(abs(a - Fraction(x)) > Fraction(1, 2 ** 20) for a, x in zip(nearest, point)):
+            continue
+        if sum((a - b) ** 2 for a, b in zip(surface.exact_point(*nearest), _ex(line.model.vertices[vertex].position))) <= tol2:
+            return vertex
+    return None
 
 
 def _vertex_chart(model, face, vertex):
@@ -681,15 +735,20 @@ def edge_face(model, edge_id: int, face_id: int, tolerance: float, work: Work | 
                         # a section edge lying in the face's plane (not on its boundary): outside the face
                         # (B1-P5b). The face's own section edges must be other pieces of the same section
                         # path (a P1 path is simple: they meet only at shared domain ends).
+                        def same_plane():                       # a plate with edges on several paths
+                            from ._same_support_audit import edge_face_clean
+                            return True if edge_face_clean(model, edge_id, face, tolerance, work) else None
                         own = (curve.curve.plane_record, curve.curve.surface, curve.curve.path)
                         low, high = sorted(curve.curve.domain)
                         for loop in (face.loop,) + tuple(face.holes):
                             for item in loop:
                                 other = model.edges[item.edge].curve
+                                if type(other).__name__ == 'LineRange':
+                                    return same_plane()
                                 if not isinstance(other, PlaneNurbsCurve):
                                     continue
                                 if (other.plane_record, other.surface, other.path) != own:
-                                    return None
+                                    return same_plane()
                                 other_low, other_high = sorted(other.domain)
                                 if min(high, other_high) > max(low, other_low):
                                     return None
@@ -698,9 +757,19 @@ def edge_face(model, edge_id: int, face_id: int, tolerance: float, work: Work | 
                                                                  for item in loop}
                         return True if _outside_plane_face(model, face, curve.curve, tolerance, work,
                                                            shared_here) else None
-                return True if _curve_plane_clean(curve, face.surface, shared, tolerance, angular, work) else None
+                if isinstance(curve, _Line) and _along(curve, face.surface, tolerance):
+                    from ._same_support_audit import edge_face_clean
+                    return True if edge_face_clean(model, edge_id, face, tolerance, work) else None
+                if _curve_plane_clean(curve, face.surface, shared, tolerance, angular, work):
+                    return True
+                from ._same_support_audit import edge_beside_plate
+                return True if edge_beside_plate(model, curve, face, shared, tolerance, angular, work) else None
             if isinstance(face.surface, NurbsSurface) and isinstance(curve, _Line):
-                return True if _line_face_clean(curve, model, face, shared, tolerance, angular, work) else None
+                return True if _within_trim(lambda outside: _line_face_clean(
+                    curve, model, face, shared, tolerance, angular, work, outside), model, face, tolerance, work) else None
+            if isinstance(face.surface, NurbsSurface):
+                from ._same_support_audit import edge_face_clean
+                return True if edge_face_clean(model, edge_id, face, tolerance, work) else None
     except PlaneNurbsNotCertified:
         return None
     return None
@@ -708,11 +777,20 @@ def edge_face(model, edge_id: int, face_id: int, tolerance: float, work: Work | 
 
 def vertex_face(model, vertex_id: int, face_id: int, tolerance: float, work: Work | None = None):
     """A vertex against a NURBS face: certified farther than the tolerance from the face's support over
-    the face's chart box (exact sub-patch hulls), else ``None``."""
+    the face's chart box (exact sub-patch hulls), or over the part of it that the face may reach, else ``None``."""
     work = work or Work()
     face = model.faces[face_id]
     if _undecided(model, face):
         return None
+    try:
+        return True if _within_trim(lambda outside: _vertex_face_clean(
+            model, vertex_id, face, tolerance, work, outside), model, face, tolerance, work) else None
+    except PlaneNurbsNotCertified:
+        return None
+
+
+def _vertex_face_clean(model, vertex_id, face, tolerance, work, outside) -> bool:
+    from ._audit_memory import patch_box
     surface = face.surface
     point = _ex(model.vertices[vertex_id].position)
     tol2 = Fraction(float(tolerance)) ** 2
@@ -721,13 +799,13 @@ def vertex_face(model, vertex_id: int, face_id: int, tolerance: float, work: Wor
     while pending:
         rect, depth = pending.pop()
         if not work.take():
-            return None
-        lower, upper, _sigma = surface.patch_bounds(rect, net)
+            return False
+        lower, upper = patch_box(surface, rect, net)
         gap = sum(max(lo - x, x - hi, Fraction(0)) ** 2 for lo, hi, x in zip(lower, upper, point))
-        if gap > tol2:
+        if gap > tol2 or outside is not None and outside(rect):
             continue
         if depth >= work.max_depth:
-            return None
+            return False
         work.subdivisions += 1
         (u0, u1), (v0, v1) = rect
         um, vm = .5 * (u0 + u1), .5 * (v0 + v1)
@@ -760,7 +838,7 @@ def face_face(model, first_id: int, second_id: int, tolerance: float, work: Work
     monotone chart line within ``JOINT_BALL tol``, so its points within the tolerance of the plane face lie
     within the band of the shared edges (the section elsewhere being cleared by (1); near a shared corner
     the clearance's own joint stretches reach JOINT_BALL (JOINT_BALL + 1) tolerances). Without shared edges every surface patch of the NURBS face's chart
-    box must be farther than the tolerance from the plane."""
+    box must be farther than the tolerance from the plane. What this refuses may pass ``_plane_shell_apart``."""
     from .surfaces import Plane
     from .nurbs import NurbsSurface
     from .section_faces import _cross, _exact, _same_plane
@@ -783,39 +861,73 @@ def face_face(model, first_id: int, second_id: int, tolerance: float, work: Work
               and model.edges[e].curve.surface == surface and _same_plane(plane, model.edges[e].curve)]
     if len({curve.plane_record for curve in shared}) > 1:
         return None
+    arguments = model, first, second, shared, shared_vertices, tolerance, work
     try:
         with _charging(work):
             paths = _paths(shared[0].plane if shared else plane, surface)
             if paths is None:
                 return None
-            for path in paths:
-                covering = sorted(sorted(curve.domain) for curve in shared
-                                  if curve.plane_record == path.plane_record and curve.path == path.path)
-                uncovered, reach = [], 0.0
-                for low, high in covering:
-                    if low > reach:
-                        uncovered.append((reach, low))
-                    reach = max(reach, high)
-                if reach < 1.0:
-                    uncovered.append((reach, 1.0))
-                # parts of the section outside the shared edges must lie outside the plane face (B1-P5b:
-                # the plane cuts the whole support, the faces only between their trims)
-                for low, high in uncovered:
-                    if not _outside_plane_face(model, first, path.subcurve(low, high),
-                                               (JOINT_BALL + 1) * tolerance, work, shared_vertices, tolerance):
-                        return None
-            if shared:
-                n = _cross(_exact(plane.u_vector), _exact(plane.v_vector))
-                d = _dot(n, _exact(plane.origin))
-                return True if _descent_band_clean(surface, _face_chart_box(model, second), n, d, tolerance,
-                                                   work) else None
-            n = _cross(_exact(plane.u_vector), _exact(plane.v_vector))
-            d = _dot(n, _exact(plane.origin))
-            # nothing shared: certified farther than the tolerance (no patch may approach the plane)
-            return True if _surface_band_clean(surface, _face_chart_box(model, second), n, d, tolerance, work,
-                                               allow_crossing=False) else None
+            return True if _plane_shell_clean(*arguments, paths) or _plane_shell_apart(*arguments, paths) else None
     except PlaneNurbsNotCertified:
         return None
+
+
+def _uncovered(paths, shared):
+    """The parts of the section paths outside the shared edges."""
+    for path in paths:
+        covering = sorted(sorted(curve.domain) for curve in shared
+                          if curve.plane_record == path.plane_record and curve.path == path.path)
+        reach = 0.0
+        for low, high in covering:
+            if low > reach:
+                yield path.subcurve(reach, low)
+            reach = max(reach, high)
+        if reach < 1.0:
+            yield path.subcurve(reach, 1.0)
+
+
+def _plane_shell_clean(model, first, second, shared, shared_vertices, tolerance, work, paths) -> bool:
+    from .section_faces import _cross, _exact
+    plane, surface = first.surface, second.surface
+    try:
+        # parts of the section outside the shared edges must lie outside the plane face (B1-P5b:
+        # the plane cuts the whole support, the faces only between their trims)
+        for piece in _uncovered(paths, shared):
+            if not _outside_plane_face(model, first, piece, (JOINT_BALL + 1) * tolerance, work, shared_vertices, tolerance):
+                return False
+        n = _cross(_exact(plane.u_vector), _exact(plane.v_vector))
+        d = _dot(n, _exact(plane.origin))
+        if shared:
+            return _descent_band_clean(surface, _face_chart_box(model, second), n, d, tolerance, work)
+        # nothing shared: certified farther than the tolerance (no patch may approach the plane)
+        return _surface_band_clean(surface, _face_chart_box(model, second), n, d, tolerance, work, allow_crossing=False)
+    except PlaneNurbsNotCertified:
+        return False
+
+
+def _plane_shell_apart(model, first, second, shared, shared_vertices, tolerance, work, paths) -> bool:
+    """The band of ``face_face`` with its true reach, for more pairs. All in tolerances.
+
+    Let ``p`` in the NURBS face be closer than 1 to ``q`` in the plane face. ``p`` reaches the exact section at a point ``s`` within
+    ``reach`` (``_descent_band_clean``). Then ``s`` is on a shared edge; or on a part of the section that is farther than ``JOINT_BALL`` from
+    the NURBS face (``section_beyond``), which is impossible; or on a part that is outside the plane face and farther than
+    ``reach + 1`` from its edges but the shared ones; or on a part within ``JOINT_BALL - 1 - reach`` of a shared vertex or edge
+    (``section_outside``), so ``p`` and ``q`` are within ``JOINT_BALL`` of it. In the third case the straight way in the plane from ``s`` to
+    ``q``, at most ``reach + 1``, must cross the boundary, and an edge that is not shared is farther from ``s``, with the closures at its ends.
+    So it crosses a shared edge, or a closure between two of them within a tolerance of an end: within ``reach + 2`` of ``q`` and
+    ``2 reach + 2 <= JOINT_BALL`` of ``p``."""
+    from ._same_support_audit import section_beyond, section_outside
+    from .section_faces import _cross, _exact
+    n = _cross(_exact(first.surface.u_vector), _exact(first.surface.v_vector))
+    joints = {item.edge for loop in (first.loop,) + tuple(first.holes) for item in loop} & {
+        item.edge for loop in (second.loop,) + tuple(second.holes) for item in loop}
+    d, box = _dot(n, _exact(first.surface.origin)), _face_chart_box(model, second)
+    pieces = [piece for piece in _uncovered(paths, shared) if not section_beyond(model, piece, second, tolerance, work)]
+    for reach in (Fraction(3), Fraction(11, 4), Fraction(9, 4), Fraction(7, 4), Fraction(5, 4)):       # the band is easier, the corners harder first
+        if all(section_outside(model, piece, first, reach + 1, JOINT_BALL - 1 - reach, shared_vertices, joints, tolerance, work)
+               for piece in pieces):
+            return _descent_band_clean(second.surface, box, n, d, tolerance, work, reach)
+    return False
 
 
 def _outside_plane_face(model, face, piece, tolerance, work, shared_vertices=(), joint_tolerance=None) -> bool:
@@ -859,9 +971,9 @@ def _outside_plane_face(model, face, piece, tolerance, work, shared_vertices=(),
                 if not _curves_clean(curve, section, shared, tolerance, 1e-10, work):
                     return False
                 continue
-            if not isinstance(edge.curve, Straight):
-                return False
-            line = _Line(model, item.edge)
+            line = _curve_of(model, item.edge)
+            if not isinstance(line, _Line) or not isinstance(edge.curve, Straight):
+                return False                            # retained parts of lines: only the rules of ``_same_support_audit``
             shared = sorted({line.start, line.end} & {curve.start, curve.end})
             if not _curves_clean(curve, line, shared, tolerance, 1e-10, work):
                 return False
@@ -894,6 +1006,13 @@ def plane_faces(model, first_id: int, second_id: int, tolerance: float, work: Wo
         d1 = _dot(n1, _exact(first.surface.origin))
         d2 = _dot(n1, _exact(second.surface.origin))
         gap = abs(d1 - d2)
+        if gap == 0:
+            from ._same_support_audit import faces_clean
+            try:
+                with _charging(work):
+                    return True if faces_clean(model, first, second, tolerance, work) else None
+            except PlaneNurbsNotCertified:
+                return None
         return True if gap * gap > Fraction(float(tolerance)) ** 2 * _dot(n1, n1) else None
     edges = [{item.edge for loop in (face.loop,) + tuple(face.holes) for item in loop} for face in (first, second)]
     vertices = [{model.oriented_start_vertex(item) for loop in (face.loop,) + tuple(face.holes) for item in loop}
@@ -970,6 +1089,22 @@ def plane_faces(model, first_id: int, second_id: int, tolerance: float, work: Wo
     return True
 
 
+
+
+def shell_faces(model, first_id: int, second_id: int, tolerance: float, work: Work | None = None):
+    """Two faces on one NURBS surface (``_same_support_audit``); ``None``: not certified, or not such a pair."""
+    work = work or Work()
+    first, second = model.faces[first_id], model.faces[second_id]
+    if first.surface != second.surface or _undecided(model, first, second):
+        return None
+    from ._same_support_audit import faces_clean
+    try:
+        with _charging(work):
+            return True if faces_clean(model, first, second, tolerance, work) else None
+    except PlaneNurbsNotCertified:
+        return None
+
+
 def _inside_stretches(model, face, other, direction, tolerance, slack, shared_spans=()):
     """The stretches ``(s0, s1)`` (``s = direction . X``) of the planes' intersection line inside ``face``:
     the line's crossings with the face's boundary (straight edges: exact parameters; section edges:
@@ -988,8 +1123,9 @@ def _inside_stretches(model, face, other, direction, tolerance, slack, shared_sp
         ends = []                                               # per edge: where it truly starts and ends
         for item in loop:
             edge = model.edges[item.edge]
-            if isinstance(edge.curve, Straight):
-                a, b = _ex(model.vertices[edge.start].position), _ex(model.vertices[edge.end].position)
+            if isinstance(edge.curve, Straight) or type(edge.curve).__name__ == 'LineRange':
+                line = _curve_of(model, item.edge)
+                a, b = line.a, line.b
                 fa, fb = _dot(n, a) - d, _dot(n, b) - d
                 passed = [point_end(a, fa), point_end(b, fb)]
                 ends.append(passed if item.forward else passed[::-1])
@@ -1076,7 +1212,7 @@ def _cross(a, b):
     return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
 
 
-def _descent_band_clean(surface, chart_box, n, d, tolerance, work) -> bool:
+def _descent_band_clean(surface, chart_box, n, d, tolerance, work, reach=JOINT_BALL) -> bool:
     """The band certificate for a NURBS face against the plane ``n . X = d`` (P4e-3, review P4e round 1).
 
     The face's chart box is cut into knot rectangles. Each is farther than the tolerance from the plane,
@@ -1088,7 +1224,8 @@ def _descent_band_clean(surface, chart_box, n, d, tolerance, work) -> bool:
     world speed bound ``M >= |dS/ds|`` and the slope bound ``m <= |d dist / ds|`` give ``M / m <=
     JOINT_BALL`` (exact). Then every point of the face within the tolerance of the plane reaches the
     exact section along its ``s``-line within ``JOINT_BALL`` tolerances, inside that region (no descent
-    through a knot crease or out of the chart). Subdivision to the work budget; refused otherwise."""
+    through a knot crease or out of the chart). Subdivision to the work budget; refused otherwise.
+    ``reach``: a smaller number of tolerances in place of ``JOINT_BALL``."""
     from .branch_predicates import _derivative_ranges, _multiply, _patches, _range, _rect, _subtract
     zero = Fraction(0)
     g_patches = _patches(surface, tuple(n), d)
@@ -1096,7 +1233,7 @@ def _descent_band_clean(surface, chart_box, n, d, tolerance, work) -> bool:
     x_patches = [_patches(surface, tuple(Fraction(int(i == k)) for i in range(3)), zero) for k in range(3)]
     norm_n2, norm_up = _dot(n, n), _norm_up(n)
     tol = Fraction(float(tolerance))
-    j2 = Fraction(JOINT_BALL) ** 2
+    j2 = Fraction(reach) ** 2
     limits = [tuple(sorted(Fraction(v) for v in surface.u_range)), tuple(sorted(Fraction(v) for v in surface.v_range))]
 
     def chart_to_knot(axis, value):
