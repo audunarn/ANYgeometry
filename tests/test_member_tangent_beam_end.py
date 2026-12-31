@@ -132,7 +132,7 @@ def test_the_stations_are_the_exact_roots(case):
         assert 0 < c0 - c1 * c1 / (4 * c2) < Fraction(1, 10 ** 12)
 
 
-@pytest.mark.parametrize("end", [1e-3, 1.0])
+@pytest.mark.parametrize("end", [1.0])
 def test_a_beam_through_the_tangent_point_gets_one_contact_there(end):
     model, member, line, support = _case(end=end)
     roots, length = _reference_roots(line, support)
@@ -156,6 +156,7 @@ def test_short_of_the_tangent_point_and_near_misses(case, expected):
     dict(end=1e-6),  # the tangent point 1e-6 m short of an end that is itself on the column
     dict(degrees=9, end=1.0),  # through the tangent point, missing the stored column by 1e-15 m
     dict(degrees=9, mirror=True),  # no exact root, and the float station is 2e-7 m short of the end
+    dict(end=1e-3),  # through the tangent point, the float stations 1e-6 m from it
 ])
 def test_a_contact_that_cannot_be_one_exact_point_stays_refused(case):
     model, member, _, _ = _case(**case)
@@ -258,7 +259,7 @@ def test_a_contact_past_the_end_is_not_a_contact_of_the_member():
         _plan(model, member)
 
 
-def test_the_face_is_asked_about_the_exact_root():
+def test_a_contact_is_never_moved_by_more_than_the_tolerance():
     # the float finder's station lies on the face; the exact root lies 6e-9 m above its top edge
     model = GeometryModel()
     a, b = model.add_point(-3.0, 1.0, -1.0), model.add_point(0.1, 1.0, 1.0)
@@ -273,11 +274,8 @@ def test_the_face_is_asked_about_the_exact_root():
             for i, height in ((0, 0.0), (2, top))]
     model.add_face([arcs[0], model.add_line(corners[1], corners[3]), arcs[1], model.add_line(corners[2], corners[0])],
                    corners=(0, 1, 2, 3), surface=support)
-    line = LinePath((-3.0, 1.0, -1.0), (0.1, 1.0, 1.0))
-    roots, _ = _reference_roots(line, support)
-    heights = [-1 + 2 * float(root) for root in roots if 0 <= root <= 1]
-    assert heights and all(height > top + 1e-9 for height in heights)
-    assert _contact_parameters(_plan(model, member)) == []
+    with pytest.raises(R4MemberSupportRefusal):
+        _plan(model, member)
 
 
 def test_a_context_closed_during_the_float_finder_does_not_start_the_replacement():

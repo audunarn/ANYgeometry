@@ -1253,9 +1253,11 @@ def certified_cylinder_stations(curve, support, tolerance, published, check, *, 
     """``certify_cylinder_support``; a straight member's refused stations may be replaced by exact ones.
 
     Main's float finder is inaccurate where the line touches the support (a double root: two stations
-    for one contact, or one some 1e-7 of the length off).  The replacement is the exact roots rounded to
-    binary64.  It is returned only when the unchanged proof accepts it and every refused station belongs
-    to one of them, or lies within the tolerance of an end on the support; else the refusal stands.
+    for one contact).  The replacement is the exact roots rounded to binary64.  Each refused station lies
+    within the tolerance of one of them or of an end on the support, and each replacement is an exact
+    contact of the member or lies within the tolerance of a refused station: no contact is moved farther
+    than the tolerance, and only exact contacts of the member are added.  It is
+    returned only when the unchanged proof accepts it; else the refusal stands.
     ``replace`` is the caller's reading, taken before the float finder ran, that both R4 contexts were off:
     only there does the caller itself take up an end that lies on the face.  A station that only an end
     stands for is dropped only if ``takes_up(station, end)`` says the caller loses no contact by it.
@@ -1317,15 +1319,13 @@ def _line_replacement(curve, support, tolerance, published, check, takes_up):
 
 
 def _same_contacts(curve, support, tolerance, published, check):
-    """The exact contacts of the line, rounded, if every ``published`` station is accounted for.
+    """The exact contacts of the line, rounded, if they tidy ``published`` within the tolerance.
 
-    A station belongs to a replacement station when the whole line between them lies in the tolerance
-    band of the support: the replacement is the exact contact, so the face is asked about the true point.
-    An end on the support with no contact of the member on it (none at all, or one just past it) stands
-    for a station only within the tolerance
-    (there is no exact point to ask about).  A contact within 32 eps of an end is that end.  ``None`` also
-    when one contact would be two points: two different replacement stations, or a station and an end,
-    with the whole line between them in the band.  All decided exactly.
+    Every ``published`` station lies within the tolerance of a contact of the member, or of an end on the
+    support that has no contact of the member on it (none at all, or one just past it), and every
+    replacement station is a contact of the member or lies within the tolerance of a ``published`` one.  A contact within 32 eps of an
+    end is that end.  ``None`` also when one contact would be two points: two different replacement
+    stations, or a station and an end, with the whole line between them in the band.  All decided exactly.
     """
     check()
     origin, axis, norm, radius = _radial_data(support)
@@ -1359,13 +1359,20 @@ def _same_contacts(curve, support, tolerance, published, check):
     ends = {Fraction(end) for end in (0, 1) if within(Fraction(end), Fraction(end))}
     length = sum((b-a)**2 for a, b in zip(exact_vector(curve.start), exact_vector(curve.end), strict=True))
     near = _scalar(tolerance)**2
-    ends_only = []
-    for station in published:
+    def close(first, second):
+        return (first-second)**2*length <= near
+
+    refused = [_scalar(station) for station in published]
+    for station in stations:
         check()
-        exact = _scalar(station)
-        if any(within(exact, root) for root in roots):
+        if station not in on_member and not any(close(Fraction(station), exact) for exact in refused):
+            return None
+    ends_only = []
+    for station, exact in zip(published, refused, strict=True):
+        check()
+        if any(close(exact, root) for root in roots):
             continue
-        taken = tuple(float(end) for end in ends if (exact-end)**2*length <= near and within(exact, end))
+        taken = tuple(float(end) for end in ends if close(exact, end))
         if not taken:
             return None
         ends_only.append((float(station), taken))
