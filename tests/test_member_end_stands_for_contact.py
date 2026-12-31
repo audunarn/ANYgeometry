@@ -375,6 +375,24 @@ def test_the_survey_and_the_reuse_store_have_the_contact_of_the_plan():
     assert found.contacts == plan.contacts and not found.refused
 
 
+@pytest.mark.parametrize("units, stands", [("m", True), ("yard", False)])
+def test_the_steps_shared_between_processes_give_the_same_answer(units, stands):
+    from anygeometry import share_intersection_steps
+
+    model, member, _, _ = _arm()
+    model.set_document_settings(units=units)
+    operands = [*(model.handle("face", face) for face in model.faces), model.handle("member", member)]
+    store = IntersectionReuse()
+    for stage in ("crossings", "arrangements"):
+        share_intersection_steps(model, operands, policy=IntersectionBatchPolicy(member_face_connections=True), reuse=store,
+                                 stage=stage, share=lambda keys: keys)
+    if stands:
+        assert _plan(model, member, reuse=store).content_checksum == _plan(model, member).content_checksum
+    else:
+        with pytest.raises(R4MemberSupportRefusal):
+            _plan(model, member, reuse=store)
+
+
 def test_the_plan_is_applied_without_a_stub():
     from anygeometry import apply_intersections
 

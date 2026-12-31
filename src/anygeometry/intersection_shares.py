@@ -49,9 +49,9 @@ class _Listing(_Session):
         self.estimate = _pair_seconds(first, second)
         return super().face_pair(first, second, *rest) or ((), [])
 
-    def axis_face(self, curve, domain, *rest):
+    def axis_face(self, curve, domain, *rest, **units):
         self.estimate = .001 if _is_flat(domain) else .01
-        return super().axis_face(curve, domain, *rest) or ((), None)
+        return super().axis_face(curve, domain, *rest, **units) or ((), None)
 
     def arrangement(self, domain, traces, points, *rest):
         if self.stage != "arrangements":
