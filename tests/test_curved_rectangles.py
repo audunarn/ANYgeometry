@@ -255,6 +255,42 @@ def test_a_general_line_between_two_curved_surfaces_is_no_arc():
     shell = Shell(); assert_none(with_top(shell, curve))
 
 
+def test_a_general_line_is_no_arc_either_where_it_looks_straight():
+    """Review: the first .6 mm of an end, which turn back by 47 nm; a place is 10 nm."""
+    ys = [y * math.sin(1e-4) / math.sin(PITCH) for y in (0., .6817910992, -.0928210450, R * math.sin(PITCH))]
+    curve = BezierQuadricCurve(BezierRuledSupport(tuple((0., y, HIGH + k * 1e-12 / 3) for k, y in enumerate(ys)), (1., 0., 0.)),
+                               ag.Cylinder((0., 0., -1.), (0., 0., 1.), (1., 0., 0.), R, 51.), 0., 1.)
+    shell = Shell(); ends = shell.point(0., HIGH), shell.point(1e-4, HIGH); shell.edges[frozenset(ends)] = shell.model.add_curve(*ends, curve)
+    shell.panel(above=(1e-4,)); field, = fields(shell.model).fields
+    assert any(len(line.points) == 2 and math.dist(*line.points) < 1e-3 for line in field.loops[0]); assert_none(field)
+
+
+def coarse():
+    """A place is 1 mm, but a plate may have its edges 20 mm off its surface."""
+    return GeometryModel(tolerance=replace(placed(1e-3).tolerance, surface_residual=.02))
+
+
+@pytest.mark.parametrize("off, one", [(9.5e-4, False), (3e-4, True)])
+def test_a_centre_and_a_radius_that_are_wrong_together_count_together(off, one):
+    """Review: at its ends this ellipse is on the cylinder, and in its middle it is out by 1.6 times ``off``."""
+    shell, wide = Shell(model=coarse()), 2.2; low, high = -wide, wide
+    curve = ag.EllipticArc((-off * math.cos(wide), 0., HIGH), (R + off, 0., 0.), (0., R, 0.), low, high - low)
+    ends = shell.point(low, HIGH), shell.point(high, HIGH); shell.edges[frozenset(ends)] = shell.model.add_curve(*ends, curve)
+    shell.panel(low, high); field, = fields(shell.model).fields; assert (field.shape == "curved rectangle") == one
+
+
+@pytest.mark.parametrize("inside, one", [(8e-4, False), (2e-4, True)])
+def test_a_chord_between_ends_inside_the_cylinder_is_further_inside(inside, one):
+    """Review: the middle of the chord is .7 mm nearer to the axis than its ends."""
+    shell, wide = Shell(model=coarse()), .03
+    for angle in (0., wide):
+        for z in (0., HIGH):
+            shell.known[round(angle, 12), z] = shell.model.add_point(*shell.at(angle, z, -inside))
+    for z in (0., HIGH):
+        ends = shell.point(0., z), shell.point(wide, z); shell.edges[frozenset(ends)] = shell.model.add_line(*ends)
+    shell.panel(high=wide); field, = fields(shell.model).fields; assert (field.shape == "curved rectangle") == one
+
+
 @pytest.mark.parametrize("bend, one", [(3e-7, True), (5e-7, False)])
 def test_the_pieces_of_a_side_agree_two_by_two(bend, one):
     """As those of a flat side do: up and down again by 5e-8, or by 8e-8, radians."""

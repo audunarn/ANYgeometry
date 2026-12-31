@@ -53,13 +53,13 @@ What the fields mean, for strength or for a mesh, is for the caller to say. Cont
 * **Curved rectangles** are fields on one cylinder with one loop, two sides along the axis and two arcs across it. They have
   ``axial_length``, ``arc_width`` (radius times angle), ``angle`` and ``axis``; ``length`` and ``width`` are of flat rectangles only.
 
-  - A line is judged by its height along the axis and its angle round it, not by the kind of its curve. It is along the axis when the
-    ends of a straight line are at one angle, and an arc when it is certain to go one way between the
-    heights of its ends, and these are one height. A bow or a way back within the tolerance of its plate does not count, as with a straight
-    line. As for a flat rectangle, directions and right angles are equal to ``DIRECTION_TOLERANCE`` (1e-7 radians): 1e-7
-    of the length of the line, .4 micrometres on 4 m. The lines of a side agree so two by two, from end to end of each of them, and the two
-    lines that meet at a corner are so at a right angle. Opposite sides differ by at most 1e-4 of the shorter one, in metres
-    and in angle; the mean of the two is given.
+  - A line is judged by its height along the axis and its angle round it, not by the kind of its curve. It is along the axis when the ends
+    of a straight line are at one angle, and an arc when it is certain to go one way between the heights of its ends, on the axis of its
+    plate, and these are one height on the axis of the field. A bow or a way back within the tolerance of its plate does not count, as with
+    a straight line. As for a flat rectangle, directions and right angles are equal to ``DIRECTION_TOLERANCE`` (1e-7 radians): 1e-7 of the
+    length of the line, .4 micrometres on 4 m. The lines of a side agree so two by two, from end to end of each of them, and the two lines
+    that meet at a corner are so at a right angle. Opposite sides differ by at most 1e-4 of the shorter one, in metres and in angle; the
+    mean of the two is given.
   - An arc can be stored as a circle, an ellipse or a spline; the planner gives the cuts of level planes as such too. A spline is
     judged by its control points, which hold it between them; if these do not decide it, it is no arc. Nor is any other curve: the
     general lines between two curved surfaces, and curves in the parameters of a surface. A straight line is an arc only where the
@@ -1282,11 +1282,7 @@ def _rolled(loop, cells, plates, surfaces, curves, size):
             arc, way, angle = False, rise > 0, 0.
             lean = slack((one[0] * two[1] - one[1] * two[0]) / first.radius / rise, abs(rise))
         else:
-            angle = turn(one, two)
-            if len(line.points) > 2:
-                angle = _around(line, curves, axes, plates[line.face], rounding)
-            elif first.radius * (1. - math.cos(angle / 2)) > plates[line.face].tolerance + rounding:
-                return ()                           # a chord, not an arc
+            angle = _around(line, curves, axes, plates[line.face], rounding)        # also of a curve that looks straight
             if not angle or abs(rise) > DIRECTION_TOLERANCE * first.radius * abs(angle) + rounding:
                 return ()
             arc, way = True, angle > 0
@@ -1329,22 +1325,29 @@ def _frame(along):
 
 
 def _around(line, curves, axes, plate, rounding):
-    """The angle of a curved line of a plate on a cylinder round the axis, the last of ``axes``.
+    """The angle of a line of a plate on a cylinder round the axis, the last of ``axes``.
 
     None when the line is not certain to stay on the cylinder, between the heights of its ends and to go one way, all within the tolerance.
     That is asked on the cylinder of its own plate, the axis of which may part a little from that of the field.
     """
     curve, start, own, tolerance = curves[line.face][line.number], line.points[0], plate._facts, plate.tolerance + rounding
+    if isinstance(curve, (LinePath, LineRange)):    # a chord: its ends and its point nearest to the axis are to be on the cylinder
+        one, two = own._radial(start), own._radial(line.points[-1]); step = _step(one, two)
+        part = min(1., max(0., -_dot(one, step) / (_dot(step, step) or 1.)))
+        if any(abs(math.hypot(*at) - own.radius) > tolerance for at in (one, two, [a + part * b for a, b in zip(one, step)])):
+            return None
+        return math.atan2(_dot(_cross(one, two), axes[2]), _dot(one, two))
     if not isinstance(curve, (EllipticArc, NurbsCurve, BezierPath)):
         return None
     if isinstance(curve, EllipticArc):
         u, v, begin, sweep = curve.u_vector, curve.v_vector, curve.start_angle, curve.sweep_angle
         at = lambda turn, size=1.: [a + size * (math.cos(turn) * b + math.sin(turn) * c) for a, b, c in zip(curve.center, u, v)]
-        if (max(math.hypot(*own._radial(curve.center)), 2 * math.hypot(_dot(u, own.axis), _dot(v, own.axis)), abs(math.hypot(*u) - own.radius),
-                abs(math.hypot(*v) - own.radius), abs(_dot(u, v)) / own.radius) <= tolerance < own.radius / 100):       # a circle round the axis
+        wrong = (math.hypot(*own._radial(curve.center)) + max(abs(math.hypot(*u) - own.radius), abs(math.hypot(*v) - own.radius))
+                 + abs(_dot(u, v)) / own.radius)
+        if max(wrong, 2 * math.hypot(_dot(u, own.axis), _dot(v, own.axis))) <= tolerance < own.radius / 100:       # a circle round the axis
             angle = math.copysign(sweep, sweep * _dot(_cross(u, v), axes[2]))
             return angle if math.dist(start, at(begin)) <= math.dist(start, at(begin + sweep)) else -angle
-        # On a slanted plane, or a short arc with a centre from three rounded points: as the spline that it is.
+        # An ellipse, or on a slanted plane, or a short arc with a centre from three rounded points: as the spline that it is.
         count = math.ceil(abs(sweep) / (math.pi / 2)); half = sweep / count / 2
         curve = NurbsCurve(2, (0., 0., 0., *(float(k) for k in range(1, count) for _twice in range(2)), *(float(count),) * 3),
                            tuple(at(begin + k * half, 1. / math.cos(half) if k % 2 else 1.) for k in range(2 * count + 1)),
