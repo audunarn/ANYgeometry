@@ -9,10 +9,11 @@ thousand boxes). One operation has many steps and one budget, which the same few
 * **Key.** The model itself (the joint holds that model's own surface and path) and everything the proof reads, by
   content and never by revision: the edges at the vertex, the faces at
   those edges with their whole boundaries, the end vertices, the tolerance policy, and what decides how closely
-  a root is isolated: the work limits, and whether it is for mesh cells. The boxes left are not in it: they decide only whether the proof is reached.
+  a root is isolated: the work limits, and for mesh cells the limit and the edges of their face. The boxes left are not in it: they decide only whether the proof is reached.
 * **What is kept.** A joint that was proven, or that the vertex has none. Not kept: a refusal, a joint whose closer isolation
   failed (with more budget left it may succeed), a proof under a budget that has denied a box, one during which the
-  model changed, and what an attempt (``branch_predicates.attempt``) proved that then failed: its work is not charged. A joint from the memory charges nothing.
+  model changed, and what an attempt (``branch_predicates.attempt``) proved whose work is not charged, because it failed, was refused
+  at its end, or is free (``kept_if_charged``). A joint from the memory charges nothing.
 * **Which joints.** Those of a ``GeometryModel`` whose faces at the vertex are planes and NURBS faces without a chart of their
   own, with the edges in ``_EDGES``. All others are proven every time.
 """
@@ -47,16 +48,18 @@ def proving_joints_once(operation=False):
         proven.clear()
 
 
-def remembered():
-    """What the memory holds now, for ``forget_since``."""
-    return frozenset(_PROVEN.get() or ())
-
-
-def forget_since(before):
-    """An attempt has failed: the operation goes on as if there had been none."""
-    proven = _PROVEN.get()
-    for key in frozenset(proven or ()) - before:
-        del proven[key]
+def kept_if_charged(run):
+    """``run()`` is one attempt: its result, and whether its work was charged. If not, or if it ends in any error, the
+    memory forgets what it proved, so that the operation goes on as if there had been none."""
+    before, charged = frozenset(_PROVEN.get() or ()), False
+    try:
+        result, charged = run()
+        return result
+    finally:
+        if not charged:
+            proven = _PROVEN.get()
+            for key in frozenset(proven or ()) - before:
+                del proven[key]
 
 
 def _denied(work):

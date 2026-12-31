@@ -582,14 +582,14 @@ def plate_joint(model, vertex, edge_id, check=None):
     return PlateJoint(identity, lower, upper, isolator, full, tuple(proxies), line, root)
 
 
-_FOR_CELLS = ContextVar('anygeometry_joints_for_cells', default=False)
+_FOR_CELLS = ContextVar('anygeometry_joints_for_cells', default=None)
 
 
 @contextmanager
-def joints_for_cells(active=True):
-    """The certification of mesh cells: ``source_joint`` isolates the roots as closely as these need.
-    With ``active=False`` it is left for a while, for the caller's own callback."""
-    token = _FOR_CELLS.set(active)
+def joints_for_cells(*face):
+    """The certification of the mesh cells of one ``face``, given by its length limit and its edges: ``source_joint``
+    isolates the roots as closely as these need. Without a face, as for the caller's own callback, joints are as always."""
+    token = _FOR_CELLS.set((Q(face[0]), tuple(sorted(face[1]))) if face else None)
     try:
         yield
     finally:
@@ -600,9 +600,10 @@ def source_joint(model, vertex, edge_id, check=None):
     """``plate_joint`` for the true source maps of chords and mesh cells.
 
     A cell also needs the distance along the path from the stored station to the whole isolator to be worth no more
-    than the length tolerance (``path_transport``). That bound uses the steepest slope of the whole path, so an
-    isolator that is small enough for the joint can be too wide for the cell. Only then the same root is
-    isolated more closely; if that does not help, the joint is returned as it is and the cell refuses.
+    than its face's length limit (``path_transport``, the very bound that the cell check asks). That bound uses the
+    steepest slope of the whole path, so an isolator that is small enough for the joint can be too wide for the cell.
+    Only then, where the cell would be refused, the same root is isolated more closely; if that does not help, the
+    joint is returned as it is and the cell refuses.
     Every other question gets the joint as it is (``joints_for_cells``), so that its published stations do not move.
     Within one station operation it is proven once (``plate_joint_memory``)."""
     from .plate_joint_memory import proven_joint
@@ -614,16 +615,20 @@ def _source_joint(model, vertex, edge_id, check):
     from .branch_predicates import refine_root
     from .regular_source_reference import path_transport
     joint = plate_joint(model, vertex, edge_id, check)
-    if joint is None or not _FOR_CELLS.get():
+    if joint is None or _FOR_CELLS.get() is None:
         return joint, True
-    tolerance = Q(float(model.tolerance.effective_length(1.)))
-    fixed = path_transport(joint.full_curve, Q(0))
-    rate = path_transport(joint.full_curve, Q(1)) - fixed                       # the bound is affine in the shift
+    limit, names = _FOR_CELLS.get()
+    bounds = []                                         # for every section edge of the face that ends here
+    for edge in (model.edges[name] for name in names):
+        if isinstance(edge.curve, PlaneNurbsCurve) and vertex in (edge.start, edge.end):
+            fixed = path_transport(edge.curve, Q(0))
+            rate = path_transport(edge.curve, Q(1)) - fixed                     # the bound is affine in the shift
+            bounds.append((fixed, rate, Q(edge.curve.domain[0 if edge.start == vertex else 1])))
 
     def close(root):
-        return fixed + rate*max(abs(x - p) for x in root.exact[0] for p in joint.proxies) <= tolerance
+        return all(fixed + rate*max(abs(x - p) for x in root.exact[0]) <= limit for fixed, rate, p in bounds)
 
-    if fixed > tolerance or close(joint.root):
+    if any(fixed > limit for fixed, _rate, _p in bounds) or close(joint.root):
         return joint, True
     finer = refine_root(joint.full_curve, joint.line[:3], joint.line[3], joint.root, close)
     if finer is None:

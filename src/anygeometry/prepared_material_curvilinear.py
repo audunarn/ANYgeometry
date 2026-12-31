@@ -1835,7 +1835,7 @@ class _SamplingWork:
         return local and parent
 
     def attempt_scope(self, action, charged):
-        """``branch_predicates.attempt`` under this account and all the accounts it charges.
+        """``branch_predicates._attempt`` under this account and all the accounts it charges.
 
         The attempt runs on a plain ``Work`` with the least that any of them has left. Success is charged to all of
         them; the work of failed attempts to none, but each allows only one more budget of it (``extra_boxes``).
@@ -1849,15 +1849,13 @@ class _SamplingWork:
             account = account.parent
         if account is not None:
             if type(account) is not Work or getattr(account, 'is_attempt', False):
-                return None
+                return None, False
             accounts.append(account)
         spare = min(min(a.max_boxes-a.boxes, a.max_boxes-getattr(a, 'extra_boxes', 0)) for a in accounts)
         if spare <= 0:
-            return None
+            return None, False
         own = Work(spare, self.max_depth)
         own.max_newton_iterations, own.is_attempt, own.counts_errors = self.max_newton_iterations, True, True
-        from .plate_joint_memory import forget_since, remembered
-        before = remembered()
         token = CURRENT_WORK.set(own)
         free = True
         try:
@@ -1866,7 +1864,6 @@ class _SamplingWork:
         except PlaneNurbsNotCertified:
             result = None
         except BaseException:                   # another refusal goes on to the caller, and is a failed attempt too
-            forget_since(before)
             for account in accounts:
                 account.extra_boxes = getattr(account, 'extra_boxes', 0)+spare-own.max_boxes+min(own.boxes, own.max_boxes)
             raise
@@ -1880,11 +1877,10 @@ class _SamplingWork:
         for account in accounts:
             account.extra_boxes = getattr(account, 'extra_boxes', 0)+extra
         if failed:
-            forget_since(before)
-            return None
+            return None, False
         if not free:
             self._charge(own.boxes, own.subdivisions)
-        return result
+        return result, not free
 
     def _charge(self, boxes, subdivisions):
         """Work already done, charged as that many ``take`` calls and splits."""
@@ -2259,7 +2255,7 @@ def validate_prepared_material_curvilinear_cells(model, regions, chords, cells, 
         from ._canonical_plate_joint import joints_for_cells
         def proof_check():
             try:
-                with joints_for_cells(False):
+                with joints_for_cells():
                     _check(cancellation_check, 'curvilinear source-cell qualification')
             except BaseException as failure:
                 callback_failures.append(failure)
@@ -2268,7 +2264,7 @@ def validate_prepared_material_curvilinear_cells(model, regions, chords, cells, 
                 validate_local_approximation_allocation(model, local_approximation)
         try:
             from .curvilinear_reference_maps import _closed_fan_steps
-            with _closed_fan_steps(cancellation_check) as closed_check, joints_for_cells():
+            with _closed_fan_steps(cancellation_check) as closed_check:
                 nodes, reference_uv, bounds, boundaries = certify_source_cells(model, regions, chords, rows, Q(error),
                     closed_check if closed_check is not None else proof_check,
                     face_error_limits=local_limits, local_limit_query=local_query,

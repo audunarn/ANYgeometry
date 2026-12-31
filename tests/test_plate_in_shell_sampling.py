@@ -303,15 +303,22 @@ def test_a_mixed_outline_is_not_decided_for_a_rounded_point():
 # ---------------------------------------------------------------- the joint's root at the end of a cell
 
 
+def for_cells(model, face=None):
+    """As in the check of one face's cells, here with the length limit of a face of size 1; without a face, all edges."""
+    edges = model.edges if face is None else [use.edge for loop in (face.loop, *face.holes) for use in loop]
+    return joints_for_cells(model.tolerance.effective_length(1.), edges)
+
+
 def section_sides(model):
     """Every section edge of every face as a cell side between its true end nodes, under the station query's limits."""
     for face_id in sorted(model.faces):
         face = model.faces[face_id]
-        reference = (NurbsReference if type(face.surface) is NurbsSurface else PlaneReference)(model, face)
-        for item in (model.edges[use.edge] for loop in (face.loop, *face.holes) for use in loop):
-            if isinstance(item.curve, PlaneNurbsCurve):
-                ends = reference.node(item.id, Q(0), item.start), reference.node(item.id, Q(1), item.end)
-                yield face_id, item.id, ends, reference.side(item.id, (Q(0), Q(1)), *ends)
+        with for_cells(model, face):
+            reference = (NurbsReference if type(face.surface) is NurbsSurface else PlaneReference)(model, face)
+            for item in (model.edges[use.edge] for loop in (face.loop, *face.holes) for use in loop):
+                if isinstance(item.curve, PlaneNurbsCurve):
+                    ends = reference.node(item.id, Q(0), item.start), reference.node(item.id, Q(1), item.end)
+                    yield face_id, item.id, ends, reference.side(item.id, (Q(0), Q(1)), *ends)
 
 
 @pytest.mark.parametrize('points', (frame_plate(6.5), deck_plate(2.75), TURNED), ids=('frame', 'deck', 'turned'))
@@ -319,7 +326,7 @@ def test_the_joint_is_isolated_closely_enough_for_the_cells_at_its_end(points):
     model = applied(fixture(quadratic(.25), points, .25)[0])
     limit = Q(float(model.tolerance.effective_length(1.)))
     nodes = {}
-    with under(Work()), joints_for_cells():
+    with under(Work()):
         sides = list(section_sides(model))
     assert len(sides) >= 6
     for face, edge, ends, side in sides:
@@ -334,7 +341,7 @@ def test_a_joint_that_is_close_enough_is_not_touched():
     from anygeometry._canonical_plate_joint import plate_joint, source_joint
     model = applied(fixture(quadratic(.25), deck_plate(2.75), .25)[0])
     joints = 0
-    with under(Work()), joints_for_cells():
+    with under(Work()), for_cells(model):
         for edge in model.edges.values():
             if isinstance(edge.curve, PlaneNurbsCurve):
                 for vertex in (edge.start, edge.end):
@@ -353,38 +360,101 @@ def test_every_other_question_gets_the_joint_as_it_is():
             for vertex in (edge.start, edge.end) if isinstance(edge.curve, PlaneNurbsCurve) else ():
                 joint = source_joint(model, vertex, edge.id)
                 assert joint == plate_joint(model, vertex, edge.id)
-                with joints_for_cells():
+                with for_cells(model):
                     closer += source_joint(model, vertex, edge.id) != joint
     assert closer
+
+
+def cells_of_the_shell(relative):
+    """The first shell face of the cut as one ring of triangles about its middle, four on every edge."""
+    from dataclasses import replace
+    from anygeometry.material_regions import query_material_surface_regions
+    from anygeometry.prepared_material_curvilinear import CurvilinearMaterialCell, query_prepared_material_boundary_chords
+    model = fixture(quadratic(.25), frame_plate(6.5), .25)[0]
+    model._tolerance = replace(model.tolerance, relative_length=relative)
+    face = next(f for f in sorted(applied(model).faces) if type(model.faces[f].surface) is NurbsSurface)
+    regions, handle = query_material_surface_regions(model, [face]), model.handle('face', face)
+    uses = model.faces[face].loop
+    chords = query_prepared_material_boundary_chords(model, regions, tuple(
+        (model.handle('edge', use.edge), i/4, (i+1)/4) for use in uses for i in range(4)), chord_error=.15)
+    sides = []
+    for use in uses:
+        rows = sorted((c.parameter_range, k) for k, c in enumerate(chords.intervals) if c.edge.id == use.edge)
+        for _range, k in rows if use.forward else rows[::-1]:
+            chord, way = chords.intervals[k], 1 if use.forward else -1
+            uv = next(o.uv for o in chord.occurrences if o.face == handle)
+            sides.append((uv[::way], chord.xyz[::way], (0, k, use.forward)))
+    n = len(sides)
+    uv = tuple(sum(row[0][0][i] for row in sides)/n for i in (0, 1))
+    xyz = tuple(map(float, model.faces[face].surface.evaluate(*uv)))
+    return model, regions, chords, tuple(CurvilinearMaterialCell(handle, (i, (i+1) % n, n), (*a, uv), (*b, xyz), (c,))
+                                         for i, (a, b, c) in enumerate(sides))
+
+
+@pytest.mark.parametrize('relative', (5e-10, 1e-12), ids=('main accepts', 'main refuses'))
+def test_only_a_joint_that_the_cells_would_refuse_is_isolated_more_closely(relative, monkeypatch):
+    from anygeometry import _canonical_plate_joint as joints
+    from anygeometry.prepared_material_curvilinear import validate_prepared_material_curvilinear_cells
+    model, regions, chords, cells = cells_of_the_shell(relative)
+    limit = regions.regions[0].sources[0].world_tolerance                       # 1.33e-9 of this face, else 1e-9
+    assert (limit > 1.3e-9) == (relative == 5e-10)
+
+    def check():
+        with under(Work()) as work:
+            receipt = validate_prepared_material_curvilinear_cells(model, regions, chords, cells, surface_error=.15)
+        return work.boxes, receipt.reference_nodes, receipt.source_map_bounds
+    with monkeypatch.context() as as_main:
+        as_main.setattr(joints, '_source_joint', lambda model, vertex, edge, check: (joints.plate_joint(model, vertex, edge, check), True))
+        if relative == 1e-12:
+            with pytest.raises(GeometryError, match='endpoint transport exceeds'):
+                check()
+        else:
+            usual = check()
+    if relative == 1e-12:
+        assert check()
+    else:
+        assert check() == usual
 
 
 def test_a_callback_of_the_cell_check_gets_the_joint_as_it_is():
     from anygeometry._canonical_plate_joint import source_joint
     from anygeometry.prepared_material_curvilinear import validate_prepared_material_curvilinear_cells
-    from test_prepared_material_curvilinear import square_cells
     model = applied(fixture(quadratic(.25), frame_plate(6.5), .25)[0])
     ends = [(vertex, edge.id) for edge in model.edges.values() if isinstance(edge.curve, PlaneNurbsCurve)
             for vertex in (edge.start, edge.end)]
     ask = lambda: [source_joint(model, *end) for end in ends]
     with under(Work()):
         usual, during = ask(), []
-        with joints_for_cells():
+        with for_cells(model):
             assert ask() != usual
-        square, regions, chords, cells = square_cells()
+        cut, regions, chords, cells = cells_of_the_shell(relative=1e-12)
 
         def callback(*_args):
             if not during:
                 during.append(ask())
-        validate_prepared_material_curvilinear_cells(square, regions, chords, cells, surface_error=.01,
+        validate_prepared_material_curvilinear_cells(cut, regions, chords, cells, surface_error=.15,
             cancellation_check=lambda message: callback() if message == 'curvilinear source-cell qualification' else None)
     assert during == [usual]
+
+
+def test_a_callback_inside_the_reference_of_a_face_gets_the_joint_as_it_is(monkeypatch):
+    from anygeometry import plane_source_reference as plane
+    from anygeometry import _canonical_plate_joint as joints
+    from anygeometry.prepared_material_curvilinear import validate_prepared_material_curvilinear_cells
+    from test_prepared_material_curvilinear import square_cells
+    square, regions, chords, cells = square_cells()
+    from anygeometry import regular_source_reference as native
+    asked, real = [], native.NurbsReference.node
+    monkeypatch.setattr(native.NurbsReference, 'node', lambda self, *args: asked.append(joints._FOR_CELLS.get()) or real(self, *args))
+    validate_prepared_material_curvilinear_cells(square, regions, chords, cells, surface_error=.01)
+    assert asked and set(asked) == {None}
 
 
 def test_a_finer_joint_keeps_the_identity_and_lies_inside_the_first_one():
     from anygeometry._canonical_plate_joint import plate_joint, source_joint
     model = applied(fixture(quadratic(.25), frame_plate(6.5), .25)[0])
     changed = 0
-    with under(Work()), joints_for_cells():
+    with under(Work()), for_cells(model):
         for edge in model.edges.values():
             if isinstance(edge.curve, PlaneNurbsCurve):
                 for vertex in (edge.start, edge.end):
@@ -502,8 +572,19 @@ def test_what_a_failed_attempt_has_proven_is_forgotten(proofs):
                 assert action
             assert len(proofs) == i+1
         assert work.boxes == 0
+        # refused by the last look at the limits, and a success that is free: neither is charged
+        limits = work.local.max_boxes
+
+        def changing():
+            work.local.max_boxes -= 1
+            return source_joint(model, vertex, edge)
+        with pytest.raises(GeometryError, match='work limits changed'):
+            attempt(changing)
+        work.local.max_boxes = limits
+        assert attempt(lambda: source_joint(model, vertex, edge), charged=lambda result: False) is not None
+        assert work.boxes == 0 and len(proofs) == 6
         kept = attempt(lambda: source_joint(model, vertex, edge))
-        assert source_joint(model, vertex, edge) is kept is not None and len(proofs) == 5 and work.boxes > 0
+        assert source_joint(model, vertex, edge) is kept is not None and len(proofs) == 7 and work.boxes > 0
 
 
 def test_a_station_operation_proves_a_joint_once_and_charges_it_once(proofs):
@@ -610,13 +691,13 @@ def test_a_joint_that_could_not_be_isolated_closely_for_lack_of_budget_is_not_re
         for vertex in (edge.start, edge.end):
             with under(Work()) as work:
                 wide, enough = plate_joint(model, vertex, edge.id), work.boxes
-            with under(Work()), joints_for_cells():
+            with under(Work()), for_cells(model):
                 close = source_joint(model, vertex, edge.id)
             if wide is not None and close.isolator != wide.isolator:
-                with proving_joints_once(), joints_for_cells():
+                with proving_joints_once(), for_cells(model):
                     with under(Work(enough)):
                         assert source_joint(model, vertex, edge.id).isolator == wide.isolator
-                    with under(Work()), joints_for_cells():
+                    with under(Work()), for_cells(model):
                         assert source_joint(model, vertex, edge.id).isolator == close.isolator
                 return
     pytest.fail('no joint of this model needs the closer isolation')
