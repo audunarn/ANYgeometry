@@ -865,6 +865,7 @@ class RingCuts:
         for plate in plates:
             for item in (model.attachments[identifier] for identifier in model._target_attachments.get(("face", plate), ())):
                 self.places[item.id] = tuple(map(float, model.face_point(plate, *(value.start for value in item.target_parameters))))
+        self.sources = {identifier: _source_point(model, model.attachments[identifier]) for identifier in self.places}
 
     # what the general planner asks ------------------------------------------------------------------------
 
@@ -1220,6 +1221,29 @@ class _Application:
                 if not query_joint_edge(model, edge_id).declared:
                     raise GeometryError("an edge of a closed cut is not a declared joint")
             self._require_clear(model, ring, pieces[PLATE], check)
+        self._measure_joints(model, check)
+
+    def _measure_joints(self, model, check):
+        """The joints on the plates, after every merge of vertices: a merge can move what a joint fastens. Then its residual is
+        the distance as it is now, and more than its tolerance (for a joint that states none: than rounding) is refused."""
+        for item in sorted(model.attachments.values(), key=lambda item: item.id):
+            root = next((identifier for identifier in (item.id, *(number for kind, number in item.lineage if kind == "attachment"))
+                         if self.cuts.sources.get(identifier) is not None), None)
+            if root is None:
+                continue
+            check()
+            before, now = self.cuts.sources[root], _source_point(model, item)
+            face_id = item.target_id if item.target_kind is AttachmentTargetKind.FACE else item.metadata["face_sequence"][0]
+            if now is None:
+                raise GeometryError(f"an attachment on the piece face:{face_id} of a closed cut has lost its source")
+            rounding = 32 * _EPS * _size(before)
+            if np.linalg.norm(np.subtract(now, before)) <= rounding:
+                continue
+            station = model.face_point(face_id, *(value.start for value in item.target_parameters))
+            residual = float(np.linalg.norm(np.subtract(station, now))) + 4 * _EPS * _size(before)
+            if residual > (item.tolerance_used or rounding):
+                raise GeometryError(f"an attachment on the piece face:{face_id} of a closed cut is moved off it by another contact of the call")
+            model._put_structural("attachment", replace(item, max_residual=residual, tolerance_used=item.tolerance_used or residual))
 
     def _ring_turns(self, loop, side):
         """Which way round a loop runs that is a whole ring; ``None`` for another loop."""

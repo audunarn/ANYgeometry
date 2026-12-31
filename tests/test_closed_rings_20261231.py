@@ -517,6 +517,47 @@ def test_a_joint_is_measured_anew_when_rounding_moves_it(target):
         assert np.linalg.norm(np.subtract(spot, foot)) <= item.tolerance_used
 
 
+@pytest.mark.parametrize("stated, first, fits", [(1e-9, -.62499999875, False), (1e-9, -.6249999999, True), (0., -.6249999999, False),
+                                                 (0., -.625, True)])
+@pytest.mark.parametrize("target", ["sheet", "face"])
+def test_a_joint_is_measured_after_the_last_merge(target, stated, first, fits):
+    """Review 10: the end of one beam is fastened to the deck, 0.75 nm off, and the end of another is merged with it, which moves
+    it to 1.25 nm. The joint kept its 0.75 nm and its tolerance of 1 nm."""
+    model = GeometryModel()
+    dome(model)
+    floor = deck(model)
+    sheet = model.add_sheet((floor,))
+    beam(model, (first, -.625, .6), (-1.625, -.625, -.4))
+    foot = -.62499999925 if stated else -.625
+    pillar = beam(model, (foot, -.625, .6), (foot, -.625, -.4))
+    spot = (ParameterRange(.0625, .0625),) * 2
+    shared = dict(connection_intent=ConnectionIntent.CONNECT, max_residual=.751e-9 if stated else 0., tolerance_used=stated,
+                  evidence=AttachmentEvidence.VERIFIED_APPROXIMATE if stated else AttachmentEvidence.EXACT)
+    if target == "face":
+        end = model.edges[model.member_edge_uses[model.members[pillar].edge_use_ids[0]].edge_id].start
+        item = model.ensure_attachment(None, AttachmentKind.VERTEX_ON_FACE, AttachmentTargetKind.FACE, floor, ParameterRange(0., 0.), spot,
+                                       source_kind="vertex", source_id=end, **shared)
+    else:
+        item = model.ensure_attachment(pillar, AttachmentKind.MEMBER_ENDPOINT_ON_SHEET, AttachmentTargetKind.SHEET, sheet,
+                                       ParameterRange(0., 0.), spot, sheet_id=sheet, metadata={"face_sequence": [floor]}, **shared)
+    identifier = getattr(item, "id", item)
+    before = to_dict(model)
+    plan = plan_intersections(model, operands(model), policy=POLICY)
+    if not fits:
+        with pytest.raises(GeometryError, match="is moved off it by another contact of the call"):
+            apply_intersections(model, plan, policy=POLICY)
+        assert to_dict(model) == before
+        return
+    apply_intersections(model, plan, policy=POLICY)
+    item = next(item for item in model.attachments.values() if identifier == item.id or ("attachment", identifier) in item.lineage)
+    face = item.target_id if target == "face" else item.metadata["face_sequence"][0]
+    source = model.vertex_position(item.source_id) if target == "face" else model.sample_edge(
+        model.member_edge_uses[model.members[pillar].edge_use_ids[0]].edge_id, np.array((0.,)))[0]
+    away = np.linalg.norm(np.subtract(model.face_point(face, *(part.start for part in item.target_parameters)), source))
+    assert away <= item.max_residual + 1e-15 and item.max_residual <= item.tolerance_used
+    assert not model.validate_topology() and not model._validate_structural()
+
+
 @pytest.mark.parametrize("target", ["sheet", "face"])
 def test_a_joint_is_measured_from_the_undivided_deck(target):
     """Review 9: coordinates of four sides are rounded another way once the bulkhead has divided a side. The joint was compared
