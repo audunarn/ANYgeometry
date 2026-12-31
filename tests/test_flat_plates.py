@@ -254,6 +254,28 @@ def test_the_rim_of_a_slanted_extruded_wall_is_measured_in_space():
     assert distances == pytest.approx([math.hypot(5e-4, 4e-4), 0], abs=1e-9) and nearest[0] == pytest.approx((11, 0, 3))
 
 
+@pytest.mark.parametrize("vector", [(6, 0, 3), (1, 2, 3), (0, 0, 3)])
+def test_a_slanted_extruded_wall_is_measured_square_to_it(vector):
+    """Against many of its points; 0.6 mm from the wall along its normal the projection says 1.27 mm for the first."""
+    model, way, half = GeometryModel(), np.array(vector, dtype=float), .5
+    place = lambda t, up: np.array((5 * math.cos(t), 5 * math.sin(t), 0)) + up * way
+    a, b, c, d, low, high = (model.add_point(*place(*item)) for item in ((-half, 0), (half, 0), (half, 1), (-half, 1), (0, 0), (0, 1)))
+    face = model.add_face([model.add_arc(a, low, b), model.add_line(b, c), model.add_arc(c, high, d), model.add_line(d, a)],
+                          surface=ExtrudedSurface(EllipseDirectrix((0, 0, 0), (5, 0, 0), (0, 5, 0), -half, 2 * half), vector))
+    random, points = np.random.default_rng(7), []
+    for turn, up, off in random.uniform((-half, 0, -1), (half, 1, 1), (25, 3)):
+        normal = np.cross((-math.sin(turn), math.cos(turn), 0), way)
+        points.append(place(turn, up) + normal / np.linalg.norm(normal) * off * (1e-3 if len(points) % 2 else .5))
+    t, up = (grid.ravel() for grid in np.meshgrid(np.linspace(-half, half, 401), np.linspace(0, 1, 401)))
+    cloud = np.column_stack([5 * np.cos(t), 5 * np.sin(t), 0 * t]) + up[:, None] * way
+    nearest, distances = CurvedPlate(model, face).nearest(points)
+    expected = np.array([np.linalg.norm(cloud - point, axis=1).min() for point in points])
+    assert (distances <= expected + 1e-9).all() and (expected ** 2 - distances ** 2 <= .02 ** 2 + .05 * distances).all()
+    assert np.allclose(np.linalg.norm(nearest - points, axis=1), distances)
+    if vector == (6, 0, 3):
+        assert CurvedPlate(model, face).nearest([(10.99873167, 0, 3.00003666)])[1] == pytest.approx(6e-4, abs=1e-8)
+
+
 def test_the_tip_of_a_cone_with_one_rim_is_part_of_it():
     """Between its sides a cone has no highest point, but here only the rim is a side."""
     model = GeometryModel()

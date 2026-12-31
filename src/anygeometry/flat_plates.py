@@ -17,7 +17,7 @@ from .arrangement_geometry import freeze_edge
 from .curves import Arc, Spline, Straight, sample_spline
 from .errors import GeometryError
 from .line_ranges import LineRange
-from .surfaces import Cone, CoonsSurface, Cylinder, Plane
+from .surfaces import Cone, CoonsSurface, Cylinder, ExtrudedSurface, Plane
 
 __all__ = ["CURVE_POINTS", "CurvedPlate", "FlatPlate", "flat_plate"]
 
@@ -85,7 +85,8 @@ def _sides(model, face):
 class CurvedPlate:
     """A face on any surface: its distance as ``project_to_face_many`` gives it, but never more than that from its sides.
 
-    That projection looks across the surface, which beyond the end of an extruded wall is not the nearest place. On a
+    That projection goes along the plane of the profile of an extruded wall, which is not the nearest place beyond its end or
+    where it slants; the foot is looked for there. What ``project_to_face_many`` refuses is refused. On a
     cylinder or cone the nearest place is the foot of the perpendicular or on a side: where the foot is outside the range
     of angle and height of the sides, or that range is the face, nothing is projected, which would take much longer."""
 
@@ -182,10 +183,33 @@ class CurvedPlate:
         best, away, open_ = self._known(points)
         rest = np.flatnonzero(open_)
         if len(rest):
-            found, _uv, distance = self._model.project_to_face_many(self._face, points[rest])
+            found, uv, distance = self._model.project_to_face_many(self._face, points[rest])
+            if isinstance(self._surface, ExtrudedSurface):
+                found, distance = self._square(points[rest], found, uv, distance)
             nearer = distance < away[rest]
             best[rest[nearer]], away[rest[nearer]] = found[nearer], distance[nearer]
         return best, away
+
+
+    def _square(self, points, found, uv, distance):
+        """The feet on a wall that is extruded at a slant: its projection goes along the plane of the profile, not square to
+        the wall. The place in the tangent plane that is square below a point is projected, until that is no nearer."""
+        surface = self._surface
+        if abs(surface.profile_rate) >= (1.0 - 1.0e-12) * np.linalg.norm(surface.vector):
+            return found, distance
+        for _ in range(50):
+            normals = self._model.face_normal_many(self._face, uv)
+            aside = points - found - ((points - found) * normals).sum(axis=1)[:, None] * normals
+            if np.linalg.norm(aside, axis=1).max() <= self._model.tolerance.length:
+                break
+            other, other_uv, _distance = self._model.project_to_face_many(self._face, found + aside)
+            away = np.linalg.norm(other - points, axis=1)
+            nearer = away < distance
+            if not nearer.any():
+                break
+            found, uv, distance = (np.where(nearer.reshape(-1, *[1] * (old.ndim - 1)), new, old)
+                                   for new, old in ((other, found), (other_uv, uv), (away, distance)))
+        return found, distance
 
 
 def _on_curve(places, stations, points, sample, inside=False):
