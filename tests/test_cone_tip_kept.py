@@ -354,6 +354,16 @@ def test_where_a_side_passes_through_a_plate_a_pipe_or_a_cone():
         for depth, tilt, count in ((5e-10, 0., 0), (3e-9, 0., 2), (1e-6, 0., 2), (5e-10, .9*slope, 2)):     # tilted it goes deeper
             start, end = ((radius - depth, y, z + tilt*y) for y in (-2000., 30.))
             assert len(list(_side_crossings(wall, LinePath(start, end), 1e-9))) == count
+    # Review 11: along a side that leans almost as much as the wall the deepest place is not in the middle: .95e-9 there, 1.67e-9 at the most.
+    even = Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 0., 2., 2., 0., math.tau)
+    start, end = (.0050499981047974485, -6.17972828499514e-6, .00505000000000011), (1.9949499999952023, 6.17972828499514e-6, 1.9949499999999998)
+    assert [point[2] for point in _side_crossings(even, LinePath(start, end), 1e-9)] == pytest.approx([.01, 1.99], abs=1e-3)
+    for part, count in ((.999, 2), (1.001, 0)):         # the same side is 1.6651e-9 deep at the most
+        assert len(list(_side_crossings(even, LinePath(start, end), part*1.6651078e-9))) == count
+    # Where the radius is less than the tolerance the side can only touch; the wall moved in is then on the other half of the cone.
+    for x, z in ((0., 1e-10), (2e-10, 5e-10), (0., -5e-10)):
+        assert not list(_side_crossings(even, LinePath((x, -1., z), (x, 1., z)), 1e-9))
+    assert len(list(_side_crossings(even, LinePath((0., -1., 3e-9), (0., 1., 3e-9)), 1e-9))) == 2
     steep = LinePath((1e-6, 0., 101.), (1e-6, 0., 99.))         # steeper than the wall: through it 2e-6 m from the point
     assert [point[2] for point in _side_crossings(pointed, steep, 1e-9)] == pytest.approx([100. + 2e-6, 100. - 2e-6], abs=1e-9)
     for height, count in ((1. - 1e-10, 0), (1. - 1e-7, 2), (1. + 1e-7, 0)):      # a touch, a chord, past the pipe

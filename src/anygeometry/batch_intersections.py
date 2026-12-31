@@ -3259,16 +3259,24 @@ def _side_crossings(support, side, tolerance):
         unit = exact_dot(axis, axis)
         w, d = exact_dot(away, axis), exact_dot(along, axis)
         square = exact_dot(along, along) - d * d / unit - (slope * d) ** 2
-        linear = exact_dot(away, along) - w * d / unit - (radius + slope * w) * slope * d
-        rest = exact_dot(away, away) - w * w / unit - (radius + slope * w) ** 2
-        root = linear * linear - square * rest
+
+        def section(wide):
+            """linear, rest and root of square*t**2 + 2*linear*t + rest = 0 for the wall that is ``wide`` at the start of the side."""
+            linear = exact_dot(away, along) - w * d / unit - wide * slope * d
+            rest = exact_dot(away, away) - w * w / unit - wide ** 2
+            return linear, rest, linear * linear - square * rest
+
+        wide = radius + slope * w
+        linear, rest, root = section(wide)
         if root <= 0:
             return
         stem = -(float(linear) + math.copysign(math.sqrt(float(root)), float(linear)))
         stations = [float(rest) / stem if stem else 0., *([stem / float(square)] if square else [])]
-        if square > 0:      # between the crossings the side is behind the surface: a touch if in the middle within the tolerance
-            wide, reach = abs(radius + slope * (w - linear / square * d)), exact(tolerance)
-            if wide <= reach or root <= (2 * wide - reach) * reach * square:
+        if square > 0:      # between the crossings the side is behind the wall: a touch unless it also enters the wall moved in by the tolerance
+            turn = 1 if wide - linear / square * slope * d > 0 else -1       # the half of the cone it is in; the radius there is not zero
+            inner = wide - turn * exact(tolerance)
+            linear, _, root = section(inner)
+            if root <= 0 or turn * (inner - linear / square * slope * d) <= 0:
                 return
     for station in stations:
         if 0 < station < 1:
