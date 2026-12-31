@@ -18,6 +18,7 @@ import pytest
 
 from anygeometry import (ConnectionIntent, GeometryError, GeometryModel, apply_intersections, from_dict,
                          plan_intersections, query_intersection, query_trimmed_surface_charts, to_dict)
+from anygeometry.branch_supports import bezier_quadric_support
 from anygeometry.entities import OrientedEdge
 from anygeometry.exact_curves import EllipticArc
 from anygeometry.extruded_pair_supports import extruded_pair_support
@@ -693,3 +694,33 @@ def test_bounds_of_one_point_hold_it_one_by_one_and_as_an_array():
         lo, hi = curve.bounds(1., 1.)
         for point in (curve.evaluate(1.), curve.evaluate(np.array([1.]))[0]):
             assert np.all(lo <= point) and np.all(point <= hi)
+
+
+def _moved_back(origin, angle=.3):
+    matrix = np.eye(4)
+    matrix[:2, :2] = [[math.cos(angle), -math.sin(angle)], [math.sin(angle), math.cos(angle)]]
+    matrix[:3, 3] = -matrix[:3, :3] @ np.asarray(origin)
+    return matrix
+
+
+def _assert_bounds_hold(curve, parameters, spans):
+    for lower, upper in [(t, t) for t in parameters] + spans:
+        lo, hi = curve.bounds(lower, upper)
+        inside = np.linspace(lower, upper, 9)
+        for points in ([curve.evaluate(float(t)) for t in inside], curve.evaluate(inside),
+                       curve.evaluate(np.concatenate(([0.], inside)))[1:]):
+            assert np.all(lo <= points) and np.all(points <= hi), (lower, upper)
+
+
+@pytest.mark.parametrize("exponent", (14, 20, 26))
+def test_bounds_of_a_curve_moved_back_from_far_away_hold_its_points(exponent):
+    # The curve keeps its first frame, so the rounding of the large coordinates stays in the small ones.
+    u = 2. ** exponent
+    first = Cylinder((u, u, u), (0, 0, 1), (1, 0, 0), 1., 2., 0., .7)
+    curves = list(charts_support(first, Cylinder((u - 1, u, u), (1, 0, 0), (0, 1, 0), .6, 3.), tolerance=1e-6).curves)
+    wall = ExtrudedSurface(BezierDirectrix(((u + 2, u - 1, u - 1), (u, u, u - 1), (u + 2, u + 1, u - 1))), (0., 0., 4.))
+    curves += list(bezier_quadric_support(wall, Cylinder((u - 1, u, u), (1, 0, 0), (0, 1, 0), .6, 3.), tolerance=1e-6).curves)
+    assert {type(curve).__name__ for curve in curves} >= {"QuadricIntersectionCurve", "BezierQuadricCurve"}
+    stations = [0., 1., 1 - 2. ** -16, .37] + [float(t) for t in np.random.default_rng(5).random(60)]
+    for curve in curves:
+        _assert_bounds_hold(curve.transformed(_moved_back((u, u, u))), stations, [(t, min(1., t + 1e-3)) for t in stations[4:]])

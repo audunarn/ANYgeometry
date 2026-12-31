@@ -803,6 +803,19 @@ def _single_form_pieces(curve, edges):
     return parts
 
 
+def _carried_margin(curve, margin, coordinates, reference, spread=0.0):
+    """``margin`` widened by the rounding of :meth:`evaluate` that the coordinates do not show.
+
+    ``reference``: the largest coordinates in the curve's own frame; carried here from far away, their rounding stays.
+    ``spread``: how far an array's point lies from the single one. Up to 4096 ulp of the size nothing changes.
+    """
+    more = np.asarray(spread, dtype=float)
+    if not curve._identity:
+        matrix = np.abs(np.asarray(curve.transform))
+        more = more + 8 * _EPS * (matrix[:3, :3] @ reference + matrix[:3, 3])
+    return np.where(more > 4096 * _EPS * max(1.0, float(np.max(np.abs(coordinates)))), margin + more, margin)
+
+
 @lru_cache(maxsize=8192)
 def _cached_bounds(curve, lower, upper):
     """Subdivide until pieces are narrow in angle, enclose each, and take the hull."""
@@ -810,7 +823,8 @@ def _cached_bounds(curve, lower, upper):
         point = curve.evaluate(lower)
         margin = 512 * _EPS * np.maximum(1.0, np.abs(point))
         spread = np.abs(curve.evaluate(np.array([lower]))[0] - point)       # c/q beside a fold: an array rounds otherwise
-        margin = np.where(2 * spread > margin, margin + spread, margin)
+        reference = None if curve._identity else np.abs(curve._reference_copy().evaluate(lower))
+        margin = _carried_margin(curve, margin, point, reference, spread)
         lo_a, hi_a = np.nextafter(point - margin, -np.inf), np.nextafter(point + margin, np.inf)
     else:
         theta_a, theta_b = (float(v) for v in curve._chart(np.asarray((lower, upper)))[0])
@@ -823,6 +837,7 @@ def _cached_bounds(curve, lower, upper):
             lo = [min(a, b) for a, b in zip(lo, p_lo)]
             hi = [max(a, b) for a, b in zip(hi, p_hi)]
         lo_a, hi_a = np.asarray(lo), np.asarray(hi)
+        reference = np.maximum(np.abs(lo_a), np.abs(hi_a))
         if not curve._identity:
             matrix = np.asarray(curve.transform)
             center, half = .5 * (lo_a + hi_a), .5 * (hi_a - lo_a)
@@ -830,6 +845,7 @@ def _cached_bounds(curve, lower, upper):
             half = np.abs(matrix[:3, :3]) @ half
             lo_a, hi_a = center - half, center + half
         margin = 512 * _EPS * np.maximum(1.0, np.maximum(np.abs(lo_a), np.abs(hi_a)))
+        margin = _carried_margin(curve, margin, (lo_a, hi_a), reference)
         lo_a, hi_a = np.nextafter(lo_a - margin, -np.inf), np.nextafter(hi_a + margin, np.inf)
     lo_a.flags.writeable = False
     hi_a.flags.writeable = False
