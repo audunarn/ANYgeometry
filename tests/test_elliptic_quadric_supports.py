@@ -664,3 +664,21 @@ def test_bounds_hold_a_coarsely_clipped_curve_and_are_not_needlessly_wide():
             points = item.evaluate(np.linspace(low, 1., 101))
             assert np.all(lo <= points) and np.all(points <= hi)
             assert hi[2] - lo[2] < width
+
+
+def test_bounds_hold_the_points_of_an_array_and_of_clipped_patches():
+    def curves(radius, height, start, stop, tolerance):
+        first = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 2., start, stop - start)
+        found = charts_support(first, Cylinder((-1., 0., height), (1, 0, 0), (0, 1, 0), radius, 3.), tolerance=tolerance).curves
+        return [curve for curve in found if curve.parameterization != "linear"]
+    cases = ((curves(.1, -7e-9, 0., math.asin(.1) - 1e-13, 1e-6), 1 - 1e-12),
+             (curves(.6, .00035, math.asin(.6) - .00035**2/2.4, math.asin(.6) - 4e-14, 1e-9), .999999),
+             (curves(.1, -2e-8, 0., math.asin(.1) - 1e-8, 1e-6), 0.))
+    for found, low in cases:
+        assert found
+        for curve in found:
+            lo, hi = curve.bounds(low, 1.)
+            stations = np.linspace(low, 1., 33)
+            for points in (curve.evaluate(stations), np.array([curve.evaluate(float(t)) for t in stations])):
+                assert np.all(lo - 1e-12 <= points) and np.all(points <= hi + 1e-12)
+            assert hi[2] - lo[2] < .15

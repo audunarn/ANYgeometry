@@ -57,20 +57,15 @@ def base_fold(fs, anchor):
 
 
 def _fold_residue(fs, anchor):
-    """``|b^2 - 4ac|`` at the stored fold where it is more than rounding, else 0: what the anchored radical leaves out.
+    """``(residue, rounding)`` of ``b^2 - 4ac`` at the stored fold: what the anchored radical leaves out there.
 
-    ``c / q`` then lies up to this over ``2|a|(|b| + radical)`` from ``(-b + branch*radical)/(2a)``. Beside the base
-    curve (``b`` small) the rounding itself counts.
+    With ``w = 2|a|(|b| + radical)`` the published ``c / q`` lies up to ``rounding / w`` from its exact value and up to
+    ``(residue + rounding) / w`` from ``(-b + branch*radical)/(2a)``.
     """
     if fs.size == 0.0:
-        return 0.0
+        return 0.0, 0.0
     a, b, c = fs.abc_scalar(anchor)
-    residue = abs(b * b - 4 * a * c)
-    rounding = 2.0**-48 * (fs.size * fs.size + abs(fs.discriminant_scalar(anchor, 1)))
-    if residue > 16 * rounding:
-        return residue
-    beside = 2.0**-32 * fs.size < abs(b) <= 2.0**-10 * fs.size and not base_fold(fs, anchor)
-    return residue + rounding if beside else 0.0
+    return abs(b * b - 4 * a * c), 2.0**-49 * (fs.size * fs.size + abs(fs.discriminant_scalar(anchor, 1)))
 
 
 def _unit_parameters(value):
@@ -682,6 +677,28 @@ def _difference_interval(fs, anchor, d_lo, d_hi):
     return total
 
 
+def _forms_apart(fs, anchor):
+    """Whether the two forms of the root differ at the fold by more than ``_widened_roots`` lets pass."""
+    if fs.size == 0.0:
+        return False
+    a, b, _ = fs.abc_scalar(anchor)
+    return sum(_fold_residue(fs, anchor)) > 2048 * _EPS * max(2 * abs(a), fs.size) * abs(b)
+
+
+def _widened_roots(candidates, denominator, inv_2a, residue, rounding, larger, size):
+    """The direct and the quotient interval of a root, each widened by how far the published root can lie outside it.
+
+    Up to 2048 ulp of the size nothing changes: the bounds of ordinary curves keep every bit.
+    """
+    per_unit = inv_2a / min(map(abs, denominator))
+    if (residue + rounding) * per_unit <= 2048 * _EPS * max(1.0, size * inv_2a):
+        return candidates
+    if larger:                                                      # it is always published by the direct form
+        return candidates[:1]
+    return [(low - by * per_unit, high + by * per_unit)
+            for (low, high), by in zip(candidates, (residue + rounding, rounding))]
+
+
 def _piece_enclosure(curve, tau_lo, tau_hi, direct):
     """Enclosure of one piece of the curve as ``(lo[3], hi[3])`` in the reference frame (may be infinite).
 
@@ -705,7 +722,7 @@ def _piece_enclosure(curve, tau_lo, tau_hi, direct):
             d_iv = _fourier(fs.disc[0], th_lo, th_hi)
             r_iv = (math.sqrt(max(d_iv[0], 0.0)), math.sqrt(max(d_iv[1], 0.0)))
         else:
-            r_iv, residue = None, 0.0
+            r_iv, residue, rounding = None, 0.0, 0.0
             for lo, hi in ((tau_lo, min(tau_hi, .5)), (max(tau_lo, .5), tau_hi)) if mode == "both_sine" else ((tau_lo, tau_hi),):
                 if lo > hi:
                     continue
@@ -720,7 +737,7 @@ def _piece_enclosure(curve, tau_lo, tau_hi, direct):
                 f2 = (f_iv[0] * f_iv[0], f_iv[1] * f_iv[1])
                 d_vals = sorted((side * sweep * f2[0], side * sweep * f2[1]))
                 d_lo, d_hi = (min(0.0, d_vals[0]), max(0.0, d_vals[1])) if f_iv[0] <= 0 else (d_vals[0], d_vals[1])
-                residue = max(residue, _fold_residue(fs, anchor))
+                residue, rounding = map(max, (residue, rounding), _fold_residue(fs, anchor))
                 h_iv = _difference_interval(fs, anchor, d_lo, d_hi)
                 inner = _iscale(h_iv, side * sweep)
                 piece = _imul(f_iv, (math.sqrt(max(inner[0], 0.0)), math.sqrt(max(inner[1], 0.0))))
@@ -738,13 +755,9 @@ def _piece_enclosure(curve, tau_lo, tau_hi, direct):
         else:
             if direct:                                               # the quotient says nothing about these points
                 candidates = candidates[:1]
-            elif mode != "linear" and residue:
-                q_low = max(b_iv[0], -b_iv[1], 0.0) + max(r_iv[0], 0.0)
-                if branch * b_iv[0] < 0.0 and branch * b_iv[1] < 0.0:    # the larger root is never the quotient
-                    candidates = candidates[:1]
-                elif q_low > 0.0:
-                    apart = residue * max(abs(inv_2a[0]), abs(inv_2a[1])) / q_low
-                    candidates = [(low - apart, high + apart) for low, high in candidates]
+            elif mode != "linear" and rounding and len(candidates) == 2:
+                candidates = _widened_roots(candidates, denominator, max(map(abs, inv_2a)), residue, rounding,
+                                            branch * b_iv[0] < 0.0 and branch * b_iv[1] < 0.0, fs.size)
             s_iv = (max(c[0] for c in candidates), min(c[1] for c in candidates))
             if s_iv[0] > s_iv[1]:                                  # rounding made the two forms disjoint
                 s_iv = (min(c[0] for c in candidates), max(c[1] for c in candidates))
@@ -762,26 +775,29 @@ def _piece_enclosure(curve, tau_lo, tau_hi, direct):
 
 
 def _single_form_pieces(curve, edges):
-    """``(lower, upper, direct)`` between the edges, cut where the evaluator goes over to the direct root (:func:`base_fold`).
+    """``(lower, upper, direct)`` between the edges, cut ``BASE_SPAN`` from a fold where the evaluator goes over to the direct
+    root (:func:`base_fold`), or where the published quotient lies apart from it (:func:`_fold_residue`).
 
     Two parts overlap by more than the rounding of the angle, so a point at the cut is in a part of its own form.
     """
-    mode, left, right, slack = curve.parameterization, -1.0, 2.0, 2.0**-40       # no cut within 0..1
-    if mode != "linear":
-        fs, share = curve.plan().floats(), BASE_SPAN / abs(curve.sweep_angle)
-        if mode == "both_sine":
+    left, right, forms, slack = -1.0, 2.0, [False, False], 2.0**-40                       # no cut within 0..1
+    if curve.parameterization != "linear":
+        fs, share, both = curve.plan().floats(), BASE_SPAN / abs(curve.sweep_angle), curve.parameterization == "both_sine"
+        if both:
             cut = math.asin(math.sqrt(min(.5, share))) * 2 / math.pi
         else:
             cut = math.sqrt(share) if share < 1.0 else 2.0
-        if mode != "right_square" and base_fold(fs, curve.start_angle):
-            left = cut
-        if mode != "left_square" and base_fold(fs, curve.start_angle + curve.sweep_angle):
-            right = 1.0 - cut
+        for end, angle in enumerate((curve.start_angle, curve.start_angle + curve.sweep_angle)):
+            if not both and end == (curve.parameterization == "left_square"):
+                continue
+            forms[end] = base_fold(fs, angle)
+            if forms[end] or _forms_apart(fs, angle):
+                left, right = (left, 1.0 - cut) if end else (cut, right)
     parts = []
     for lower, upper in zip(edges, edges[1:]):
-        for low, high, direct in ((lower, min(upper, left + slack), True),
+        for low, high, direct in ((lower, min(upper, left + slack), forms[0]),
                                   (max(lower, left - slack), min(upper, right + slack), False),
-                                  (max(lower, right - slack), upper, True)):
+                                  (max(lower, right - slack), upper, forms[1])):
             if low < high:
                 parts.append((low, high, direct))
     return parts
