@@ -926,10 +926,59 @@ def _runs_on(curve, corner, toward):
     return bool((end-before) @ toward > .9*np.linalg.norm(end-before)*np.linalg.norm(toward))
 
 
+def _farthest(first, lower, upper, second, start, end):
+    """A length that every point of ``first`` between two parameters is proved to have to ``second`` at most.
+
+    ``second`` counts between the parameters ``start`` and ``end`` that belong to ``lower`` and ``upper``, in either
+    order. The bound goes to the distance of the ends as the piece gets shorter.
+
+    A line and a curve: a curve stays within its hull, and the distance to a segment is largest at a corner of it. Seen
+    from the line, the curve passes every height between its ends, so the point beside each is as near as the curve is to
+    the line. Two Bezier curves of one degree, or two arcs: the difference of the points at the same share of both pieces.
+    It is a Bezier curve, or leaves its chord by an eighth of its largest second derivative times the square of the step.
+    Other pairs: each stays near its chord (:func:`_chord_bound`), and two chords are farthest apart at an end."""
+    def hull(curve, a, b):
+        """Corners of a hull of a piece, and what the piece may be outside of them."""
+        if type(curve) is BezierPath:
+            corners = np.asarray(curve.subcurve(min(a, b), max(a, b)).controls)
+            return corners if a <= b else corners[::-1], 0.
+        return np.asarray(curve.evaluate(np.asarray((a, b)))), _chord_bound(curve, min(a, b), max(a, b))[2]
+
+    points, others = (curve.evaluate(np.asarray(at)) for curve, at in ((first, (lower, upper)), (second, (start, end))))
+    ends = float(np.linalg.norm(points-others, axis=1).max())
+    size = max(float(np.abs((curve.center, curve.u_vector, curve.v_vector)).sum(axis=0).max())
+               if type(curve) is EllipticArc else float(np.abs(hull(curve, 0., 1.)[0]).max()) for curve in (first, second))
+    rounding = 64*np.finfo(float).eps*size
+    if LinePath in (type(first), type(second)):
+        line, (corners, out) = ((others, hull(first, lower, upper)) if type(second) is LinePath else
+                                (points, hull(second, start, end)))
+        along = line[1]-line[0]
+        share = (corners-line[0]) @ along/max(float(along @ along), np.finfo(float).tiny)
+        if type(second) is LinePath:
+            share = np.clip(share, 0., 1.)
+        return max(ends, float(np.linalg.norm(line[0]+share[:, None]*along-corners, axis=1).max())+out)+rounding
+    (one, out), (two, off) = hull(first, lower, upper), hull(second, start, end)
+    if type(first) is type(second) is BezierPath and len(one) == len(two):
+        return float(np.linalg.norm(one-two, axis=1).max())+rounding
+    if type(first) is type(second) is EllipticArc:
+        turns = [curve.sweep_angle*(b-a) for curve, a, b in ((first, lower, upper), (second, start, end))]
+        rays = []
+        for curve, middle, turn in ((first, (lower+upper)/2, turns[0]), (second, (start+end)/2, turns[1])):
+            angle = curve.start_angle+curve.sweep_angle*middle
+            u, v = np.asarray(curve.u_vector), np.asarray(curve.v_vector)
+            rays.append((turn**2*(u*math.cos(angle)+v*math.sin(angle)),
+                         turn*abs(turn)*(v*math.cos(angle)-u*math.sin(angle))))
+        turned = abs(abs(turns[1])-abs(turns[0]))/2
+        bend = sum(float(np.linalg.norm(a-b)) for a, b in zip(*rays))+turned*sum(float(np.linalg.norm(b)) for b in rays[1])
+        return ends+bend/8+rounding
+    return ends+out+off+rounding
+
+
 def _refuse_loose_joints(model, joints, planned_faces, tolerances, check):
     """Refuse where the joint of two faces stops at one vertex and goes on from another in the same direction, and in
-    between, on the curve of the joint, each face has edges of its own that stay within the tolerance of those of the
-    other: the faces are loose there.
+    between, on the curve of the joint, each face has edges of its own that are proved to stay within the tolerance of
+    those of the other: the faces are loose there. Without that proof the answer stands: a rim that leaves the joint is
+    no fault. There is a proof for lines, arcs, ellipses and Bezier curves, not for other edges.
 
     Each side is one set of edges, so it does not matter how it is divided. A face that uses edges of both sides has a
     thin cell between them; that is not loose. Edges that are only near each other, as the ends of two faces between
@@ -975,30 +1024,55 @@ def _refuse_loose_joints(model, joints, planned_faces, tolerances, check):
                             todo.append((far, curve(edge_id)))
         return found, reached
 
-    def spread(item, along):
-        """A curve with the part of the gap that it covers, seen in the direction of the gap."""
-        heights = item.evaluate(np.linspace(0., 1., 5)) @ along
-        return item, heights.min()-np.ptp(heights)/8, heights.max()+np.ptp(heights)/8
+    def spread(items, along):
+        """Curves, and about the part of the gap that each covers, seen in the direction of the gap."""
+        heights = np.array([item.evaluate(np.linspace(0., 1., 5)) @ along for item in items])
+        slack = np.ptp(heights, axis=1)/8
+        return along, items, heights.min(axis=1)-slack, heights.max(axis=1)+slack
 
     def near(edge_id, others, tolerance):
-        """Whether an edge stays within the tolerance of the other curves: the largest distance is searched for."""
-        item, along, others = curve(edge_id), others[0], others[1]
+        """Whether an edge is proved to stay within the tolerance of other curves.
 
-        def distance(t):
+        Each piece of it is compared with one other curve, between the points nearest to its ends (:func:`_farthest`).
+        It is halved until the bound is within the tolerance, or an end is not."""
+        item, (along, items, lows, highs) = curve(edge_id), others
+        proved = (LinePath, EllipticArc, BezierPath)
+        if type(item) not in proved:
+            return False
+
+        def at(t):
+            """A point of the edge, and for each curve beside it the parameter and the distance of its nearest point."""
             check()
             point = item.evaluate(float(t))
-            height = float(point @ along)
-            return min((float(np.linalg.norm(other.evaluate(_closest(other, point)[0])-point))
-                        for other, low, high in others if low-tolerance <= height <= high+tolerance), default=math.inf)
+            height, beside = float(point @ along), {}
+            for k in np.flatnonzero((lows-tolerance <= height) & (height <= highs+tolerance)):
+                if type(items[k]) in proved:
+                    u = _closest(items[k], point)[0]
+                    beside[k] = u, float(np.linalg.norm(items[k].evaluate(float(u))-point))
+            return t, beside
 
-        low, high = 0., 1.
-        for _ in range(4):
-            stations = np.linspace(low, high, 9)
-            distances = [distance(t) for t in stations]
-            worst = int(np.argmax(distances))
-            if distances[worst] > tolerance:
+        cuts = {0., 1.}
+        heights = np.sort(item.evaluate(np.asarray((0., 1.))) @ along)
+        for k in np.flatnonzero((lows <= heights[1]) & (highs >= heights[0])):
+            for end in items[k].evaluate(np.asarray((0., 1.))) if math.isfinite(lows[k]) else ():
+                check()
+                cuts.add(float(_closest(item, end)[0]))        # where one of the others takes over from the next
+        stations = [at(t) for t in sorted(cuts)]
+        todo, left = list(zip(stations, stations[1:])), 256+4*len(stations)
+        while todo:
+            (low, before), (high, after) = todo.pop()
+            if min((d for _, d in before.values()), default=math.inf) > tolerance:
                 return False
-            low, high = stations[max(0, worst-1)], stations[min(8, worst+1)]
+            if min((d for _, d in after.values()), default=math.inf) > tolerance:
+                return False
+            if any(_farthest(item, low, high, items[k], before[k][0], after[k][0]) <= tolerance
+                   for k in before.keys() & after.keys()):
+                continue
+            left -= 1
+            middle = at((low+high)/2)
+            if left < 0 or not low < middle[0] < high:
+                return False
+            todo += ((low, before), middle), (middle, (high, after))
         return True
 
     def connects(edges, start, goal):
@@ -1030,15 +1104,16 @@ def _refuse_loose_joints(model, joints, planned_faces, tolerances, check):
                 sides = [first, second]
                 known = [item for item in (*joint, *beyond) if type(item) in (LinePath, EllipticArc)]
                 if len(known) == len(joint)+len(beyond):    # the curve of the joint goes on through the gap
-                    known = [(LinePath(tuple(place(start)), tuple(place(goal))) if type(item) is LinePath else
-                              replace(item, sweep_angle=math.tau), -math.inf, math.inf) for item in known]
-                    sides = [{edge_id: at for edge_id, at in edges.items() if near(edge_id, (along, known), tolerance)}
+                    known = [whole for item in known for whole in (
+                        (LinePath(tuple(place(start)), tuple(place(goal))),) if type(item) is LinePath else
+                        (replace(item, start_angle=item.start_angle+turn, sweep_angle=math.tau) for turn in (0., math.pi)))]
+                    known = along, known, np.full(len(known), -math.inf), np.full(len(known), math.inf)
+                    sides = [{edge_id: at for edge_id, at in edges.items() if near(edge_id, known, tolerance)}
                              for edges in sides]
                 one, two = sides
-                one = {edge_id: at for edge_id, at in one.items()
-                       if near(edge_id, (along, [spread(curve(other), along) for other in two]), tolerance)} if two else {}
-                two = {edge_id: at for edge_id, at in two.items()
-                       if near(edge_id, (along, [spread(curve(other), along) for other in one]), tolerance)} if one else {}
+                for _ in range(2):    # each side against the other
+                    beside = spread([curve(other) for other in two], along) if two else None
+                    one, two = two, {edge_id: at for edge_id, at in one.items() if two and near(edge_id, beside, tolerance)}
                 if (connects(one, start, goal) and connects(two, start, goal)
                         and not {face for edge_id in one for face in model.faces_using_edge(edge_id)}
                         & {face for edge_id in two for face in model.faces_using_edge(edge_id)}):

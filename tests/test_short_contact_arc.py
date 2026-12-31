@@ -561,6 +561,16 @@ def test_a_rim_that_leaves_the_joint_between_two_stations_is_left_alone():
     assert len(result.joint_edges) == 2 and len(model.faces) == 6
 
 
+def test_a_rim_with_two_peaks_that_leaves_the_joint_is_left_alone():
+    """Each rim is a curve of degree 16 with a peak of .87e-9 and a higher one of 1.18e-9, just over the tolerance. The
+    rims are .64e-9 from each other, but they are not on the joint."""
+    heights = {1: 3.1e-9, 8: 4.4e-9}
+    model, faces = plates_with_bowed_rims(.55, lambda model, a, b, up: model.add_spline(a, model.add_points(
+        [tuple(np.array((-.01 + .02 * k / 16, 0., 0.)) + heights.get(k, 0.) * up) for k in range(1, 16)]), b))
+    result = connect(model, faces)
+    assert len(result.joint_edges) == 2 and len(model.faces) == 6
+
+
 def gap_in_a_joint(joint, rims):
     """Only the edges: two pieces of a joint of the faces 1 and 2, and between them a chain of edges for each of the two."""
     from anygeometry.batch_intersections import _refuse_loose_joints
@@ -572,7 +582,9 @@ def gap_in_a_joint(joint, rims):
             tuple(np.round(curve.evaluate(t), 8)), None) or model.add_point(*curve.evaluate(t)) for t in (0., 1.)]
         for t, corner in zip((0., 1.), corners):
             vertices[tuple(np.round(curve.evaluate(t), 8))] = corner
-        made = model.add_line(*corners) if type(curve) is LinePath else model.add_curve(*corners, curve)
+        made = (model.add_line(*corners) if type(curve) is LinePath else model.add_curve(*corners, curve)
+                if type(curve) is EllipticArc else
+                model.add_spline(corners[0], model.add_points(curve.controls[1:-1]), corners[1]))
         users[made] = set(owners)
         return made
 
@@ -612,3 +624,51 @@ def test_a_long_chain_costs_in_proportion_and_can_be_cancelled(monkeypatch):
         assert found and checks > len(calls) / 8
         counts.append(len(calls))
     assert counts[1] < 2.5 * counts[0]
+
+
+@pytest.mark.parametrize("peaks", [(2,), (1, 8), (3, 7, 13), (1, 5, 10, 15)])
+@pytest.mark.parametrize("highest, loose", [(.98e-9, True), (1.02e-9, False)])
+def test_a_joint_is_open_only_where_both_rims_stay_on_it(peaks, highest, loose):
+    """One rim is the line of the joint, the other rises to ``highest`` at one of its peaks, and less at the others."""
+    from anygeometry.arrangement_geometry import BezierPath
+    shape = np.zeros((17, 3))
+    shape[:, 0] = np.linspace(0., .02, 17)
+    for count, k in enumerate(peaks):
+        shape[k, 1] = 1. + .4 * (count == len(peaks) // 2)
+    shape[:, 1] *= highest / BezierPath(tuple(map(tuple, shape))).evaluate(np.linspace(0., 1., 20001))[:, 1].max()
+    rims = [[LinePath((0., 0., 0.), (.02, 0., 0.))], [BezierPath(tuple(map(tuple, shape)))]]
+    assert gap_in_a_joint([LinePath((-1., 0., 0.), (0., 0., 0.)), LinePath((.02, 0., 0.), (1., 0., 0.))], rims)[0] == loose
+
+
+def test_the_bound_on_the_distance_of_two_pieces_holds():
+    """Never less than the distance seen at 200 stations, for every pair of kinds, and close to it for a short piece."""
+    from anygeometry.arrangement_geometry import BezierPath
+    from anygeometry.batch_intersections import _farthest
+    rng = np.random.default_rng(1)
+
+    def some(kind, shift):
+        """A curve about from the origin to (1, 0, 0), moved by ``shift`` in all of its numbers."""
+        move = lambda *point: tuple(map(float, np.array(point) + shift * rng.normal(size=3)))
+        if kind == "line":
+            return LinePath(move(0., 0., 0.), move(1., 0., 0.))
+        if kind == "arc":
+            return EllipticArc(move(.5, -1., 0.), move(-.5, 1., 0.), move(1., .5, .2), 0., 1.)
+        return BezierPath(tuple(move(k / (kind - 1), .3 * (k % 2), 0.) for k in range(kind)))
+
+    kinds = ("line", "arc", 4, 5)
+    for first in kinds:
+        for second in kinds:
+            for shift in (1e-9, 1e-3, .3):
+                for _ in range(12):
+                    one, two = some(first, shift), some(second, shift)
+                    a, b, c, d = rng.uniform(size=4)
+                    a, b = sorted((a, b))
+                    seen = two.evaluate(np.linspace(c, d, 2001))
+                    away = max(np.linalg.norm(seen - point, axis=1).min() for point in one.evaluate(np.linspace(a, b, 200)))
+                    step = np.linalg.norm(np.diff(seen, axis=0), axis=1).max()
+                    assert _farthest(one, a, b, two, c, d) >= away - step
+    for kind in ("arc", 4):    # two curves alike: the bound is about their distance, not their bend
+        rng = np.random.default_rng(2)
+        one = some(kind, 0.)
+        two = some(kind, 1e-9)
+        assert _farthest(one, .2, .8, two, .2, .8) < 2e-8
