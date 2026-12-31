@@ -2917,3 +2917,32 @@ def test_a_line_gets_another_point_and_the_old_point_is_deleted():
     report = redraw(model, sketch, DEEPER)
     assert report.success, report.diagnostic
     assert any(np.allclose(model.vertex_position(vertex), (11, 0, -3)) for vertex in model.vertices)
+
+
+@pytest.mark.parametrize("what", ["tag", "group", "beam"])
+def test_what_is_on_a_copy_that_gets_another_source_is_not_lost_without_a_message(what):
+    """Review round 19, finding 1."""
+    model, sketch, copy = plates_with_a_copy("features", "copy")
+    other = EntityRef("face", model.add_plate(model.add_points([(x+30, y, 0) for x, y in four_corners(0, 0, 10, 10)])))
+    side, = (EntityRef("edge", edge) for edge in model.edges if np.allclose(model.sample_edge(edge, [.5])[0], (3, 51, 40)))
+    attach(model, what, side)
+    model = reload(model)
+    model.features.update(copy.feature_id, inputs={"entities": (other,)})
+    refused(model, sketch, DEEPER, "it is not certain", "lacks one exact replacement role")
+
+
+def test_a_transform_is_edited_and_the_first_opening_added_in_one_update():
+    """Review round 19, finding 2: a copy names the moved plate by its number."""
+    def shift(y):
+        return {"matrix": [[1, 0, 0, 0], [0, 1, 0, y], [0, 0, 1, 0], [0, 0, 0, 1]]}
+    model = GeometryModel()
+    target, source = (EntityRef("face", model.add_plate(model.add_points([(x+dx, y, 0) for x, y in four_corners(0, 0, 10, 10)]))) for dx in (0, 30))
+    model.features.capture_baseline(model)
+    transform = model.features.append("geometry.transform", parameters=shift(1), inputs={"entities": (source,)})
+    copy = model.features.append("geometry.copy", parameters=shift(20), inputs={"entities": (source,)})
+    model.features.append("geometry.copy", parameters=shift(20), inputs={"entities": (FeatureOutputRef(copy.feature_id, f"face/{source.id}", "face"),)})
+    assert model.regenerate_features().success
+    model.features.update(transform.feature_id, parameters=shift(2))
+    second_cut(model, target, EDGE)                                 # makes the model again
+    assert sorted(round(outline_middle(model, face)[1], 6) for face in model.faces if model.vertex_position(
+        model.edges[model.faces[face].loop[0].edge].start)[0] > 20) == [7, 27, 47]

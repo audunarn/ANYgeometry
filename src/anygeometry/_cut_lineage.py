@@ -181,7 +181,7 @@ def remember_state(records, state):
 def _run_again(records, geometry, baseline, registry):
     """The shapes of what the features make from the first state, with the parameters that they had before they were edited; without the
     ones after a feature that cannot be run, and empty without a first state."""
-    from .features import _FULL_REPLAY_DIAGNOSTIC, FeatureOutputRef, FeatureRecord
+    from .features import _FULL_REPLAY_DIAGNOSTIC, FeatureOutputRef, FeatureRecord, _entity_closure_refs
     from .r4_trim_membership import deciding_document
     from .serialization import from_dict
     if baseline is None:
@@ -215,11 +215,14 @@ def _run_again(records, geometry, baseline, registry):
         record.state = "ok"
         done.append(record)
     made, touched = _shapes(done, model, loose=False), set()        # what is not known: what edited features and those after them have made
-    for record in records:
-        if record in edited or any(getattr(ref, "feature_id", None) in touched for refs in record.inputs.values() for ref in refs):
-            touched.add(record.feature_id)
-    theirs = {ref for record in done if record.feature_id in touched for output in record.outputs.values() for ref in model.resolve_ref(output)}
-    touched |= {record.feature_id for record in done if theirs.intersection(ref for output in record.outputs.values() for ref in model.resolve_ref(output))}
+    theirs, more = set(), {record.feature_id for record in edited}
+    outputs = {record.feature_id: _entity_closure_refs([ref for output in record.outputs.values() for ref in model.resolve_ref(output)], model) for record in done}
+    while more:
+        touched |= more
+        theirs |= {ref for identifier in more for ref in outputs.get(identifier, ())}
+        more = {record.feature_id for record in done if theirs & outputs[record.feature_id] or any(
+            ref.feature_id in touched if hasattr(ref, "feature_id") else theirs.intersection(model.resolve_ref(ref))
+            for refs in record.inputs.values() for ref in refs)}-touched
     return {key: value for key, value in made.items() if key == "rest" or int(key.partition("<")[0]) not in touched}
 
 
@@ -1106,7 +1109,7 @@ def staying(replayed, working, full):
 def refuse_vanished(geometry, working, records, replayed):
     """Refuse a replay after which something is on nothing any more, where the feature that made its edge, point or plate is still there."""
     from .features import _entity_closure_refs
-    here = {record.feature_id for record in records if record.state == "ok" and replayed[record.feature_id].state == "ok" and record.kind != CUT}
+    here = {record.feature_id for record in records if replayed[record.feature_id].state == "ok" and record.kind != CUT}
     refs = _entity_closure_refs([ref for record in records if record.feature_id in here for ref in record.outputs.values()], geometry)
     cut = {item for record in records if record.kind == CUT for ref in record.outputs.values() for item in geometry.resolve_ref(ref)}
     refs -= cut
