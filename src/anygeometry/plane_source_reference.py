@@ -13,8 +13,9 @@ defended, as in the solver; no calculator tripwire is kept, decision 170).
 from dataclasses import dataclass
 from fractions import Fraction as Q
 from itertools import product
-from numbers import Rational
 from types import SimpleNamespace
+
+import numpy as np
 
 from .errors import GeometryError
 from .surfaces import Plane
@@ -22,6 +23,8 @@ from .curves import Straight, LineRange, Spline
 from .support_curves import PlaneNurbsCurve
 from .regular_source_reference import SourceNode, SourceSide, source_node, source_side, parameter_transport_bound
 from .planar_exact import ExactPlane
+from .exact_predicates import exact
+from .line_ranges import own_integers
 from .nurbs_metric import add, mul, derivative_intervals, _trace_derivative_intervals
 from .plane_nurbs import charge_box, charge_split, depth_limit
 from .definition_binding import definition_checksum
@@ -370,10 +373,10 @@ def _segment_distance2(a, b, point):
 
 
 def _exact(number):
-    """A number as a fraction of Python's own integers. One of numpy's inside a ``Fraction`` stays there, and can overflow."""
-    if isinstance(number, Rational):
-        return Q(int(number.numerator), int(number.denominator))
-    return Q(float(number))
+    """The value of a double, an integer or a fraction, not rounded; any other kind of number is refused."""
+    if isinstance(number, np.longdouble) and float(number) != number:
+        raise GeometryError('a number longer than a double is not an exact geometric quantity here')
+    return own_integers(exact(number))
 
 
 def contains_section_loop(plane, loop, point, tolerance, *, boundary=True):
@@ -408,7 +411,7 @@ def contains_section_loop(plane, loop, point, tolerance, *, boundary=True):
                 curve.certify_plane(frame, 1.e-8)
                 ends = curve.exact_point(0), curve.exact_point(1)
             else:
-                ends = tuple(tuple(Q(float(x)) for x in p) for p in (curve.start, curve.end))
+                ends = tuple(tuple(_exact(x) for x in p) for p in (curve.start, curve.end))
             a, b = (tuple(frame.world(*frame.uv(p))) for p in ends)
             edges[i].curve = Straight()
             places[i, 0], places[i, 1] = a, b

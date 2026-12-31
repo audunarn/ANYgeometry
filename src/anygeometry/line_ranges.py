@@ -11,6 +11,13 @@ import numpy as np
 from .errors import GeometryError
 
 
+def own_integers(number: Q) -> Q:
+    """The same fraction, of Python's own integers: a ``Fraction`` keeps numpy's, and their products can overflow."""
+    if type(number.numerator) is int and type(number.denominator) is int:
+        return number
+    return Q(int(number.numerator), int(number.denominator))
+
+
 @dataclass(frozen=True, slots=True)
 class LineRange:
     a: tuple[float, float, float]
@@ -27,7 +34,7 @@ class LineRange:
                 raise GeometryError('line carrier endpoints must be finite 3D points')
             object.__setattr__(self, name, value)
         try:
-            domain = tuple(Q(x) for x in self.domain)
+            domain = tuple(own_integers(Q(x)) for x in self.domain)
         except (TypeError, ValueError, OverflowError, ZeroDivisionError) as error:
             raise GeometryError('line range domain must contain exact finite rational parameters') from error
         if (len(domain) != 2 or domain[0] == domain[1] or self.a == self.b

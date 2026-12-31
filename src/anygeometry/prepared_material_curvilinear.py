@@ -23,6 +23,7 @@ from .surfaces import Plane
 from .material_regions import validate_material_surface_regions_binding
 from .definition_binding import definition_checksum
 from .trimmed_charts import _check
+from .line_ranges import own_integers
 
 
 _NATIVE_QUALIFIED = WeakKeyDictionary()      # model -> (complete persisted checksum, actual native snapshot)
@@ -926,7 +927,7 @@ def _query_boundary_chords(model, regions, edge_intervals, *, expected_revision=
             raise GeometryError('curvilinear intervals require model-bound edge handles')
         model.handle('edge', handle.id)
         try:
-            a, b = Q(t0), Q(t1)
+            a, b = own_integers(Q(t0)), own_integers(Q(t1))
         except (ValueError, TypeError, OverflowError) as exc:
             raise GeometryError('source boundary parameters must be finite') from exc
         if not (0 <= a <= 1 and 0 <= b <= 1 and a != b) or Q(float(a)) != a or Q(float(b)) != b:
@@ -1534,7 +1535,7 @@ def _sampling_arithmetic_producer(builder, *, chart_boxes=False, anchor_choice=F
                 if type(face_id) is not int or type(edge_id) is not int or type(parameter) not in (int,float,Q):
                     raise GeometryError('boundary sampling chart operands are unsupported')
                 try:
-                    t=Q(parameter)
+                    t=own_integers(Q(parameter))
                     if not 0<=t<=1 or Q(float(t))!=t:raise ValueError
                 except (ValueError,OverflowError):
                     raise GeometryError('boundary sampling chart station is not canonical') from None
@@ -2022,7 +2023,7 @@ def _query_boundary_sampling(model, regions, edge_parameters, chord_error, expec
     from .plane_nurbs import charge_split
     error = _positive_error(chord_error, 'chord_error')
     try:
-        inputs = tuple((handle, tuple(Q(t) for t in parameters)) for handle, parameters in edge_parameters)
+        inputs = tuple((handle, tuple(own_integers(Q(t)) for t in parameters)) for handle, parameters in edge_parameters)
     except (TypeError, ValueError, OverflowError) as cause:
         raise GeometryError('boundary sampling requires finite source parameter sequences') from cause
     if not inputs:

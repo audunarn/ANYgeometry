@@ -589,12 +589,52 @@ def test_whole_numbers_of_numpy_are_read_as_exact_numbers():
     from anygeometry.material_arrangement import MaterialDomain
     loop, _, _ = half_disc(.1, .55, LinePath)
     domain = MaterialDomain(1, LEVEL, (loop,))
-    for one in (1, np.int32(1), np.int64(1), np.uint64(1), np.float32(1), np.float64(1), np.array(1.), Q(np.int64(1)), 1., Q(1)):
+    for one in (1, np.int32(1), np.int64(1), np.uint64(1), np.float32(1), np.float64(1), Q(np.int64(1)), 1., Q(1)):
         assert domain.contains_loop(loop, (Q(0), Q(0)), one)
         assert not domain.contains_loop(loop, (Q(0), Q(2**40)), one)
         # a fraction keeps the number it is made of, and a product of two of numpy's can lose its leading digits without an error
         far = Q(np.int64(2**40)), Q(np.int64(2**40))
         assert not domain.contains_loop(loop, far, one)
+
+
+def test_a_limit_that_is_not_an_exact_number_is_refused_in_a_mixed_outline():
+    import numpy as np
+    from decimal import Decimal
+    from anygeometry.material_arrangement import MaterialDomain
+    loop, _, _ = half_disc(.1, .55, LinePath)
+    domain = MaterialDomain(1, LEVEL, (loop,))
+    for other in (Decimal(1), np.array(1.), np.array(1), '1', 1+0j, np.complex128(1), True, np.bool_(True), None,
+                  float('nan'), float('inf'), np.float64('nan'), np.float32('inf')):
+        with pytest.raises(GeometryError):
+            domain.contains_loop(loop, (Q(0), Q(0)), other)
+
+
+def test_a_line_and_its_stations_keep_no_numbers_of_numpy():
+    import numpy as np
+    from anygeometry import query_material_surface_regions, query_prepared_material_boundary_chords
+    from anygeometry.trimmed_charts import _on_plane
+    ends = (1., -2., .5), (-1., -2., .5)
+    line, plain = LineRange(*ends, (Q(0), Q(np.int64(1), np.int64(2**40)))), LineRange(*ends, (Q(0), Q(1, 2**40)))
+    assert line == plain and all(type(n) is int for t in line.domain for n in (t.numerator, t.denominator))
+    assert _on_plane(line, LEVEL, 1.e-9) and line.exact_point(1) == plain.exact_point(1)
+    model, _shell, plate = fixture(quadratic(.25), TURNED, .25)
+    applied(model)
+    face = next(f for f in sorted(model.faces) if type(model.faces[f].surface) is Plane)
+    regions = query_material_surface_regions(model, (model.handle('face', face),))
+    uses = [use for loop in (model.faces[face].loop, *model.faces[face].holes) for use in loop]
+    edge = model.handle('edge', next(use.edge for use in uses if type(model.edges[use.edge].curve) is LineRange))
+    ours, theirs = (query_prepared_material_boundary_chords(model, regions, ((edge, *row),), chord_error=.01).intervals
+                    for row in ((Q(1, 8), Q(1, 4)), (Q(np.int64(1), np.int64(8)), Q(np.int64(1), np.int64(4)))))
+    assert ours == theirs
+
+
+def test_the_ends_of_a_straight_piece_are_not_rounded():
+    from anygeometry.material_arrangement import MaterialDomain
+    (arc, _chord), first, last = half_disc(.1, .55, LinePath)
+    low = -2-Q(1, 2**55)
+    corners = (last, (Q(1), low, Q(1, 2)), (Q(-1), low, Q(1, 2)), first)
+    loop = (arc, *(SimpleNamespace(curve=LinePath(a, b)) for a, b in zip(corners, corners[1:])))
+    assert MaterialDomain(1, LEVEL, (loop,)).contains_loop(loop, (Q(0), Q(-2)), Q(0), boundary=False)
 
 
 def test_what_a_failed_attempt_has_proven_is_forgotten(proofs):
