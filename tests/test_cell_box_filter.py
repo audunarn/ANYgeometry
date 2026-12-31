@@ -308,7 +308,7 @@ def test_the_error_state_of_numpy_counts_when_a_box_is_looked_at(time, stop, mon
     _both(monkeypatch, arguments, rest, stop=stop, act=lambda k: np.seterr(under='ignore' if k % 3 else 'raise'))
 
 
-@pytest.mark.parametrize('depth, orientation', ((0, -1), (12, -1), (2, 1)))
+@pytest.mark.parametrize('depth, orientation', ((0, -1), (12, -1), (2, 1), (12, 1)))
 def test_no_boxes_far_beyond_those_of_the_proof(depth, orientation, monkeypatch):
     """At most a fixed number of boxes and a multiple of those the proof has asked for are looked at ahead."""
     line = (0.,)*4+(.3125, .4375)+(1.,)*4
@@ -316,6 +316,8 @@ def test_no_boxes_far_beyond_those_of_the_proof(depth, orientation, monkeypatch)
     arguments, rest = _ordinary()
     arguments[0] = NurbsSurface(3, 3, line, line, net)
     rest['orientation'], looked, level = orientation, [], boxes.BoxFilter._level
+    if depth == 12:
+        rest['surface_error'] = Q(1, 10**9)                     # far too small, so every level would be halved again
     monkeypatch.setattr(boxes.BoxFilter, '_level', lambda self, s, t: looked.append(s.shape[1]) or level(self, s, t))
     outcome = _outcome(arguments, rest, (4000, depth), None)
     if orientation < 0:                                         # no box has a positive wedge
@@ -518,6 +520,7 @@ def test_a_number_without_its_parts_is_met_where_the_proof_meets_it(place, part,
         rest['quad_xyz'] = swap(rest['quad_xyz'], 2)
     else:
         arguments[4] = (broken, *arguments[4][1:])
+    assert _look(arguments, rest) is None
     found = _both(monkeypatch, arguments, rest, (400, 0))
     if place in ('limit', 'quad corner'):                       # refused before that number is needed
         assert found[1] == 'source-curved cell Jacobian or approximation is not certified'
