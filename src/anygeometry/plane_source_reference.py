@@ -373,7 +373,8 @@ def contains_section_loop(plane, loop, point, tolerance, *, boundary=True):
 
     A straight piece is the segment between its ends' exact projections on the plane, as in ``_line_endpoints``.
     In such a mixed outline the straight pieces that close it between edge ends that do not meet (``_contains``) are
-    boundary too. An outline of section edges alone uses them for the parity only."""
+    boundary too. An outline of section edges alone uses them for the parity only.
+    A mixed outline is decided for an exact ``point`` only: one that was rounded can lie on the other side of the limit."""
     from .arrangement_geometry import LinePath
     from .nurbs_domain import ChartContainmentUndecided
     from .plane_section_plate import _contains
@@ -382,10 +383,12 @@ def contains_section_loop(plane, loop, point, tolerance, *, boundary=True):
     curves = [p.curve for p in loop]
     if not all(isinstance(c, PlaneNurbsCurve) or type(c) in (LinePath, LineRange) for c in curves):
         raise GeometryError('mixed planar implicit containment is not qualified')
+    mixed = not all(isinstance(c, PlaneNurbsCurve) for c in curves)
+    if mixed and not all(type(x) is Q for x in point):
+        raise GeometryError('mixed planar implicit containment is not qualified for a rounded point')
     world = frame.world(*point)
     tol2 = Q(float(tolerance))**2
     places, edges, true_ends = {}, {}, {}
-    mixed = not all(isinstance(c, PlaneNurbsCurve) for c in curves)
     for i, curve in enumerate(curves):
         edges[i] = SimpleNamespace(id=i, curve=curve, start=(i, 0), end=(i, 1))
         if not isinstance(curve, PlaneNurbsCurve):

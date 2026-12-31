@@ -2252,9 +2252,11 @@ def validate_prepared_material_curvilinear_cells(model, regions, chords, cells, 
         allocation_records = {}
         station_records = {}
         callback_failures = []
+        from ._canonical_plate_joint import joints_for_cells
         def proof_check():
             try:
-                _check(cancellation_check, 'curvilinear source-cell qualification')
+                with joints_for_cells(False):
+                    _check(cancellation_check, 'curvilinear source-cell qualification')
             except BaseException as failure:
                 callback_failures.append(failure)
                 raise
@@ -2262,7 +2264,6 @@ def validate_prepared_material_curvilinear_cells(model, regions, chords, cells, 
                 validate_local_approximation_allocation(model, local_approximation)
         try:
             from .curvilinear_reference_maps import _closed_fan_steps
-            from ._canonical_plate_joint import joints_for_cells
             with _closed_fan_steps(cancellation_check) as closed_check, joints_for_cells():
                 nodes, reference_uv, bounds, boundaries = certify_source_cells(model, regions, chords, rows, Q(error),
                     closed_check if closed_check is not None else proof_check,

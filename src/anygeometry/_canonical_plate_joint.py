@@ -586,9 +586,10 @@ _FOR_CELLS = ContextVar('anygeometry_joints_for_cells', default=False)
 
 
 @contextmanager
-def joints_for_cells():
-    """The certification of mesh cells: ``source_joint`` isolates the roots as closely as these need."""
-    token = _FOR_CELLS.set(True)
+def joints_for_cells(active=True):
+    """The certification of mesh cells: ``source_joint`` isolates the roots as closely as these need.
+    With ``active=False`` it is left for a while, for the caller's own callback."""
+    token = _FOR_CELLS.set(active)
     try:
         yield
     finally:

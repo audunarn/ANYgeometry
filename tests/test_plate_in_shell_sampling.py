@@ -360,6 +360,19 @@ def test_the_exact_place_decides_on_a_face_with_a_section_edge_too():
     assert len(across(side*-.9e-9, side*-.9e-9)) == len(across(side*.2, side*.2)) == 1
 
 
+def test_a_mixed_outline_is_not_decided_for_a_rounded_point():
+    from anygeometry.batch_intersections import MaterialDomain
+    from anygeometry.member_arrangements import _face_hits
+    loop, _first, _last = half_disc(0., .5, LinePath)
+    for point in ((0., .2), (Q(0), .2), (0., Q(1, 5))):
+        with pytest.raises(GeometryError, match='mixed planar implicit containment is not qualified'):
+            contains_section_loop(LEVEL, loop, point, 1e-9)
+    domain = MaterialDomain(1, Plane((0., 2.**22, .5), (1., 0., 0.), (0., 1., 0.)), (loop,))
+    for y in (1.45e-9, -1.45e-9, .2, -.2):                                      # its chart point is rounded to 1.40e-9
+        with pytest.raises(GeometryError, match='mixed planar implicit containment is not qualified'):
+            list(_face_hits(LinePath((0., y, 0.), (0., y, 1.)), domain, 1e-9, lambda: None))
+
+
 def test_an_end_is_a_contact_by_its_distance_from_the_plane_and_not_by_the_parameter():
     plane = Plane((0., 0., 0.), (1., 0., 1.), (0., 1., 0.))                     # z = x
     for height, expected in ((5e-7, ()), (1.4e-9, (0.,)), (-5e-7, (pytest.approx(5e-10),)), (0., (0.,))):
@@ -422,6 +435,28 @@ def test_every_other_question_gets_the_joint_as_it_is():
                 with joints_for_cells():
                     closer += source_joint(model, vertex, edge.id) != joint
     assert closer
+
+
+def test_a_callback_of_the_cell_check_gets_the_joint_as_it_is():
+    from anygeometry._canonical_plate_joint import source_joint
+    from anygeometry.prepared_material_curvilinear import validate_prepared_material_curvilinear_cells
+    from test_prepared_material_curvilinear import square_cells
+    model = applied(fixture(quadratic(.25), frame_plate(6.5), .25)[0])
+    ends = [(vertex, edge.id) for edge in model.edges.values() if isinstance(edge.curve, PlaneNurbsCurve)
+            for vertex in (edge.start, edge.end)]
+    ask = lambda: [source_joint(model, *end) for end in ends]
+    with under(Work()):
+        usual, during = ask(), []
+        with joints_for_cells():
+            assert ask() != usual
+        square, regions, chords, cells = square_cells()
+
+        def callback(*_args):
+            if not during:
+                during.append(ask())
+        validate_prepared_material_curvilinear_cells(square, regions, chords, cells, surface_error=.01,
+            cancellation_check=lambda message: callback() if message == 'curvilinear source-cell qualification' else None)
+    assert during == [usual]
 
 
 def test_a_finer_joint_keeps_the_identity_and_lies_inside_the_first_one():
