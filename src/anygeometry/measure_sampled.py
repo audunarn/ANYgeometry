@@ -539,6 +539,7 @@ def sampled_note(geometry, first, second):
 
 
 def normal_note(geometry, face_id):
+    require_not_curve_trimmed(geometry, geometry.faces[face_id], "a measurement")
     return "; ".join(("the point it is taken at is inside the trim only as far as the trim was sampled", *_shown_on(geometry, face_id)))
 
 

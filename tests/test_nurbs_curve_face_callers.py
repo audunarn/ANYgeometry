@@ -887,7 +887,7 @@ MODULE_KNOWN = names("""
 MODULE_REFUSES = names("""
     bounded_nurbs.plan_bounded edge_attachment_remapping.split_edge_attachments face_measures.face_area_centroid
     hydrostatics.float_at hydrostatics.hydrostatics material_pair.domains_for_pair
-    measure_exact.exact_distance measure_exact.exact_normal measure_sampled.sampled_distance measure_sampled.sampled_normal
+    measure_exact.exact_distance measure_exact.exact_normal measure_sampled.normal_note measure_sampled.sampled_distance measure_sampled.sampled_normal
     material_pair.query_exact_pair oriented_normals.flat_face_normal oriented_normals.oriented_face_normal
     separating_plane_certificate.face_record_from_model shell_volume.closed_shell
     shell_volume.enclosed_volume
