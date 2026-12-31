@@ -1,0 +1,230 @@
+"""A deck that goes through a dome without touching its edges is cut also when other parts are in the call.
+
+Until 2026-12-31 only the two faces alone were cut; with anything else in the call the planner refused. The tables were
+written by hand, before the code: every piece with its corners in order, its openings and the face it comes from."""
+import math
+
+import numpy as np
+import pytest
+
+from anygeometry import ConnectionIntent, GeometryModel, IntersectionBatchPolicy, apply_intersections, plan_intersections
+from anygeometry.entities import EntityRef
+from anygeometry.errors import GeometryError
+from anygeometry.joint_edges import query_joint_edge
+from anygeometry.serialization import from_dict, to_dict
+from anygeometry.surfaces import Plane
+
+from closed_ring_models import (POLICY, area, beam, circle, cut, deck, dome, far_beam, is_ring, loop, operands, opening, outline,
+                                paraboloid, patch, pieces, pipe, plate, segment, sense, shell, surface, users, with_hole)
+
+EDGE = ((0., 0., 0.), (4., 0., 0.), (4., 4., 0.), (0., 4., 0.))                 # the outline of the dome
+
+
+def flat(z, low=(-1., -1.), high=(5., 5.)):
+    (a, b), (c, d) = low, high
+    return (a, b, z), (c, b, z), (c, d, z), (a, d, z)
+
+
+def upright(x, y0, y1, z0, z1):
+    return (x, y0, z0), (x, y1, z0), (x, y1, z1), (x, y0, z1)
+
+
+def ring(z, sense=1):
+    return "ring", z, sense
+
+
+def row(name, outer, *holes):
+    return name, outer, frozenset(holes)
+
+
+DOME = [row("dome", EDGE, ring(.6, -1)), row("dome", ring(.6))]
+DECK = [row("deck", flat(.6), ring(.6, -1)), row("deck", ring(.6))]
+RIM = ("deck", "deck", "dome", "dome")
+
+
+def nothing(model):
+    return {}
+
+
+def beam_far(model):
+    far_beam(model)
+    return {}
+
+
+def plate_far(model):
+    return dict(far=plate(model, *flat(9., (20., 0.), (24., 4.))))
+
+
+def bulkhead_beside(model):
+    return dict(wall=plate(model, *upright(4.5, -2., 6., -1., 3.)))
+
+
+def stiffener(model):
+    beam(model, (-1, 4.6, .6), (5, 4.6, .6))
+    return {}
+
+
+def bulkhead_on_deck(model):
+    return dict(wall=plate(model, *upright(4.6, -1., 5., .6, 1.6)))
+
+
+def second_deck(model):
+    return dict(upper=deck(model, .9))
+
+
+def second_dome(model):
+    return dict(other=dome(model, corner=(0., 0.), height=1.6, up=-6.), low=deck(model, -5.4))
+
+
+def pipe_elsewhere(model):
+    return {f"pipe{i}": face for i, face in enumerate(pipe(model, .5, 2., 20., 0., 0.))}
+
+
+#: addition -> (what it makes, the pieces, how many edges have which users beside the 12 of the ring in the deck at 0.6)
+CASES = {
+    "beam": (beam_far, [*DOME, *DECK], {}),
+    "far plate": (plate_far, [*DOME, *DECK, row("far", flat(9., (20., 0.), (24., 4.)))], {}),
+    "bulkhead beside": (bulkhead_beside, [
+        *DOME, row("deck", flat(.6, high=(4.5, 5.)), ring(.6, -1)), DECK[1], row("deck", flat(.6, low=(4.5, -1.))),
+        *(row("wall", upright(4.5, *y, *z)) for y in ((-2., -1.), (-1., 5.), (5., 6.)) for z in ((-1., .6), (.6, 3.)))],
+        {("deck", "deck", "wall", "wall"): 1}),
+    "stiffener": (stiffener, [
+        *DOME, row("deck", flat(.6, high=(5., 4.6)), ring(.6, -1)), DECK[1], row("deck", flat(.6, low=(-1., 4.6)))],
+        {("deck", "deck"): 1}),
+    "bulkhead on the deck": (bulkhead_on_deck, [
+        *DOME, row("deck", flat(.6, high=(4.6, 5.)), ring(.6, -1)), DECK[1], row("deck", flat(.6, low=(4.6, -1.))),
+        row("wall", upright(4.6, -1., 5., .6, 1.6))], {("deck", "deck", "wall"): 1}),
+    "second deck": (second_deck, [
+        DOME[0], row("dome", ring(.6), ring(.9, -1)), row("dome", ring(.9)), *DECK,
+        row("upper", flat(.9), ring(.9, -1)), row("upper", ring(.9))], {("dome", "dome", "upper", "upper"): 12}),
+    "second dome": (second_dome, [
+        *DOME, *DECK, row("other", tuple((x, y, -6.) for x, y, _ in EDGE), ring(-5.4, -1)), row("other", ring(-5.4)),
+        row("low", flat(-5.4), ring(-5.4, -1)), row("low", ring(-5.4))], {("low", "low", "other", "other"): 12}),
+    # the four seams of a pipe are joints of its panels, as in any call
+    "pipe elsewhere": (pipe_elsewhere, None, {pair: 1 for pair in (
+        ("pipe0", "pipe1"), ("pipe1", "pipe2"), ("pipe2", "pipe3"), ("pipe0", "pipe3"))}),
+}
+
+
+@pytest.mark.parametrize("other", CASES)
+def test_a_deck_cuts_a_dome_beside_other_parts(other):
+    model = GeometryModel()
+    faces = dict(dome=dome(model), deck=deck(model))
+    extra, expected, more = CASES[other]
+    faces.update(extra(model))
+    kept = {use.edge: model.edges[use.edge] for use in model.faces[faces["dome"]].loop}
+    _plan, done = cut(model)
+    if expected is None:
+        assert [item for item in pieces(model, faces) if item[0] in ("dome", "deck")] == sorted([*DOME, *DECK], key=repr)
+        assert len(model.faces) == 8
+    else:
+        assert pieces(model, faces) == sorted(expected, key=repr)
+    joints = users(model, faces, [handle.id for handle in done.joint_edges])
+    assert {key: list(joints.values()).count(key) for key in set(joints.values())} == {RIM: 12, **more}
+    # the edges of the dome are the same ones, and every joint is a declared one
+    assert all(model.edges[edge] == stored for edge, stored in kept.items())
+    assert all(query_joint_edge(model, edge).declared for edge, who in joints.items() if who != ("deck", "deck"))
+    assert model.validate_topology() == () and not model._validate_structural()
+    again = from_dict(to_dict(model))
+    assert pieces(again, {name: face for name, face in faces.items() if face in again.faces}) == [
+        item for item in pieces(model, faces) if faces[item[0]] in model.faces]
+    assert to_dict(again)["checksum"] == to_dict(model)["checksum"]
+
+
+@pytest.mark.parametrize("slope", [0., .15])
+def test_it_is_the_cut_of_the_two_alone(slope):
+    """The same pieces, ring edges, joints and areas as main makes for the dome and the deck without anything else."""
+    models = []
+    for more in (False, True):
+        model = GeometryModel()
+        faces = dict(dome=dome(model), deck=deck(model, slope=slope))
+        for face in faces.values():
+            model.add_sheet((face,), name=f"sheet {face}")
+        if more:
+            far_beam(model)
+        _plan, done = cut(model)
+        names = {item.id: name for name, face in faces.items() for item in model.resolve_ref(EntityRef("face", face))}
+        curves = {repr((model.edges[h.id].curve.plane_record, model.edges[h.id].curve.path, model.edges[h.id].curve.domain)): h.id
+                  for h in done.joint_edges}
+        models.append((sorted((name, area(model, face), len(model.faces[face].loop), len(model.faces[face].holes))
+                              for face, name in names.items()), sorted(curves), sorted(users(model, faces, curves.values()).values()),
+                       len(model.junctions), len(model.sheets), len(model.attachments)))
+    assert models[0] == models[1]
+
+
+@pytest.mark.parametrize("order", [(2, 1, 0), (1, 2, 0)])
+def test_the_order_of_the_operands_does_not_matter(order):
+    first = GeometryModel()
+    dome(first), deck(first), far_beam(first)
+    second = first.clone(preserve_identity=True)
+    cut(first)
+    values = operands(second)
+    cut(second, [values[i] for i in order])
+    assert to_dict(first) == to_dict(second)
+
+
+@pytest.mark.parametrize("where", ["deck beside", "deck inside", "dome beside", "dome inside"])
+def test_openings_go_to_the_piece_that_holds_them(where):
+    model = GeometryModel()
+    support = shell()
+    faces = dict(dome=patch(model, support), deck=deck(model))
+    far_beam(model)
+    face, place = where.split()
+    if face == "deck":
+        hole = flat(.6, (4.4, 4.4), (4.8, 4.8)) if place == "beside" else flat(.6, (1.8, 1.8), (2.2, 2.2))
+        opening(model, faces["deck"], *hole)
+    else:
+        low, high = (.02, .06) if place == "beside" else (.45, .55)
+        chart = (low, low), (high, low), (high, high), (low, high)
+        with_hole(model, faces["dome"], loop(model, support, chart))
+        hole = tuple(tuple(round(float(x), 6) for x in support.evaluate(*point)) for point in chart)
+    hole = (hole[0], *hole[:0:-1])
+    expected = [*DOME, *DECK]
+    number = dict(dome=0, deck=2)[face] + (place == "inside")
+    name, outer, holes = expected[number]
+    expected[number] = name, outer, holes | {hole}
+    cut(model)
+    assert pieces(model, faces) == sorted(expected, key=repr)
+
+
+# ------------------------------------------------------------------------------------------------ areas against formulas
+
+TURN = np.array([[math.cos(.3), -math.sin(.3), 0.], [math.sin(.3), math.cos(.3), 0.], [0., 0., 1.]]) @ np.array(
+    [[1., 0., 0.], [0., math.cos(.4), -math.sin(.4)], [0., math.sin(.4), math.cos(.4)]])
+
+
+@pytest.mark.parametrize("top, z, slope", [(2., 1.1, 0.), (2., 1.3, .15), (1., .6, 0.)])
+def test_the_areas_of_a_paraboloid_are_exact(top, z, slope):
+    """Seen from above every cut of z = top - k r**2 with a plane is a circle. At 0.6 m main refuses the two alone."""
+    model = GeometryModel()
+    support, k = paraboloid(top)
+    faces = dict(dome=patch(model, support), deck=deck(model, z, slope=slope))
+    far_beam(model)
+    cut(model)
+    tilt = slope / 3                                                             # z = z0 + tilt x: a circle round (-tilt/2k, 0)
+    radius = math.sqrt((top - z) / k + (tilt / 2 / k) ** 2)
+    disc = math.pi * radius ** 2 * math.hypot(1., tilt)
+    found = {(name, outer[0] == "ring"): area(model, face) for name in faces for face, outer in (
+        (item.id, outline(model, model.faces[item.id].loop)) for item in model.resolve_ref(
+            EntityRef("face", faces[name])))}
+    assert found["deck", True] == pytest.approx(disc, rel=1e-9)
+    assert found["deck", False] == pytest.approx(36 * math.hypot(1., tilt) - disc, rel=1e-9)
+    if not slope:
+        cap = math.pi / (6 * k ** 2) * ((1 + 4 * k ** 2 * radius ** 2) ** 1.5 - 1)
+        assert found["dome", True] == pytest.approx(cap, rel=1e-9)
+
+
+def test_an_uneven_dome_in_any_position():
+    """Turned about two axes and moved by 20 m: the areas are those of the upright model."""
+    found = []
+    for turn in (None, (TURN, np.array([20., 3., -5.]))):
+        model = GeometryModel()
+        support = shell(uneven=.1, turn=turn)
+        patch(model, support)
+        place = (lambda point: point) if turn is None else (lambda point: tuple(map(float, turn[0] @ np.asarray(point) + turn[1])))
+        plate(model, *map(place, flat(.6)))
+        beam(model, place((22., 0., 0.)), place((26., 0., 0.)))
+        cut(model)
+        assert model.validate_topology() == ()
+        found.append(sorted(area(model, face) for face in model.faces))
+    assert found[0] == pytest.approx(found[1], rel=1e-9)

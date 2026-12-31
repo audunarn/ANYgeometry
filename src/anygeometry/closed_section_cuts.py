@@ -431,6 +431,11 @@ class Ring:
                 return
         raise _Definite(TOUCHES)
 
+    def whole(self, side, forward):
+        """The ring as a loop of a piece, in the direction in which the piece has it."""
+        item = self.items[side]
+        return _Item(item.box, (*(piece.lo for piece in item.pieces), 1.), None, forward=forward, middle=self.place[side])
+
     @property
     def key(self):
         return self.plate, self.shell, self.curve.path
@@ -617,7 +622,7 @@ def find_rings(model, handles, question):
     faces, _members = _operand_faces(model, handles)
     plates = [face for face in faces if type(model.faces[face].surface) is Plane]
     shells = [face for face in faces if isinstance(model.faces[face].surface, NurbsSurface)]
-    reach, passed, rings = _Reach(model), set(), []
+    reach, passed, rings, senses = _Reach(model), set(), [], {}
     boundaries, frames, edges = {}, {}, {}
     question.watch({*plates, *shells})
 
@@ -671,8 +676,10 @@ def find_rings(model, handles, question):
                         raise _Definite(NEAR_SHELL_EDGE)
                     if not _clear_of(on_plate, ring, PLATE, limit, check):
                         raise _Definite(NEAR_PLATE_EDGE)
-                    if _holds(on_shell, ring, SHELL, check) is not None and _holds(on_plate, ring, PLATE, check) is not None:
+                    held = [_holds(face, ring, side, check) for side, face in ((PLATE, on_plate), (SHELL, on_shell))]
+                    if None not in held:
                         inside.append(ring)
+                        senses.update({plate: held[PLATE][0], shell: held[SHELL][0]})
             if inside:
                 rings.extend(inside)
             elif not reach.faces_apart(plate, shell, check):
@@ -692,7 +699,7 @@ def find_rings(model, handles, question):
         _require_carried_shell(model, shell)
     for plate in sorted({ring.plate for ring in rings}):
         _require_carried_plate(model, plate)
-    return RingCuts(model, tuple(rings), frozenset(passed), reach, frames)
+    return RingCuts(model, tuple(rings), frozenset(passed), reach, frames, senses)
 
 
 # ------------------------------------------------------------------------------------------------ the plan
@@ -709,8 +716,8 @@ class RingCuts:
 
     plan_type = RingPlan
 
-    def __init__(self, model, rings, passed, reach, frames):
-        self.rings, self.passed, self._reach, self._frames = rings, passed, reach, frames
+    def __init__(self, model, rings, passed, reach, frames, senses):
+        self.rings, self.passed, self._reach, self._frames, self.senses = rings, passed, reach, frames, senses
         self.source = self.plan = self.signature = None
         self.model = ref(model)
         self.faces = {face for ring in rings for face in (ring.plate, ring.shell)}
@@ -746,8 +753,9 @@ class RingCuts:
         """Step 4: each ring goes into the one piece that holds it, on the plate and on the NURBS face alike."""
         known = {arrangement.face_id for arrangement in arrangements}
         whole = [self._whole(model, face, model.faces[face].surface, tolerances) for face in sorted(self.faces - known)]
-        if any(type(item.support) is Plane for item in whole):
-            raise GeometryError("a plate with a closed cut has no arrangement")
+        if any(type(item.support) is Plane for item in whole) or any(
+                type(item.support) is not Plane for item in arrangements if item.face_id in self.faces):
+            raise GeometryError("a face with a closed cut has another arrangement than was proved")
         return tuple(self._with_rings(model, item, check) if item.face_id in self.faces else item for item in (*arrangements, *whole))
 
     def _cell_boundary(self, face_id, paths, cell):
@@ -780,6 +788,7 @@ class RingCuts:
             if not all(_clear_of(boundary, ring, side, limit, check) for _cell, boundary in cells):
                 raise RingRefused(CROSSED if side == PLATE else NEAR_SHELL_EDGE)
         # Rings of one face are clear of each other (step 1), so their order does not matter.
+        senses = {}
         for ring in mine:
             holders = [(number, found) for number, (cell, boundary) in enumerate(cells)
                        if (found := _holds(boundary, ring, side, check)) is not None]
@@ -794,13 +803,13 @@ class RingCuts:
             along = tuple((at + k, True) for k in range(len(ring.pieces)))
             against = tuple((index, False) for index, _ in reversed(along))
             outward, inward = (along, against) if ring.sense[side] == sense else (against, along)
-            item = ring.items[side]
-            whole = _Item(item.box, tuple(piece.lo for piece in item.pieces) + (1.,), None, middle=ring.place[side])
+            if sense != senses.setdefault(face_id, sense):
+                raise RingRefused("the pieces of a face with closed cuts do not run the same way round")
             stay = [k for k in range(len(cell.holes)) if k not in inner]
             cells[number] = replace(cell, holes=(*(cell.holes[k] for k in stay), inward)), _Holder(
-                [boundary.loops[0], *(boundary.loops[1 + k] for k in stay), [whole]])
+                [boundary.loops[0], *(boundary.loops[1 + k] for k in stay), [ring.whole(side, inward is along)]])
             cells.append((ArrangementCell(outward, tuple(cell.holes[k] for k in inner)), _Holder(
-                [[whole], *(boundary.loops[1 + k] for k in inner)])))
+                [[ring.whole(side, outward is along)], *(boundary.loops[1 + k] for k in inner)])))
         return replace(arrangement, paths=tuple(paths), cells=tuple(cell for cell, _ in cells), certified=False)
 
     # the finished plan ------------------------------------------------------------------------------------
@@ -931,6 +940,10 @@ class Application:
                 stored = (face.loop, *face.holes)
                 if Counter(self._names(model, loop) for loop in (planned[0], *planned[1])) != Counter(self._names(model, loop) for loop in stored):
                     raise GeometryError(f"a piece of face:{face_id} does not have the edges of the plan")
+                for number, loop in enumerate(stored):
+                    turns = self._ring_turns(loop, SHELL if type(face.surface) is not Plane else PLATE)
+                    if turns is not None and turns != self.cuts.senses[face_id] * (-1 if number else 1):
+                        raise GeometryError(f"a closed cut runs the wrong way round a piece of face:{face_id}")
         for edge_id, state in self.before.items():                                                              # row 8
             check()
             shell = self.kept[edge_id]
@@ -957,6 +970,16 @@ class Application:
                 if not query_joint_edge(model, edge_id).declared:
                     raise GeometryError("an edge of a closed cut is not a declared joint")
             self._require_clear(model, ring, pieces[PLATE], check)
+
+    def _ring_turns(self, loop, side):
+        """Which way round a loop runs that is a whole ring; ``None`` for another loop."""
+        for ring in self.cuts.rings:
+            edges = [self.edges[ring.key, k] for k in range(len(ring.pieces))]
+            if loop[0].edge in edges:
+                if sorted(use.edge for use in loop) != sorted(edges) or len({use.forward for use in loop}) != 1:
+                    raise GeometryError("a loop has only a part of a closed cut")
+                return ring.sense[side] * (1 if loop[0].forward else -1)
+        return None
 
     @staticmethod
     def _names(model, loop):
