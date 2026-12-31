@@ -152,7 +152,7 @@ def bezier_contact_split_parameter(event, descendant, previous):
     return float(parameter)
 
 
-def _support_roots(curve, support, tolerance, check, *, certify_roots=True):
+def _support_roots(curve, support, tolerance, check, *, certify_roots=True, takes_up=None):
     """Main's support answer: ``None`` (curve on the support) or contact stations.
 
     On a cylinder the answer is main's float result, proved by
@@ -211,7 +211,7 @@ def _support_roots(curve, support, tolerance, check, *, certify_roots=True):
     if isinstance(support, Cylinder):
         from .r4_legacy_member_support import certified_cylinder_stations
         return certified_cylinder_stations(curve, support, tolerance, published, check,
-                                           certify_roots=certify_roots)
+                                           certify_roots=certify_roots, takes_up=takes_up)
     return published
 
 
@@ -297,7 +297,12 @@ def _face_hits(curve, domain, tolerance, check, *, arc_vertices=None):
         if type(curve) is BezierPath:
             from .r4_support_events import bezier_member_face_hits
             return bezier_member_face_hits(curve, domain, tolerance, check)
-    roots = _support_roots(curve, domain.support, tolerance, check)
+    def takes_up(station, end):
+        # an end stands for a refused station only where the end is on the face whenever the station is
+        return (not domain.contains(curve, station, tolerance)
+                or on_face(domain, curve.evaluate(end), tolerance))
+
+    roots = _support_roots(curve, domain.support, tolerance, check, takes_up=takes_up)
     if roots is None:
         return None
     hits = [parameter for parameter in roots if domain.contains(curve, parameter, tolerance)]

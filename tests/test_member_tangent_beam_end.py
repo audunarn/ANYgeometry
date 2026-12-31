@@ -121,7 +121,7 @@ def test_the_beam_end_gets_one_contact(case):
 @pytest.mark.parametrize("case", AT_THE_END)
 def test_the_stations_are_the_exact_roots(case):
     _, _, line, support = _case(**case)
-    stations = _support_roots(line, support, TOLERANCE, lambda: None)
+    stations = _support_roots(line, support, TOLERANCE, lambda: None, takes_up=lambda station, end: True)
     roots, length = _reference_roots(line, support)
     inside = [root for root in roots if -1e-9 < root < 1 + 1e-9]
     assert len(stations) == len(inside)
@@ -187,7 +187,7 @@ def test_with_an_r4_context_on_the_refusal_stands():
         _support_roots(line, support, TOLERANCE, lambda: None)
 
 
-@pytest.mark.parametrize("poll", [1, 2, 3])
+@pytest.mark.parametrize("poll", [1, 2, 3, 4, 8])
 def test_a_cancellation_is_never_swallowed_by_the_replacement(poll, monkeypatch):
     import anygeometry.r4_legacy_member_support as module
 
@@ -202,5 +202,50 @@ def test_a_cancellation_is_never_swallowed_by_the_replacement(poll, monkeypatch)
 
     published = _legacy_cylinder_roots(line, support, TOLERANCE, lambda: None)  # the polls of the proof only
     with pytest.raises(R4MemberSupportRefusal, match="caller cancelled"):
-        module.certified_cylinder_stations(line, support, TOLERANCE, published, check)
+        module.certified_cylinder_stations(line, support, TOLERANCE, published, check,
+                                           takes_up=lambda station, end: True)
+
+
+def _near_the_end(top_of_face):
+    """A line missing the unit cylinder by one ulp, and a face that ends ``top_of_face`` high."""
+    y = math.nextafter(1.0, math.inf)
+    model = GeometryModel()
+    a, b = model.add_point(-3.0, y, -10.0), model.add_point(1e-5, y, 1.0)
+    member = model.add_member([model.add_line(a, b)])
+    support = Cylinder(origin=(0.0, 0.0, -1.0), axis=(0.0, 0.0, 1.0), radial_direction=(1.0, 0.0, 0.0), radius=1.0,
+                       height=4.0, start_angle=math.pi / 3, sweep_angle=math.pi / 3)
+    angles = (math.pi / 3, 2 * math.pi / 3)
+    corners = [model.add_point(math.cos(at), math.sin(at), height) for height in (0.0, top_of_face) for at in angles]
+    arcs = [model.add_curve(corners[i], corners[i + 1],
+                            EllipticArc((0.0, 0.0, height), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), angles[0],
+                                        angles[1] - angles[0]))
+            for i, height in ((0, 0.0), (2, top_of_face))]
+    model.add_face([arcs[0], model.add_line(corners[1], corners[3]), arcs[1], model.add_line(corners[2], corners[0])],
+                   corners=(0, 1, 2, 3), surface=support)
+    return model, member
+
+
+def test_an_end_outside_the_face_does_not_stand_for_a_station_on_it():
+    model, member = _near_the_end(0.99998)
+    with pytest.raises(R4MemberSupportRefusal):
+        _plan(model, member)
+
+
+def test_a_context_closed_during_the_proof_does_not_start_the_replacement():
+    from anygeometry.r4_trim_membership import experimental_trim_membership
+    import anygeometry.r4_legacy_member_support as module
+
+    _, _, line, support = _case(degrees=9)
+    published = _legacy_cylinder_roots(line, support, TOLERANCE, lambda: None)
+    context = experimental_trim_membership()
+    context.__enter__()
+    open_contexts = [context]
+
+    def check():
+        if open_contexts:
+            open_contexts.pop().__exit__(None, None, None)
+
+    with pytest.raises(R4MemberSupportRefusal):
+        module.certified_cylinder_stations(line, support, TOLERANCE, published, check,
+                                           takes_up=lambda station, end: True)
 

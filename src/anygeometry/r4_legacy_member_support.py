@@ -1248,15 +1248,19 @@ def certify_cylinder_support(curve, support, tolerance, published, check, *, cer
                        _contexts_off_check(outside_solve(check)))
 
 
-def certified_cylinder_stations(curve, support, tolerance, published, check, *, certify_roots=True):
+def certified_cylinder_stations(curve, support, tolerance, published, check, *, certify_roots=True,
+                                takes_up=None):
     """``certify_cylinder_support``; a straight member's refused stations may be replaced by exact ones.
 
     Main's float finder is inaccurate where the line touches the support (a double root: two stations
     for one contact, or one some 1e-7 of the length off).  The replacement is the exact roots rounded
     to binary64.  It is returned only when the unchanged proof accepts it and every refused station is
     the same contact as a replacement station or as an end on the support; else the refusal stands.
-    Only with both R4 contexts off: there the caller itself takes up an end that lies on the face.
+    Only with both R4 contexts off (read on entry and again after the proof): there the caller itself
+    takes up an end that lies on the face.  A station that only an end stands for is dropped only if
+    ``takes_up(station, end)`` says that the caller loses no contact by it; without it, never.
     """
+    off = _r4_contexts_off()
     raised = []
 
     def polled():
@@ -1272,14 +1276,14 @@ def certified_cylinder_stations(curve, support, tolerance, published, check, *, 
     except R4MemberSupportRefusal:
         # a caller's cancellation is never taken for a refusal of the proof, whatever its class
         stations = None
-        if not raised and _r4_contexts_off():
-            stations = _line_replacement(curve, support, tolerance, published, polled)
+        if not raised and off and _r4_contexts_off():
+            stations = _line_replacement(curve, support, tolerance, published, polled, takes_up)
         if raised or stations is None:
             raise
         return stations
 
 
-def _line_replacement(curve, support, tolerance, published, check):
+def _line_replacement(curve, support, tolerance, published, check, takes_up):
     """The proved replacement of ``published`` for a straight member, or ``None``."""
     from .arrangement_geometry import LinePath
 
@@ -1296,8 +1300,14 @@ def _line_replacement(curve, support, tolerance, published, check):
 
     try:
         with solve_contexts():
-            stations = _proved(lambda guarded: _same_contacts(curve, support, tolerance, published, guarded),
-                               _contexts_off_check(outside_solve(polled)))
+            found = _proved(lambda guarded: _same_contacts(curve, support, tolerance, published, guarded),
+                            _contexts_off_check(outside_solve(polled)))
+        stations = None
+        if found is not None:
+            stations, ends_only = found
+            for station, ends in ends_only:
+                if takes_up is None or not any(takes_up(station, end) for end in ends):
+                    return None
         if stations is not None:
             certify_cylinder_support(curve, support, tolerance, stations, polled)
     except R4MemberSupportRefusal:
@@ -1340,18 +1350,24 @@ def _same_contacts(curve, support, tolerance, published, check):
                 parameters.append(vertex)
         return not any(_outside(_value(coefficients, parameter), lower, upper) for parameter in parameters)
 
-    anchors = {Fraction(station) for station in stations}
-    anchors |= {Fraction(end) for end in (0, 1) if within(Fraction(end), Fraction(end))}
+    roots = {Fraction(station) for station in stations}
+    ends = tuple(end for end in (0, 1) if within(Fraction(end), Fraction(end)))
+    anchors = roots | {Fraction(end) for end in ends}
+    ends_only = []
     for station in published:
         check()
-        if not any(within(_scalar(station), anchor) for anchor in anchors):
-            return None
+        exact = _scalar(station)
+        if not any(within(exact, root) for root in roots):
+            near = tuple(float(end) for end in ends if within(exact, Fraction(end)))
+            if not near:
+                return None
+            ends_only.append((float(station), near))
     # one contact must be one point, or a stub of the member (or a double point) is left between the two
     for first, second in combinations(anchors, 2):
         check()
         if within(first, second):
             return None
-    return tuple(sorted(stations))
+    return tuple(sorted(stations)), tuple(ends_only)
 
 
 #: Owner decision 111 (both R4 contexts off): the caller's cancellation callback is polled once per this many
