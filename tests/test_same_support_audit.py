@@ -512,6 +512,28 @@ def test_curve_boxes_are_charged_as_if_nothing_were_remembered():
             assert edge_edge(model, section, other, 1e-9, tight) is None
 
 
+@pytest.mark.parametrize('span', [(0., 1.), (.25, .5)])
+def test_a_remembered_box_is_charged_with_the_arcs_the_process_has_dropped(span):
+    from anygeometry.section_audit import _curve_of
+    from anygeometry.support_curves import _SECTIONS
+    model, _shell, _plates = frames((1.,))
+    cut(model)
+    piece = _curve_of(model, next(i for i, edge in model.edges.items() if isinstance(edge.curve, PlaneNurbsCurve)))
+    piece.box(*span)                                                    # the arcs are held from here on
+    memory, costs = {}, []
+    for dropped in (False, True):
+        for known in ({}, memory):
+            work = Work()
+            work.memory = known
+            if dropped:
+                _SECTIONS.clear()
+            with charging(work):
+                piece.box(*span)
+            costs.append((work.boxes, work.subdivisions))
+    assert memory and costs[0] == costs[1] and costs[2] == costs[3]
+    assert costs[2][0] > costs[0][0]                                    # building the arcs costs something
+
+
 def test_edges_apart_are_charged_as_if_nothing_were_remembered():
     from anygeometry._same_support_audit import _apart
     from anygeometry.support_curves import _SECTIONS
