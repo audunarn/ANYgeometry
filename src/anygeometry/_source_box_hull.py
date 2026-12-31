@@ -3,10 +3,9 @@
 No receipts or persistent memo. Unknown effective implementations use the
 original capability path, including its exceptions and override behaviour.
 """
-from collections import namedtuple
-from types import MethodType
+from types import MethodType, SimpleNamespace
 from fractions import Fraction
-from operator import attrgetter, is_
+from operator import is_
 import math
 
 from . import nurbs
@@ -102,8 +101,6 @@ def _canonical_literals(surface):
     return True
 
 
-_Fields = namedtuple('_Fields', 'degree_u degree_v controls weights knots_u knots_v u_range v_range')
-_read_fields = attrgetter(*_Fields._fields)
 _CHECKED = {}                                    # id of a control net -> its last checked surface fields
 
 
@@ -115,22 +112,25 @@ def _checked_literals(surface):
     reads these objects, not the surface again, so the answer belongs to what is held. The row is the exact net
     in the order of its points: ``(w*x, w*y, w*z, w)``, normalized.
     """
-    fields = _Fields(*_read_fields(surface))
-    held = _CHECKED.get(id(fields.controls))
+    controls, weights = surface.controls, surface.weights
+    fields = (surface.degree_u, surface.degree_v, controls, weights, surface.knots_u, surface.knots_v,
+              surface.u_range, surface.v_range)
+    held = _CHECKED.get(id(controls))
     if held is not None and all(map(is_, held[0], fields)):
         return held[1]
-    if not _canonical_literals(fields):
+    if not _canonical_literals(SimpleNamespace(degree_u=fields[0], degree_v=fields[1], controls=controls, weights=weights,
+            knots_u=fields[4], knots_v=fields[5], u_range=fields[6], v_range=fields[7])):
         return None
     exact = []
-    for i, row in enumerate(fields.controls):
+    for i, row in enumerate(controls):
         for j, point in enumerate(row):
-            weight = Fraction(1) if fields.weights is None else Fraction(fields.weights[i][j])
+            weight = Fraction(1) if weights is None else Fraction(weights[i][j])
             exact.extend([Fraction(x)*weight for x in point])
             exact.append(weight)
     result = [x.numerator for x in exact], [x.denominator for x in exact]
     if len(_CHECKED) >= 16:
         _CHECKED.clear()
-    _CHECKED[id(fields.controls)] = fields, result
+    _CHECKED[id(controls)] = fields, result
     return result
 
 
@@ -149,6 +149,7 @@ def source_enclosure(surface, box):
     if u[0] >= u[1] or v[0] >= v[1]:
         return caps.capabilities(surface).enclosure(box)
     net = caps._nurbs_net(surface)
+    literals = _checked_literals(surface)            # of this moment: reading the box may have run other code
     # The capability cache is mutable and not authority for specialization.
     # Unknown/tampered cached nets must retain the complete original path.
     # ``matches`` is ``net == surface.exact_net()`` for exact Fraction entries. It is
@@ -164,7 +165,7 @@ def source_enclosure(surface, box):
             numerators, denominators = [x._numerator for x in entries], [x._denominator for x in entries]
         except AttributeError:
             numerators = denominators = (None,)
-        if not {int}.issuperset(map(type, numerators)) or not {int}.issuperset(map(type, denominators)):
+        if literals is None or not {int}.issuperset(map(type, numerators)) or not {int}.issuperset(map(type, denominators)):
             matches = not net != surface.exact_net()
         else:
             matches = ([len(row) for row in net] == [len(row) for row in surface.controls]

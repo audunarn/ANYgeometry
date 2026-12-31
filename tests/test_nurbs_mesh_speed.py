@@ -13,7 +13,7 @@ import anygeometry.curvilinear_reference_maps as maps
 import anygeometry.polynomial_cell_bounds as polynomial
 import anygeometry.prepared_material_curvilinear as prepared
 from anygeometry import _quad_bound_reuse as reuse, _source_box_hull as hull, surface_capabilities as caps
-from anygeometry import _class_metadata
+from anygeometry import GeometryError, _class_metadata
 from test_source_box_hull import surface
 
 
@@ -56,6 +56,23 @@ def test_a_copied_context_cannot_use_a_bound_after_its_operation():
     assert (state['calculations'], state['hits'], state['entry']) == (1, 1, None)
 
 
+def test_a_kept_bound_is_the_one_that_was_calculated():
+    """Numbers edited in place after the first call: an edited input is not the same input, an edited bound is not reused."""
+    support = surface()
+    boxes, xyz = _quad(support, UV, 3)
+    with reuse.quad_bound_operation() as state:
+        first = reuse.quadratic_quad_bound(support, boxes, xyz, 1)
+        parts = first.numerator, first.denominator
+        first._numerator += 3
+        again = reuse.quadratic_quad_bound(support, boxes, xyz, 1)
+        assert (again.numerator, again.denominator) == parts and state['calculations'] == 2
+        assert reuse.quadratic_quad_bound(support, boxes, xyz, 1) == again and state['hits'] == 1
+        whole = tuple(tuple(_raw(float(x), 1) if x.denominator == 1 else x for x in p) for p in xyz)
+        whole = ((_raw(float(whole[0][0].numerator), whole[0][0].denominator), *whole[0][1:]), *whole[1:])
+        assert _result(reuse.quadratic_quad_bound, support, boxes, whole, 1) == _result(polynomial.quad_residual_bound, support, boxes, whole, 1)
+        assert state['hits'] == 1
+
+
 def test_a_calculation_that_outlives_its_operation_leaves_nothing_behind(monkeypatch):
     support, original = surface(), polynomial._quad_residual_in_integers
     boxes, xyz = _quad(support, UV, 3)
@@ -95,8 +112,10 @@ def _result(call, *arguments):
 
 
 @pytest.mark.parametrize('options', ({}, {'degree': 1}, {'cropped': True}, {'cropped': True, 'reversed': True}))
-def test_whole_number_bound_is_the_fraction_bound(options):
-    support, rng, kinds = surface(**options), random.Random(5), set()
+def test_whole_number_bound_is_the_fraction_bound(options, monkeypatch):
+    support, rng, kinds, used, original = surface(**options), random.Random(5), set(), [], polynomial._quad_residual_in_integers
+    monkeypatch.setattr(polynomial, '_quad_residual_in_integers', lambda *a: used.append(1) or original(*a))
+    monkeypatch.setattr(reuse, '_FUNCTIONS', tuple(row for row in reuse._FUNCTIONS if row[1] != '_quad_residual_in_integers'))
     for _ in range(60):
         bits = rng.choice((3, 20, 53))
         x, y = (sorted(Q(rng.getrandbits(bits), 1 << bits) for _ in range(2)) for _ in (0, 1))
@@ -109,6 +128,8 @@ def test_whole_number_bound_is_the_fraction_bound(options):
             actual, expected = _scoped(support, boxes, xyz, orientation), polynomial.quad_residual_bound(support, boxes, xyz, orientation)
             assert actual == expected and type(actual) is type(expected)
             kinds.add(type(actual))
+            assert len(used) == (actual is not None)            # in whole numbers whenever there is a bound
+            used.clear()
     assert kinds == {Q, type(None)}
 
 
@@ -267,13 +288,17 @@ def _reader_before():
     rows = []
     for owner,name,function in (*functions,*methods):
         rows.append((id(owner),owner,name,pin(function)))
-    own = (prepared._sampling_anchor_arithmetic,prepared._sampling_anchor_eligible,prepared._sampling_anchor_context)
+    own = (prepared._sampling_anchor_arithmetic,prepared._sampling_anchor_eligible,_reader_as_owned)
     properties = tuple((cls,name,id(value),tuple(None if f is None else
         pin(f)
         for f in (value.fget,value.fset,value.fdel)))
         for cls in classes for name,value in vars(cls).items() if type(value) is property)
     return (tuple(namespaces),tuple(rows),tuple((id(cls),cls) for cls in classes),
             tuple(pin(f) for f in own),properties)
+
+
+# The reader watched its own names as well, in the module it stood in.
+_reader_as_owned = FunctionType(_reader_before.__code__, vars(prepared))
 
 
 def _held(rows):
@@ -292,6 +317,7 @@ def _watched():
     """Every place such a binding stands in, as ``(label, change, undo)``."""
     held = _held(_reader_before())
     functions = [f for f in held if type(f) is FunctionType and f.__module__.startswith('anygeometry')]
+    assert _reader_as_owned in functions
     other = lambda *a, **k: None
     for space in {id(f.__globals__): f.__globals__ for f in functions}.values():
         for name in sorted({key for f in functions if f.__globals__ is space for key in f.__code__.co_names}):
@@ -301,6 +327,8 @@ def _watched():
             else:                                               # a new name that hides a builtin or an attribute name
                 yield (f"{space['__name__']}+{name}", lambda s=space, n=name: s.__setitem__(n, other), lambda s=space, n=name: s.pop(n))
     for f in functions:
+        if f is _reader_as_owned:
+            continue
         name, code, defaults, keywords = f.__qualname__, f.__code__, f.__defaults__, f.__kwdefaults__
         yield name+' code', lambda f=f: setattr(f, '__code__', f.__code__.replace()), lambda f=f, v=code: setattr(f, '__code__', v)
         yield (name+' defaults', lambda f=f: setattr(f, '__defaults__', (*(f.__defaults__ or ()), None)),
@@ -331,7 +359,8 @@ def test_the_anchor_context_notices_every_watched_binding():
     context, reference = prepared._sampling_anchor_context(), _reader_before()
     assert prepared._sampling_anchor_context() == context and not prepared._sampling_anchor_context() != context
     # the memory of the names and the row of objects are the new code's own, and were not there to be watched before
-    noticed, places = 0, [place for place in _watched() if '_ANCHOR_LOOKUPS' not in place[0] and '_SameObjects' not in place[0]]
+    noticed, places = 0, [place for place in _watched() if '_ANCHOR_LOOKUPS' not in place[0] and '_SameObjects' not in place[0]
+                              and place[0].split('+')[-1] not in ('_entries_before', '_reader_as_owned', 'prepared')]
     assert len(places) > 2000
     for label, change, undo in random.Random(3).sample(places, 700):
         change()
@@ -361,6 +390,56 @@ def test_the_anchor_context_reads_names_after_the_code_of_a_function_changed():
         function.__code__ = original
         space.pop('_only_in_new_code', None)
     assert prepared._sampling_anchor_context() == context
+
+
+def _refusal(strict=True):
+    """What the guard of the sampling says, warmed: the context it expects is the one of now."""
+    expected = prepared._sampling_anchor_context(), _reader_before()
+
+    def ask():
+        answers = []
+        for read, held in zip((prepared._sampling_anchor_context, _reader_before), expected):
+            try:
+                answers.append(read() == held)
+            except GeometryError:
+                answers.append(False)
+        assert answers[0] == answers[1] or not strict and not answers[0]
+        return not answers[0]
+    return ask
+
+
+@pytest.mark.parametrize('name', ('id', 'sorted', 'tuple', 'GeometryError', 'zip', 'property'))
+def test_the_reader_watches_its_own_names_as_before(name, monkeypatch):
+    import builtins
+    refused = _refusal(strict=name not in ('zip', 'property'))
+    assert not refused()
+    monkeypatch.setitem(vars(prepared), name, getattr(builtins, name, None))
+    assert name in ('zip', 'property') or refused()             # these two the reader has only now
+
+
+class _EverySecond(tuple):
+    """Names of which one shows up in every second reading only."""
+    count, now_and_then = 0, '_now_and_then'
+
+    def __iter__(self):
+        self.count += 1
+        return iter((*tuple.__iter__(self), *(() if self.count % 2 else (self.now_and_then,))))
+
+
+def test_names_are_checked_and_read_in_two_readings():
+    from anygeometry import nurbs_domain
+    function, original, space = nurbs_domain.contains_loop, nurbs_domain.contains_loop.__code__, vars(nurbs_domain)
+    names = _EverySecond(original.co_names)
+    assert names.now_and_then not in space
+    function.__code__ = original.replace(co_names=names)
+    try:
+        refused = _refusal()
+        assert not refused()
+        space[names.now_and_then] = 1
+        assert refused()
+    finally:
+        function.__code__ = original
+        space.pop(names.now_and_then, None)
 
 
 class _Names(tuple):
@@ -463,6 +542,47 @@ def test_literals_are_walked_once_and_again_for_any_other_field(options, monkeyp
                 assert len(walked) == before+1
             finally:
                 object.__setattr__(item, name, original_value)
+
+
+class _Box(tuple):
+    """A box that does something when it is read."""
+    def __iter__(self):
+        self.act()
+        return tuple.__iter__(self)
+
+
+def test_the_net_is_compared_with_the_surface_of_that_moment():
+    item, old = surface(1), surface(1)
+    box = (.25, .5), (.125, .75)
+    hull.source_enclosure(item, box)
+    net, moved = caps._nurbs_net(item), tuple(tuple((x*16., y, z) for x, y, z in row) for row in item.controls)
+
+    def act():
+        object.__setattr__(item, 'controls', moved)
+        caps._NETS[item] = net                                  # the net of before, remembered for the surface of now
+    reading = _Box(box)
+    reading.act = act
+    try:
+        actual = hull.source_enclosure(item, reading)
+        assert actual == caps.capabilities(item).enclosure(box) != hull.source_enclosure(old, box)
+    finally:
+        caps._NETS.pop(item, None)
+
+
+@pytest.mark.parametrize('rational', (False, True))
+def test_a_number_edited_inside_the_remembered_net_is_seen(rational):
+    item = surface(rational=rational)
+    box = (.25, .5), (.125, .75)
+    first, net = hull.source_enclosure(item, box), caps._nurbs_net(item)
+    for value in (net[0][0][3], net[1][1][2], net[2][1][0]):
+        for name, change in (('_numerator', 1), ('_denominator', 1), ('_numerator', 0.)):
+            before = getattr(value, name)
+            setattr(value, name, before+change)
+            try:
+                assert _result(hull.source_enclosure, item, box) == _result(lambda: caps.capabilities(item).enclosure(box))
+            finally:
+                setattr(value, name, before)
+    assert hull.source_enclosure(item, box) == first
 
 
 def test_the_walk_reads_what_it_holds(monkeypatch):

@@ -81,7 +81,7 @@ def _literal(value):
         return ('int', value)
     if type(value) is float and math.isfinite(value):
         return ('float', value.hex())
-    if type(value) is Fraction:
+    if type(value) is Fraction and type(value.numerator) is int and type(value.denominator) is int:
         return ('fraction', value.numerator, value.denominator)
     if type(value) is tuple:
         return ('tuple', tuple(_literal(item) for item in value))
@@ -110,7 +110,8 @@ def quadratic_quad_bound(support, uv, xyz, orientation):
     if key is None:
         return polynomial.quad_residual_bound(support, uv, xyz, orientation)
     entry = state['entry']
-    if entry is not None and entry[0] == key:
+    # The caller has the kept object too; edited in place it is not the bound any more.
+    if entry is not None and entry[0] == key and (entry[1].numerator, entry[1].denominator) == entry[2]:
         state['hits'] += 1
         return entry[1]
     # Only the pure quadratic branch is reusable. Cubic/general routes may
@@ -130,5 +131,5 @@ def quadratic_quad_bound(support, uv, xyz, orientation):
             and _key(support, uv, xyz, orientation) == key):
         with state['lock']:
             if state['open']:                               # not after the owner closed it
-                state['entry'] = (key, result)
+                state['entry'] = (key, result, (result.numerator, result.denominator))
     return result
