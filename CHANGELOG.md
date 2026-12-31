@@ -11,7 +11,7 @@ All notable user-visible changes to ANYgeometry are documented here.
   random pairs tried. **Changed result:** those ends, and the points within 0.001 rad of them, are now on both surfaces to rounding. All other points
   keep every bit. The exact proofs that repeat this calculation follow it.
   `bounds()` of a curve whose fold lies on or close to that base curve now holds the points of the curve to about 1e-12 of its size; it
-  could miss the end. The same goes for the intersection curve of a cylinder or an extruded wall that `transformed` has carried back from
+  could miss the end. The same goes for a `QuadricIntersectionCurve` or `BezierQuadricCurve` that `transformed` has carried back from
   far away: its box missed points by up to 4e-9 at 16,000 km. Boxes of ordinary curves keep every bit.
   **Not corrected:** a first surface that is a cone, one whose straight lines are nearly parallel to the second surface,
   and two surfaces that touch, or almost touch (within about 1e-9 of their size), at that point.

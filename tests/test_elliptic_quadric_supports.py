@@ -712,15 +712,42 @@ def _assert_bounds_hold(curve, parameters, spans):
             assert np.all(lo <= points) and np.all(points <= hi), (lower, upper)
 
 
+def _far_curves(u):
+    second = Cylinder((u - 1, u, u), (1, 0, 0), (0, 1, 0), .6, 3.)
+    wall = ExtrudedSurface(BezierDirectrix(((u + 2, u - 1, u - 1), (u, u, u - 1), (u + 2, u + 1, u - 1))), (0., 0., 4.))
+    return [*charts_support(Cylinder((u, u, u), (0, 0, 1), (1, 0, 0), 1., 2., 0., .7), second, tolerance=1e-6).curves,
+            *bezier_quadric_support(wall, second, tolerance=1e-6).curves]
+
+
 @pytest.mark.parametrize("exponent", (14, 20, 26))
 def test_bounds_of_a_curve_moved_back_from_far_away_hold_its_points(exponent):
     # The curve keeps its first frame, so the rounding of the large coordinates stays in the small ones.
     u = 2. ** exponent
-    first = Cylinder((u, u, u), (0, 0, 1), (1, 0, 0), 1., 2., 0., .7)
-    curves = list(charts_support(first, Cylinder((u - 1, u, u), (1, 0, 0), (0, 1, 0), .6, 3.), tolerance=1e-6).curves)
-    wall = ExtrudedSurface(BezierDirectrix(((u + 2, u - 1, u - 1), (u, u, u - 1), (u + 2, u + 1, u - 1))), (0., 0., 4.))
-    curves += list(bezier_quadric_support(wall, Cylinder((u - 1, u, u), (1, 0, 0), (0, 1, 0), .6, 3.), tolerance=1e-6).curves)
+    curves = _far_curves(u)
     assert {type(curve).__name__ for curve in curves} >= {"QuadricIntersectionCurve", "BezierQuadricCurve"}
     stations = [0., 1., 1 - 2. ** -16, .37] + [float(t) for t in np.random.default_rng(5).random(60)]
     for curve in curves:
         _assert_bounds_hold(curve.transformed(_moved_back((u, u, u))), stations, [(t, min(1., t + 1e-3)) for t in stations[4:]])
+
+
+def test_the_margin_of_a_carried_curve_neither_overflows_nor_warns():
+    matrix = np.eye(4)
+    matrix[0, 0], matrix[0, 3] = 2. ** 1009, -2. ** 1023
+    for curve in _far_curves(2. ** 14):
+        for span in ((.37, .37), (.37, .371)):
+            with np.errstate(all="raise"):
+                assert np.all(np.isfinite(curve.transformed(matrix).bounds(*span)))
+
+
+def test_a_carried_curve_without_a_finite_box_gives_no_further_warning():
+    from anygeometry.quadric_curves import QuadricIntersectionCurve
+    pole = QuadricSupport("general", matrix=(0., 0., .5, 0., 0., 0., .5, 0., 0.), linear=(0., 0., 0.), constant=-1.)    # x z = 1
+    first = ruled_support(Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 1.))
+    curve = QuadricIntersectionCurve(first, pole, 0., math.nextafter(math.pi / 2, 0.))
+    assert np.all(np.isinf(curve.bounds()))
+    matrix = np.eye(4)
+    matrix[2, 3] = 1.
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        curve.transformed(matrix).bounds()
+    assert len(caught) <= 2                                                          # those of carrying the infinite box itself

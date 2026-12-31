@@ -810,9 +810,9 @@ def _carried_margin(curve, margin, coordinates, reference, spread=0.0):
     ``spread``: how far an array's point lies from the single one. Up to 4096 ulp of the size nothing changes.
     """
     more = np.asarray(spread, dtype=float)
-    if not curve._identity:
-        matrix = np.abs(np.asarray(curve.transform))
-        more = more + 8 * _EPS * (matrix[:3, :3] @ reference + matrix[:3, 3])
+    if not curve._identity and np.all(np.isfinite(reference)):
+        matrix = 8 * _EPS * np.abs(np.asarray(curve.transform))                         # first the factor: no overflow
+        more = more + matrix[:3, :3] @ reference + matrix[:3, 3]
     return np.where(more > 4096 * _EPS * max(1.0, float(np.max(np.abs(coordinates)))), margin + more, margin)
 
 
