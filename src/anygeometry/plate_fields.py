@@ -1366,8 +1366,8 @@ def _rolled(loop, cells, plates, surfaces, curves, size, square=True):
             if not all(found):
                 return ()
             reach += (min(low for low, _high in found), max(high for _low, high in found)),
-        if reach[1][0] - reach[0][1] <= PLACE_FACTOR * size and not _apart(
-                sides[up - 1], sides[(up + 1) % 4], curves, axes, middle, PLACE_FACTOR * size, first.radius):
+        if reach[1][0] - reach[0][1] <= size and not _apart(
+                sides[up - 1], sides[(up + 1) % 4], curves, axes, middle, size, first.radius):
             return ()                               # the ends may meet
         lowest, highest = min(low for low, _high in reach), max(high for _low, high in reach)
         length, start = highest - lowest, middle
@@ -1439,22 +1439,40 @@ def _heights(line, curves, along, middle, tolerance):
         spline = _as_spline(curve, np.array(middle))
         if spline is None:
             return None
-        degree, knots, controls, spans = _in_frame(spline, np.array([along] * 3), np.zeros(3) if spline is not curve else np.array(middle))
-        if not controls[:, 3].min() > 0.:
-            return None
-        doubt += 8 * _ROUNDING * float(np.abs(controls[:, 2] / controls[:, 3]).max())
-        left, least, most = [(*span, 0) for span in spans], *(pick(known) for pick in (min, max))
-        while left:
-            one, two, span, halved = left.pop()
-            values = _part(controls, knots, degree, one, two, span); at = (values[:, 2] / values[:, 3]).tolist()
-            least, most = min(least, at[0], at[-1]), max(most, at[0], at[-1])
+        parts, start = _parts(spline, np.array(_frame(along)), np.zeros(3) if spline is not curve else np.array(middle)), doubt
+        least, most = min(known), max(known)
+        while parts:
+            values, wrong, halved = parts.pop()
+            if not values[:, 3].min() > 0.:
+                return None
+            at = (values[:, 2] / values[:, 3]).tolist(); least, most = min(least, at[0], at[-1]), max(most, at[0], at[-1])
             if least - tolerance / 4 <= min(at) and max(at) <= most + tolerance / 4:
                 known += min(at), max(at)
+                doubt = max(doubt, start + wrong * (halved + 1))
             elif halved == 40:
                 return None
             else:
-                left += [(one, (one + two) / 2, span, halved + 1), ((one + two) / 2, two, span, halved + 1)]
+                parts += [(half, wrong, halved + 1) for half in _halves(values)]
     return (min(known) - doubt, max(known) + doubt) if 4 * doubt <= tolerance else None
+
+
+def _parts(curve, axes, centre):
+    """The control values of each span of a spline, as :func:`_in_frame` has them, how wrong rounding can make them, over their weight and for
+    each time that they are halved, and 0."""
+    degree, knots, controls, spans = _in_frame(curve, axes, centre)
+    if not controls[:, 3].min() > 0.:
+        return [(controls, 0., 0)]
+    wrong = _ROUNDING * (degree + 1) ** 2 * float(np.linalg.norm(controls[:, :3] / controls[:, 3:], axis=1).max())
+    return [(_part(controls, knots, degree, *span, exact=True), wrong, 0) for span in spans]
+
+
+def _halves(values):
+    """The control values of the two halves of a part. Means of values with positive weights keep their digits, however uneven these are."""
+    low, high = [values[0]], [values[-1]]
+    while len(values) > 1:
+        values = (values[:-1] + values[1:]) / 2
+        low.append(values[0]); high.append(values[-1])
+    return np.array(low), np.array(high[::-1])
 
 
 def _apart(lower, upper, curves, axes, middle, place, radius):
@@ -1465,19 +1483,18 @@ def _apart(lower, upper, curves, axes, middle, place, radius):
     """
     axes, x, y = np.array(axes), *lower[3][:2]
     turn = lower[2] / 2; ahead = math.cos(turn) * x - math.sin(turn) * y, math.sin(turn) * x + math.cos(turn) * y         # half of the angle
-    slack = place / radius
 
-    def box(source, one, two, span):
-        """``(size, least and greatest angle, least and greatest height, where it is)``"""
-        degree, knots, controls = source
-        values = _part(controls, knots, degree, one, two, span).tolist()
-        (x, y, *_first), found = values[0], (math.inf,) * 4
-        if all(value[0] * x + value[1] * y > 0. for value in values):               # else it is halved, whatever it is
+    def box(values, wrong, halved):
+        """``(size, least and greatest angle, least and greatest height, what it holds)``"""
+        rows, much, found = values.tolist(), wrong * (halved + 1), (0., 0., 0., 0.)
+        (x, y, *_first), size = rows[0], math.inf
+        if all(row[0] * x + row[1] * y > 0. for row in rows):       # else it is halved, whatever it is
             first = math.atan2(ahead[0] * y - ahead[1] * x, ahead[0] * x + ahead[1] * y)
-            turns = [first + math.atan2(x * value[1] - y * value[0], x * value[0] + y * value[1]) for value in values]
-            heights = [value[2] / value[3] for value in values]
-            found = min(turns), max(turns), min(heights), max(heights)
-        return max(radius * (found[1] - found[0]), found[3] - found[2]) if found[0] < math.inf else math.inf, *found, (source, one, two, span)
+            turns = [first + math.atan2(x * row[1] - y * row[0], x * row[0] + y * row[1]) for row in rows]
+            heights = [row[2] / row[3] for row in rows]
+            found = min(turns) - 2 * much / radius, max(turns) + 2 * much / radius, min(heights) - much, max(heights) + much
+            size = max(radius * (found[1] - found[0]), found[3] - found[2])
+        return size, *found, (values, wrong, halved)
 
     ends = []
     for side in (lower, upper):
@@ -1487,21 +1504,25 @@ def _apart(lower, upper, curves, axes, middle, place, radius):
             if isinstance(curve, (LinePath, LineRange)):
                 curve = SimpleNamespace(degree=1, controls=(line.points[0], line.points[-1]), weights=None, knots=(0., 0., 1., 1.), domain=(0., 1.))
             spline = _as_spline(curve, np.array(middle))
-            degree, knots, controls, spans = _in_frame(spline, axes, np.zeros(3) if spline is not curve else np.array(middle))
-            ends[-1] += [box((degree, knots, controls), *span) for span in spans]
-    left = [(one, two) for one in ends[0] for two in ends[1]]
-    for _pair in range(4000):
+            ends[-1] += [box(*part) for part in _parts(spline, axes, np.zeros(3) if spline is not curve else np.array(middle))]
+    above, slack = np.array([part[:5] for part in ends[1]]), place / radius
+    left = []
+    for one in ends[0]:                             # those with angles in common; the same angle can be half a turn on either side
+        away = np.abs((above[:, 1] + above[:, 2] - one[1] - one[2]) / 2 + math.pi) % math.tau - math.pi
+        near = np.abs(away) <= (above[:, 2] - above[:, 1] + one[2] - one[1]) / 2 + 2 * slack
+        left += [(one, ends[1][index]) for index in np.flatnonzero(near | ~np.isfinite(above[:, 0] + one[0]))]
+    for _pair in range(len(left) + 4000):
         if not left:
             return True
         one, two = left.pop()
-        if one[0] < math.inf and two[0] < math.inf and (
-                one[2] + slack < two[1] or two[2] + slack < one[1] or one[4] + place < two[3]):
+        if one[0] < math.inf and two[0] < math.inf and (one[4] + place < two[3] or all(
+                one[2] + slack < two[1] + full or two[2] + full + slack < one[1] for full in (-math.tau, 0., math.tau))):
             continue
         larger = max(one, two, key=lambda item: item[0])
-        if larger[0] <= place:
+        if larger[0] <= place or larger[5][2] == 60:
             return False
-        source, low, high, span = larger[5]
-        halves = box(source, low, (low + high) / 2, span), box(source, (low + high) / 2, high, span)
+        values, wrong, halved = larger[5]
+        halves = [box(half, wrong, halved + 1) for half in _halves(values)]
         left += [(half, two) for half in halves] if larger is one else [(one, half) for half in halves]
     return False
 
@@ -1570,8 +1591,8 @@ def _in_frame(curve, axes, centre):
     return degree, knots, controls, [(one, two, bisect_right(knots, one, 0, len(controls)) - 1) for one, two in zip(stops, stops[1:])]
 
 
-def _part(controls, knots, degree, low, high, span):
-    """The control values between two parameters of one span."""
+def _part(controls, knots, degree, low, high, span, exact=False):
+    """The control values between two parameters of one span; ``exact``: with all digits also of a weight much smaller than the next one."""
     if low == knots[span - degree + 1] == knots[span] and high == knots[span + 1] == knots[span + degree]:
         return controls[span - degree:span + 1]
     found = []
@@ -1579,8 +1600,8 @@ def _part(controls, knots, degree, low, high, span):
         work = controls[span - degree:span + 1].copy()
         for level in range(degree):
             at, first = high if level < ahead else low, np.array(knots[span - degree + level + 1:span + 1])
-            share = ((at - first) / (np.array(knots[span + 1:span + degree - level + 1]) - first))[:, None]
-            work = work[:-1] + share * (work[1:] - work[:-1])
+            last = np.array(knots[span + 1:span + degree - level + 1]); share = ((at - first) / (last - first))[:, None]
+            work = work[:-1] * ((last - at) / (last - first))[:, None] + share * work[1:] if exact else work[:-1] + share * (work[1:] - work[:-1])
         found.append(work[0])
     return np.array(found)
 

@@ -1,6 +1,7 @@
 """Fields on one cylinder with two straight sides along the axis and ends that are cut in any way (``anygeometry.plate_fields``)."""
 from dataclasses import replace
 import math
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -8,7 +9,7 @@ import pytest
 import anygeometry as ag
 from anygeometry import survey_intersections
 from anygeometry.nurbs import NurbsCurve
-from anygeometry.plate_fields import _STRIP, _as_spline, plate_fields
+from anygeometry.plate_fields import _STRIP, _as_spline, _heights, plate_fields
 from anygeometry.rational_conic_span import RationalConicSpan
 from test_curved_rectangles import FAR, HERE, HIGH, KINDS, PITCH, R, Shell, assert_none, assert_rectangle, numbers, spline
 from test_intersection_survey import POLICY, operands
@@ -182,10 +183,10 @@ def test_an_outline_with_ends_that_cross_is_refused_by_the_model():
         strip(Shell(), *facing(-1e-2))
 
 
-def test_ends_a_place_apart_that_do_not_overlap_need_no_proof_and_nearer_ones_get_none():
+def test_ends_a_little_more_than_a_place_apart_that_do_not_overlap_need_no_proof():
     turn = 2 * SIXTH
-    for gap, one in ((3e-7, True), (5e-8, False)):
-        shell = Shell(); field = strip(shell, [(-turn, turn, -6., 1., COS)], [(-turn, turn, 6. + gap, -1., COS)]); assert (field.shape == _STRIP) == one
+    for gap in (3e-7, 1.5e-8):
+        shell = Shell(); assert strip(shell, [(-turn, turn, -6., 1., COS)], [(-turn, turn, 6. + gap, -1., COS)]).shape == _STRIP
 
 
 # ---------------------------------------------------------------------- beside the curved rectangle
@@ -270,3 +271,53 @@ def test_a_strip_with_an_opening_and_a_mitred_pipe_are_none():
     shell = Shell(); field = strip(shell, [(0., .5, 0.)], [(0., .5, 4., .5, SIN)]); assert field.shape == _STRIP; corners = [(.1, 1.), (.3, 1.), (.3, 3.), (.1, 3.)]
     ag.trim_face(shell.model, field.cells[0][0], [[ag.OrientedEdge(shell.line(one, two), True) for one, two in zip(corners, corners[1:] + corners[:1])]])
     field, = fields(shell.model).fields; assert len(field.loops) == 2; assert_no_strip(field)
+
+
+# ---------------------------------------------------------------------- found by the reviews
+def bent(shell, stops, heights, middles=None, weights=None):
+    """An end as an exact quadratic spline through heights at angles, with these heights of the control points between them."""
+    knots, controls, found = [0., 0., 0.], [], []
+    for k, (low, high) in enumerate(zip(stops, stops[1:])):
+        half = (high - low) / 2; out = R * (1 / math.cos(half) - 1); rise = (heights[k] + heights[k + 1]) / 2 if middles is None or middles[k] is None else middles[k]
+        controls += [shell.at(low, heights[k]), shell.at((low + high) / 2, rise, out)]; found += [1., math.cos(half)]; knots += [k + 1.] * (2 if k < len(stops) - 2 else 3)
+    curve = NurbsCurve(2, tuple(knots), [tuple(map(float, point)) for point in [*controls, shell.at(stops[-1], heights[-1])]], (*found, 1.))
+    ends = shell.point(stops[0], heights[0]), shell.point(stops[-1], heights[-1]); shell.edges[frozenset(ends)] = shell.model.add_curve(*ends, curve)
+    return (stops[0], heights[0]), (stops[-1], heights[-1])
+
+
+def between(shell, below, above, **settings):
+    shell.add([*below, *above[::-1]], **settings); field, = fields(shell.model).fields; return field
+
+
+@pytest.mark.parametrize("dip, one", [(3.9, True), (.5, True), (8e-9, False)])
+def test_the_ends_of_a_field_of_almost_a_full_turn_are_compared_across_the_cut(dip, one):
+    """Review: both upper corners are 40 nanoradians back, so that the first points of the two ends are on two sides of half a turn from the middle."""
+    shell = Shell(); full, back = math.tau - 6e-8, 4e-8
+    below = bent(shell, [0., 1., 2., 3., 4., 5., full], [0.] * 7)
+    above = bent(shell, [-back, .5 - back, 1., 2., 3., 4., 5., full - back], [4.] * 8, [(dip * (1 + math.cos(.25)) - 4.) / math.cos(.25)] + [None] * 6)
+    field = between(shell, below, above, start=-5e-8); assert (field.shape == _STRIP) == one and (one or field.ends is None)
+
+
+@pytest.mark.parametrize("pieces", [1, 40, 63, 64, 200])
+def test_the_number_of_pieces_of_the_ends_says_nothing(pieces):
+    """Review: parallel ends half a metre apart."""
+    shell = Shell(); stops = [.5 * k / pieces for k in range(pieces + 1)]; below, above = (bent(shell, stops, [6 * at + up for at in stops]) for up in (0., .5))
+    field = between(shell, below, above); assert field.shape == _STRIP and field.side_lengths == pytest.approx((.5, .5), abs=1e-9)
+
+
+@pytest.mark.parametrize("z, w", [((1269.6997428573447, 1270.3273517463679, 1269.6997428573447), (.2820754868848069, .3823034616479158, 1.1700047225278716e-06)),
+                                  ((2000.012345678, 2002.012345678, 2000.012345678), (1., 1., 1.00001e-6))])
+def test_very_uneven_weights_cost_no_digits(z, w):
+    """Review: the lowest places of this end are its corners; it was given as 3.4 tolerances lower."""
+    curve = NurbsCurve(2, (0, 0, 0, 1, 1, 1), tuple(zip((6., 5.9, 6.), (0., .3, .6), z)), w); line = SimpleNamespace(face=0, number=0, points=(curve.controls[0], curve.controls[2]))
+    for shown in (curve, replace(curve, domain=curve.domain[::-1])):
+        low, high = _heights(line, {0: {0: shown}}, (0., 0., 1.), (0., 0., 0.), 1e-8); top = max(curve.evaluate(np.linspace(0., 1., 20001))[:, 2])
+        assert z[0] - 1e-8 <= low <= z[0] and top - 1e-9 <= high
+
+
+@pytest.mark.parametrize("gap, one", [(4e-3, True), (1.1e-3, True), (9e-4, False)])
+def test_ends_are_apart_by_the_place_of_their_plate(gap, one):
+    """Review: a place is 1 mm; the ends go away from each other, or overlap where they do not meet."""
+    shell = Shell(model=ag.GeometryModel(tolerance=replace(ag.GeometryModel().tolerance, length=1e-4))); stops = [k / 20 for k in range(11)]
+    below, above = bent(shell, stops, [-4.8 * math.sin(at) for at in stops]), bent(shell, stops, [gap + 4.8 * math.sin(at) for at in stops])
+    field = between(shell, below, above); assert (field.shape == _STRIP) == one
