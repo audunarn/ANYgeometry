@@ -2989,6 +2989,22 @@ def _beside_end_tip(plane, cone, tolerance):
     return section.a2 >= section.b0 * section.b0
 
 
+def _require_whole_cuts(faces, curves, tolerance):
+    """Refuse a section of a plate with a cone stored from its rim to its tip that is not on both faces from edge to edge.
+
+    A plate parallel to the wall but for its last digits cuts an ellipse without end, which the ordinary route draws up to
+    centimetres off. Such a curve ends on no edge and cuts nothing off: the pieces would stay whole without a message."""
+    from .quadric_supports import NEAR_APEX_REFUSAL
+    edges = [path.curve for face in faces for loop in face.boundaries for path in loop]
+    for index, curve in enumerate(curves):
+        points = [tuple(map(float, curve.evaluate(t / 8))) for t in range(9)]
+        whole = type(curve) is EllipticArc and abs(curve.sweep_angle) >= math.tau
+        others = [*edges, *(other for k, other in enumerate(curves) if k != index)]
+        if not all(on_face(face, point, tolerance) for face in faces for point in points) or not whole and not all(
+                any(point_parameters(other, end, tolerance=tolerance) for other in others) for end in (points[0], points[-1])):
+            raise GeometryError(NEAR_APEX_REFUSAL)
+
+
 def _steep_curves(first, second, clip, candidates, tolerance, check, shared=()):
     """The curves of a plate and a cone patch for which the ordinary route found nothing at all.
 
@@ -3568,6 +3584,8 @@ def _pair_paths_exact(first, second, model, tolerance, check, *, point_contacts=
                         and not any(np.linalg.norm(np.asarray(point)-old)<=tolerance for old in point_contacts)):
                     point_contacts.append(tuple(point))
         return held
+    if curves and {type(a), type(b)} == {Plane, Cone} and _end_tip_section(plane, cone, tolerance) is not None:
+        _require_whole_cuts((first, second), curves, tolerance)
     # (without a list for contacts the ordinary answer stands: a contact in it could not be told)
     pointed = not curves and point_contacts is not None and {type(a), type(b)} == {Plane, Cone}
     if pointed and beside_tip is not None or not record() and pointed:

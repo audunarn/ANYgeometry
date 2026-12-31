@@ -267,6 +267,22 @@ def test_a_deck_under_the_point_of_a_shallow_cone_is_never_missed(height, wide):
     assert [cut for cut in cuts if cut != (1, 0)] == [(2, 2)]         # (1, 0): sides of the lowest cone, within 1e-9 m of the deck
 
 
+@pytest.mark.parametrize("below", (1e-7, 1e-5, 1e-3, 1e-1))
+@pytest.mark.parametrize("digits", (1, 100, 10_000))
+def test_a_plate_parallel_to_the_wall_but_for_its_last_digits_is_not_lost(below, digits):
+    """Review 5: the ellipse was drawn beside the wall, ended on no edge and cut nothing: all pieces whole, no message."""
+    model = _shallow(HEIGHT)
+    plane = Plane((0., 0., HEIGHT - below), (1., 0., -(1. - digits * 2.**-53)), (0., 1., 0.))
+    corners = model.add_points([plane.evaluate(x, y) for x, y in ((.1, 2e-8), (1.8, 2e-8), (1.8, 3.), (.1, 3.))])
+    model.add_face([model.add_line(corners[k-1], corners[k]) for k in range(4)], surface=plane)
+    try:
+        _connect(model)
+    except GeometryError:
+        return
+    assert any({type(model.faces[face].surface) for face in model.faces_using_edge(edge)} == {Cone, Plane}
+               for edge in model.edges)
+
+
 def test_a_plate_along_the_wall_beside_the_point_is_not_answered_with_a_coarse_curve():
     """Review 4: one last digit under the point and nearly tangent, the shared edge was 19 nm off the cut."""
     model = _shallow(HEIGHT)
