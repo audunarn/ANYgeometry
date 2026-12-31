@@ -463,34 +463,45 @@ def _on_curve(places, stations, points, sample, inside=False, allowed=None):
 
     The nearest chord and its two neighbours are divided again and again; each time the places between the chord and its
     parts are those that a count of crossings of both finds, so that a place is judged by the finest of them. The same with
-    the nearest chord elsewhere: the other branch of a notch can be nearer than its chord."""
-    rows, last = np.arange(len(places)), len(stations) - 1
+    the nearest chord elsewhere, unless that is further off by more than its length: the other branch of a notch can be nearer
+    than its chord."""
+    last = len(stations) - 1
     a, way = points[:-1], np.diff(points, axis=0)
     apart = np.linalg.norm(_on_chords(places[:, None], a[None], way[None]) - places[:, None], axis=2)
     if allowed is not None:
         apart[~allowed] = np.inf
-    first = np.argmin(apart, axis=1)
-    apart[np.abs(np.arange(last) - first[:, None]) < 3] = np.inf
-    between, shares, answers = np.zeros(len(places), dtype=bool), np.linspace(0.0, 1.0, 9), []
-    for cell in (first, np.argmin(apart, axis=1)):
-        cells = stations[np.clip(cell[:, None] + np.arange(-1, 3), 0, last)]
+    cell, between, shares = np.argmin(apart, axis=1), np.zeros(len(places), dtype=bool), np.linspace(0.0, 1.0, 9)
+    best, away, at_best = np.zeros(places.shape), np.full(len(places), np.inf), np.zeros(len(places))
+    which = np.arange(len(places))
+    for number in range(2):
+        if number:
+            apart[np.abs(np.arange(last) - cell[:, None]) < 3] = np.inf
+            cell = np.argmin(apart, axis=1)
+            least = apart[which, cell]
+            which = np.flatnonzero(np.isfinite(least) & (least - np.linalg.norm(way, axis=1).max() <= away))
+            if not len(which):
+                break
+        there, rows = places[which], np.arange(len(which))
+        part = cell[which]
+        cells = stations[np.clip(part[:, None] + np.arange(-1, 3), 0, last)]
         for _ in range(6):
             at = cells[:, :-1, None] * (1.0 - shares) + cells[:, 1:, None] * shares
-            found = np.asarray(sample(at.ravel()), dtype=float).reshape(len(places), 3, 9, -1)
-            a, b = found[:, :, :-1].reshape(len(places), 24, -1), found[:, :, 1:].reshape(len(places), 24, -1)
+            found = np.asarray(sample(at.ravel()), dtype=float).reshape(len(there), 3, 9, -1)
+            a, b = found[:, :, :-1].reshape(len(there), 24, -1), found[:, :, 1:].reshape(len(there), 24, -1)
             if inside:
-                between ^= _crossed(places[:, None], found[:, :, 0], found[:, :, -1]).sum(axis=1) % 2 == 1
-                between ^= _crossed(places[:, None], a, b).sum(axis=1) % 2 == 1
-            near = _on_chords(places[:, None], a, b - a)
-            cell = np.argmin(np.linalg.norm(near - places[:, None], axis=2), axis=1)
+                between[which] ^= _crossed(there[:, None], found[:, :, 0], found[:, :, -1]).sum(axis=1) % 2 == 1
+                between[which] ^= _crossed(there[:, None], a, b).sum(axis=1) % 2 == 1
+            near = _on_chords(there[:, None], a, b - a)
+            part = np.argmin(np.linalg.norm(near - there[:, None], axis=2), axis=1)
             cuts = np.concatenate([at[:, :, :-1].reshape(-1, 24), at[:, -1:, -1]], axis=1)
-            cells = np.take_along_axis(cuts, np.clip(cell[:, None] + np.arange(-1, 3), 0, 24), axis=1)
-        size = np.linalg.norm(b[rows, cell] - a[rows, cell], axis=1)
-        share = np.linalg.norm(near[rows, cell] - a[rows, cell], axis=1) / np.where(size > 0, size, 1.0)
-        answers.append((near[rows, cell], cuts[rows, cell] + share * (cuts[rows, cell + 1] - cuts[rows, cell])))
-    (first, at), (second, other) = answers
-    nearer = np.linalg.norm(second - places, axis=1) < np.linalg.norm(first - places, axis=1)
-    return np.where(nearer[:, None], second, first), between, np.where(nearer, other, at)
+            cells = np.take_along_axis(cuts, np.clip(part[:, None] + np.arange(-1, 3), 0, 24), axis=1)
+        a, b, near = a[rows, part], b[rows, part], near[rows, part]
+        size, distance = np.linalg.norm(b - a, axis=1), np.linalg.norm(near - there, axis=1)
+        share = np.linalg.norm(near - a, axis=1) / np.where(size > 0, size, 1.0)
+        nearer = distance < away[which]
+        best[which[nearer]], away[which[nearer]] = near[nearer], distance[nearer]
+        at_best[which[nearer]] = (cuts[rows, part] + share * (cuts[rows, part + 1] - cuts[rows, part]))[nearer]
+    return best, between, at_best
 
 
 def _on_chords(places, a, way):
