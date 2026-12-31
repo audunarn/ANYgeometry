@@ -5,7 +5,8 @@ All notable user-visible changes to ANYgeometry are documented here.
 ## Unreleased
 
 - **Corrected (was a wrong "clean"):** a plate and a NURBS shell that cuts through itself. The strict audit took the section of
-  the shell to be free of crossings in space, so it missed a shell that comes back through its own joint and into the plate.
+  the shell to be free of crossings in space, so it missed a shell that comes back through its own joint and more than the
+  allowed 8 tolerances into the plate.
   Such a pair is no longer clean. Other verdicts are unchanged; the audit examines some more boxes (`boxes_examined`).
 - **Contract stated:** where a section leaves a plate at a corner of about 166 degrees or more (a T-joint, a notch), the strict
   audit guarantees a distance from the shared vertex, not one separating direction. See `section_audit`. No verdict changes.

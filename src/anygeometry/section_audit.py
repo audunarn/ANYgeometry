@@ -13,8 +13,9 @@ ball of ``JOINT_BALL`` tolerances around ``X`` (review B1-P5 round 3: a radius s
 ``1 / sin(angular tolerance)`` admitted contacts 50 tolerances out), so flat departures refuse.
 
 A plate and a section in its plane (owner decision 336, 2026-12-31): here ``w`` is taken for each boundary edge of the plate, not
-once for the plate. No single ``w`` can do at plate corners of about 166 degrees and more: a point on a straight side (an ordinary
-T-joint) or the bottom of a notch. What is certified at every corner is a distance from the shared vertex, in tolerances:
+once for the plate. At plate corners of about 166 degrees and more there is no single ``w`` along which the section and both
+boundary edges leave within the ball: a point on a straight side (an ordinary T-joint) or the bottom of a notch. What is
+certified at every corner is a distance from the shared vertex, in tolerances:
 
 - a section edge and a plate closer than the tolerance: the point of the edge is within ``JOINT_BALL``, that of the plate within
   ``JOINT_BALL + 1``;
@@ -22,14 +23,13 @@ T-joint) or the bottom of a notch. What is certified at every corner is a distan
   within ``JOINT_BALL + 1``, or at a shared vertex, where the section leaves the plate, within ``JOINT_BALL (JOINT_BALL + 1) +
   JOINT_BALL`` and one more for the point of the plate.
 
-``_outside_plane_face`` has the proof. Everywhere else they are farther apart than the tolerance, less twice
-the gap between the ends of the edges and their vertices (a rounding error in ordinary models).
+Everywhere else they are farther apart than the tolerance. This holds for edges that end at their vertices and lie in the plane
+of the plate. If they miss them by up to ``g`` tolerances, ``g < 1/2``, read ``1 - 2 g`` tolerances for "the tolerance"; for larger gaps,
+which are not checked here, nothing is stated. ``_outside_plane_face`` has the proof.
 
-Exception (owner decision 2026-10-15, option b): a plane face and a NURBS face that share section
-edges are certified on their exact intersection only (it must be exactly their shared section edges);
-the strict tolerance band along the shared edge is not certified yet (review B1-P4d round 3: chart
-transversality does not bound the band in world space). Without shared section edges they must be
-certified farther apart than the tolerance.
+A plane face and a NURBS face are certified on their exact intersection, which must be their shared section edges or outside the
+plane face, and in the tolerance band along it (P4e). Without shared section edges they must be certified farther apart than the
+tolerance.
 
 Every subdivision counts against ``Work`` (the audit's ``max_boxes_per_pair`` and
 ``max_subdivision_depth``), also inside the delegated P1/P4a/P4b predicates (``CURRENT_WORK``);
@@ -45,6 +45,7 @@ import math
 import numpy as np
 
 from .curves import Straight
+from .errors import GeometryError
 from .plane_nurbs import CURRENT_WORK, PlaneNurbsNotCertified, plane_nurbs_section
 from .support_curves import PlaneNurbsCurve
 
@@ -164,13 +165,18 @@ class _Piece(_Section):
 
 
 class _PathPart(_Piece):
-    """A part of a section path beside another part of it. Its parameter runs slower towards the ends, so that a joint on a long
-    path is still cut within the joint ball after ``max_depth`` halvings. At a crease of the surface ``derivative`` can be that of
-    the other side: the tangent is taken just inside. It only proposes the separating direction, which ``_joint_curves`` certifies."""
+    """A part of a section path beside another part of it, with a joint ball of ``ball`` tolerances. Its parameter runs slower towards
+    the ends, so that a joint on a long path is still cut within the ball after ``max_depth`` halvings. At a crease of the surface
+    ``derivative`` can be that of the other side: the tangent is taken just inside. It only proposes the separating direction, which
+    ``_joint_curves`` certifies."""
+
+    def __init__(self, model, curve, start, end, ball):
+        super().__init__(model, curve, start, end)
+        self.ball = ball
 
     @staticmethod
     def _slow(t):
-        return t * t * (3. - 2. * t)
+        return t * t * (3. - 2. * t) if t <= .5 else 1. - (1. - t) * (1. - t) * (1. + 2. * t)
 
     def point(self, t):
         return super().point(self._slow(t))
@@ -179,8 +185,10 @@ class _PathPart(_Piece):
         return super().box(self._slow(a), self._slow(b))
 
     def monotone(self, a, b, w):
-        a, b = self._slow(a), self._slow(b)
-        return super().monotone(a, b, w) if a < b else None
+        try:
+            return super().monotone(self._slow(a), self._slow(b), w)
+        except GeometryError:                                   # the two parameters round to one point of the path
+            return None
 
     def tangent(self, t):
         t = self._slow(t)
@@ -398,7 +406,7 @@ def _joint_curves(first, pa, second, pb, vertex, tolerance, angular, work) -> bo
         return False
     norm_w = _norm_up(w)
     limit = offsets[0] + offsets[1] + Fraction(float(tolerance)) * norm_w
-    radius = JOINT_BALL * Fraction(float(tolerance))
+    radius = getattr(first, 'ball', JOINT_BALL) * Fraction(float(tolerance))
     for (curve, a, b, at_start, _away), side in zip(pieces, sides):
         if not _joint_within(curve, a, b, at_start, x, wx, limit, side, work, radius):
             return False
@@ -968,20 +976,28 @@ def _plane_shell_apart(model, first, second, shared, shared_vertices, tolerance,
     return False
 
 
-def _own_path_clean(model, piece, edge_id, shared_vertices, tolerance, reach, work) -> bool:
-    """A section piece and an edge on another part of the same section path: farther apart than the tolerance in space, but in
-    the departures from the ends that they have in common: the same place on the path, or a shared vertex."""
+def _own_path_clean(model, piece, edge_id, shared_vertices, tolerance, ball, reach, work) -> bool:
+    """A section piece and an edge on another part of the same section path: farther apart than the tolerance in space, but within
+    ``ball`` tolerances of an end that they have in common: the same place on the path, or a shared vertex."""
     edge = model.edges[edge_id]
-    ends = [-1, -2]
+    ends, closed = [-1, -2], (0., 1.)                           # 0 and 1: the ends of a closed path are one point
     for side, at in enumerate(piece.domain):
         point = np.asarray(piece.evaluate(float(side)), dtype=float)
-        for other, vertex in zip(edge.curve.domain, (edge.start, edge.end)):
-            if at == other or (({at, other} == {0., 1.} or vertex in shared_vertices)      # 0 and 1: ends of a closed path
-                               and float(np.linalg.norm(model.vertices[vertex].position - point)) <= reach):
-                ends[side] = vertex
-    shared = sorted({edge.start, edge.end} & set(ends))
-    other = _PathPart(model, edge.curve, edge.start, edge.end)
-    return _curves_clean(_PathPart(model, piece, *ends), other, shared, tolerance, 1e-10, work)
+        candidates = list(zip(edge.curve.domain, (edge.start, edge.end)))
+        same = [vertex for other, vertex in candidates if at == other]
+        near = [vertex for other, vertex in candidates
+                if (tuple(sorted((at, other))) == closed or vertex in shared_vertices)
+                and float(np.linalg.norm(model.vertices[vertex].position - point)) <= reach]
+        ends[side] = (same + near + [ends[side]])[0]
+    joints, radius2 = {edge.start, edge.end} & set(ends), (ball * Fraction(float(tolerance))) ** 2
+    box = _Piece(model, piece, *ends).box(0., 1.)
+    if any(_within(box, _ex(model.vertices[vertex].position), radius2) for vertex in joints):
+        return True
+    other = _PathPart(model, edge.curve, edge.start, edge.end, ball)
+    halves = [(piece, *ends)] if ends[0] != ends[1] else [     # one vertex at both ends: a joint for each half
+        (piece.subcurve(0., .5), ends[0], -1), (piece.subcurve(.5, 1.), -1, ends[1])]
+    return all(_curves_clean(_PathPart(model, curve, start, end, ball), other, sorted({edge.start, edge.end} & {start, end}),
+                             tolerance, 1e-10, work) for curve, start, end in halves)
 
 
 def _outside_plane_face(model, face, piece, tolerance, work, shared_vertices=(), joint_tolerance=None) -> bool:
@@ -994,27 +1010,35 @@ def _outside_plane_face(model, face, piece, tolerance, work, shared_vertices=(),
     a sub-tolerance offset of the corner, is a joint contact.)
 
     What this certifies, at plate corners of any angle. Lengths are in units of ``tolerance``, ``R`` is ``JOINT_BALL``, and
-    ``g < 1/2`` bounds the distance of the ends of the edges from the stored vertices and of straight edges from the plane (0
-    but for rounding in ordinary models). *A point p of the piece and a point q of the face closer than 1 - 2 g: p is within R
-    of a shared vertex X, and q within R + 1.*
+    ``g`` bounds the distance of the ends of the edges from the stored vertices and of straight edges from the plane: 0 but for
+    rounding in ordinary models. It is not checked here. Suppose that ``g < 1/2``, and that ``g`` is 0 or the middle of the piece
+    is farther than ``R`` from the shared vertices. *A point p of the piece and a point q of the face closer than 1 - 2 g: p is
+    within R of a shared vertex X, and q within R + 1.*
 
     1. Let ``p`` be within 1 of a point ``b`` of a boundary edge. ``_curves_clean`` leaves this open only for parts that depart
-       from a shared vertex ``X`` along a ``w`` of these two curves (``_joint_curves``). With heights ``w . (P - X)``, the piece
-       rises strictly from ``-o`` or above, the edge falls from ``o'`` or below, and ``limit`` is ``o + o' + |w|``. If ``p`` were
-       above ``limit``, ``b`` would be more than ``|w|`` below it, so farther than 1; likewise if ``b`` were below ``-limit``. So
-       both are in their stretches, within ``R`` of ``X``. Nothing here needs the same ``w`` for the next boundary edge.
+       from a shared vertex ``X`` along a ``w`` of these two curves (``_joint_curves``). With heights ``w . (P - X)``, the part of
+       the piece rises strictly from ``-o`` or above, that of the edge falls from ``o'`` or below, and ``limit`` is ``o + o' + |w|``.
+       If ``p`` were above ``limit``, ``b`` would be more than ``|w|`` below it, so farther than 1; likewise if ``b`` were below
+       ``-limit``. So both are in their stretches, the parts from ``X`` up to that height, which are within ``R`` of ``X``. Nothing
+       here needs the same ``w`` for the next boundary edge.
     2. The boundary is the edges and, at the vertices, closures between their ends. Each point of it is within ``2 g`` of an edge.
     3. ``p`` outside the face: the way to ``q`` meets the boundary, less than ``1 - 2 g`` from ``p``. So ``p`` is within 1 of an
        edge, and 1 applies.
-    4. ``p`` in the face: where the piece meets the boundary it is within 1 of an edge, so by 1 in a stretch, and there not
-       higher than the boundary, which is at most ``g |w|`` high. The middle of the piece is outside the face, and higher than
-       that if ``g`` is 0 or it is farther than ``R`` from ``X``, as in every piece longer than some tolerances. So from ``p`` to
-       the middle the piece meets the boundary after ``p``, in a stretch. The stretch begins at ``X``, so ``p`` is in it too.
+    4. ``p`` in the face, say before the middle of the piece, which is outside the face. Between them the piece meets the boundary
+       at some ``c``, by 2 within 1 of an edge, so by 1 in a stretch. If the middle is in no stretch, this one begins at the first
+       end of the piece, as ``c`` is before the middle. So ``p``, which is before ``c``, is in it too. If ``g`` is 0, ``c`` is on an
+       edge, where the height is at most 0 for the edge and at least 0 for the piece, both strictly but at ``X``: ``c`` is ``X``, so it is
+       the first end, and so is ``p``.
 
-    For an edge and a face ``tolerance`` is the tolerance. ``face_face`` calls this with ``R + 1`` tolerances: a point ``p`` of the
-    NURBS face closer than the tolerance to ``q`` in the plate is within ``R`` tolerances of a point ``s`` of the section, and ``s``
-    within ``R + 1`` of ``q``. If ``s`` is on a shared edge, that is the joint. If not, ``s`` is within ``R (R + 1)`` tolerances of a
-    shared vertex, ``p`` within ``R`` more, and ``q`` within one more than ``p``.
+    For an edge and a face ``tolerance`` is the tolerance. ``face_face`` calls this with ``R + 1`` tolerances. Now lengths are in
+    tolerances. A point ``p`` of the NURBS face closer than ``1 - 2 g`` to ``q`` in the plate is within ``R`` of a point ``s`` of the
+    section, so ``s`` is closer than ``R + 1 - 2 g`` to ``q``. If ``s`` is on a shared edge, that is the joint. If not, it is on a piece.
+
+    - The way from ``s`` to ``q`` meets a shared edge at ``c``: ``p`` is no farther from ``c`` than from the farther of ``s`` and ``q``, so
+      within ``R``. That is the joint, and it needs no clearance.
+    - Otherwise the steps above hold with ``R + 1`` for the unit: ``s`` is within ``R (R + 1)`` of a shared vertex, ``p`` within ``R``
+      more, and ``q`` within one more than ``p``. In 4 also ``c`` on a shared edge counts. For edges on the path of the piece itself
+      ``_own_path_clean`` certifies the 1 that this takes, with the ball of ``R (R + 1)``.
 
     Measured apart from this code on random corners of 60 to 355 degrees: contacts up to 4.1 tolerances from the vertex for an
     edge, and up to 31 for a shell, there also at ordinary corners when the shell is almost as flat as the plate."""
@@ -1031,6 +1055,8 @@ def _outside_plane_face(model, face, piece, tolerance, work, shared_vertices=(),
         return near[0] if len(near) == 1 else -1 - len(near)
     curve = _Piece(model, piece, end_vertex(ends[0]), end_vertex(ends[1]))
     own = (piece.plane_record, piece.surface, piece.path)
+    # its clearance and ball: ``face_face`` needs less from the edges on this path, which both faces share, or the piece overlaps them
+    own_joint = (tolerance, JOINT_BALL) if joint_tolerance is None else (reach, JOINT_BALL * (JOINT_BALL + 1))
     low, high = sorted(piece.domain)
     for loop in (face.loop,) + tuple(face.holes):
         for item in loop:
@@ -1045,7 +1071,7 @@ def _outside_plane_face(model, face, piece, tolerance, work, shared_vertices=(),
                 other_low, other_high = sorted(other.domain)
                 if (other.plane_record, other.surface, other.path) == own:
                     if (min(high, other_high) > max(low, other_low)
-                            or not _own_path_clean(model, piece, item.edge, shared_vertices, tolerance, reach, work)):
+                            or not _own_path_clean(model, piece, item.edge, shared_vertices, *own_joint, reach, work)):
                         return False
                     continue
                 section = _Section(model, item.edge)

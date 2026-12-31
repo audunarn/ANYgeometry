@@ -409,11 +409,59 @@ def test_a_plate_on_one_wall_of_a_tube_whose_section_closes_is_clean():
     assert face_face(model, plate, shell, 1e-9, Work()) is True
 
 
-@pytest.mark.parametrize('last, clean', [((-30., 30.), True), ((-10., 30.), True), ((-.05, 30.), True), ((2., 30.), False), ((60., 30.), False)])
+@pytest.mark.parametrize('sharp', [10., 5., 2.])
+def test_a_shell_folded_sharply_outside_the_plate_stays_clean(sharp):
+    """The support goes back at a sharp angle to the shared wall, on the side away from the plate. The shell ends at the joint."""
+    from anygeometry.section_audit import Work, face_face
+    back = around(180. - sharp, 60.)
+    surface, section = upright_shell(((0., 0.), (100., 0.), (100. + back[0], back[1])))
+    builder = Builder(surface)
+    model = builder.model
+    joint = section.subcurve(0., .5)
+    start, end = map(tuple, joint.chart([0., 1.]))
+    edge = builder.section(joint, start, end)
+    below = model.add_point(50., -80., 0.)
+    plate = model.add_face([edge, model.add_line(builder.vertex(end), below), model.add_line(below, builder.vertex(start))],
+                           surface=Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.)))
+    chain = [end, (end[0], 1.), (start[0], 1.), start]
+    shell = model.add_face([edge, *(builder.segment(i, k) for i, k in zip(chain, chain[1:]))], surface=surface)
+    assert face_face(model, plate, shell, 1e-9, Work()) is True
+
+
+def test_a_joint_split_one_rounding_step_apart_stays_clean():
+    """The deck edge in two edges with one vertex, whose places on the section are neighbouring numbers."""
+    surface = bow_surface()
+    build = Builder(surface)
+    model = build.model
+    whole = deck_edge(surface)
+    ends = [(1., .75), tuple(map(float, whole.chart(.5))), (0., .75)]
+    pieces = whole.subcurve(0., .5), whole.subcurve(np.nextafter(.5, 1.), 1.)
+    edges = [build.section(piece, *pair) for piece, pair in zip(pieces, zip(ends, ends[1:]))]
+    model.add_face([build.segment((0., 0.), (1., 0.)), build.segment((1., 0.), (1., .75)), *edges,
+                    build.segment((0., .75), (0., 0.))], surface=surface)
+    centre = model.add_point(0., 0., 3.)
+    model.add_face([*edges, model.add_line(build.vertex((0., .75)), centre), model.add_line(centre, build.vertex((1., .75)))],
+                   surface=DECK)
+    report = model.strict_audit()
+    assert report.clean, [(issue.code, issue.details) for issue in report.issues]
+
+
+def test_the_place_on_the_path_decides_which_end_is_the_joint():
+    """Along one straight wall: a piece up to 2 tolerances and an edge from there to 2.4, both of whose vertices are shared."""
+    from anygeometry.section_audit import JOINT_BALL, Work, _own_path_clean
+    surface, section = upright_shell(((0., 0.), (40., 0.)))
+    model = GeometryModel()
+    points = [model.add_point(*section.evaluate(t)) for t in (.5, .5 + 1e-3)]
+    edge = model.add_curve(*points, section.subcurve(.5, .5 + 1e-3))
+    assert _own_path_clean(model, section.subcurve(0., .5), edge, set(points), .1, JOINT_BALL, .1, Work())
+
+
+@pytest.mark.parametrize('last, clean', [((-30., 30.), True), ((-10., 30.), True), ((-.05, 30.), True), ((.2, 30.), True),
+                                         ((2., 30.), False), ((60., 30.), False)])
 def test_a_shell_that_comes_back_through_its_own_joint_is_not_clean(last, clean):
     """The first wall is the joint, along x = 0. The others lead round to the height y = 30 and end before
-    the joint, beside it (all contacts are within the tolerance of the shared edge), or 2 or 60 inside the plate at x > 0. The
-    tolerance is 0.1."""
+    the joint, beside it, just through it (the contract allows contacts within 8 tolerances of the shared edge), or 2 or 60 inside
+    the plate at x > 0. The tolerance is 0.1."""
     from anygeometry.section_audit import Work, face_face
     surface, section = upright_shell(((0., 0.), (0., 100.), (-60., 100.), (-60., 30.), last))
     joint = section.subcurve(0., .25)
