@@ -1038,7 +1038,7 @@ def _outside_plane_face(model, face, piece, tolerance, work, shared_vertices=(),
       within ``R``. That is the joint, and it needs no clearance.
     - Otherwise the steps above hold with ``R + 1`` for the unit: ``s`` is within ``R (R + 1)`` of a shared vertex, ``p`` within ``R``
       more, and ``q`` within one more than ``p``. In 4 also ``c`` on a shared edge counts. For edges on the path of the piece itself
-      ``_own_path_clean`` certifies the 1 that this takes, with the ball of ``R (R + 1)``.
+      ``_own_path_clean`` certifies a clearance of one tolerance, which rules a meeting out, with the ball of ``R (R + 1)`` tolerances.
 
     Measured apart from this code on random corners of 60 to 355 degrees: contacts up to 4.1 tolerances from the vertex for an
     edge, and up to 31 for a shell, there also at ordinary corners when the shell is almost as flat as the plate."""
