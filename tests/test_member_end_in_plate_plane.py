@@ -1,0 +1,216 @@
+"""A straight member in the plane of a flat plate that starts or ends exactly on its side or corner is attached there.
+
+It has no crossing with the plate and no stretch on it, and was left loose without a message (owner decision 339)."""
+from dataclasses import replace
+import math
+
+import numpy as np
+import pytest
+
+from anygeometry import (GeometryModel, IntersectionBatchPolicy, IntersectionReuse, apply_intersections, plan_intersections,
+                         survey_intersections)
+from anygeometry.entities import EntityRef, OrientedEdge
+from anygeometry.intersections import apply_imprint, plan_imprint
+from anygeometry.surfaces import Plane
+
+POLICY = IntersectionBatchPolicy()
+DECK = [(0, 0, 0), (10, 0, 0), (10, 10, 0), (0, 10, 0)]
+NEXT = [(10, 0, 0), (20, 0, 0), (20, 10, 0), (10, 10, 0)]       # shares x = 10 with the deck
+APART = [(14, 0, 0), (20, 0, 0), (20, 10, 0), (14, 10, 0)]      # in the same plane, 4 m on
+WALL = [(10, 0, 0), (10, 10, 0), (10, 10, 5), (10, 0, 5)]       # upright on x = 10
+
+
+def turn(seed):
+    if not seed:
+        return lambda point: tuple(map(float, point))
+    rng = np.random.default_rng(seed)
+    axes, origin = np.linalg.qr(rng.normal(size=(3, 3)))[0], rng.uniform(-30, 30, 3)
+    return lambda point: tuple(map(float, axes @ np.asarray(point, float) + origin))
+
+
+def build(plates, members, *, seed=0, shared=False, stored=True, hole=None):
+    """The model, its faces and members; ``members`` are lists of points. A shared point is the plate's own corner."""
+    model, place, points, lines = GeometryModel(), turn(seed), {}, {}
+
+    def line(a, b):
+        ends = tuple(points.get(p) or points.setdefault(p, model.add_point(*place(p))) for p in (a, b))
+        key = tuple(sorted(ends))
+        if key not in lines:
+            lines[key] = model.add_line(*ends)
+        return lines[key]
+
+    faces = []
+    for corners in plates:
+        origin, u, v = (np.array(place(corners[k])) for k in (0, 1, 3))
+        faces.append(model.add_face([line(a, b) for a, b in zip(corners, corners[1:] + corners[:1])],
+                                    surface=Plane(tuple(origin), tuple(u - origin), tuple(v - origin)) if stored else None))
+    if hole:
+        edges = [OrientedEdge(line(a, b), True) for a, b in zip(hole, hole[1:] + hole[:1])]
+        model._put_entity("face", replace(model.faces[faces[0]], holes=(tuple(edges),)))
+    own = dict(points) if shared else {}
+    ids = []
+    for path in members:
+        ends = [own.get(p) or own.setdefault(p, model.add_point(*place(p))) for p in path]
+        ids.append(model.add_member([model.add_line(a, b) for a, b in zip(ends, ends[1:])]))
+    return model, faces, ids, place
+
+
+def operands(model):
+    return [*(EntityRef("face", key) for key in sorted(model.faces)), *(EntityRef("member", key) for key in sorted(model.members))]
+
+
+def connect(model):
+    return apply_intersections(model, plan_intersections(model, operands(model), policy=POLICY), policy=POLICY)
+
+
+def outline(model, face):
+    return {vertex for loop in (model.faces[face].loop, *model.faces[face].holes) for side in loop
+            for vertex in (model.edges[side.edge].start, model.edges[side.edge].end)}
+
+
+def ends_on(model, member, face, point):
+    """The attachments of a member to a face at one point, after a check that its end is a vertex of the face there."""
+    found = [item for item in model.attachments.values() if item.source_id == member and item.source_kind == "member"
+             and item.target_kind.value == "face" and item.target_id == face and item.member_range.length == 0
+             and math.dist(model.sample_edge(model.member_edge_uses[model.members[member].edge_use_ids[0]].edge_id,
+                                             np.array([item.member_range.start]))[0], point) <= 1e-9]
+    uses = [model.member_edge_uses[use].edge_id for use in model.members[member].edge_use_ids]
+    at = {vertex for edge in uses for vertex in (model.edges[edge].start, model.edges[edge].end)
+          if math.dist(model.vertex_position(vertex), point) <= 1e-9}
+    assert not found or len(at) == 1 and at <= outline(model, face)
+    return found
+
+
+ENDS = {
+    "middle of a side, outwards": ((10, 5, 0), (15, 5, 0)),
+    "middle of a side, skew": ((10, 5, 0), (14, 8, 0)),
+    "corner, outwards": ((10, 10, 0), (15, 10, 0)),
+    "corner, diagonal": ((10, 10, 0), (13, 14, 0)),
+    "corner, on in the line of the side": ((10, 10, 0), (10, 15, 0)),
+}
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+@pytest.mark.parametrize("shared", [False, True])
+@pytest.mark.parametrize("backwards", [False, True])
+@pytest.mark.parametrize("ends", ENDS.values(), ids=ENDS)
+def test_end_on_a_side_or_corner_is_attached(ends, backwards, shared, seed):
+    for route in ("batch", "pair"):
+        model, (face,), (member,), place = build([DECK], [ends[::-1] if backwards else ends], seed=seed, shared=shared)
+        if route == "batch":
+            connect(model)
+        else:
+            refs = EntityRef("member", member), EntityRef("face", face)
+            apply_imprint(model, plan_imprint(model, *refs, policy="connect"), policy="connect")
+        found = ends_on(model, member, face, place(ends[0]))
+        assert len(found) == len(model.attachments) == 1, route
+        assert found[0].member_range.start == float(backwards)
+        assert len(model.faces) == 1
+
+
+@pytest.mark.parametrize("seed", [0, 3])
+def test_member_between_two_plates_and_across_an_opening(seed):
+    model, faces, (member,), place = build([DECK, APART], [((10, 5, 0), (14, 5, 0))], seed=seed)
+    connect(model)
+    for face, point in zip(faces, ((10, 5, 0), (14, 5, 0))):
+        assert len(ends_on(model, member, face, place(point))) == 1
+    hole = [(3, 3, 0), (3, 7, 0), (7, 7, 0), (7, 3, 0)]
+    model, (face,), (member,), place = build([DECK], [((3, 5, 0), (7, 5, 0))], seed=seed, hole=hole)
+    connect(model)
+    assert [len(ends_on(model, member, face, place(point))) for point in ((3, 5, 0), (7, 5, 0))] == [1, 1]
+
+
+def test_every_plate_that_shares_the_side():
+    model, faces, (member,), place = build([DECK, WALL], [((10, 5, 0), (15, 5, 0))])
+    connect(model)
+    assert [len(ends_on(model, member, face, (10, 5, 0))) for face in faces] == [1, 1]       # the wall had its one on main
+    model, faces, (member,), place = build([DECK, NEXT], [((10, 10, 0), (10, 15, 0))])
+    connect(model)
+    assert [len(ends_on(model, member, face, (10, 10, 0))) for face in faces] == [1, 1]
+
+
+@pytest.mark.parametrize("member", [((2, 5, 0), (10, 5, 0)), ((2, 2, 0), (10, 10, 0)), ((10, 2, 0), (10, 10, 0))])
+def test_a_run_up_to_the_place_is_the_connection(member):
+    """The member runs on the deck (or its side) up to a side or corner of the next plate: no second attachment."""
+    model, _faces, _members, _place = build([DECK, NEXT], [member])
+    connect(model)
+    kinds = [item.kind.value for item in model.attachments.values() if item.source_kind == "member"]
+    assert kinds and set(kinds) == {"member_on_face_boundary"}
+    before = len(model.attachments), len(model.junctions), len(model.vertices), len(model.edges)
+    connect(model)
+    assert before == (len(model.attachments), len(model.junctions), len(model.vertices), len(model.edges))
+
+
+def test_a_member_that_runs_on_past_the_side():
+    """Two edges of one member: on the deck up to its side, and on in its plane."""
+    model, _faces, _members, _place = build([DECK], [((2, 5, 0), (10, 5, 0), (15, 5, 0))])
+    connect(model)
+    assert {item.kind.value for item in model.attachments.values()} == {"member_on_face_boundary"}
+
+
+@pytest.mark.parametrize("ends", [((10, 5, 0), (15, 5, 0)), ((10, 10, 0), (15, 10, 0))])
+def test_two_members_stay_attached_to_each_other_where_a_third_lies_in_the_plane(ends):
+    """A column and a brace of one point: attached to the plate and to each other, also with the member in line."""
+    others = [(ends[0], (10, 5, 4)), (ends[0], (12, 7, 4))]
+    found = []
+    for members in (others, [*others, ends]):
+        model, _faces, _members, _place = build([DECK], members)
+        connect(model)
+        found.append({(item.kind.value, item.source_id, item.target_kind.value, item.target_id, item.member_range.start)
+                      for item in model.attachments.values()})
+        assert {tuple(joint.member_ids) for joint in model.junctions.values()} == {tuple(range(1, len(members) + 1))}
+    assert ("member_endpoint_on_member", 1, "member", 2, 0.) in found[0]
+    assert found[1] - found[0] == {("member_through_face", 3, "face", 1, 0.)} and found[0] <= found[1]
+
+
+@pytest.mark.parametrize("gap", [5e-9, 1e-6, 1e-3])
+def test_an_end_beside_the_plate_is_not_moved(gap):
+    ends = (10 + gap, 5, 0), (15, 5, 0)
+    model, _faces, _members, _place = build([DECK], [ends])
+    before = {key: tuple(model.vertex_position(key)) for key in model.vertices}
+    connect(model)
+    assert not model.attachments and before == {key: tuple(model.vertex_position(key)) for key in model.vertices}
+
+
+@pytest.mark.parametrize("ends", [((10, 5, 0), (15, 5, 0)), ((10, 10, 0), (15, 10, 0))])
+def test_attachments_that_stand_already_stay_right(ends):
+    """The end is on a wall already; the deck is connected later and splits its side there or gives its corner point."""
+    model, (deck,), (member,), _place = build([DECK], [ends])
+    wall = model.add_face([model.add_line(a, b) for a, b in (lambda p: zip(p, p[1:] + p[:1]))(
+        [model.add_point(*point) for point in ((10, 2, -4), (10, 10, -4), (10, 10, 4), (10, 2, 4))])],
+        surface=Plane((10., 2., -4.), (0., 8., 0.), (0., 0., 8.)))
+    refs = EntityRef("member", member), EntityRef("face", wall)
+    apply_intersections(model, plan_intersections(model, refs, policy=POLICY), policy=POLICY)
+    (first,) = model.attachments.values()
+    refs = EntityRef("member", member), EntityRef("face", deck)
+    apply_intersections(model, plan_intersections(model, refs, policy=POLICY), policy=POLICY)
+    assert model.attachments[first.id] == first
+    assert ends_on(model, member, first.target_id, ends[0]) == [first] and len(ends_on(model, member, deck, ends[0])) == 1
+
+
+def test_no_end_is_moved_farther_than_the_model_length():
+    """A deck of 6 km has a pair tolerance of 8e-9; an end 3e-9 off its corner keeps its place and its attachment."""
+    deck = [(-6000, 0, 0), (10, 0, 0), (10, 10, 0), (-6000, 10, 0)]
+    model, _faces, (member,), _place = build([deck], [((10 + 3e-9, 10, 0), (15, 10, 0))])
+    before = {key: tuple(model.vertex_position(key)) for key in model.vertices}
+    connect(model)
+    assert not model.attachments and before == {key: tuple(model.vertex_position(key)) for key in model.vertices}
+
+
+@pytest.mark.parametrize("plates, member", [([DECK], ((10, 5, 0), (15, 5, 0))), ([DECK, NEXT], ((10, 10, 0), (10, 15, 0))),
+                                            ([DECK, NEXT], ((2, 5, 0), (10, 5, 0))), ([DECK, APART], ((10, 5, 0), (14, 5, 0)))])
+def test_survey_and_stored_steps_say_the_same(plates, member):
+    model = build(plates, [member])[0]
+    plan, store = plan_intersections(model, operands(model), policy=POLICY), IntersectionReuse()
+    assert survey_intersections(model, operands(model), policy=POLICY).contacts == plan.contacts
+    for _ in range(2):
+        assert plan_intersections(model, operands(model), policy=POLICY, reuse=store) == plan
+
+
+def test_the_opt_in_source_stations_keep_their_answer():
+    from anygeometry.r3_source_stations import experimental_source_station_identity
+    model, _faces, _members, _place = build([DECK], [[(10, 5, 0), (15, 5, 0)]])
+    with experimental_source_station_identity():
+        plan = plan_intersections(model, operands(model), policy=POLICY)
+        apply_intersections(model, plan, policy=POLICY)
+    assert not model.attachments

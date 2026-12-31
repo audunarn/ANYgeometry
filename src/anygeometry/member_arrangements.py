@@ -17,6 +17,7 @@ from .exact_predicates import exact_vector
 from .nurbs import NurbsSurface
 from .material_arrangement import (ArrangementPath, ArrangementPoint, _beside, _chord_bound, _clear_of, _clip, _closest,
                                    on_face, segment_on_support)
+from .r3_source_stations import enabled as source_stations_enabled
 from .r4_trim_membership import trim_membership_enabled
 from .structural import Orientation
 from .surfaces import Cone, Cylinder, ExtrudedSurface, Plane
@@ -560,6 +561,67 @@ def _member_parameters(model, edge_id, parameter, selected):
     return tuple(sorted(values))
 
 
+def touching_ends(curve, domain, parts, tolerance):
+    """The ends (0. or 1.) of a straight axis in the plane of a flat face that lie on its outline, but on none of its
+    ``parts`` on the face: the axis only touches a side or a corner there, and has no crossing and no stretch."""
+    if type(curve) is not LinePath or type(domain.support) is not Plane:
+        return ()
+    return tuple(end for end in (0., 1.)
+                 if any(point_parameters(path.curve, curve.evaluate(end), tolerance=tolerance)
+                        for loop in domain.boundaries for path in loop)
+                 and not any(point_parameters(part, curve.evaluate(end), tolerance=tolerance) for part in parts))
+
+
+def touching_contacts(model, touching, on_outline, domains, traces, selected, check):
+    """A contact for each of ``touching``, the (edge, curve, face, end, tolerance) of :func:`touching_ends`.
+
+    None for a member that runs up to that place on this face, or on one that is joined to it there: that run connects
+    it. ``on_outline`` are the (face, curve, member ids) of axes that are an edge of the face; the other runs are in
+    ``traces``. The tolerance is not more than the model's own length: a member end is not moved farther than that.
+    The opt-in source stations have no rule for such a place: none there."""
+    if not touching or source_stations_enabled():
+        return
+    runs = {}
+    for face_id, curve, members in (*on_outline, *((face_id, path.curve, path.member_ids)
+                                                   for face_id, paths in traces.items() for path in paths)):
+        for member in members:
+            runs.setdefault(member, []).append((face_id, curve))
+
+    def outline(face_id, place, tolerance):
+        """The edges of a face at a place, and their vertices there."""
+        edges = {path.source_edge for loop in domains[face_id].boundaries for path in loop
+                 if path.source_edge is not None and point_parameters(path.curve, place, tolerance=tolerance)}
+        return edges, {vertex for edge in edges for vertex in (model.edges[edge].start, model.edges[edge].end)
+                       if np.linalg.norm(model.vertex_position(vertex)-place) <= tolerance}
+
+    def joined(first, second, place, tolerance):
+        return (first == second
+                or any(first in path.owners and point_parameters(path.curve, place, tolerance=tolerance)
+                       for path in traces[second] if not path.member_ids)
+                or any(not a.isdisjoint(b) for a, b in zip(*(outline(face, place, tolerance) for face in (first, second)))))
+
+    for edge_id, curve, face_id, end, tolerance in touching:
+        check()
+        tolerance, place = min(tolerance, model.tolerance.length), curve.evaluate(end)
+        if not touching_ends(curve, domains[face_id], (), tolerance).count(end):
+            continue
+        parameters = tuple((member, value) for member, value in _member_parameters(model, edge_id, end, selected)
+                           if not any(point_parameters(run, place, tolerance=tolerance)
+                                      and joined(owner, face_id, place, tolerance)
+                                      for owner, run in runs.get(member, ())))
+        if parameters:
+            yield MemberPointContact(face_id, tuple(place), parameters, (edge_id,), tolerance)
+
+
+def only_touches(contact, curves, supports, check):
+    """Whether a planned contact is one of :func:`touching_contacts`: its axis lies in the plane of the flat face."""
+    if contact.face_id is None or len(contact.edge_ids) != 1:
+        return False
+    curve, support = curves[contact.edge_ids[0]], supports[contact.face_id]
+    return (type(curve) is LinePath and type(support) is Plane
+            and _support_roots(curve, support, contact.world_tolerance, check) is None)
+
+
 #: Rows per array box test of :class:`_BoxTable` (bounds its temporary arrays).
 _BOX_CHUNK = 4096
 
@@ -662,6 +724,7 @@ def plan_member_arrangements(model, selected, domains, traces, points, check, *,
     from .curved_intersections import edge_clear_of_face
 
     contacts = []
+    touching, on_outline = [], []         # see touching_contacts
     shared_endpoint_contacts = {}
     paired_endpoint_index = None
     visit_orders = {}
@@ -696,6 +759,7 @@ def plan_member_arrangements(model, selected, domains, traces, points, check, *,
                 check_pair()
             # Exact shared axis topology is already an explicit connection.
             if any(path.source_edge == edge_id for loop in domain.boundaries for path in loop):
+                on_outline.append((face_id, curve, members))
                 continue
             if reuse is None:
                 hits, parts = _face_hits(curve, domain, tolerance, check, arc_vertices=arc_vertices), None
@@ -703,7 +767,10 @@ def plan_member_arrangements(model, selected, domains, traces, points, check, *,
                 hits, parts = reuse.axis_face(curve, domain, tolerance, check, lambda: _axis_face_step(
                     curve, domain, tolerance, check, arc_vertices))
             if hits is None:
-                for part in _clip(domain, curve, tolerance, check) if parts is None else parts:
+                parts = _clip(domain, curve, tolerance, check) if parts is None else parts
+                touching.extend((edge_id, curve, face_id, end, tolerance)
+                                for end in touching_ends(curve, domain, parts, tolerance))
+                for part in parts:
                     traces[face_id].append(ArrangementPath(part, edge_id, (face_id,), False, members))
                     for t in (0.,1.):
                         split[edge_id].update(point_parameters(curve,part.evaluate(t),tolerance=tolerance))
@@ -749,6 +816,10 @@ def plan_member_arrangements(model, selected, domains, traces, points, check, *,
                         shared_endpoint_contacts[key] = len(contacts),len(points[face_id])
                     contacts.append(contact)
                     points[face_id].append(point)
+    for contact in touching_contacts(model, touching, on_outline, domains, traces, selected, check):
+        contacts.append(contact)
+        points[contact.face_id].append(ArrangementPoint(
+            contact.position, tuple(sorted({member for member, _value in contact.member_parameters}))))
     axis_table = (_BoxTable.of(bounds[edge_id] for edge_id in edge_ids)
                   if skipped is not None and include_axis_axis else None)
     if axis_table is not None:

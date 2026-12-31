@@ -18,12 +18,17 @@ def _member_point(model,member_id,parameter):
     raise GeometryError('joint parameter is outside the member axis')
 
 
-def declare_member_contacts(model,contacts,check,*,sheet_target_ids=(), intent=ConnectionIntent.CONNECT):
-    """Contacts carry exact parent parameters; topology supplies the station."""
+def declare_member_contacts(model,contacts,check,*,sheet_target_ids=(), intent=ConnectionIntent.CONNECT, only_touches=None):
+    """Contacts carry exact parent parameters; topology supplies the station.
+
+    ``only_touches(contact)`` says that a member lies in the plane of the plate and only touches it. Where such members
+    meet two others, those two are attached to each other as they are without them."""
     from .member_arrangements import MemberRootContact
 
     grouped={}
+    meeting={}
     for contact,vertex in contacts:
+        meeting.setdefault(vertex,[]).append(contact)
         members,faces,authored_faces,tolerance=grouped.setdefault(vertex,(set(),set(),set(),contact.world_tolerance))
         members.update(contact.member_parameters)
         if contact.face_id is not None:
@@ -80,16 +85,19 @@ def declare_member_contacts(model,contacts,check,*,sheet_target_ids=(), intent=C
                     metadata={'face_sequence':[face]},
                     provenance={'contract':'ANYGEOMETRY_ANALYTIC_MEMBER_JOINT_V1'}))
         members=tuple(sorted({member for member,_ in parameters}))
-        if len(members)==2 and endpoint:
-            source=next((member,parameter) for member,parameter in sorted(parameters)
+        pair=parameters
+        if len(members)>2 and endpoint and only_touches is not None:
+            pair={item for contact in meeting[vertex] if not only_touches(contact) for item in contact.member_parameters}
+        if len({member for member,_ in pair})==2 and any(parameter in (0.,1.) for _member,parameter in pair):
+            source=next((member,parameter) for member,parameter in sorted(pair)
                         if parameter in (0.,1.))
-            target=next((member,parameter) for member,parameter in sorted(parameters)
+            target=next((member,parameter) for member,parameter in sorted(pair)
                         if member!=source[0])
             # A closed source axis contributes distinct parent occurrences 0
             # and 1 at the same station. Retain both in attachment evidence;
             # selecting just the first leaves the second junction use uncovered.
             # Keep the established source member and target selection unchanged.
-            for occurrence in sorted(parameters):
+            for occurrence in sorted(pair):
                 if occurrence[0] != source[0] or occurrence[1] not in (0., 1.):
                     continue
                 attachments.append(model.ensure_attachment(occurrence[0],AttachmentKind.MEMBER_ENDPOINT_ON_MEMBER,

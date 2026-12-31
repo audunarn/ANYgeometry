@@ -473,12 +473,13 @@ def _member_contacts(model, axes, domains, corners, outlines, boxes, lengths, be
     from .arrangement_geometry import LinePath
     from .curved_intersections import edge_clear_of_face
     from .material_arrangement import ArrangementPath, ArrangementPoint
-    from .member_arrangements import MemberPointContact, _axis_face_step, _member_parameters
+    from .member_arrangements import MemberPointContact, _axis_face_step, _member_parameters, touching_contacts, touching_ends
     from .nurbs import NurbsSurface
     from .survey_crossings import ROUNDING, boxes_apart, leaves_its_side, pair_margin, warped_plate_hits
     from .tolerance import TolerancePolicy
 
     length, contacts, near_contacts = model.tolerance.effective_length, [], []
+    touching, on_outline = [], []
     boxes = {**boxes, **{face: box for face, box in elsewhere.items() if face in corners}}
     order = [*domains, *corners]
     lows, highs = (np.array([boxes[face][side] for face in order]).reshape(-1, 3) for side in (0, 1))
@@ -509,12 +510,14 @@ def _member_contacts(model, axes, domains, corners, outlines, boxes, lengths, be
             return
         domain = domains[face]
         if edge in sides[face]:
+            on_outline.append((face, curve, owners))
             return
 
         def step():
             return _axis_face_step(curve, domain, tolerance, check, None)
         hits, parts = step() if session is None else session.axis_face(curve, domain, tolerance, check, step)
         if hits is None:
+            touching.extend([(edge, curve, face, end, tolerance) for end in touching_ends(curve, domain, parts, tolerance)])
             traces[face].extend([ArrangementPath(part, edge, (face,), False, owners) for part in parts])
             return
         found = [MemberPointContact(face, position, _member_parameters(model, edge, at, owners), (edge,), tolerance)
@@ -551,6 +554,16 @@ def _member_contacts(model, axes, domains, corners, outlines, boxes, lengths, be
             except _REFUSALS as error:
                 for member in owners:
                     refuse(error, ("member", member), ("face", face))
+    for item in touching:
+        owners = axes[item[0]][0]
+        try:
+            for contact in touching_contacts(model, [item], on_outline, domains, traces, owners, check):
+                contacts.append(contact)
+                points[contact.face_id].append(ArrangementPoint(
+                    contact.position, tuple(sorted({member for member, _value in contact.member_parameters}))))
+        except _REFUSALS as error:
+            for member in owners:
+                refuse(error, ("member", member), ("face", item[2]))
     return tuple(contacts), tuple(near_contacts)
 
 

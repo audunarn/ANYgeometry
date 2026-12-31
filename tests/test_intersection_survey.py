@@ -3072,7 +3072,8 @@ def marked(survey):
 
 
 def deck_wall_and_warped():
-    """A deck and a wall across it, a warped plate across the deck away from the wall, and a post through each of the two."""
+    """A deck and a wall across it, a warped plate across the deck away from the wall, a post through the deck,
+    and one from the side of the wall through the warped plate."""
     model, deck, wall = deck_and_wall()
     ring = model.add_points([(1.5, -1, -1), (1.5, 1, -1), (1.9, 1, 1), (1.5, -1, 1)])
     bent = model.add_face([model.add_line(a, b) for a, b in zip(ring, ring[1:] + ring[:1])])
@@ -3082,10 +3083,10 @@ def deck_wall_and_warped():
 
 
 def test_the_survey_marks_its_approximate_lines_and_contacts_and_no_others():
-    model, deck, _wall, bent = deck_wall_and_warped()
+    model, deck, wall, bent = deck_wall_and_warped()
     survey = survey_intersections(model, operands(model), policy=POLICY)
     near, exact, at_near, at_exact = marked(survey)
-    assert near == [(bent, (bent, deck))] and not exact and at_near == [bent] and at_exact == [deck] and not survey.refused
+    assert near == [(bent, (bent, deck))] and not exact and at_near == [bent] and at_exact == [deck, wall] and not survey.refused
 
 
 def test_nothing_is_marked_in_a_model_with_a_plan():
@@ -3099,7 +3100,7 @@ def test_nothing_is_marked_in_a_model_with_a_plan():
 def test_what_is_found_of_a_pair_that_is_given_up_halfway_is_marked(monkeypatch, kind):
     """Its names are in ``refused`` alone then."""
     from anygeometry import survey_crossings
-    model, deck, _wall, bent = deck_wall_and_warped()
+    model, deck, wall, bent = deck_wall_and_warped()
     lines, hits = survey_crossings.warped_plate_lines, survey_crossings.warped_plate_hits
 
     def some_hits(*given):
@@ -3113,7 +3114,7 @@ def test_what_is_found_of_a_pair_that_is_given_up_halfway_is_marked(monkeypatch,
     refusal, = survey.refused
     assert refusal.reason == "given up" and refusal.operands not in {item.operands for item in survey.approximate}
     near, exact, at_near, at_exact = marked(survey)
-    assert near == [(bent, (bent, deck))] and not exact and at_near == [bent] and at_exact == [deck]
+    assert near == [(bent, (bent, deck))] and not exact and at_near == [bent] and at_exact == [deck, wall]
 
 
 def test_a_contact_that_fails_leaves_no_mark(monkeypatch):
@@ -3155,7 +3156,7 @@ def test_an_exact_line_without_an_arrangement_is_not_marked_whatever_is_refused(
     survey = survey_intersections(model, operands(model), policy=POLICY)
     assert {item.operands for item in survey.refused} == {(("face", deck), ("face", wall)), (("face", deck),)}
     near, exact, at_near, at_exact = marked(survey)
-    assert near == [(bent, (bent, deck))] and exact == [(deck, (deck, wall))] and at_near == [bent] and at_exact == [deck]
+    assert near == [(bent, (bent, deck))] and exact == [(deck, (deck, wall))] and at_near == [bent] and at_exact == [deck, wall]
 
 
 def test_the_marks_come_after_the_exact_lines_of_the_same_face(monkeypatch):

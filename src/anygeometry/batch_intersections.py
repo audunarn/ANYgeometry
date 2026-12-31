@@ -5639,10 +5639,14 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
                             evidence=AttachmentEvidence.EXACT,max_residual=residual,tolerance_used=tolerance,
                             provenance=provenance)
         if policy.intent in (ConnectionIntent.CONNECT, ConnectionIntent.IMPRINT):
+            from .member_arrangements import only_touches
             from .member_joints import declare_member_contacts, declare_member_boundaries
+            curves={axis.edge_id: axis.curve for axis in plan.axes}
+            supports={item.face_id: item.support for item in plan.arrangements}
             declare_member_contacts(model,member_contacts,check,
                                     sheet_target_ids={operand.id for operand in plan.operands if operand.kind=='sheet'},
-                                    intent=policy.intent)
+                                    intent=policy.intent,
+                                    only_touches=lambda contact: only_touches(contact,curves,supports,check))
             declare_member_boundaries(model,(member for axis in plan.axes for member in axis.member_ids),check,
                                       intent=policy.intent)
         if policy.intent is ConnectionIntent.CONNECT:
