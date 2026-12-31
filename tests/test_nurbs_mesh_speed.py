@@ -1,5 +1,6 @@
 """Faster proofs of NURBS cells and faster guards of the station query: same values, refusals, charges and noticed changes."""
 import builtins
+import copyreg
 from contextvars import copy_context
 import dis
 from fractions import Fraction as Q
@@ -221,6 +222,7 @@ def test_a_replaced_function_is_used_and_not_bypassed(name, monkeypatch):
 # --- the anchor guard: the reading is not repeated while nothing it reads has changed ----------------------------
 
 READING = prepared._sampling_anchor_context
+LOOK = prepared._new_sampling_arithmetic.__defaults__[0]
 
 
 def _held(rows):
@@ -285,7 +287,7 @@ def _watched():
 def test_every_change_of_what_the_reading_reads_is_seen():
     """All places, each changed once: never a claim that nothing has changed where the reading differs."""
     context, seen = _result(READING), 0
-    unchanged, places = prepared._anchor_watch(READING), list(_watched())
+    unchanged, places = LOOK(), list(_watched())
     assert unchanged() is True and len(places) > 2500
     for label, change, undo in places:
         change()
@@ -302,10 +304,10 @@ def test_every_change_of_what_the_reading_reads_is_seen():
 def test_the_kind_of_a_module_and_the_contents_of_a_cache_count():
     from anygeometry import nurbs_domain, section_chart
     READING()
-    unchanged = prepared._anchor_watch(READING)
+    unchanged = LOOK()
     nurbs_domain.__class__ = type('Other', (ModuleType,), {})
     try:
-        assert not unchanged() and prepared._anchor_watch(READING)() is False
+        assert not unchanged() and LOOK()() is False
     finally:
         nurbs_domain.__class__ = ModuleType
     assert unchanged()
@@ -314,9 +316,13 @@ def test_the_kind_of_a_module_and_the_contents_of_a_cache_count():
     try:
         cache = {}
         type.__setattr__(cls, '__annotations_cache__', cache)
-        unchanged = prepared._anchor_watch(READING)
+        unchanged = LOOK()
         assert unchanged()
         cache['x'] = 1
+        assert not unchanged()
+        unchanged = LOOK()
+        assert unchanged()
+        cache.clear()
         assert not unchanged()
     finally:
         if held is None:
@@ -331,10 +337,10 @@ def test_the_look_asks_for_no_names():
         found = {step.argval for step in dis.get_instructions(code) if step.opname in ('LOAD_GLOBAL', 'LOAD_NAME', 'IMPORT_NAME')}
         return found.union(*(names(c) for c in code.co_consts if type(c) is CodeType))
     READING()
-    assert names(prepared._anchor_watch.__code__) == names(prepared._anchor_watch(READING).__code__) == set()
+    assert names(LOOK.__code__) == names(LOOK().__code__) == set()
 
 
-def _never(_reading):
+def _never():
     """A look that never finds anything unchanged: the guard then does what it did before there was a look."""
     return lambda: False
 
@@ -366,7 +372,7 @@ def _asked(steps, look, before=lambda: None):
 def _same_answers(*steps, before=lambda: None):
     """The guard with its look and the guard that always reads: the same answers. Returns them and the two counts."""
     READING()
-    answers, read = _asked(steps, prepared._anchor_watch, before)
+    answers, read = _asked(steps, LOOK, before)
     expected, always = _asked(steps, _never, before)
     assert answers == expected
     return answers, read, always
@@ -437,13 +443,13 @@ class _Meets(str):
         return self is other
 
 
-@pytest.mark.parametrize('name', ('map', 'all', 'id', 'type', 'len', 'world_tolerance', '_anchor_watch', 'watch'))
+@pytest.mark.parametrize('name', ('map', 'all', 'id', 'type', 'len', 'world_tolerance', '_look_for', 'look'))
 @pytest.mark.parametrize('time', (1, 2, 3))
 def test_an_unusual_key_meets_nothing_before_the_reading(name, time):
     """The key puts a changed binding back when it is met. What the reading asks for counts, and nothing else."""
     from anygeometry import branch_predicates
     outcomes = []
-    for look in (prepared._anchor_watch, _never):
+    for look in (LOOK, _never):
         held, space = branch_predicates.Fraction, vars(prepared)
         key = _Meets(name, lambda: setattr(branch_predicates, 'Fraction', held))
 
@@ -486,7 +492,7 @@ def test_names_of_a_code_that_can_change_are_read_every_time():
     from anygeometry import nurbs_domain
     function, original = nurbs_domain.contains_loop, nurbs_domain.contains_loop.__code__
     outcomes = []
-    for look in (prepared._anchor_watch, _never):
+    for look in (LOOK, _never):
         names = _Names(original.co_names)
         function.__code__ = original.replace(co_names=names)
         try:
@@ -531,6 +537,115 @@ def test_a_member_whose_type_compares_with_its_own_code():
         return back
     answers, *_ = _same_answers(_nothing, lambda: setattr(Flips, 'same', True), before=member)
     assert answers[0] == PASSED and answers[1][0] is AttributeError
+
+
+def test_a_member_that_changes_its_own_type():
+    """An object of a class can become one of another class in place."""
+    from anygeometry import nurbs_section_faces
+
+    class Claims(type):
+        __hash__ = type.__hash__
+
+        def __eq__(cls, other):
+            return other is staticmethod
+    first, second = type('First', (), {}), Claims('Second', (), {'__func__': None})
+    extra = first()
+    before = lambda: _put_new(nurbs_section_faces._Chart, 'extra', extra)
+    assert _same_answers(_nothing, _replace(extra, '__class__', second), before=before)[0] == [PASSED, REFUSED]
+
+
+def _put_new(cls, name, value):
+    setattr(cls, name, value)
+    return lambda: delattr(cls, name)
+
+
+@pytest.mark.parametrize('case', ('rule', 'reading', 'builtin'))
+def test_other_code_is_never_taken_for_the_original(case):
+    """Code put in before the start may answer differently later, though nothing the reading reads changes."""
+    from anygeometry import nurbs_section_faces
+    turned, any_of = [], any
+    if case == 'rule':
+        original = _class_metadata._NAMESPACE
+        put = _put_over(vars(_class_metadata), '_NAMESPACE', lambda cls: {
+            name: value for name, value in original(cls).items() if not turned or name != 'extra'})
+    elif case == 'reading':
+        def reading():
+            if turned:
+                raise GeometryError(REFUSED[1])
+            return READING()
+        put = _put_over(vars(prepared), '_sampling_anchor_context', reading)
+    else:
+        put = _put_over(vars(builtins), 'any', lambda values: any_of(values) or len(turned) > 0)
+
+    def before():
+        undo = [put(), _put_new(nurbs_section_faces._Chart, 'extra', 1)]
+        return lambda: [back() for back in undo]
+    assert _same_answers(_nothing, lambda: turned.append(1) or turned.clear, before=before)[0] == [PASSED, REFUSED]
+
+
+def test_names_kept_by_copyreg_are_no_reason_to_read():
+    """An object that is copied leaves ``__slotnames__`` on its class: usual where a model is meshed."""
+    from anygeometry import surface_capabilities
+    cls = surface_capabilities.JacobianBounds
+    held = vars(cls).get('__slotnames__')
+    listed = copyreg._slotnames(cls)
+    try:
+        assert vars(cls)['__slotnames__'] is listed
+        answers, read, _ = _same_answers(_nothing, _nothing)
+        assert answers == [PASSED]*2 and read == 0
+        assert _same_answers(_nothing, lambda: listed.append('other') or listed.pop)[0] == [PASSED, REFUSED]
+    finally:
+        if held is None:
+            type.__delattr__(cls, '__slotnames__')
+
+
+def test_the_look_keeps_nothing_alive_that_is_not_read():
+    """A value of a module that the reading does not ask for goes when its name goes, also during a sampling."""
+    from anygeometry import branch_predicates
+
+    class Kept:
+        pass
+    gone = []
+    for look in (LOOK, _never):
+        value = Kept()
+        watcher, space = weakref.ref(value, lambda _: gone.append(1)), vars(branch_predicates)
+        space['_kept'] = value
+        del value
+        (_access, guard, _close, _pins), cleanup = prepared._new_sampling_arithmetic(look)
+        guard(anchor=True)
+        del space['_kept']
+        assert len(gone) == (1 if look is LOOK else 2) and watcher() is None
+        guard(anchor=True)
+        cleanup()
+
+
+def test_a_hook_on_the_specification_of_a_module_is_not_met(monkeypatch):
+    from importlib.machinery import ModuleSpec
+
+    def hook(self, name):
+        if name == '__dict__':
+            raise RuntimeError('met')
+        return object.__getattribute__(self, name)
+    monkeypatch.setattr(ModuleSpec, '__getattribute__', hook, raising=False)
+    assert _same_answers(_nothing)[0] == [PASSED]
+
+
+def test_a_look_is_kept_only_after_a_guard_that_passed():
+    """The first refusal is for the arithmetic; the second one is what the reading says then."""
+    count, accepted = [], READING()
+
+    def reading():
+        count.append(1)
+        if len(count) > 1:
+            raise GeometryError(REFUSED[1])
+        return accepted
+
+    def change():
+        count.clear()
+        undo = [_put_over(vars(prepared), '_sampling_anchor_context', reading)(), _put_over(vars(prepared), '_sampling_arithmetic_context', lambda: None)()]
+        return lambda: [back() for back in undo]
+    answers = _same_answers(_nothing, change, _nothing)[0]
+    assert answers[1] == (GeometryError, 'boundary sampling operation arithmetic context changed') and answers[2] == REFUSED
 
 
 @pytest.mark.parametrize('case', ('types', 'package', 'import'))
@@ -611,7 +726,7 @@ def test_an_unusual_key_among_the_slots_of_a_class(time):
     """``copyreg`` keeps names on a class that are compared with those of its bases, one by one."""
     from anygeometry import nurbs_section_faces
     outcomes = []
-    for look in (prepared._anchor_watch, _never):
+    for look in (LOOK, _never):
         def act():
             raise RuntimeError('met')
         key = _Meets('__slots__', act)
@@ -632,13 +747,13 @@ def test_making_a_guard_asks_for_no_new_name():
     """An unusual key that stands before the look's own name in the module."""
     def refuse():
         raise RuntimeError('met')
-    key, space = _Meets('_anchor_watch', refuse), vars(prepared)
+    key, space = _Meets('_look_for', refuse), vars(prepared)
 
     def before():
         rest = dict(space)
-        space.pop('_anchor_watch')
+        space.pop('_look_for')
         space[key] = None
-        space['_anchor_watch'] = rest['_anchor_watch']
+        space['_look_for'] = rest['_look_for']
         key.left = 1
 
         def back():
@@ -653,9 +768,9 @@ def test_making_a_guard_asks_for_no_new_name():
 def test_the_look_is_given_up_where_something_changes_at_every_step():
     looks = []
 
-    def look(reading):
+    def look():
         looks.append(1)
-        return prepared._anchor_watch(reading)
+        return LOOK()
     changes = [_put(vars(prepared), f'_only_{k}', None) for k in range(30)]
     answers, read = _asked(changes, look)
     assert answers == [PASSED]*30 and read == 30 and len(looks) == 8
