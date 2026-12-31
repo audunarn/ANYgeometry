@@ -292,7 +292,7 @@ def remap_face_attachments(model,old_face,descendants,snapshots,check,*,locate=N
             identifier=attachment.id if index==0 else model._allocate_structural('attachment')
             model._put_structural('attachment',replace(attachment,id=identifier,**changes))
             identifiers.append(identifier)
-        if carried is not None:
+        if carried is not None and role=='target':
             carried(attachment.id,identifiers)
         for junction_id in sorted(model._attachment_junctions.get(attachment.id,())):
             junction=model.junctions[junction_id]

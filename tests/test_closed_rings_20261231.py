@@ -610,6 +610,55 @@ def test_a_joint_without_a_tolerance_does_not_take_a_merge_for_rounding():
     assert to_dict(model) == before
 
 
+def test_a_deck_that_is_told_to_stay_apart_from_a_point_is_cut():
+    """Review 12: that record has the deck as its source, not a joint on it, and ended the call with a KeyError."""
+    model = GeometryModel()
+    dome(model)
+    floor = deck(model)
+    far_beam(model)
+    model.ensure_attachment(None, AttachmentKind.INTENTIONALLY_DISCONNECTED, AttachmentTargetKind.VERTEX, model.add_point(-.625, -.625, .6),
+                            ParameterRange(0., 1.), (), source_kind="face", source_id=floor, connection_intent=ConnectionIntent.KEEP_DISCONNECTED)
+    cut(model, operands(model))
+    assert not model.validate_topology() and not model._validate_structural()
+
+
+def _beside_a_bulkhead_that_a_merge_moves():
+    model = GeometryModel()
+    dome(model)
+    beam(model, (-.6249999995, -.625, .6), (-1.625, -.625, -.4))
+    floor = deck(model)
+    plate(model, *upright(-.625, -2., 6., -1., 3.))
+    beam(model, (-.625, -.625, .6), (-.625, -.625, -.4))
+    joint = fasten(model, floor, .0625 + 2 ** -36, .03125, tolerance=0.)
+    return model, getattr(joint, "id", joint)
+
+
+def test_a_joint_beside_an_edge_that_a_merge_moves_is_within_the_tolerance_of_its_piece():
+    """Review 12, a known limit: a merge moves the bulkhead line by 0.25 nm at the joint, over it; the joint stays on the piece it was
+    in. Asked exactly, a merge that only rounds would refuse every joint on a bulkhead."""
+    model, joint = _beside_a_bulkhead_that_a_merge_moves()
+    cut(model, operands(model))
+    item = model.attachments[joint]
+    x = model.face_point(item.target_id, *(part.start for part in item.target_parameters))[0]
+    assert min(point[0] for point in outline(model, model.faces[item.target_id].loop)) - 1e-9 < x
+
+
+def test_a_joint_on_a_wrong_piece_is_refused(monkeypatch):
+    from anygeometry import closed_section_cuts as cuts
+    real = cuts._Application.locate
+    monkeypatch.setattr(cuts._Application, "locate", lambda self, model, face, children, *rest: (
+        real(self, model, face, children, *rest) if len(children) == 1 else
+        [next(child for child in children if child not in real(self, model, face, children, *rest))]))
+    model, _joint = _beside_a_bulkhead_that_a_merge_moves()
+    model.set_face_parameterization(2, Plane((-1., -1., .6), (6., 0., 0.), (0., 6., 0.)))            # which every piece takes over
+    fasten(model, 2, .9, .9)
+    before = to_dict(model)
+    plan = plan_intersections(model, operands(model), policy=POLICY)
+    with pytest.raises(GeometryError, match="that holds an attachment is not certified"):
+        apply_intersections(model, plan, policy=POLICY)
+    assert to_dict(model) == before
+
+
 def test_a_joint_on_an_edge_that_names_a_joint_of_the_deck_is_left_alone():
     """Review 11: it was taken for one of the deck and ended the call with a KeyError."""
     model = GeometryModel()

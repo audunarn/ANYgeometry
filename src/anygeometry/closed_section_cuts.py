@@ -1234,12 +1234,17 @@ class _Application:
     def _measure_joints(self, model, check):
         """The joints on the plates, after every merge of vertices: a merge can move what a joint fastens. Then its residual is
         the distance as it is now, and more than its tolerance (for a joint that states none: than rounding) is refused."""
+        plates = {child: ring.plate for ring in self.cuts.rings for child in self.made[ring.plate][1]}
         for identifier, root in sorted(self.joints.items()):
             item = model.attachments.get(identifier)
             if item is None:
                 raise GeometryError(f"attachment:{identifier} on a plate with a closed cut is lost")
             face_id = item.target_id if item.target_kind is AttachmentTargetKind.FACE else item.metadata["face_sequence"][0]
+            if face_id not in plates:
+                raise GeometryError(f"attachment:{identifier} is not on a piece of a plate with a closed cut")
             check()
+            # A merge can also have moved an edge of the piece, over the point. No further than the tolerance of the faces, else refused.
+            self.locate(model, plates[face_id], [face_id], item, self.cuts.places[root], check)
             (before, stated), now = self.cuts.sources[root], _source_point(model, item)
             if before is None or now is not None and tuple(map(float, now)) == tuple(map(float, before)):
                 continue
