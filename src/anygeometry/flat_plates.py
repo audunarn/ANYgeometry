@@ -107,7 +107,7 @@ class CurvedPlate:
     def __init__(self, model, face_id):
         self._model, self._face, face = model, face_id, model.faces[face_id]
         self._sides, self._surface, self._outline, self._profile, self._around = _sides(model, face), face.surface, None, None, None
-        self._plate = None
+        self._plate, self._curves = None, _Curves(curve for *_side, curve in self._sides if curve is not None)
         if not isinstance(face.surface, (Cylinder, Cone, ExtrudedSurface)):
             self._plate = flat_plate(model, face_id)
             return
@@ -219,7 +219,7 @@ class CurvedPlate:
                     curves.append((stations, places, laid))
         except ZeroDivisionError:
             return None
-        return sides, curves
+        return sides, _Curves(curves)
 
     def _on_face(self, places):
         """Whether places of the surface laid out flat are inside the outline."""
@@ -227,10 +227,6 @@ class CurvedPlate:
         for turn in (-1, 0, 1) if self._around else (0,):
             there = places + (0.0, turn * (self._around or 0.0))
             inside ^= _crossings(there, *self._outline)
-            for curve in self._outline[1]:
-                near = np.flatnonzero(_off_box(there, curve[1]) == 0)
-                if len(near):
-                    inside[near] ^= _on_curve(there[near], *curve, inside=True)[1]
         return inside
 
     def _chart(self, points):
@@ -308,7 +304,7 @@ class CurvedPlate:
             if curve is None:
                 arc = None if frame is None else (frame.center, frame.radius, frame.e1, frame.e2, frame.sweep, ())
                 _take(best, away, rows, _on_side(points[rows], start, end, arc), points)
-        _take_curves(best, away, rows, [curve for *_side, curve in self._sides if curve is not None], points)
+        self._curves.take(best, away, rows, points)
         if wall:
             self._take_feet(points, best, away, rows, 1, on_face)
         return best, away, wall or self._outline is not None or not len(points)
@@ -339,7 +335,7 @@ class CurvedPlate:
 
 
 def _crossings(places, sides, curves):
-    """Whether places in the plane are inside sides that are lines or arcs, and the chords of other ones."""
+    """Whether places in the plane are inside sides that are lines or arcs, and :class:`_Curves`."""
     x, y = places.T
     inside = np.zeros(len(places), dtype=bool)
     for a, b, arc in sides:
@@ -353,10 +349,7 @@ def _crossings(places, sides, curves):
         half = np.sqrt(np.maximum(radius ** 2 - (y - center[1]) ** 2, 0.0))
         for low, high, side in pieces:
             inside ^= ((low > y) != (high > y)) & (x < center[0] + side * half)
-    for _stations, points, _sample in curves:
-        near = np.flatnonzero((y >= points[:, 1].min()) & (y <= points[:, 1].max()) & (x <= points[:, 0].max()))
-        inside[near] ^= _crossed(places[near][:, None], points[:-1], points[1:]).sum(axis=1) % 2 == 1
-    return inside
+    return inside ^ curves.crossed(places)
 
 
 def _take(best, away, rows, found, points):
@@ -366,19 +359,65 @@ def _take(best, away, rows, found, points):
     best[rows[nearer]], away[rows[nearer]] = found[nearer], distance[nearer]
 
 
-def _off_box(points, places):
-    """How far points are at least from a curve through ``places``, by the box around them and a step."""
-    step = np.linalg.norm(np.diff(places, axis=0), axis=1).max()
-    return np.linalg.norm(np.maximum(0.0, np.maximum(places.min(axis=0) - step - points, points - places.max(axis=0) - step)), axis=1)
+class _Curves:
+    """Sides that are neither straight nor arcs, as :func:`_stations` gives them, and a box around each. What is far off is told by
+    the boxes of all at once, so that other openings of a plate cost next to nothing."""
 
+    def __init__(self, curves):
+        self._items = list(curves)
+        if self._items:
+            self._steps = np.array([np.linalg.norm(np.diff(points, axis=0), axis=1).max() for _stations, points, _sample in self._items])
+            self._lows = np.array([points.min(axis=0) for _stations, points, _sample in self._items]) - self._steps[:, None]
+            self._highs = np.array([points.max(axis=0) for _stations, points, _sample in self._items]) + self._steps[:, None]
+            self._ends = np.array([(points[0], points[-1]) for _stations, points, _sample in self._items])
 
-def _take_curves(best, away, rows, curves, points):
-    """:func:`_take` for the nearest places of curves, the near ones first; one that is further off is not measured."""
-    off = [_off_box(points[rows], curve[1]) for curve in curves] if len(rows) else []
-    for number in sorted(range(len(off)), key=lambda number: off[number].min()):
-        near = rows[off[number] < away[rows]]
-        if len(near):
-            _take(best, away, near, _on_curve(points[near], *curves[number])[0], points)
+    def __bool__(self):
+        return bool(self._items)
+
+    def _off(self, points):
+        """How far each curve is at least from the box around points."""
+        return np.linalg.norm(np.maximum(0.0, np.maximum(self._lows - points.max(axis=0), points.min(axis=0) - self._highs)), axis=1)
+
+    def _off_one(self, number, points):
+        return np.linalg.norm(np.maximum(0.0, np.maximum(self._lows[number] - points, points - self._highs[number])), axis=1)
+
+    def crossed(self, places):
+        """Whether a ray from each place in the plane, in the direction x, crosses the curves an odd number of times."""
+        odd = np.zeros(len(places), dtype=bool)
+        if not self._items or not len(places):
+            return odd
+        far = self._off(places) > 0
+        # Past the box a curve counts as the line between its ends.
+        x, y = places[:, :1], places[:, 1:]
+        ends = self._ends[far, :, 1]
+        odd ^= (((ends[:, 0] > y) != (ends[:, 1] > y)) & (x < self._lows[far, 0])).sum(axis=1) % 2 == 1
+        for number in np.flatnonzero(~far):
+            stations, points, sample = self._items[number]
+            odd ^= _crossed(places[:, None], points[:-1], points[1:]).sum(axis=1) % 2 == 1
+            near = np.flatnonzero(self._off_one(number, places) == 0)
+            if len(near):
+                odd[near] ^= _on_curve(places[near], stations, points, sample, inside=True)[1]
+        return odd
+
+    def take(self, best, away, rows, points):
+        """:func:`_take` for the nearest places of the curves, the near ones first; one that is further off is not measured."""
+        if not self._items or not len(rows):
+            return
+        off = self._off(points[rows])
+        for number in np.argsort(off, kind="stable"):
+            if off[number] >= away[rows].max():
+                return
+            near = rows[self._off_one(number, points[rows]) < away[rows]]
+            if len(near):
+                _take(best, away, near, _on_curve(points[near], *self._items[number])[0], points)
+
+    def clear_of(self, start, end):
+        """Whether the line between two places is off every curve by more than some steps."""
+        if not self._items:
+            return True
+        near = np.flatnonzero(self._off(np.array([start, end])) <= 3.0 * self._steps)
+        return all(np.linalg.norm(_on_chords(self._items[number][1], start, (end - start)[None]) - self._items[number][1], axis=1).min()
+                   > 4.0 * self._steps[number] for number in near)
 
 
 def _on_curve(places, stations, points, sample, inside=False, allowed=None):
@@ -452,10 +491,10 @@ class FlatPlate:
 
     def __init__(self, origin, axes, ends, arcs, tolerance, curves=()):
         self.origin, self.axes, self.tolerance = origin, axes, tolerance
-        self._sides, self._curves = [], []
+        self._sides, flat = [], []
         for (start, end), frame, curve in zip(ends, arcs, curves or [None] * len(ends)):
             if curve is not None:
-                self._curves.append((curve[0], self._flat(curve[1]), lambda places, sample=curve[2]: self._flat(sample(places))))
+                flat.append((curve[0], self._flat(curve[1]), lambda places, sample=curve[2]: self._flat(sample(places))))
                 continue
             a, b = self._flat(start), self._flat(end)
             if frame is None:
@@ -471,6 +510,7 @@ class FlatPlate:
             pieces = [(y1, y2, math.copysign(1.0, math.cos((t1 + t2) / 2) * e1[0] + math.sin((t1 + t2) / 2) * e2[0]))
                       for y1, y2, t1, t2 in zip(heights, heights[1:], turns, turns[1:])]
             self._sides.append((a, b, (center, frame.radius, e1, e2, frame.sweep, pieces)))
+        self._curves = _Curves(flat)
 
     def _flat(self, point):
         return (np.asarray(point, dtype=float) - self.origin) @ self.axes[:2].T
@@ -484,8 +524,7 @@ class FlatPlate:
         if abs(heights[1] - heights[0]) > self.tolerance:          # only the part of it that is so near the plane
             low, high = np.clip(np.sort((np.array([-1.0, 1.0]) * self.tolerance - heights[0]) / (heights[1] - heights[0])), 0.0, 1.0)
             a, b = a + low * (b - a), a + high * (b - a)
-        return all(np.linalg.norm(_on_chords(points, a, (b - a)[None]) - points, axis=1).min()
-                   > 4.0 * np.linalg.norm(np.diff(points, axis=0), axis=1).max() for _stations, points, _sample in self._curves)
+        return self._curves.clear_of(a, b)
 
     def nearest(self, points):
         """The nearest points of the plate to ``points``, and the distances."""
@@ -495,15 +534,11 @@ class FlatPlate:
         relative = points - self.origin
         places, heights = relative @ self.axes[:2].T, relative @ self.axes[2]
         inside = _crossings(places, self._sides, self._curves)
-        for curve in self._curves if len(places) else ():
-            near = np.flatnonzero(_off_box(places, curve[1]) == 0)
-            if len(near):
-                inside[near] ^= _on_curve(places[near], *curve, inside=True)[1]
         best, away = places.copy(), np.where(inside, 0.0, np.inf)
         rest = np.flatnonzero(~inside)
         for side in self._sides if len(rest) else ():
             _take(best, away, rest, _on_side(places[rest], *side), places)
-        _take_curves(best, away, rest, self._curves, places)
+        self._curves.take(best, away, rest, places)
         return self.origin + best @ self.axes[:2], np.hypot(heights, away)
 
     def first_contact(self, start, end):

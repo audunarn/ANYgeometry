@@ -620,7 +620,15 @@ def test_no_member_near_a_side_is_ruled_out_early():
         place, model = turn(seed), GeometryModel()
         corners = [(8 * math.cos(t), 6 * math.sin(t)) for t in np.sort(random.uniform(0, math.tau, 5))]
         face = model.add_face(model.add_polyline(model.add_points([place((*p, 0)) for p in corners]), close=True))
+        middle, rim = np.mean(corners, axis=0), lambda t, r=.2: middle + (r * math.cos(t), r * math.sin(t))
+        ring = model.add_points([place((*rim(k * math.pi / 2), 0)) for k in range(4)])
+        support = Plane(place((0, 0, 0)), *(np.subtract(place(way), place((0, 0, 0))) for way in ((1, 0, 0), (0, 1, 0))))
+        model._put_entity("face", replace(model.faces[face], surface=support, holes=(tuple(OrientedEdge(model.add_arc(
+            ring[k], model.add_point(*place((*rim((k + .5) * math.pi / 2), 0))), ring[(k + 1) % 4]), True) for k in range(4)),)))
         domain = model._material_domain(face)
+        for number in range(20):                                                            # on the rim of the opening
+            start = rim(random.uniform(0, 7), .2 + random.choice([0, 5e-10, 3e-9, 1e-6]))
+            laid.append((number, LinePath(*(tuple(map(float, place((*p, 0)))) for p in (start, start + random.normal(size=2)))), face + 100 * seed, domain, (), 1e-9))
         for number in range(60):
             k, share = random.integers(5), random.choice([0, 1, random.uniform()])
             on = (1 - share) * np.array(corners[k]) + share * np.array(corners[(k + 1) % 5])

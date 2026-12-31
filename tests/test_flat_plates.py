@@ -401,6 +401,28 @@ def test_a_wall_that_is_larger_than_what_is_stored_of_it(ranges, monkeypatch):
     assert CurvedPlate(model, face).nearest(points)[1] == pytest.approx([7e-4, 7e-4, 0], abs=1e-8)
 
 
+def test_other_openings_are_not_measured(monkeypatch):
+    """Of 40 oval openings only the four quarters of the near one are; the answers are the same as with it alone."""
+    import anygeometry.flat_plates as module
+
+    def deck(centres):
+        model = GeometryModel()
+        face, holes = model.add_plate(model.add_points([(0, 0, 0), (40, 0, 0), (40, 16, 0), (0, 16, 0)])), []
+        for x, y in centres:
+            ring = model.add_points([(x + .6 * math.cos(k * math.pi / 2), y + .35 * math.sin(k * math.pi / 2), 0) for k in range(4)])
+            holes.append(tuple(OrientedEdge(model.add_curve(ring[k], ring[(k + 1) % 4], EllipticArc(
+                (float(x), float(y), 0.0), (.6, 0.0, 0.0), (0.0, .35, 0.0), k * math.pi / 2, math.pi / 2)), True) for k in range(4)))
+        model._put_entity("face", replace(model.faces[face], holes=tuple(holes)))
+        return flat_plate(model, face)
+
+    many, one = deck([(3 + 3 * k, 2 + 3 * j) for j in range(4) for k in range(10)]), deck([(12, 5)])
+    points = np.random.default_rng(2).uniform((11.2, 4.5, -.1), (12.8, 5.5, .1), (200, 3))
+    expected, measured, real = one.nearest(points), [], module._on_curve
+    monkeypatch.setattr(module, "_on_curve", lambda *items, **more: measured.append(1) or real(*items, **more))
+    found = many.nearest(points)
+    assert np.allclose(found[1], expected[1], atol=1e-12) and np.allclose(found[0], expected[0], atol=1e-9) and len(measured) <= 8
+
+
 def test_the_other_side_of_an_oval_wall_with_an_opening():
     """The nearest place of the whole wall is in the opening, the nearest of the face is across from it."""
     model, face, place = tank("oval", -2.2, 4.4)

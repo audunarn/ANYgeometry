@@ -593,7 +593,9 @@ def with_an_end_near_a_side(laid):
         faces.setdefault(item[2], []).append(number)
     for numbers in faces.values():
         sides = [path.curve for loop in laid[numbers[0]][3].boundaries for path in loop]
-        # Not a number for a side that is no line, or has no length: that one counts as near.
+        # A side that is no line is clear of what is off its box. Not a number for a line without length: that one counts as near.
+        curved = [number for number, side in enumerate(sides) if type(side) is not LinePath]
+        boxes = np.array([sides[number].bounds() for number in curved], dtype=float).reshape(-1, 2, 3)
         lines = np.array([(*side.start, *side.end) if type(side) is LinePath else (np.nan,)*6 for side in sides], dtype=float).reshape(-1, 2, 3)
         ways, room = lines[:, 1]-lines[:, 0], max(1, 100_000//max(1, len(sides)))
         sizes, scales = (ways**2).sum(axis=1), np.abs(lines).sum(axis=(1, 2))
@@ -604,11 +606,13 @@ def with_an_end_near_a_side(laid):
             curves = [laid[number][1] for number in some]
             ends = np.array([(curve.start, curve.end) if type(curve) is LinePath else (curve.controls[0], curve.controls[-1])
                              for curve in curves], dtype=float)[:, :, None]
-            reach = 4.*np.array([laid[number][5] for number in some])[:, None, None]+1e-12*(scales+np.abs(ends).sum(axis=3))
+            wide = 4.*np.array([laid[number][5] for number in some])[:, None, None]+1e-12*np.abs(ends).sum(axis=3)
             with np.errstate(all="ignore"):
                 off = ends-lines[:, 0]
                 off -= np.clip((off*ways).sum(axis=3)/sizes, 0., 1.)[..., None]*ways
-                clear = (off**2).sum(axis=3) > reach**2
+                clear = (off**2).sum(axis=3) > (wide+1e-12*scales)**2
+            wide = (wide+1e-12*np.abs(boxes).sum(axis=(1, 2)))[..., None]
+            clear[:, :, curved] = ((ends < boxes[:, 0]-wide) | (ends > boxes[:, 1]+wide)).any(axis=3)
             kept += [number for number, all_clear in zip(some, clear.all(axis=(1, 2))) if not all_clear]
     return [laid[number] for number in sorted(kept)]
 
