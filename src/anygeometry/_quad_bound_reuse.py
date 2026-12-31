@@ -109,11 +109,14 @@ def quadratic_quad_bound(support, uv, xyz, orientation):
     key = _key(support, uv, xyz, orientation)
     if key is None:
         return polynomial.quad_residual_bound(support, uv, xyz, orientation)
-    entry = state['entry']
-    # The caller has the kept object too; edited in place it is not the bound any more.
-    if entry is not None and entry[0] == key and (entry[1].numerator, entry[1].denominator) == entry[2]:
-        state['hits'] += 1
-        return entry[1]
+    with state['lock']:
+        entry = state['entry'] if state['open'] else None
+        if entry is not None and entry[0] == key:
+            # Only the whole parts are kept: whoever got the last bound has another object than this one.
+            result = Fraction(*entry[2])
+            state['entry'] = (key, result, entry[2])
+            state['hits'] += 1
+            return result
     # Only the pure quadratic branch is reusable. Cubic/general routes may
     # charge Work internally and must keep their original fresh execution.
     boxes = tuple(polynomial._box(point) for point in uv)

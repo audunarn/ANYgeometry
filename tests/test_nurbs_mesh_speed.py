@@ -65,12 +65,16 @@ def test_a_kept_bound_is_the_one_that_was_calculated():
         parts = first.numerator, first.denominator
         first._numerator += 3
         again = reuse.quadratic_quad_bound(support, boxes, xyz, 1)
-        assert (again.numerator, again.denominator) == parts and state['calculations'] == 2
-        assert reuse.quadratic_quad_bound(support, boxes, xyz, 1) == again and state['hits'] == 1
+        assert (again.numerator, again.denominator) == parts
+        for name in ('_numerator', '_denominator'):
+            setattr(again, name, float(getattr(again, name)))
+            again = reuse.quadratic_quad_bound(support, boxes, xyz, 1)
+            assert (again.numerator, again.denominator) == parts and type(again.numerator) is type(again.denominator) is int
+        assert (state['calculations'], state['hits']) == (1, 3)
         whole = tuple(tuple(_raw(float(x), 1) if x.denominator == 1 else x for x in p) for p in xyz)
         whole = ((_raw(float(whole[0][0].numerator), whole[0][0].denominator), *whole[0][1:]), *whole[1:])
         assert _result(reuse.quadratic_quad_bound, support, boxes, whole, 1) == _result(polynomial.quad_residual_bound, support, boxes, whole, 1)
-        assert state['hits'] == 1
+        assert state['hits'] == 3
 
 
 def test_a_calculation_that_outlives_its_operation_leaves_nothing_behind(monkeypatch):
@@ -355,7 +359,7 @@ def _outcome(read, base):
 
 
 def test_the_anchor_context_notices_every_watched_binding():
-    """Each watched place is changed once; the context tells the change exactly when reading them one by one does."""
+    """A sample of 700 watched places, each changed once: the context tells it exactly when reading one by one does."""
     context, reference = prepared._sampling_anchor_context(), _reader_before()
     assert prepared._sampling_anchor_context() == context and not prepared._sampling_anchor_context() != context
     # the memory of the names and the row of objects are the new code's own, and were not there to be watched before
@@ -440,6 +444,56 @@ def test_names_are_checked_and_read_in_two_readings():
     finally:
         function.__code__ = original
         space.pop(names.now_and_then, None)
+
+
+class _Armed(str):
+    """A name that raises when it is compared or hashed for the given time after arming."""
+    left = None
+
+    def _count(self):
+        if self.left is not None:
+            self.left -= 1
+            if self.left == 0:
+                raise RuntimeError('read again')
+
+    def __hash__(self):
+        self._count()
+        return str.__hash__(self)
+
+    def __eq__(self, other):
+        self._count()
+        return str.__eq__(self, other)
+
+
+@pytest.mark.parametrize('time', (1, 2, 3, 4, 9))
+def test_an_unusual_key_is_read_as_often_as_before(time):
+    """Never passed where the original reading refuses; the same readings of the key as long as it is there."""
+    space, name = vars(prepared), 'world_tolerance'
+    assert name not in space
+    key = _Armed(name)
+    try:
+        space[key] = 1
+        held = prepared._sampling_anchor_context(), _reader_before()
+        results = []
+        for read, expected in zip((prepared._sampling_anchor_context, _reader_before), held):
+            key.left = time
+            results.append(_result(lambda: read() == expected))
+            key.left = None
+        assert results[0] == results[1]
+    finally:
+        key.left = None
+        for k in list(space):
+            if k is key:
+                del space[k]
+
+
+def test_a_replaced_id_does_not_join_the_modules(monkeypatch):
+    from anygeometry import branch_predicates
+    monkeypatch.setitem(vars(prepared), 'id', lambda _: 0)
+    context = prepared._sampling_anchor_context()
+    assert prepared._sampling_anchor_context() == context
+    monkeypatch.setattr(branch_predicates, 'Fraction', object())
+    assert prepared._sampling_anchor_context() != context
 
 
 class _Names(tuple):
@@ -567,6 +621,21 @@ def test_the_net_is_compared_with_the_surface_of_that_moment():
         assert actual == caps.capabilities(item).enclosure(box) != hull.source_enclosure(old, box)
     finally:
         caps._NETS.pop(item, None)
+
+
+def test_a_surface_that_changes_or_lacks_fields_is_refused_as_before():
+    """The original comparison and the original order of the checks, with their errors."""
+    item, box = surface(1), ((.25, .5), (.125, .75))
+    hull.source_enclosure(item, box)
+    reading, controls = _Box(box), item.controls
+    reading.act = lambda: object.__setattr__(item, 'controls', tuple(tuple((repr(x), y, z) for x, y, z in row) for row in controls))
+    assert _result(hull.source_enclosure, item, reading) == (AttributeError, "'str' object has no attribute 'as_integer_ratio'")
+    object.__setattr__(item, 'controls', None)
+    object.__delattr__(item, 'knots_u')
+    refused = _result(hull.source_enclosure, item, box)
+    assert refused[0] is not AttributeError and refused == _result(lambda: caps.capabilities(item).enclosure(box))
+    object.__setattr__(item, 'controls', controls)
+    assert _result(hull.source_enclosure, item, box)[0] is AttributeError
 
 
 @pytest.mark.parametrize('rational', (False, True))
