@@ -440,6 +440,28 @@ def test_a_line_through_the_plane_looks_at_the_near_openings_only(monkeypatch):
     assert touched > 200
 
 
+@pytest.mark.parametrize("round_wall", [False, True])
+def test_the_box_of_a_panel_that_is_cut_from_a_larger_wall(round_wall):
+    """It has every place of the panel, and not the whole wall; a full ring has all of it."""
+    model = GeometryModel()
+    a, b = (5.0, 5.0) if round_wall else (8.0, 5.0)
+    wall = (Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 5.0, 16.0) if round_wall else
+            ExtrudedSurface(EllipseDirectrix((0, 0, 0), (a, 0, 0), (0, b, 0), 0.0, 2 * math.pi), (0, 0, 16)))
+    place = lambda t, z: (a * math.cos(t), b * math.sin(t), z)
+    for low, high, bottom, top in ((.3, .9, 2, 4), (2.9, 3.4, 0, 16), (4.5, 6.1, 7, 7.5)):
+        p, q, r, s = model.add_points([place(low, bottom), place(high, bottom), place(high, top), place(low, top)])
+        rim = lambda i, j, z: model.add_curve(i, j, EllipticArc((0.0, 0.0, float(z)), (a, 0.0, 0.0), (0.0, b, 0.0), low, high - low))
+        face = model.add_face([rim(p, q, bottom), model.add_line(q, r), rim(s, r, top), model.add_line(s, p)], surface=wall)
+        plate = CurvedPlate(model, face)
+        inside = np.array([place(t, z) for t in np.linspace(low, high, 101) for z in np.linspace(bottom, top, 5)])
+        lower, upper = plate.box()
+        assert (lower <= inside).all() and (inside <= upper).all()
+        assert np.abs(np.array([lower - inside.min(axis=0), upper - inside.max(axis=0)])).max() < .2
+        # A line along the wall is measured as its points one by one.
+        line = np.array([place((low + high) / 2, z) for z in np.linspace(bottom - .3, top + .3, 40)]) * (1.0001, 1.0001, 1)
+        assert np.allclose(plate.nearest(line)[1], [plate.nearest(point)[1][0] for point in line], rtol=0, atol=1e-12)
+
+
 def test_other_openings_are_not_measured(monkeypatch):
     """Of 40 oval openings only the four quarters of the near one are; the answers are the same as with it alone."""
     import anygeometry.flat_plates as module

@@ -223,6 +223,34 @@ class CurvedPlate:
             return None
         return sides, _Curves(curves)
 
+    def box(self):
+        """The corners of a box around the face, however large the surface is that it is cut from; None where that is not known.
+
+        Along its axis the surface is straight, so the box around its curves at both ends of the outline has all of it."""
+        if self._plate is not None or self._outline is None:
+            return None
+        sides, curves = self._outline
+        places = np.array([place for side in sides for place in side[:2]] + [*curves.box()], dtype=float)
+        (first, low), (last, high) = places.min(axis=0), places.max(axis=0)
+        if isinstance(self._surface, ExtrudedSurface):
+            low, high = low / self._sizes[0], high / self._sizes[0]
+            if low < 0.0 or high > 1.0:
+                low, high = (0.0, 1.0) if self._around else (max(low, 0.0), min(high, 1.0))
+            stations = self._profile[0]
+            shares = np.concatenate([[low], stations[(stations > low) & (stations < high)], [high]])
+            rims = [self._surface.evaluate_many(np.column_stack([shares, np.full(len(shares), min(1.0, max(0.0, end / self._sizes[1])))]))
+                    for end in (first, last)]
+        else:
+            surface, other = self._surface, np.cross(self._surface.axis, self._surface.radial_direction)
+            angles = np.linspace(low, min(high, low + self._around), 257)[:, None] / self._radius()
+            slope = 0.0 if isinstance(surface, Cylinder) else (surface.radius_end - surface.radius_start) / surface.height
+            radius = surface.radius if isinstance(surface, Cylinder) else surface.radius_start
+            rims = [surface.origin + end * surface.axis + (radius + slope * end) * (
+                np.cos(angles) * surface.radial_direction + np.sin(angles) * other) for end in (first, last)]
+        rims = np.array(rims, dtype=float)
+        room = np.linalg.norm(np.diff(rims, axis=1), axis=2).max() + self._model.tolerance.length
+        return rims.min(axis=(0, 1)) - room, rims.max(axis=(0, 1)) + room
+
     def _on_face(self, places):
         """Whether places of the surface laid out flat are inside the outline."""
         inside = np.zeros(len(places), dtype=bool)
@@ -267,7 +295,10 @@ class CurvedPlate:
             cell = np.argsort(dips, axis=1, kind="stable")[:, min(number, dips.shape[1]) - 1]
             least = dips[np.arange(len(points)), cell]
             fits &= np.abs(np.arange(apart.shape[1]) - cell[:, None]) <= 1
-        at = _on_curve(across, stations, seen, sample, allowed=fits)[2]
+        # Points above each other, as of a stiffener along the wall, are at one place of the profile.
+        same = not number and len(points) > 1 and fits.all() and np.ptp(across, axis=0).max() <= 1.0e-13 * np.abs(points).max()
+        rows = slice(1) if same else slice(None)
+        at = np.broadcast_to(_on_curve(across[rows], stations, seen, sample, allowed=fits[rows])[2], len(points))
         profile = np.asarray(wall.evaluate_many(np.column_stack([at, np.zeros(len(at))])), dtype=float)
         shares = np.column_stack([at, ((points - profile) @ along) / size / length])
         feet = np.asarray(wall.evaluate_many(shares), dtype=float)
@@ -375,6 +406,10 @@ class _Curves:
 
     def __bool__(self):
         return bool(self._items)
+
+    def box(self):
+        """The corners of the box around all curves; nothing without curves."""
+        return (self._lows.min(axis=0), self._highs.max(axis=0)) if self._items else ()
 
     def _off(self, points):
         """How far each curve is at least from the box around points."""

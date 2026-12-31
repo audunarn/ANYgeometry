@@ -7,13 +7,13 @@ All notable user-visible changes to ANYgeometry are documented here.
 - **New:** `anygeometry.flat_plates.flat_plate(model, face_id)` measures how far points are from a flat plate
   (`nearest`), and where a straight line first comes onto one with straight sides and arcs (`first_contact`; an arc stored as an `EllipticArc` is refused by name). It reads the outline itself: an arc or a spline counts as it is, and the
   plate needs no stored plane and no face parameters. `CurvedPlate(model, face_id)` does the same (`nearest`) for a face on any surface: never more than the distance from its sides, and on
-  a cylinder, a cone or an extruded wall by the foot of the perpendicular and the outline as it is, without the slow projection. What needs that projection is refused where it refuses, such as a cone with one rim.
+  a cylinder, a cone or an extruded wall by the foot of the perpendicular and the outline as it is, without the slow projection; `box` is the box around it, also where it is cut from a larger surface. What needs that projection is refused where it refuses, such as a cone with one rim.
   `project_to_face_many` is unchanged; it divides arcs into chords, and on a wall extruded at a slant goes along the plane of the profile. Read-only; not in the package root.
 - **Fixed (missed joint):** a straight member (a line, or a spline with its control points on one) that lies in the plane of a flat plate, and starts or ends exactly on a side or a corner of it without
   running over it, is now attached to the plate (owner decision 339, 2026-12-31). It got no attachment and no message, while a member at an angle to
   the plate at the same place was attached. "Exactly" is the model's own length tolerance (1e-9 m unless the model sets another): an end farther off
   stays where it is, and no end is moved farther than that. Such an end gets the attachment that a member at an angle gets there, one for a sheet and
-  one for every plate without a sheet when all is connected in one go, and a junction if a sheet or another member is there; the side gets a vertex there, and an end with a point of its
+  one for every plate without a sheet when all is connected in one go, and, where the connection has a sheet or a second member in it as well, a junction; the side gets a vertex there, and an end with a point of its
   own on a corner and the corner become one point. The survey lists the same contacts. The records of the other members there stay as they were; one
   junction has them all. Such members share a point afterwards, so connecting the model again can add a record of their joint; it takes none away. **Changed results** also at such a place: members with end points of their own there get a common point; connecting pair by
   pair can attach a member that runs over one plate up to a shared side to the plate on the other side too, as plates without a stored plane had it. A
