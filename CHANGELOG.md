@@ -4,6 +4,13 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Decided now (was "not decided"):** the strict audit of flat plates cut against one NURBS shell. It had no rule for two pieces of one shell, two pieces of one
+  plate, or an edge and a face on one plane or one NURBS surface, so such a model never audited clean. It now does when every joint is declared, also after save and
+  reload. The meaning of "clean" is unchanged: two faces may come within the tolerance only within 8 tolerances of a vertex or edge they share. Pairs that were clean
+  stay clean, with the same work counts. **Still refused:** edges that meet at less than about 15 degrees, such as a deck running out flatly along the shell (the finding
+  now names the vertex and the angle in its `details`); plates that lie diagonally across the shell and meet it at less than about 30 degrees; an edge that ends in the
+  middle of a straight side of a face in its plane; gaps and pieces only 10 to 100 tolerances wide. **Time:** 6 frames take about 10 s on a small shell, 11 s on
+  a ship's side and 28 s on a bow, on one processor.
 - **Changed limit, same results:** the planner's record of its own code and of the model's incidence may hold up to 120,000 objects, and as many
   references between them, instead of 100,000 of each. When it needs more, a plan that was asked to use worker processes is made without them. Measured with a plate and straight
   members of one axis edge: up to 785 members fit, before up to 45. Owner decision 333, 2026-12-30.
