@@ -3211,15 +3211,17 @@ def _read_from_tip(plane, cone, tolerance):
 
 def _beside_end_tip(plane, cone, tolerance):
     """Whether a plane passes the tip of a cone stored from its rim to its tip within reach, but not exactly through it:
-    None, or whether it is as steep as the wall or steeper (decided in exact numbers).
+    None, or whether only :func:`_steep_curves` may answer, which proves its cuts or refuses (decided in exact numbers).
 
     A steep plane cuts two arms there. The ordinary route can find the tip alone and miss them, or answer with a curve that
-    is off by more than the tolerance: only :func:`_steep_curves` answers, which proves its cuts or refuses. A flatter
-    plane cuts a ring round the tip, which is the business of the ordinary route."""
+    is off by more than the tolerance. A flatter plane cuts a ring round the tip, which is the business of the ordinary route,
+    unless it lies past the tip or no point of the ring is farther from the tip than the tolerance: then it cuts nothing."""
     section = _end_tip_section(plane, cone, tolerance)
     if section is None or not 0 < abs(section.c) <= 4 * tolerance * float(np.linalg.norm(plane.normal)):
         return None
-    return section.a2 >= section.b0 * section.b0
+    flat = float(section.b0 * section.b0 - section.a2)
+    return flat <= 0 or section.c * section.b0 * cone.height < 0 or bool(
+        section.lean * abs(float(section.c)) * (abs(float(section.b0)) + math.sqrt(float(section.a2))) <= tolerance * flat)
 
 
 def _require_whole_cuts(faces, curves, tolerance):

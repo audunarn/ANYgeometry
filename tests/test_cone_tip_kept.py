@@ -419,6 +419,31 @@ def test_a_full_turn_face_round_the_point_has_its_area():
         assert area == pytest.approx(math.pi*RADIUS*SLANT, abs=1e-9)
 
 
+@pytest.mark.parametrize("panels", (4, 6, 8))
+@pytest.mark.parametrize("slope", (0., .1, .35, .7))
+@pytest.mark.parametrize("off", (1e-16, 1e-12, 3e-10, 9e-10, 2e-9, -1e-16, -1e-12))
+def test_a_plate_that_passes_the_point_only_touches_it(panels, slope, off):
+    """Flatter than the wall and past the point, or with its whole ring within the tolerance of it: nothing is cut."""
+    model = _cone(RIM, panels)
+    level = np.array((math.cos(.3), math.sin(.3), 0.))
+    up = np.array((-math.sin(.3)*math.cos(slope), math.cos(.3)*math.cos(slope), math.sin(slope)))
+    middle = np.array((0., 0., HEIGHT)) + off*np.cross(level, up)
+    model.add_plate(model.add_points([tuple(middle + 4.*i*level + 4.*j*up) for i, j in ((-1, -1), (1, -1), (1, 1), (-1, 1))]))
+    if (off, slope) == (9e-10, .7):                 # almost as steep as the wall, at the edge of the tolerance: refused on main too
+        with pytest.raises(GeometryError, match="not closable"):
+            _connect(model)
+        return
+    _connect(model)
+    walls = {face for face, entry in model.faces.items() if type(entry.surface) is Cone}
+    assert len(walls) == panels
+    plates = model.faces.keys() - walls
+    assert sum(MaterialDomain.from_model(model, face).original_world_area(1e-10) for face in plates) == pytest.approx(64., abs=1e-9)
+    tip, = (vertex for vertex in model.vertices if math.dist(model.vertex_position(vertex), (0., 0., HEIGHT)) < 1e-12
+            and any(walls & set(model.faces_using_edge(edge)) for edge in model.edges_using_vertex(vertex)))
+    shared = any(plates & set(model.faces_using_edge(edge)) for edge in model.edges_using_vertex(tip))
+    assert shared == (abs(off) <= 1e-9)
+
+
 def test_a_deck_on_the_point_only_touches_it():
     model = _cone(RIM, 4)
     _deck(model, HEIGHT)
