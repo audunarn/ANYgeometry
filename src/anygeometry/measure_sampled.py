@@ -36,6 +36,7 @@ from .curves import Arc, LineRange, Spline, Straight
 from .errors import GeometryError
 from .exact_curves import EllipticArc
 from .measure_exact import NotExact, _shape_points, stored_shape
+from .model import NoLocalInverseError
 from .nurbs import NurbsCurve
 from .rational_conic_span import RationalConicSpan
 from .nurbs_intersection_faces import require_not_curve_trimmed
@@ -55,6 +56,7 @@ _FLAT_SAMPLES = 65  # and in the plane of a flat face
 _FLAT = 1e-6        # of a face's size: edges as near a plane as this can be sampled in it
 _CLOSE = 1e-9       # the model's own normal is kept, bit for bit, where it is as near as this to the surface's
 _DEFINED = (Straight, LineRange, Arc, Spline, EllipticArc, RationalConicSpan, NurbsCurve)      # curves that are what they evaluate to
+_AROUND = 0.25      # of its size: a display map that turns over as near a point leaves the side of the face uncertain there
 _TRUE = 1e-6        # of an entity's size: how near its own surfaces a sample must be
 
 
@@ -244,25 +246,32 @@ class _Inside:
         for pair in nearest:
             pair.refine(_ROUNDS)
         nearest.sort(key=lambda pair: pair.distance)
-        extent = float(np.linalg.norm(np.ptp(samples[1], axis=0)))
-        rounding = 64.0 * _EPS * (extent + float(np.max(np.abs(point.point))))
-        sides, here = [], []
-        for pair in nearest:
-            try:
-                turned = float(self.shown.face_normal_many(self.face_id, (pair.at_b,))[0] @ normal)
-            except GeometryError:               # it has none there
-                continue
-            if abs(turned) >= 0.5:
-                sides.append(np.copysign(1.0, turned))
-                # A miss along the map is one of the search; a height over it is another part of the map, or a map that is not on the face.
-                if pair.distance <= _TRUE * extent and abs(float((pair.q - point.point[0]) @ normal)) <= rounding:
-                    here.append(sides[-1])
-        if here:                                # elsewhere the map can be on another part of a folded face
-            return here[0] * normal, [] if len(set(here)) == 1 else self._unsided()
-        return (sides[0] if sides else 1.0) * normal, self._unsided()
+        side, sure = 1.0, False
+        for k, pair in enumerate(nearest):
+            turned = self._turned(pair.at_b[None], normal)
+            if len(turned) and abs(turned[0]) >= 0.5:
+                side, sure = float(np.copysign(1.0, turned[0])), k == 0
+                break
+        # A map that turns over near by can pass the point twice, or have a strip there that was not found.
+        away = np.linalg.norm(samples[1] - point.point, axis=1)
+        around = samples[0][away <= _AROUND * float(np.linalg.norm(np.ptp(samples[1], axis=0))) + nearest[0].distance]
+        sure = sure and bool(np.all(side * self._turned(around, normal) >= -_CLOSE))
+        return side * normal, [] if sure else self._unsided()
+
+    def _turned(self, uv, normal):
+        """How far the display map is turned to a direction: 1 along it, -1 against it. Left out where it has no normal."""
+
+        try:
+            own = np.cross(*self.shown.face_derivatives_many(self.face_id, uv))
+        except GeometryError:
+            return np.full(len(uv), np.nan)
+        length = np.linalg.norm(own, axis=1)
+        return own[length > 0.0] @ normal / length[length > 0.0]
 
     def _unsided(self):
-        return [f"its side is uncertain: the display map of face {self.face_id} is not on the face there, not along it, or more than once"]
+        shown = self.geometry if self.shown is None else self.shown
+        name = "own (u, v) map" if shown.faces[self.face_id].parameterization is None else "display map"
+        return [f"its side is uncertain: the {name} of face {self.face_id} turns over or does not run along the face there"]
 
     def _towards(self, shown, true):
         """A display map can lie on a surface and still not run along it."""
@@ -487,7 +496,15 @@ def _face_parts(geometry, face_id):
         geometry = geometry.clone(include_features=False)       # the edges are the face: without the map it is only shown on
         geometry.set_face_parameterization(face_id, None)
     try:
-        inside = _Inside(geometry, face_id)
+        try:
+            inside = _Inside(geometry, face_id)
+        except NoLocalInverseError:
+            stored = stored_shape(face)
+            if geometry.faces[face_id].parameterization is None or stored is None or stored is face.parameterization:
+                raise
+            geometry = geometry.clone(include_features=False)   # the trim is read on the stored surface, which is the face
+            geometry.set_face_parameterization(face_id, None)
+            inside = _Inside(geometry, face_id)
         inside.shown = shown
         inside.require_loops_on([edge.sample()[1] for edge in edges])
         inside.require_map_on_surface()
@@ -586,7 +603,7 @@ def sampled_distance(geometry, first, second):
         raise GeometryError("no finite point of them could be sampled")
     best.a.confirm(best.at_a)
     best.b.confirm(best.at_b)
-    return (best.p, best.q), _note(geometry, {first: sides[0][0][0], second: sides[1][0][0]})
+    return (best.p, best.q), _note(geometry, {first: best.a, second: best.b})
 
 
 def _note(geometry, parts):
@@ -596,7 +613,7 @@ def _note(geometry, parts):
     for reference, part in parts.items():
         if reference.kind == "face":
             doubts.append(f"the point on face {reference.id} is inside its trim only as far as the trim was sampled")
-            doubts += part.doubts()
+            doubts += part.doubts() if isinstance(part, _Inside) else []        # an edge is where it is
         elif reference.kind == "edge" and not isinstance(geometry.edges[reference.id].curve, _DEFINED):
             doubts.append(f"the point on edge {reference.id} is on it only as well as its curve can be evaluated")
     known = "this is the distance between the nearest sampled points"

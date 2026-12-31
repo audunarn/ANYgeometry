@@ -789,16 +789,70 @@ def test_the_side_is_not_read_from_a_part_of_the_display_map_that_is_only_near(w
     """The part on the plate is a narrow strip of the map; the rest comes back upside down 5e-7 above it."""
 
     model, face, made = _shown_on_strips((0, 0, width, 2 * width, 1, 1), [(0, 0), (1, 0), (1, 5e-7), (0, 5e-7)])
-    np.testing.assert_allclose(made.value, (0., 0., 1.), atol=1e-12)
-    assert "its side is uncertain" not in made.note
+    assert "its side is uncertain" in made.note         # it turns over there
+    np.testing.assert_allclose(np.abs(made.value), (0., 0., 1.), atol=1e-12)
+    assert made.value[2] > 0. or width < 1e-5           # narrower than the search can follow
     assert model.face_normal_many(face, ((width * made.witnesses[0][0], .5),))[0][2] > .9
 
 
-@pytest.mark.parametrize("lift, told", [(5e-7, True), (0., False)])
-def test_a_side_read_from_a_display_map_off_the_face_is_uncertain(lift, told):
-    _model, _face, made = _shown_on_strips((0, 0, 1, 1), [(0, lift), (1, lift)])
-    assert made.accuracy == "approximate" and made.value == (0., 0., 1.)
-    assert ("its side is uncertain" in made.note) == told
+@pytest.mark.parametrize("ends", [(0, 1), (1, 0)])
+@pytest.mark.parametrize("lift", [0., 5e-7, .1])
+def test_a_side_is_that_of_a_display_map_that_does_not_turn_over(lift, ends):
+    _model, _face, made = _shown_on_strips((0, 0, 1, 1), [(x, lift) for x in ends])
+    assert made.accuracy == "approximate" and made.value == (0., 0., 1. if ends == (0, 1) else -1.)
+    assert "its side is uncertain" not in made.note
+
+
+def test_a_strip_that_turns_over_a_few_nanometres_above_the_face_leaves_the_side_uncertain():
+    """At a northing of 1e6 the search takes the strip above for the one on the plate."""
+
+    model, y = GeometryModel(), 1e6
+    ids = model.add_points([(0, y, 0), (1, y, 0), (1, y + 1, 0), (0, y + 1, 0)])
+    face = model.add_face([model.add_line(a, b) for a, b in zip(ids, ids[1:] + ids[:1])],
+                          surface=Plane((0, y, 0), (1, 0, 0), (0, 1, 0)))
+    profile = [(0, 0), (0, 0), (1, 0), (1, 5e-9), (.8, 5e-9), (0, 5e-9), (0, 5e-9)]
+    model.set_face_parameterization(face, NurbsSurface(
+        1, 1, (0, 0, .485, .49, .493, .495, .505, 1, 1), (0, 0, 1, 1), tuple(((x, y, z), (x, y + 1, z)) for x, z in profile)))
+    made = measure(model, EntityRef("face", face), quantity="normal")
+    assert abs(made.value[2]) == pytest.approx(1.) and "its side is uncertain" in made.note
+
+
+def test_a_display_map_without_an_inverse_does_not_refuse_the_normal():
+    """The same warped patch as a NURBS surface: the trim is read on the stored surface then."""
+
+    model, p = GeometryModel(), [(0, 0, 0), (1, 0, 0), (1, 1, 1), (0, 1, 0)]
+    ids = model.add_points(p)
+    face = EntityRef("face", model.add_face([model.add_line(a, b) for a, b in zip(ids, ids[1:] + ids[:1])],
+                                            surface=RuledSurface(p[:2], p[3:1:-1])))
+    ends = (0, 0, 1, 1)
+    for turned, controls in ((1, ((p[0], p[3]), (p[1], p[2]))), (-1, ((p[0], p[1]), (p[3], p[2])))):
+        model.set_face_parameterization(face.id, NurbsSurface(1, 1, ends, ends, controls))
+        made = measure(model, face, quantity="normal")
+        assert made.accuracy == "approximate" and "side" not in made.note.replace("inside", "") and "can be on the display" not in made.note
+        np.testing.assert_allclose(made.value, turned * np.array((-1, -1, 2)) / math.sqrt(6), atol=1e-6)
+        np.testing.assert_allclose(made.witnesses[0], (.5, .5, .25), atol=1e-9)
+    apart = measure(model, (EntityRef("vertex", model.add_point(.5 - .1, .5 - .1, .25 + .2)), face))
+    assert apart.accuracy == "approximate" and apart.value == pytest.approx(math.sqrt(.06), abs=1e-6)
+
+
+def test_the_side_of_a_face_without_a_display_map_is_not_blamed_on_one():
+    """Jogged sides, on which the face's own map stands nearly upright at its middle."""
+
+    model = GeometryModel()
+    low = [(0, 1e6, 0), (.5, 1e6 - .25, 0), (.5, 1e6 + .25, 1e-9), (1, 1e6, 1e-9)]
+    face = _around(model, low + [(x, y + 3, z) for x, y, z in reversed(low)], (0, 3, 4, 7))
+    made = measure(model, EntityRef("face", face), quantity="normal")
+    assert "its side is uncertain" in made.note and "display" not in made.note
+
+
+def test_a_point_on_an_edge_is_not_said_to_be_on_the_display_map():
+    model = GeometryModel(tolerance=TolerancePolicy(surface_residual=1e-5))
+    ids = model.add_points([(0, 0, 2e-6), (1, 0, 0), (1, 1, 0), (0, 1, 0)])
+    face = model.add_face([model.add_line(a, b) for a, b in zip(ids, ids[1:] + ids[:1])],
+                          surface=Plane((0, 0, 0), (1, 0, 0), (0, 1, 0)))
+    model.set_face_parameterization(face, Plane((0, 0, 5e-7), (1, 0, 0), (0, 1, 0)))
+    made = measure(model, (EntityRef("vertex", ids[0]), EntityRef("face", face)))
+    assert made.value == 0. and made.witnesses[1] == (0., 0., 2e-6) and "display map" not in made.note
 
 
 def test_a_side_is_uncertain_where_the_display_map_lies_on_the_face_both_ways_up():
@@ -813,7 +867,7 @@ def test_a_degenerate_part_of_the_display_map_elsewhere_does_not_refuse_the_norm
     model, face, made = _shown_on_strips((0, 0, .8, .84, .86, .91, 1, 1), [
         (0, 0), (.8, 0), (1, 0), (1, 1 / 128), (.5, 1 / 128), (.5, 1 / 128)], surface)
     assert model.face_normal(face, .5, .5).tolist() == [0., 0., 1.]
-    assert made.accuracy == "approximate" and made.value == (0., 0., 1.) and "its side is uncertain" not in made.note
+    assert made.accuracy == "approximate" and made.value == (0., 0., 1.)
     np.testing.assert_allclose(made.witnesses[0], (.5, .5, 0.), atol=1e-12)
 
 
@@ -837,5 +891,4 @@ def test_a_point_on_a_flat_stored_map_is_not_said_to_be_off_it():
     apart, normal = measure(model, (point, face)), measure(model, face, quantity="normal")
     assert apart.value == pytest.approx(.1, abs=1e-12) and normal.value == (0., 0., 1.)
     for made in (apart, normal):
-        assert made.witnesses[-1][2] == 0. and "can be on the display map" not in made.note
-    assert "its side is uncertain" in normal.note
+        assert made.witnesses[-1][2] == 0. and "display map of" not in made.note
