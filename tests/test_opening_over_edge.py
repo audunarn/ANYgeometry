@@ -2827,3 +2827,93 @@ def test_a_feature_is_deleted_and_the_opening_goes_over_the_edge_in_one_edit():
         edited = reload(edited)
         report = edited.regenerate_features()
         assert report.success != by_hand and (not by_hand or "without a feature" in report.diagnostic), report.diagnostic
+
+
+def test_a_copied_line_beside_a_copied_plate_that_was_moved_by_hand():
+    """Review round 18, finding 1: a beam is on it."""
+    model, (sketch,) = box_cuts(((2, -1, 4, 1),))
+    cut = model.features.records[-1]
+    points = [model.features.append("geometry.point", parameters={"position": [x, 5, 1]}) for x in (2, 8)]
+    line = model.features.append("geometry.line", inputs={
+        port: (FeatureOutputRef(point.feature_id, "point", "vertex"),) for port, point in zip(("start", "end"), points)})
+    model.features.append("geometry.copy", inputs={"entities": (
+        FeatureOutputRef(cut.feature_id, "face", "face"), FeatureOutputRef(line.feature_id, "edge", "edge"))},
+        parameters={"matrix": [[1, 0, 0, 0], [0, 1, 0, 20], [0, 0, 1, 0], [0, 0, 0, 1]]})
+    assert model.regenerate_features().success
+    edge, = (edge for edge in model.edges.values() if all(
+        tuple(model.vertex_position(vertex)[1:]) == (25, 1) for vertex in (edge.start, edge.end)))
+    model.add_member((edge.id,), name="stiffener")
+    assert redraw(reload(model), sketch, four_corners(2, -1, 4, 2)).success
+    model.move_point(edge.end, 9, 25, 1)
+    refused(model, sketch, four_corners(2, -1, 4, 2), "without a feature")
+
+
+@pytest.mark.parametrize("also", ["edited sketch", "edited hole", "deleted line"])
+def test_the_first_cut_comes_with_other_changes_in_one_update(also):
+    """Review round 18, finding 2: nothing was changed by hand."""
+    model, face = plate()
+    model.features.capture_baseline(model)
+    outline = SketchDefinition(dict(zip("0123", INSIDE)), tuple("0123"))
+    at = model.features.append("geometry.sketch.plane", parameters=outline.to_parameters() | {
+        "plane": {"origin": [0, 0, 0], "normal": [0, 0, 1], "x_axis": [1, 0, 0]}})
+    hole = model.features.append("geometry.trim_hole", inputs={"face": (EntityRef("face", face),)}, parameters={"centre": [8, 8, 0], "radius": .5})
+    loose = model.features.append("geometry.point", parameters={"position": [20, 20, 0]})
+    assert model.regenerate_features().success
+    if also == "edited sketch":
+        model.features.update(at.feature_id, parameters=dict(model.features.get(at.feature_id).parameters) | {"points": dict(zip("0123", EDGE))})
+    elif also == "edited hole":
+        model.features.update(hole.feature_id, parameters={"centre": [8, 8, 0], "radius": 1.})
+    else:
+        model.features.remove(loose.feature_id)
+    if also != "edited sketch":
+        model.features.update(at.feature_id, parameters=dict(model.features.get(at.feature_id).parameters) | {"points": dict(zip("0123", EDGE))})
+    model.features.append("geometry.sketch.cut", inputs={"target": (EntityRef("face", face),), "profile": tuple(
+        FeatureOutputRef(at.feature_id, key, "edge") for key in sketch_wire_edge_keys(outline)[0])},
+        parameters={"wire_sizes": [4], "wire_ids": [], "sketch_feature_id": at.feature_id})
+    model = reload(model)
+    report = model.regenerate_features()
+    assert report.success, report.diagnostic
+
+
+@pytest.mark.parametrize("by_hand", [None, "old source", "new source"])
+def test_a_copy_gets_another_source(by_hand):
+    """Review round 18, finding 3: a change by hand of the new source comes along, as it is there when the copy is made."""
+    from anygeometry.operations import punch_hole
+    model = GeometryModel()
+    first, second, third = (model.add_plate(model.add_points([(x+dx, y, 0) for x, y in four_corners(0, 0, 10, 10)])) for dx in (0, 30, 60))
+    model.features.capture_baseline(model)
+    second_cut(model, EntityRef("face", first), EDGE)
+    copy = model.features.append("geometry.copy", inputs={"entities": (EntityRef("face", second),)},
+                                 parameters={"matrix": [[1, 0, 0, 0], [0, 1, 0, 20], [0, 0, 1, 0], [0, 0, 0, 1]]})
+    assert model.regenerate_features().success
+    if by_hand:
+        punch_hole(model, second if by_hand == "old source" else third, (65 if by_hand == "new source" else 35, 5, 0), 1)
+    model.features.update(copy.feature_id, inputs={"entities": (EntityRef("face", third),)})
+    model = reload(model)
+    report = model.regenerate_features()
+    assert report.success, report.diagnostic
+    hole = np.pi
+    assert area(model, second) == pytest.approx(100-(hole if by_hand == "old source" else 0), rel=1e-6)
+    assert area(model, third) == pytest.approx(100-(hole if by_hand == "new source" else 0), rel=1e-6)
+    copied, = (face for face in model.faces if np.allclose(outline_middle(model, face)[:2], (65, 25)))
+    assert area(model, copied) == pytest.approx(area(model, third))
+
+
+def test_a_line_gets_another_point_and_the_old_point_is_deleted():
+    model, sketch, copy = plates_with_a_copy("features", "copy", of="web")
+    model.features.remove(copy.feature_id)
+    assert model.regenerate_features().success
+    old = next(record for record in model.features.records if record.kind == "geometry.point" and tuple(record.parameters["position"]) == (10, 0, -3))
+    new = model.features.append("geometry.point", parameters={"position": [11, 0, -3]})
+    model.features.move(new.feature_id, 0)
+    for record in list(model.features.records):
+        if record.kind == "geometry.line":
+            inputs = {port: tuple(FeatureOutputRef(new.feature_id, ref.output_key, ref.kind) if getattr(ref, "feature_id", None) == old.feature_id else ref
+                                  for ref in refs) for port, refs in record.inputs.items()}
+            if inputs != dict(record.inputs):
+                model.features.update(record.feature_id, inputs=inputs)
+    model.features.remove(old.feature_id)
+    model = reload(model)
+    report = redraw(model, sketch, DEEPER)
+    assert report.success, report.diagnostic
+    assert any(np.allclose(model.vertex_position(vertex), (11, 0, -3)) for vertex in model.vertices)

@@ -124,27 +124,33 @@ def _lines_of(sketch, record, features):
 _OF_WHAT_IT_NAMES = ("geometry.line", "geometry.arc", "geometry.spline", "geometry.face", "geometry.plate")
 
 
-def _shapes(records, model, deleted=(), loose=True):
-    """``{feature: checksum}`` of the geometry that each feature has made, as it is now, and with ``rest`` of all that no feature has made.
+def _shapes(records, model, deleted=(), points=(), loose=True):
+    """``{feature: checksum}`` of the geometry that each feature has made, as it is now; ``feature<source`` of each thing that it was made from, if not of
+    that itself; and ``rest`` of all that no feature has made.
 
     Names and properties do not count.  A point that a feature of its own has made is known by that feature where it is only
-    named, so that a change of it is a change of that feature only.  Without ``loose``, points that nothing uses do not count either.
+    named, so that a change of it is a change of that feature only.  ``points`` holds such
+    points of ``deleted`` features.  Without ``loose``, points that nothing uses do not count either.
     """
     from .features import _entity_closure_refs, _exact_entity_payload
     outputs = {record.feature_id: [item for ref in record.outputs.values() for item in model.resolve_ref(ref)] for record in records}
-    whole, named = {}, {ref: {"of": record.feature_id} for record in records if record.kind == "geometry.point" for ref in outputs[record.feature_id]}
+    whole, named = {}, dict.fromkeys((
+        *(ref for record in records if record.kind == "geometry.point" for ref in outputs[record.feature_id]), *points), {"kind": "point of a feature"})
 
     def checksum(refs, memo):
         made = sorted(json.dumps(_exact_entity_payload(ref, model, memo) | {"metadata": None}, sort_keys=True, allow_nan=False) for ref in refs)
         return sha256("\n".join(made).encode()).hexdigest()[:32]
-    made = {}
+    made, by_id = {}, {record.feature_id: record for record in records}
     for record in records:
-        refs, names = outputs[record.feature_id], record.kind in _OF_WHAT_IT_NAMES
-        if refs:
-            refs = [ref for ref in refs if ref.kind == "face"] or refs
-            refs += [] if names else [item for named_refs in record.inputs.values() for ref in named_refs if isinstance(ref, EntityRef)
-                                      for item in model.resolve_ref(ref)]
-            made[str(record.feature_id)] = checksum(refs, named if names else whole)
+        if not outputs[record.feature_id]:
+            continue
+        names = record.kind in _OF_WHAT_IT_NAMES
+        made[str(record.feature_id)] = checksum(outputs[record.feature_id], named if names else whole)
+        for ref in () if names else {ref for refs in record.inputs.values() for ref in refs}:
+            owner = getattr(ref, "feature_id", None)
+            source = ref if owner is None else by_id[owner].outputs.get(ref.output_key) if owner in by_id else None
+            if source is not None and (items := model.resolve_ref(source)):
+                made[f"{record.feature_id}<{f'{ref.kind} {ref.id}' if owner is None else f'{owner}.{ref.output_key}'}"] = checksum(items, whole)
     known = _entity_closure_refs((*(ref for refs in outputs.values() for ref in refs), *deleted), model)
     rest = [ref for kind, store in (("face", model.faces), ("edge", model.edges), ("vertex", model.vertices)) for ref in (
         EntityRef(kind, identifier) for identifier in store) if ref not in known]
@@ -159,10 +165,10 @@ def state_of(records):
     if not any(record.outputs for record in cuts) or any(key in record.parameters for record in cuts for key in (SHAPES, BEFORE)):
         return None
     return [{"id": record.feature_id, "kind": record.kind, "version": record.kind_version, "parameters": deepcopy(record.parameters),
-             "suppressed": record.suppressed, "dependencies": list(record.dependencies),
+             "dependencies": list(record.dependencies),
              "inputs": {port: [[getattr(ref, "feature_id", None), getattr(ref, "output_key", None), ref.kind, getattr(ref, "id", None)] for ref in refs]
                         for port, refs in record.inputs.items()},
-             "outputs": {key: [ref.kind, ref.id] for key, ref in record.outputs.items()}} for record in records]
+             "outputs": {key: [ref.kind, ref.id] for key, ref in record.outputs.items()}} for record in records if record.outputs]
 
 
 def remember_state(records, state):
@@ -175,15 +181,18 @@ def remember_state(records, state):
 def _run_again(records, geometry, baseline, registry):
     """The shapes of what the features make from the first state, with the parameters that they had before they were edited; without the
     ones after a feature that cannot be run, and empty without a first state."""
-    from .features import FeatureOutputRef, FeatureRecord
+    from .features import _FULL_REPLAY_DIAGNOSTIC, FeatureOutputRef, FeatureRecord
     from .r4_trim_membership import deciding_document
     from .serialization import from_dict
     if baseline is None:
         return {}
     state = next((record.parameters[BEFORE] for record in records if BEFORE in record.parameters), None)
-    olds = [record for record in records if record.outputs or record.suppressed] if state is None else [FeatureRecord(
+    edited = [record for record in records if record.outputs and record.state not in ("ok", "active", "frozen")] if state is None else []
+    if any(record.diagnostic == _FULL_REPLAY_DIAGNOSTIC for record in edited):
+        return {}                                                   # and nobody knows what was deleted
+    olds = [record for record in records if record.outputs] if state is None else [FeatureRecord(
         feature_id=item["id"], kind=item["kind"], name=item["kind"], kind_version=item["version"], parameters=item["parameters"],
-        suppressed=item["suppressed"], dependencies=tuple(item["dependencies"]),
+        dependencies=tuple(item["dependencies"]),
         inputs={port: tuple(EntityRef(kind, identifier) if owner is None else FeatureOutputRef(owner, key, kind) for owner, key, kind, identifier in refs)
                 for port, refs in item["inputs"].items()},
         outputs={key: EntityRef(*ref) for key, ref in item["outputs"].items()}) for item in state]
@@ -194,22 +203,24 @@ def _run_again(records, geometry, baseline, registry):
     forget_deleted(again)
     by_id, done = {record.feature_id: record for record in again}, []
     for record in again:
-        record.outputs = {}
-        if record.suppressed:
-            continue
+        record.outputs, record.suppressed = {}, False
         try:
             record.inputs = follow_copies(record, by_id, olds, geometry, model)
             record.outputs = dict(registry.execute(model, record, {port: tuple(dict.fromkeys(
                 item for ref in refs for item in model.resolve_ref(by_id[ref.feature_id].outputs[ref.output_key] if hasattr(ref, "feature_id") else ref)))
                 for port, refs in record.inputs.items()}).outputs)
         except (GeometryError, LookupError, ValueError):
-            if not next(old for old in olds if old.feature_id == record.feature_id).outputs:
-                continue                                            # it was blocked before too
             made = _shapes(done, model, loose=False)
             return {key: value for key, value in made.items() if key != "rest"}
         record.state = "ok"
         done.append(record)
-    return _shapes(done, model, loose=False)
+    made, touched = _shapes(done, model, loose=False), set()        # what is not known: what edited features and those after them have made
+    for record in records:
+        if record in edited or any(getattr(ref, "feature_id", None) in touched for refs in record.inputs.values() for ref in refs):
+            touched.add(record.feature_id)
+    theirs = {ref for record in done if record.feature_id in touched for output in record.outputs.values() for ref in model.resolve_ref(output)}
+    touched |= {record.feature_id for record in done if theirs.intersection(ref for output in record.outputs.values() for ref in model.resolve_ref(output))}
+    return {key: value for key, value in made.items() if key == "rest" or int(key.partition("<")[0]) not in touched}
 
 
 class ByHand:
@@ -222,40 +233,38 @@ class ByHand:
 
     def __init__(self, records, geometry, baseline, registry, again=None):
         self.records, self.geometry, self.baseline, self.registry, self.again = records, geometry, baseline, registry, again
-        self.deleted = [EntityRef(kind, int(identifier)) for record in records if record.kind == CUT
-                        for kind, identifier in record.parameters.get(DELETED, ())]
+        deleted = [item for record in records if record.kind == CUT for item in record.parameters.get(DELETED, ())]
+        self.deleted = ([EntityRef(kind, int(identifier)) for kind, identifier, _feature in deleted],
+                        [EntityRef(kind, int(identifier)) for kind, identifier, feature in deleted if feature == "geometry.point"])
         self.known = next((record.parameters[SHAPES] for record in records if SHAPES in record.parameters), None)
         self.changed = set()
         if self.known is not None:
-            self._refuse(_shapes(records, geometry, self.deleted))
+            self._refuse(_shapes(records, geometry, *self.deleted))
 
     def after(self, working, replayed):
         """After the replay, where a cut goes over an edge for the first time, before anything is given to what it has made."""
         if self.known is None and (crosses(self.records, self.geometry) or crosses(replayed.values(), _Replayed(working, replayed))):
             self.known = _run_again(self.records, self.geometry, self.baseline, self.registry)
-            self._refuse(_shapes(self.records, self.geometry, self.deleted, loose=False))
+            self._refuse(_shapes(self.records, self.geometry, *self.deleted, loose=False))
 
     def _refuse(self, now):
         self.changed = {key for key, value in now.items() if self.known.get(key, value) != value}
         by_id = {record.feature_id: record for record in self.records}
-        needed = set(now) if self.again is None else {str(identifier) for identifier in self.again}
-        ways = [] if self.again is None else [
-            record for record in self.records if record.feature_id in self.again and record.outputs and record.kind not in _OF_WHAT_IT_NAMES]
-        seen = set()
-        while ways:                                                 # what is made again as a copy is made of these too
-            record = ways.pop()
-            for identifier in {*record.dependencies, *(ref.feature_id for refs in record.inputs.values() for ref in refs if hasattr(ref, "feature_id"))}-seen:
-                seen.add(identifier)
-                needed.add(str(identifier))
-                ways += [by_id[identifier]] if identifier in by_id else []
-        for key in sorted(self.changed & needed, key=lambda key: (key == "rest", len(key), key)):
-            if key != "rest" and by_id[int(key)].suppressed:
-                continue
+        for key in sorted(self.changed, key=lambda key: (key == "rest", len(key), key)):
             if key == "rest":
-                raise GeometryError("something was added later or changed without a feature, and the edit makes the plate again from its first state, "
-                                    "without that; take the change back before the edit")
-            raise GeometryError(f"what feature {key} ({by_id[int(key)].name}) has made was changed without a feature (a point was moved, a hole was made, "
-                                "or an edge or plate was divided or turned), and the edit would undo that; take the change back before the edit")
+                if self.again is None:
+                    raise GeometryError("something was added later or changed without a feature, and the edit makes the plate again from its first "
+                                        "state, without that; take the change back before the edit")
+                continue
+            record = by_id[int(key.partition("<")[0])]
+            if self._again(key) and not record.suppressed:
+                raise GeometryError(f"what feature {record.feature_id} ({record.name}) has made{', or was made from,' if '<' in key else ''} was changed without a feature "
+                                    "(a point was moved, a hole was made, or an edge or plate was divided or turned), and the edit would undo that; "
+                                    "take the change back before the edit")
+
+    def _again(self, key):
+        """Whether the edit makes this again."""
+        return self.again is None or key != "rest" and int(key.partition("<")[0]) in self.again
 
     def keep(self, replayed, working):
         """After the replay: the shapes that are there now, but for what stays changed."""
@@ -267,15 +276,14 @@ class ByHand:
         holder = next((record for record in replayed if crosses((record,), _Replayed(working, features))), None)
         if holder is None:
             return
-        again = set() if self.again is None else {str(identifier) for identifier in self.again}
-        stay = set() if self.again is None else self.changed-again
+        stay = {key for key in self.changed if not self._again(key)}
         holder.parameters[SHAPES] = {key: self.known.get(key) if key in stay else value for key, value in _shapes(replayed, working).items()}
 
 
 def remember_deleted(records, removed):
     """What deleted features have made stays in the model until the next replay, which must not take it for something made by hand;
     and a cut that has got another sketch keeps the lines of the one that it was made with."""
-    refs = [[ref.kind, ref.id] for record in records if record.feature_id in removed for ref in record.outputs.values()]
+    refs = [[ref.kind, ref.id, record.kind] for record in records if record.feature_id in removed for ref in record.outputs.values()]
     left = [record for record in records if record.kind == CUT and record.feature_id not in removed]
     for record in left:
         for sketch in {sketch for sketch, _key in _made_of(record)[0]} & set(removed):
@@ -291,7 +299,7 @@ def remember_deleted(records, removed):
 def forget_deleted(records):
     """Take the references of ``remember_deleted`` out of the records."""
     return [EntityRef(kind, int(identifier)) for record in records if record.kind == CUT
-            for kind, identifier in record.parameters.pop(DELETED, ())]
+            for kind, identifier, _feature in record.parameters.pop(DELETED, ())]
 
 
 def _known(record):
