@@ -93,8 +93,8 @@ What the fields mean, for strength or for a mesh, is for the caller to say. Cont
     are given only when it is shown that at every angle the upper end is more than a place above the lower one, along the axis, with bounds that hold
     both. The search for that is limited, so that a very narrow gap can stay without
     numbers.
-  - An end leans from the axis everywhere: it goes round by at least a hundredth of its rise (.6 degrees), but for parts that together rise by no
-    more than the tolerance. A line, or a part of a curve, between that and the 1e-7 of a side along the axis is neither, and the field stays
+  - An end leans from the axis everywhere: it goes round by at least a hundredth of its rise (.6 degrees), but for parts that together are no
+    longer than the tolerance. A line, or a part of a curve, between that and the 1e-7 of a side along the axis is neither, and the field stays
     ``curved``, as it does with a step in an end.
   - What is a curved rectangle is no strip. One with ends that lean by a little more than 1e-7 has the same numbers as a strip, but for that lean.
     The order of ``side_lengths``, and which way the axis points, say nothing.
@@ -1366,7 +1366,7 @@ def _rolled(loop, cells, plates, surfaces, curves, size, square=True):
         for _arc, way, *_more, lines in (sides[up - 1], sides[(up + 1) % 4]):               # the lower end, and the upper one
             found = [_heights(line, curves, along, middle, plates[line.face].tolerance) for line in lines]
             if not all(found) or not _across(
-                    lines, way, curves, axes, middle, first.radius, loose, min(plates[line.face].tolerance for line in lines)):
+                    lines, way, curves, axes, middle, first.radius, min(plates[line.face].tolerance for line in lines)):
                 return ()                           # not certain, or a part of an end is as good as along the axis
             reach += (min(low for low, _high in found), max(high for _low, high in found)),
         if reach[1][0] - reach[0][1] <= size and not _apart(
@@ -1464,11 +1464,12 @@ def _unsure(curve):
     return _ROUNDING * size * (1. + abs(curve.start_angle) + abs(curve.sweep_angle))
 
 
-def _across(lines, way, curves, axes, middle, radius, loose, tolerance):
-    """Whether an end leans from the axis everywhere: it goes round by ``_STEEP`` of its rise, but for parts that rise by a tolerance together.
+def _across(lines, way, curves, axes, middle, radius, tolerance):
+    """Whether an end leans from the axis everywhere: it goes one way round, by ``_STEEP`` of its rise or more, but for parts that are no longer
+    than a tolerance together, in all lines of the end.
 
-    A part does so when the control values of the one less ``_STEEP`` of the other are not below 0. Else it is halved. The way round is that
-    on the cylinder, for a line that is up to ``loose`` from it. ``way`` is whether the lines go to larger angles, as the outline has them.
+    A part does so when the control values of the one less ``_STEEP`` of the other are not below 0. Else it is halved. The way round is the
+    angle times ``radius``. ``way`` is whether the lines go to larger angles, as the outline has them.
     """
     def gentle(curve):
         """Whether an ellipse is about a circle round the axis, as seen along it, and rises for its angle by less than half of what it may."""
@@ -1486,17 +1487,19 @@ def _across(lines, way, curves, axes, middle, radius, loose, tolerance):
                 (value[:3] / value[3]).tolist() for value in (parts[0][0], parts[-1][-1])]
             turned = math.dist(start, ends[0]) > math.dist(start, ends[1])              # it is stored from its other end
             left += parts if turned != way else [values[::-1] for values in parts]
-    scale = radius / (radius + loose) ** 2          # the product of a place and its step is the angle times the square of its distance
 
     def steep(values):
-        """How far a part rises and falls in all, or 0. when it leans: no more than its control values do."""
+        """How long a part is at most, by its control points, or 0. when it leans."""
         rows, turns, rises = values.tolist(), *([0.] * (2 * len(values) - 2) for _which in range(2))
         base = rows[0][2] / rows[0][3]; heights = [row[2] / row[3] - base for row in rows]
+        places = [(row[0] / row[3], row[1] / row[3], height) for row, height in zip(rows, heights)]
+        # The product of a place and its step is the angle times the square of its distance from the axis: that is no more than of these.
+        scale = radius / max(x * x + y * y for x, y, _height in places)
         for a, b, share in _product(len(rows) - 1, len(rows) - 2):
             p, q, r = rows[a], rows[b], rows[b + 1]
             turns[a + b] += share * scale * (p[0] * (r[1] - q[1]) - p[1] * (r[0] - q[0]))
             rises[a + b] += share * _STEEP * p[3] * (r[3] * (heights[b + 1] - heights[a]) - q[3] * (heights[b] - heights[a]))
-        return 0. if all(abs(rise) <= turn for turn, rise in zip(turns, rises)) else sum(abs(b - a) for a, b in zip(heights, heights[1:]))
+        return 0. if all(abs(rise) <= turn for turn, rise in zip(turns, rises)) else sum(map(math.dist, places, places[1:]))
 
     left = [(steep(values), values) for values in left]
     for _part in range(2000):

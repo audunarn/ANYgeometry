@@ -384,7 +384,7 @@ def test_the_way_round_is_that_on_the_cylinder(off, one):
     """Review: an ellipse .08 mm outside the cylinder that rises by 100 m for a metre round it, or a little less; a place is 1 mm."""
     radius = R + 8e-5; size = 100 * R * (1 + off) + (.012 if off >= 0. else 0.); line = ag.EllipticArc((0., 0., 15.), (radius, 0., 0.), (0., radius, size), -.015, .03)
     found = _across([SimpleNamespace(face=0, number=0, points=(tuple(line.evaluate(0.)), tuple(line.evaluate(1.))))], True, {0: {0: line}},
-                    ((1., 0., 0.), (0., 1., 0.), (0., 0., 1.)), (0., 0., 0.), R, 1e-4, 1e-3); assert found == one
+                    ((1., 0., 0.), (0., 1., 0.), (0., 0., 1.)), (0., 0., 0.), R, 1e-3); assert found == one
 
 
 @pytest.mark.parametrize("gap, one", [(78e-9, False), (1e-6, True)])
@@ -411,7 +411,7 @@ def test_a_short_arc_with_a_small_radius_of_its_own_can_be_steep():
     """3 mm that are .8 micrometres off the cylinder, as a circle of 1 m that is tilted: 240 m up for a metre round."""
     for rise, one in ((240., False), (90., True)):
         line = ag.EllipticArc((5., 0., 0.), (1., 0., 0.), (0., 1., rise), -.0015, .003); ends = tuple(tuple(map(float, line.evaluate(at))) for at in (0., 1.))
-        found = _across([SimpleNamespace(face=0, number=0, points=ends)], True, {0: {0: line}}, ((1., 0., 0.), (0., 1., 0.), (0., 0., 1.)), (0., 0., 0.), R, 1e-6, 1e-8)
+        found = _across([SimpleNamespace(face=0, number=0, points=ends)], True, {0: {0: line}}, ((1., 0., 0.), (0., 1., 0.), (0., 0., 1.)), (0., 0., 0.), R, 1e-8)
         assert found == one
 
 
@@ -424,9 +424,9 @@ def test_which_way_the_pieces_of_an_end_are_stored_says_nothing(stored, backs):
     assert_strip(field, shell, (4., top), ((0., 0.), (4., top)), .5)
 
 
-def leaning(curve, tolerance=1e-3, loose=1e-3):
+def leaning(curve, tolerance=1e-3):
     ends = tuple(tuple(map(float, curve.evaluate(at))) for at in (0., 1.))
-    return _across([SimpleNamespace(face=0, number=0, points=ends)], True, {0: {0: curve}}, ((1., 0., 0.), (0., 1., 0.), (0., 0., 1.)), (0., 0., 0.), R, loose, tolerance)
+    return _across([SimpleNamespace(face=0, number=0, points=ends)], True, {0: {0: curve}}, ((1., 0., 0.), (0., 1., 0.), (0., 0., 1.)), (0., 0., 0.), R, tolerance)
 
 
 def test_what_an_ellipse_moves_away_from_the_axis_is_not_its_way_round():
@@ -468,3 +468,23 @@ def test_a_curve_may_be_steep_from_end_to_end_by_its_small_steep_part_alone(more
     assert field.shape == (_STRIP if one else "curved")
     if one:
         assert field.arc_width == pytest.approx(.13 * R) and sorted(field.side_lengths) == pytest.approx([4., 5. + more])
+
+
+@pytest.mark.parametrize("back, one", [(4e-4, True), (9.5e-4, False)])
+@pytest.mark.parametrize("split", [False, True])
+def test_an_end_that_goes_back_is_none_in_one_curve_or_in_two(split, back, one):
+    """Review: it goes back twice, once in each of two curves; a place is 1 mm."""
+    stops, heights = [0., .25, .25 - back / R, .25 - 2 * back / R, .5], [4., 5., 5. + back / 4, 5. + back / 2, 6.]
+
+    def curve(stops, heights):
+        shell = Shell(); bent(shell, stops, heights); return next(iter(shell.model.edges.values())).curve, (stops[0], heights[0]), (stops[-1], heights[-1])
+    field = with_upper([curve(stops[:3], heights[:3]), curve(stops[2:], heights[2:])] if split else [curve(stops, heights)], 0., .5)
+    assert field.shape == (_STRIP if one else "curved")
+
+
+@pytest.mark.parametrize("slope, one", [(98., True), (99.9, True), (100.1, False)])
+def test_the_slope_of_an_end_is_exact_on_a_thin_tube_too(slope, one):
+    """Review: a tube of 100 mm; a place of 1 mm is a fiftieth of its radius."""
+    radius = .05; curve = ag.EllipticArc((0., 0., 1.), (radius, 0., slope * radius * -math.sin(.09)), (0., radius, slope * radius * math.cos(.09)), 0., .18)
+    found = _across([SimpleNamespace(face=0, number=0, points=(tuple(map(float, curve.evaluate(0.))), tuple(map(float, curve.evaluate(1.)))))], True, {0: {0: curve}},
+                    ((1., 0., 0.), (0., 1., 0.), (0., 0., 1.)), (0., 0., 0.), radius, 1e-3); assert found == one

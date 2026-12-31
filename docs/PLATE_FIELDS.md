@@ -106,7 +106,7 @@ above - below                                            # the part that is squa
 - **Ends that overlap along the axis**, so that the upper one begins below the top of the other, get numbers only when it is certain that they do not meet:
   at every angle more than a place apart along the axis. Where that is not shown the field stays `curved`, which can be so for a very narrow gap, mostly well below a millimetre.
 - **What is almost along the axis** is neither a side nor an end: a side is within 1e-7 radians of it, and an end goes round everywhere by at least a hundredth
-  of its rise, but for parts that together rise by no more than the tolerance. Between the two the field stays `curved`, as with a step in an end.
+  of its rise, but for parts that together are no longer than the tolerance. Between the two the field stays `curved`, as with a step in an end.
 - **Beside the curved rectangle.** A field is a curved rectangle wherever it can be. With ends that lean by a little more than 1e-7 it is a strip with the same numbers but for that lean, so
   one rule can serve both. Doubts, openings, steps, cones and bands give no numbers here either.
 
