@@ -64,7 +64,7 @@ from .material_arrangement import (ArrangementPath, ArrangementPoint, Arrangemen
                                    MaterialArrangement, arrange_material, on_face, plan_trace_seams, segment_on_support,
                                    _beside, _chord_bound, _clear_of, _clip, _clip_intervals, _closest, _foot,
                                    _inside_edges, _nearest_on)
-from .member_arrangements import (MemberAxisArrangement, MemberPointContact,
+from .member_arrangements import (MemberAxisArrangement, MemberEndContact, MemberPointContact, require_clear_ends,
                                   plan_member_arrangements)
 from .predicates import IntersectionDimension, IntersectionKind, qualified_plane_plane
 from .serialization import _decision_document as to_dict, _serialized_model_state, _qualified_model_state
@@ -602,7 +602,8 @@ _CARRIER_FIELDS = {
         "model_id": _of_type(UUID), "revision": _is_revision, "source_checksum": _is_checksum,
         "operands": _tuple_of_type(EntityHandle), "policy": _of_type(IntersectionBatchPolicy),
         "arrangements": _tuple_of_type(MaterialArrangement), "axes": _tuple_of_type(MemberAxisArrangement),
-        "contacts": _tuple_of_type(MemberPointContact), "face_contacts": _tuple_of_type(FacePointContact)},
+        "contacts": lambda value: _is_tuple_of(value, lambda item: type(item) in (MemberPointContact, MemberEndContact)),
+        "face_contacts": _tuple_of_type(FacePointContact)},
     TopologyCertifiedChangeSet: {
         "revision_before": _is_revision, "revision_after": _is_revision,
         "added": _ENTITY_KEYS, "removed": _ENTITY_KEYS, "modified": _ENTITY_KEYS,
@@ -4407,6 +4408,7 @@ def _prepare_intersections(model, operands, *, policy, route,
             intact_caps=intact_strip_caps(model,arrangements,check)
         arrangements=_synchronize_boundary_events(arrangements,check,intact_caps)
     axes=_synchronize_member_events(arrangements,axes,check)
+    require_clear_ends(axes,contacts,[(item.face_id,item.paths) for item in arrangements])
     plan_type, options = IntersectionPlan, {}
     if coincident_contacts and any(traces[face] or points[face]
                                    for contact in coincident_contacts for face in contact.face_ids):

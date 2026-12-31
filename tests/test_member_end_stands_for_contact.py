@@ -1,0 +1,376 @@
+"""The end of a straight member that stands for a contact close by, where the member only touches a cylinder.
+
+The stored line of such a beam can dip some 1e-15 m into the cylinder, with its exact contact a little short of the end.
+The reference values are computed here, not by the library: the quadratic of the stored binary64 data in exact rationals,
+its roots in 50 digits.
+"""
+from decimal import Decimal, localcontext
+from fractions import Fraction
+import math
+
+import numpy as np
+import pytest
+
+from anygeometry import GeometryModel, IntersectionBatchPolicy, IntersectionReuse, plan_intersections, survey_intersections
+from anygeometry.arrangement_geometry import LinePath
+from anygeometry.exact_curves import EllipticArc
+from anygeometry.member_arrangements import MemberPointContact, _support_roots
+from anygeometry.r4_legacy_member_support import R4MemberSupportRefusal
+from anygeometry.surfaces import Cylinder
+from test_member_tangent_beam_end import RADIUS, TOLERANCE, _case, _quadratic, _reference_roots
+
+LIMIT = 2 * math.sqrt(2 * RADIUS * TOLERANCE)
+# The refused arm of the tripod, as stored.
+ARM = ((-28.19615242270663, 36.83716857408418, -16.0), (-28.19615242270663, 36.83716857408418, 3.4852813742385704))
+COLUMN = ((-25.47487373415291, 44.123775623954735, -1.4644660940672614),
+          (0.3535533905932738, -0.6123724356957947, 0.7071067811865475),
+          (-0.3535533905932737, 0.6123724356957945, 0.7071067811865477))
+
+
+def _patched(line, support, *, at=None, width=0.25, below=3.0, above=5.0):
+    """``(model, member)``: the line as a member, and a patch of the support around ``at`` (the end of the line)."""
+    model = GeometryModel()
+    member = model.add_member([model.add_line(model.add_point(*line.start), model.add_point(*line.end))])
+    origin, axis, u = (np.asarray(v, float) for v in (support.origin, support.axis, support.radial_direction))
+    v = np.cross(axis, u)
+    away = np.asarray(line.end if at is None else at) - origin
+    turn, middle = math.atan2(float(away @ v), float(away @ u)), float(away @ axis)
+    angles = (turn - width, turn + width)
+
+    def ring(height, angle):
+        return origin + height * axis + support.radius * (math.cos(angle) * u + math.sin(angle) * v)
+
+    heights = (middle - below, middle + above)
+    corners = [model.add_point(*ring(height, angle)) for height in heights for angle in angles]
+    arcs = [model.add_curve(corners[i], corners[i + 1], EllipticArc(
+        tuple(origin + height * axis), tuple(support.radius * u), tuple(support.radius * v), angles[0], 2 * width))
+        for i, height in zip((0, 2), heights)]
+    model.add_face([arcs[0], model.add_line(corners[1], corners[3]), arcs[1], model.add_line(corners[2], corners[0])],
+                   corners=(0, 1, 2, 3), surface=support)
+    return model, member
+
+
+def _column(centre, axis, radial, radius=RADIUS, height=28.870057685088806):
+    return Cylinder(origin=centre, axis=axis, radial_direction=radial, radius=radius, height=height)
+
+
+def _arm():
+    line, support = LinePath(*ARM), _column(*COLUMN)
+    return (*_patched(line, support), line, support)
+
+
+def _plan(model, *members, **options):
+    operands = (*[model.handle("face", face) for face in model.faces], *[model.handle("member", item) for item in members])
+    return plan_intersections(model, operands, policy=IntersectionBatchPolicy(
+        member_face_connections=True, member_connections=len(members) > 1), **options)
+
+
+def _farthest(line, support):
+    """The distance in metres from the end of the line to its farthest exact contact (50 digits)."""
+    roots, _ = _reference_roots(line, support)
+    square = sum((Fraction(float(b)) - Fraction(float(a))) ** 2 for a, b in zip(line.start, line.end))
+    with localcontext() as context:
+        context.prec = 50
+        length = (Decimal(square.numerator) / Decimal(square.denominator)).sqrt()
+        return max((1 - root) * length for root in roots if root <= 1)
+
+
+def _only_end(plan, line, support):
+    """The one contact is the end, and says how far the exact one is."""
+    contact, = plan.contacts
+    assert [parameter for _, parameter in contact.member_parameters] == [1.0]
+    assert contact.position == tuple(line.evaluate(1.0))
+    assert [tuple(axis.split_parameters) for axis in plan.axes] == [(0.0, 1.0)]
+    expected = _farthest(line, support)
+    assert 0 <= Decimal(contact.stands_for_distance) - expected <= expected * Decimal("1e-15")
+    return contact
+
+
+def test_the_tripod_arm_ends_on_the_column():
+    model, member, line, support = _arm()
+    contact = _only_end(_plan(model, member), line, support)
+    assert 2.6e-7 < contact.stands_for_distance < 2.8e-7
+    # the exact proof still refuses the stations of this line
+    with pytest.raises(R4MemberSupportRefusal):
+        _support_roots(line, support, TOLERANCE, lambda: None)
+
+
+@pytest.mark.parametrize("degrees, shift", [(6, (0.0, 0.0, 0.0)), (6, (100.0, -37.3, 12.1)), (135, (0.0, 0.0, 0.0)),
+                                            (90, (100.0, -37.3, 12.1)), (180, (100.0, -37.3, 12.1))])
+def test_turned_and_moved(degrees, shift):
+    model, member, line, support = _case(degrees, shift)
+    assert _only_end(_plan(model, member), line, support).stands_for_distance < 1e-6
+
+
+def test_the_exact_tangent_point_a_micrometre_before_the_end():
+    model, member, line, support = _case(end=1e-6)
+    assert abs(_only_end(_plan(model, member), line, support).stands_for_distance - 1e-6) < 1e-14
+
+
+def test_the_member_drawn_the_other_way():
+    line, support = LinePath(*reversed(ARM)), _column(*COLUMN)
+    model, member = _patched(line, support, at=line.start)
+    contact, = _plan(model, member).contacts
+    assert contact.member_parameters == ((member, 0.0),)
+    assert 2.6e-7 < contact.stands_for_distance < 2.8e-7
+
+
+def _past(tolerances):
+    """How far the end goes past the tangent point to be so many tolerances off the inclined column."""
+    return math.sqrt(2 * ((RADIUS + tolerances * TOLERANCE) ** 2 - RADIUS ** 2))
+
+
+@pytest.mark.parametrize("degrees", [0, 6])
+@pytest.mark.parametrize("tolerances", [0.5, 0.99])
+def test_an_end_less_than_the_tolerance_off_the_surface(degrees, tolerances):
+    model, member, line, support = _case(degrees, end=_past(tolerances))
+    off = _quadratic(line, support)
+    assert abs(sum(off) / (2 * Fraction(RADIUS)) / Fraction(TOLERANCE) - Fraction(tolerances)) < Fraction(1, 1000)
+    contact = _only_end(_plan(model, member), line, support)
+    assert contact.world_tolerance == TOLERANCE
+    assert 1e-4 < contact.stands_for_distance < LIMIT
+
+
+@pytest.mark.parametrize("tolerances", [1.01, 2.0])
+def test_an_end_more_than_the_tolerance_off_the_surface(tolerances):
+    # turned, the contact of the line has no proved station: refused as before
+    model, member, _, _ = _case(6, end=_past(tolerances))
+    with pytest.raises(R4MemberSupportRefusal):
+        _plan(model, member)
+    # not turned, the exact tangent point is a station, and the end is no contact: as before
+    model, member, line, support = _case(end=_past(tolerances))
+    contact, = _plan(model, member).contacts
+    (_, parameter), = contact.member_parameters
+    root, = _reference_roots(line, support)[0]
+    assert type(contact) is MemberPointContact and contact.stands_for_distance == 0
+    assert parameter < 1 and abs(Decimal(parameter) - root) < Decimal("1e-15")
+
+
+@pytest.mark.parametrize("beyond", [2e-10, 9e-10, 1e-7])
+def test_a_crossing_just_before_the_end_stays_a_crossing(beyond):
+    support = _column((0.0, 0.0, -10.0), (0.0, 0.0, 1.0), (-1.0, 0.0, 0.0), height=20.0)
+    line = LinePath((9.0, 0.5, 0.25), (math.sqrt(RADIUS ** 2 - 0.25) - beyond, 0.5, 0.25))
+    model, member = _patched(line, support)
+    contact = _plan(model, member).contacts[0]
+    root = max(root for root in _reference_roots(line, support)[0] if root <= 1)
+    (_, parameter), = contact.member_parameters
+    assert type(contact) is MemberPointContact and parameter < 1
+    assert abs(Decimal(parameter) - root) < Decimal("1e-15")
+
+
+def _stands(line, support, published, tolerance=TOLERANCE):
+    from anygeometry.r4_legacy_member_support import end_for_contacts
+    return end_for_contacts(line, support, tolerance, published, lambda: None)
+
+
+def test_a_line_through_the_wall_is_never_taken_whatever_was_published():
+    support = _column((0.0, 0.0, -10.0), (0.0, 0.0, 1.0), (-1.0, 0.0, 0.0), height=20.0)
+    for beyond in (1e-13, 2e-10, 9e-10):
+        line = LinePath((9.0, 0.5, 0.25), (math.sqrt(RADIUS ** 2 - 0.25) - beyond, 0.5, 0.25))
+        assert _stands(line, support, ()) is None
+    # flat: 1e-4 m past the wall it is 1.5 tolerances from the surface at its deepest, but that is past its end
+    depth, end = 1.5 * TOLERANCE, math.sqrt(3 * RADIUS * TOLERANCE) - 1e-5
+    line = LinePath((-3.0, RADIUS - depth, 0.0), (-end, RADIUS - depth, 0.0))
+    c0, c1, c2 = _quadratic(line, support)
+    assert abs(c0 + c1 + c2) < 2 * Fraction(RADIUS) * Fraction(TOLERANCE)       # the end itself is within the tolerance
+    assert _stands(line, support, ()) is None
+
+
+def test_two_contacts_in_the_stretch_become_the_end():
+    model, member, line, support = _case(6, end=1e-6)
+    roots, length = _reference_roots(line, support)
+    assert len(roots) == 2 and roots[1] < 1 and float(roots[1] - roots[0]) * length > 1e-7
+    assert _only_end(_plan(model, member), line, support).stands_for_distance > 1e-6
+
+
+def _along(slope, reach, support_height=40.0):
+    """A line that touches the cylinder about z at the origin's height, ``slope`` to its axis, and ends ``reach`` later."""
+    support = _column((0.0, 0.0, -20.0), (0.0, 0.0, 1.0), (0.0, 1.0, 0.0), height=support_height)
+    across, along = math.sin(slope), math.cos(slope)
+    return (LinePath((-12.0 * across, RADIUS, -12.0 * along), (reach * across, RADIUS, reach * along)), support)
+
+
+@pytest.mark.parametrize("slope", [0.05, 0.3, math.pi / 2])
+@pytest.mark.parametrize("share, stands", [(0.99, True), (1.01, False), (3.0, False)])
+def test_the_reach_from_the_end_is_limited(slope, share, stands):
+    line, support = _along(slope, share * LIMIT)
+    if slope == math.pi / 2:                       # square to the axis the tolerance itself ends the stretch sooner
+        line, support = _along(slope, share * LIMIT / 2)
+        stands = share < 1
+    found = _stands(line, support, ())
+    assert (found is not None) == stands
+    if stands:
+        assert found[0] == 1 and abs(found[2] - float(_farthest(line, support))) <= 1e-18
+
+
+def test_a_beam_along_the_wall_for_longer_than_the_limit_is_refused():
+    # touches 1e-3 m before its end and is still within the tolerance there
+    base, support = _along(0.05, 1e-3)
+    refused = 0
+    for degrees in range(1, 12):
+        c, s = math.cos(degrees), math.sin(degrees)
+        turn = np.array(((c, -s, 0.0), (s, c, 0.0), (0.0, 0.0, 1.0)))
+        line = LinePath(*(tuple(map(float, turn @ np.asarray(p))) for p in (base.start, base.end)))
+        constant, slope, bend = _quadratic(line, support)
+        assert abs(constant + slope + bend) < 2 * Fraction(RADIUS) * Fraction(TOLERANCE)
+        model, member = _patched(line, support)
+        try:
+            contacts = _plan(model, member).contacts
+        except R4MemberSupportRefusal:
+            refused += 1
+        else:                                      # a turn whose stored line misses the cylinder: the end, as before
+            assert all(type(contact) is MemberPointContact for contact in contacts)
+    assert refused
+
+
+def test_a_published_station_elsewhere_refuses():
+    line, support = LinePath(*ARM), _column(*COLUMN)
+    assert _stands(line, support, (0.9999999826959238,)) is not None
+    assert _stands(line, support, (0.5, 0.9999999826959238)) is None
+    assert _stands(line, support, (0.0, 0.9999999826959238)) is None
+    assert _stands(line, support, None) is None
+
+
+def test_both_ends_on_the_surface_refuse():
+    support = _column((0.0, 0.0, -10.0), (0.0, 0.0, 1.0), (0.0, 1.0, 0.0), height=20.0)
+    assert _stands(LinePath((-5e-5, RADIUS, 0.0), (5e-5, RADIUS, 0.0)), support, ()) is None
+
+
+def _plate_across(model, height, x, y, half=0.5):
+    points = [model.add_point(x + a * half, y + b * half, height) for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+    return model.add_plate(points)
+
+
+@pytest.mark.parametrize("short, refused", [(1.3e-7, True), (2.0e-8, True), (1e-3, False), (0.0, False)])
+def test_the_station_of_another_face_between_contact_and_end_refuses(short, refused):
+    model, member, line, support = _arm()
+    plate = _plate_across(model, line.end[2] - short, line.end[0], line.end[1])
+    if refused:
+        with pytest.raises(R4MemberSupportRefusal, match=rf"face:{plate} meets the member between"):
+            _plan(model, member)
+        found = survey_intersections(model, [model.handle("face", face) for face in model.faces]
+                                     + [model.handle("member", member)],
+                                     policy=IntersectionBatchPolicy(member_face_connections=True))
+        assert any("between the two" in item.reason for item in found.refused)
+        assert [contact.face_id for contact in found.contacts] == [plate]
+        return
+    contacts = {contact.face_id: contact for contact in _plan(model, member).contacts}
+    assert contacts.pop(plate).stands_for_distance == 0
+    (contact,) = contacts.values()
+    assert contact.stands_for_distance > 0
+
+
+def test_another_member_between_contact_and_end_refuses():
+    model, member, line, _ = _arm()
+    x, y, z = line.end
+    other = model.add_member([model.add_line(model.add_point(x - 1, y, z - 1.3e-7), model.add_point(x + 1, y, z - 1.3e-7))])
+    with pytest.raises(R4MemberSupportRefusal, match="edge:.* meets the member between"):
+        _plan(model, member, other)
+
+
+def test_an_edge_of_the_face_between_contact_and_end():
+    line, support = LinePath(*ARM), _column(*COLUMN)
+    # the lower rim of the patch passes 1.3e-7 m before the end: the end is on the face, the contact is not
+    model, member = _patched(line, support, below=1.3e-7 * math.sqrt(0.5))
+    _only_end(_plan(model, member), line, support)  # as for the tripod, whose arms end on the mitre of two columns
+    # the upper rim there: the contact is on the face, the end is not
+    model, member = _patched(line, support, above=-1.3e-7 * math.sqrt(0.5))
+    with pytest.raises(R4MemberSupportRefusal):
+        _plan(model, member)
+
+
+def test_a_patch_elsewhere_on_the_same_support_has_no_contact():
+    line, support = LinePath(*ARM), _column(*COLUMN)
+    model, member = _patched(line, support, below=-0.05)
+    assert _plan(model, member).contacts == ()
+
+
+def test_a_node_between_two_edges_of_the_member_is_not_its_end():
+    line, support = LinePath(*ARM), _column(*COLUMN)
+    model, _ = _patched(line, support)
+    edge, = (edge.id for edge in model.edges.values() if tuple(model.vertex_position(edge.end)) == line.end)
+    x, y, z = line.end
+    member = model.add_member([edge, model.add_line(model.edges[edge].end, model.add_point(x + 1.0, y - 3.0, z))])
+    with pytest.raises(R4MemberSupportRefusal, match=f"member:{member} touches face:.* from a node between"):
+        _plan(model, member)
+
+
+def test_the_survey_and_the_reuse_store_have_the_contact_of_the_plan():
+    model, member, _, _ = _arm()
+    plan = _plan(model, member)
+    store = IntersectionReuse()
+    for _ in range(2):
+        again = _plan(model, member, reuse=store)
+        assert again.contacts == plan.contacts and again.content_checksum == plan.content_checksum
+    found = survey_intersections(model, plan.operands, policy=plan.policy)
+    assert found.contacts == plan.contacts and not found.refused
+
+
+def test_the_plan_is_applied_without_a_stub():
+    from anygeometry import apply_intersections
+
+    model, member, line, _ = _arm()
+    plan = _plan(model, member)
+    apply_intersections(model, plan, policy=plan.policy)
+    uses = [model.member_edge_uses[use] for use in model.members[member].edge_use_ids]
+    assert len(uses) == 1
+    assert tuple(model.vertex_position(model.edges[uses[0].edge_id].end)) == line.end
+
+
+def test_ordinary_contacts_keep_their_definition_and_the_codec_refuses_the_new_kind():
+    from dataclasses import fields
+
+    from anygeometry.member_arrangements import MemberEndContact
+    from anygeometry.plan_adoption import PlanAdoptionRefused, encode_intersection_plan
+
+    assert [item.name for item in fields(MemberPointContact)] == [
+        "face_id", "position", "member_parameters", "edge_ids", "world_tolerance"]
+    model, member, _, _ = _case()
+    encode_intersection_plan(_plan(model, member))
+    model, member, _, _ = _arm()
+    plan = _plan(model, member)
+    assert type(plan.contacts[0]) is MemberEndContact
+    with pytest.raises(PlanAdoptionRefused, match="MemberEndContact"):
+        encode_intersection_plan(plan)
+
+
+def test_with_an_r4_context_on_the_refusal_stands():
+    from anygeometry.r4_trim_membership import experimental_trim_membership
+
+    line, support = LinePath(*ARM), _column(*COLUMN)
+    with experimental_trim_membership():
+        assert _stands(line, support, ()) is None
+
+
+def test_a_cancellation_is_never_swallowed(monkeypatch):
+    import anygeometry.r4_legacy_member_support as module
+
+    monkeypatch.setattr(module, "OFF_POLL_STRIDE", 1)
+    model, member, _, _ = _arm()
+    policy = IntersectionBatchPolicy(member_face_connections=True)
+    operands = (*[model.handle("face", face) for face in model.faces], model.handle("member", member))
+    from anygeometry import member_arrangements
+
+    polls, inside = [0], [0]
+    original = member_arrangements._face_hits
+
+    def total():
+        polls[0] += 1
+
+    domains = []
+    monkeypatch.setattr(member_arrangements, "_face_hits",
+                        lambda *args, **kwargs: domains.append(args) or original(*args, **kwargs))
+    plan_intersections(model, operands, policy=policy)
+    (curve, domain, tolerance, _check), = domains
+    original(curve, domain, tolerance, total)
+    assert polls[0] > 3
+    for stop in range(1, polls[0] + 1):
+        inside[0] = 0
+
+        def check():
+            inside[0] += 1
+            if inside[0] == stop:
+                raise R4MemberSupportRefusal("caller cancelled")
+
+        with pytest.raises(R4MemberSupportRefusal, match="caller cancelled"):
+            original(curve, domain, tolerance, check)

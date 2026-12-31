@@ -4,6 +4,13 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Decided now (was refused):** a straight member that ends where it only touches a cylinder, when its stored line has the exact contact a
+  little before the end (0.3 micrometres for an arm of the tripod). The end now stands for that contact, so no stub is left. Only where the
+  exact proof refuses; the line, also continued past its end, is nowhere deeper in the cylinder than the tolerance; and all its contacts are
+  within `2*sqrt(2*R*tolerance)` of the end (0.22 mm for a radius of 6 m and 1e-9 m). **Added:** such a contact in `IntersectionPlan.contacts`
+  is a `member_arrangements.MemberEndContact`, and `stands_for_distance` is the distance in metres; it is 0 for every other contact.
+  Plans made before are the same, with the same checksums. **Refused:** a station of another face, edge or member between the two, and such a
+  contact at a node between two edges of a member. `encode_intersection_plan` refuses a plan with such a contact.
 - **Fixed (wrong coordinates):** the end of an intersection curve on a cylinder or an extruded wall that lies where the curve turns back
   (a fold) and on the base curve of the first surface: the circle or profile its lengths are measured from. There the point was calculated as
   the ratio of two rounding errors and could lie anywhere along the first surface; up to 8 km was measured. Met by `charts_support` with the larger

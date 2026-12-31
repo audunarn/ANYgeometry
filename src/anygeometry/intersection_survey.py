@@ -470,15 +470,16 @@ def _member_contacts(model, axes, domains, corners, outlines, boxes, lengths, be
                      listing, check, refuse, approximated):
     """The contacts of the beams at faces: the loop of ``plan_member_arrangements``, with its refusals taken one axis
     and one face at a time. Then the places of those at warped plates, which are approximate."""
-    from .arrangement_geometry import LinePath
+    from .arrangement_geometry import LinePath, point_parameters
     from .curved_intersections import edge_clear_of_face
     from .material_arrangement import ArrangementPath, ArrangementPoint
-    from .member_arrangements import MemberPointContact, _axis_face_step, _member_parameters
+    from .member_arrangements import (MemberAxisArrangement, MemberEndContact, MemberPointContact, _axis_face_step,
+                                      _member_contact, _member_parameters, require_clear_ends)
     from .nurbs import NurbsSurface
     from .survey_crossings import ROUNDING, boxes_apart, leaves_its_side, pair_margin, warped_plate_hits
     from .tolerance import TolerancePolicy
 
-    length, contacts, near_contacts = model.tolerance.effective_length, [], []
+    length, contacts, near_contacts, stations = model.tolerance.effective_length, [], [], {}
     boxes = {**boxes, **{face: box for face, box in elsewhere.items() if face in corners}}
     order = [*domains, *corners]
     lows, highs = (np.array([boxes[face][side] for face in order]).reshape(-1, 3) for side in (0, 1))
@@ -516,9 +517,12 @@ def _member_contacts(model, axes, domains, corners, outlines, boxes, lengths, be
         hits, parts = step() if session is None else session.axis_face(curve, domain, tolerance, check, step)
         if hits is None:
             traces[face].extend([ArrangementPath(part, edge, (face,), False, owners) for part in parts])
+            stations.setdefault(edge, []).extend(at for part in parts for end in (0., 1.)
+                                                 for at in point_parameters(curve, part.evaluate(end), tolerance=tolerance))
             return
-        found = [MemberPointContact(face, position, _member_parameters(model, edge, at, owners), (edge,), tolerance)
-                 for at, position in hits]
+        found = [_member_contact(model, face, edge, hit, _member_parameters(model, edge, hit[0], owners), tolerance)
+                 for hit in hits]
+        stations.setdefault(edge, []).extend(hit[0] for hit in hits)
         contacts.extend(found)
         points[face].extend([ArrangementPoint(contact.position, owners) for contact in found])
 
@@ -551,7 +555,22 @@ def _member_contacts(model, axes, domains, corners, outlines, boxes, lengths, be
             except _REFUSALS as error:
                 for member in owners:
                     refuse(error, ("member", member), ("face", face))
-    return tuple(contacts), tuple(near_contacts)
+    # An end that stands for a contact close by, with another face between the two: refused in the plan, left out here.
+    dropped = set()
+    for place, contact in enumerate(contacts):
+        if type(contact) is MemberEndContact:
+            edge, = contact.edge_ids
+            owners, curve, _ = axes[edge]
+            try:
+                require_clear_ends((MemberAxisArrangement(edge, owners, curve, tuple(stations[edge]), contact.world_tolerance),),
+                                   [contact, *(item for item in contacts if type(item) is not MemberEndContact)], traces.items())
+            except _REFUSALS as error:
+                dropped.add(place)
+                points[contact.face_id].remove(ArrangementPoint(contact.position, owners))
+                for member in owners:
+                    refuse(error, ("member", member), ("face", contact.face_id))
+    near = [place - sum(item < place for item in dropped) for place in near_contacts]
+    return tuple(contact for place, contact in enumerate(contacts) if place not in dropped), tuple(near)
 
 
 def _on_boundary(domain, path, tolerance):
