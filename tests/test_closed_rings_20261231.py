@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from anygeometry import (AttachmentEvidence, AttachmentKind, AttachmentTargetKind, ConnectionIntent, GeometryModel, OrientedEdge,
-                         ParameterRange, plan_intersections)
+                         ParameterRange, apply_intersections, plan_intersections)
 from anygeometry.entities import EntityRef
 from anygeometry.errors import GeometryError
 from anygeometry.joint_edges import query_joint_edge
@@ -472,6 +472,79 @@ def test_coordinates_read_from_the_four_sides_of_the_deck_end_with_it(small):
     for face in (item.id for item in model.resolve_ref(EntityRef("face", floor))):
         assert model.face_point(face, *model.face_local_uv(face, (2., 2.5, .6))) == pytest.approx((2., 2.5, .6), abs=1e-14)
     assert model.face_point(item.target_id, *(part.start for part in item.target_parameters)) == pytest.approx((2., 2., .6), abs=1e-14)
+
+
+@pytest.mark.parametrize("target", ["sheet", "face"])
+def test_a_joint_is_measured_anew_when_rounding_moves_it(target):
+    """Review 7: the joint of this foot, 0.9 nm above the deck, is stored with residual 0. Beside a slightly skew bulkhead and
+    with large coordinates it was moved by another 0.5 nm, together more than its 1 nm. Now it is refused, or as good as it says."""
+    from anygeometry import apply_imprint, plan_imprint
+    model = GeometryModel()
+    dome(model, corner=(0., 300000.))
+    floor = deck(model, low=(-1., 299999.), high=(5., 300005.))
+    sheet = model.add_sheet((floor,))
+    ends = (-.5, 299998.), (-.499999999, 300006.)
+    plate(model, (*ends[0], -1.), (*ends[1], -1.), (*ends[1], 3.), (*ends[0], 3.))
+    foot = (-.4999999994, 300004., .6000000009)
+    pillar = beam(model, foot, (*foot[:2], .9))
+    only = ConnectionIntent.CONTACT_ONLY
+    apply_imprint(model, plan_imprint(model, ("member", pillar), (target, sheet if target == "sheet" else floor), policy=only), policy=only)
+    before = to_dict(model)
+    plan = plan_intersections(model, [model.handle("face", face) for face in sorted(model.faces)], policy=POLICY)
+    try:
+        apply_intersections(model, plan, policy=POLICY)
+    except GeometryError as error:
+        assert "does not keep its place" in str(error) and to_dict(model) == before
+        return
+    for item in (item for item in model.attachments.values() if item.member_id == pillar):
+        face, = item.metadata["face_sequence"]
+        spot = model.face_point(face, *(part.start for part in item.target_parameters))
+        assert np.linalg.norm(np.subtract(spot, foot)) <= item.tolerance_used
+
+
+def test_a_point_outside_the_deck_by_rounding_goes_to_the_nearest_piece_only():
+    """Review 7: it went to the piece beyond the bulkhead too, 0.47 nm away."""
+    model = GeometryModel()
+    dome(model, corner=(300000., 0.))
+    floor = deck(model, low=(299999., -4.), high=(300005., 4.8))
+    plate(model, (299999.5, -5., -1.), (299999.5, 6., -1.), (299999.5, 6., 3.), (299999.5, -5., 3.))
+    fasten(model, floor, (.5 + 2. ** -31) / 6., 1., tolerance=0.)
+    cut(model)
+    item, = fastened(model, floor)
+    assert max(model.vertex_position(model.oriented_start_vertex(use))[0] for use in model.faces[item.target_id].loop) == 300005.
+
+
+def test_coordinates_without_an_inverse_are_kept():
+    """Review 7: the pieces keep the coordinates of the deck, and those of the joint are not calculated anew."""
+    from anygeometry.nurbs import NurbsSurface
+    model = GeometryModel()
+    dome(model)
+    floor = deck(model)
+    far_beam(model)
+    model.set_face_parameterization(floor, NurbsSurface(1, 1, (0., 0., 1., 1.), (0., 0., 1., 1.), (
+        ((-1., -1., .6), (-1., 5., .6)), ((5., -1., .6), (5., 5., .6)))))
+    fasten(model, floor, .5, .5)
+    cut(model)
+    item, = fastened(model, floor)
+    assert tuple(part.start for part in item.target_parameters) == (.5, .5) and is_ring(model, model.faces[item.target_id].loop)
+
+
+@pytest.mark.parametrize("corners, four", [
+    ([(-1., -1.), (5., -1.), (6., 5.), (-1., 5.)], (0, 1, 2, 3)), ([(-1., -1.), (2., -2.), (5., -1.), (5., 5.), (-1., 5.)], (0, 2, 3, 4))])
+def test_coordinates_of_four_sides_that_are_no_plane_are_refused_in_time(corners, four):
+    """Review 7: no plane has the same coordinates; they were lost or changed by a metre."""
+    from anygeometry.surfaces import CoonsSurface
+    model = GeometryModel()
+    dome(model)
+    points = model.add_points([(*corner, .6) for corner in corners])
+    lines = [model.add_line(points[i], points[(i + 1) % len(points)]) for i in range(len(points))]
+    floor = model.add_face_from_loop([OrientedEdge(line, True) for line in lines], four, surface=Plane((-1., -1., .6), (6., 0., 0.), (0., 6., 0.)))
+    far_beam(model)
+    model.set_face_parameterization(floor, CoonsSurface())
+    before = to_dict(model)
+    with pytest.raises(GeometryError, match="has the coordinates of its four sides"):
+        plan_intersections(model, operands(model), policy=POLICY)
+    assert to_dict(model) == before
 
 
 def test_an_even_dome_turned_about_two_axes_stays_refused_and_quickly():

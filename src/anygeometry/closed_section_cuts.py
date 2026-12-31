@@ -47,6 +47,7 @@ import numpy as np
 
 from .arrangement_geometry import LinePath, freeze_edge
 from .batch_intersections import IntersectionPlan
+from .curves import Straight
 from .entities import EntityRef, OrientedEdge
 from .errors import GeometryError
 from .face_check_memory import caller_says, checking_faces_once
@@ -690,6 +691,7 @@ def _require_carried_plate(model, face_id):
         {owner.sheet_id for owner in owners}) == len(owners)
     if len(owners) > 1 and not shared:
         raise _Definite(f"the plate face:{face_id} of a closed cut has multiple structural owners")
+    _own_coordinates(model, face_id)
     if model.interior_edges_for_face(face_id):
         raise _Definite(f"interior edges of the plate face:{face_id} are not carried to the pieces of a closed cut")
     for identifier in sorted(model._target_attachments.get(("face", face_id), ())):
@@ -986,25 +988,39 @@ class _Holder:
 
 def _own_coordinates(model, face_id):
     """The parameterization of a plate for its pieces. One that is read from the four sides of the face itself (a
-    ``CoonsSurface`` without boundaries) ends with the face: as a plane when it is one, else the pieces have none."""
-    own = model.faces[face_id].parameterization
+    ``CoonsSurface`` without boundaries) ends with the face: the pieces get the plane with the same coordinates, or it is refused."""
+    face = model.faces[face_id]
+    own = face.parameterization
     if not isinstance(own, CoonsSurface) or own.has_boundaries:
         return own
-    first, along, far, up = (np.asarray(model.face_point(face_id, u, v)) for u, v in ((0., 0.), (1., 0.), (1., 1.), (0., 1.)))
-    if np.linalg.norm(first + far - along - up) > 32 * _EPS * _size(first, along, far, up):
-        return None
-    return Plane(tuple(first), tuple(along - first), tuple(up - first))
+    if len(face.loop) == len(face.corners) == 4 and all(type(model.edges[use.edge].curve) is Straight for use in face.loop):
+        first, along, far, up = (np.asarray(model.face_point(face_id, u, v)) for u, v in ((0., 0.), (1., 0.), (1., 1.), (0., 1.)))
+        if np.linalg.norm(first + far - along - up) <= 32 * _EPS * _size(first, along, far, up):
+            return Plane(tuple(first), tuple(along - first), tuple(up - first))
+    raise _Definite(f"the plate face:{face_id} has the coordinates of its four sides, which its pieces do not have")
 
 
 def _size(*points):
     return 1. + max(abs(float(x)) for point in points for x in point)
 
 
-def _distance(point, first, last):
-    """From a point to a straight edge, in metres."""
-    point, first, along = np.asarray(point), np.asarray(first), np.subtract(last, first)
-    at = min(1., max(0., float(along @ (point - first)) / float(along @ along)))
-    return float(np.linalg.norm(first + at * along - point))
+def _square_distance(point, first, last):
+    """From a point to a straight edge, in exact numbers."""
+    point, first, last = (tuple(map(Fraction, map(float, value))) for value in (point, first, last))
+    along = [b - a for a, b in zip(first, last)]
+    at = sum(d * (x - a) for d, x, a in zip(along, point, first)) / sum(d * d for d in along)
+    at = min(Fraction(1), max(Fraction(0), at))
+    return sum((a + at * d - x) ** 2 for a, d, x in zip(first, along, point))
+
+
+def _source_point(model, item):
+    """The point that a joint fastens, when it is one: a vertex, or a place on a beam."""
+    if item.source_kind == "vertex":
+        return model.vertex_position(item.source_id)
+    if item.member_id is not None and item.member_range.start == item.member_range.end:
+        from .member_joints import _member_point
+        return _member_point(model, item.member_id, item.member_range.start)
+    return None
 
 
 class _Application:
@@ -1087,7 +1103,7 @@ class _Application:
         at = frame.uv(point)
         rings = [ring for ring in self.cuts.rings if ring.plate == face_id]
         limit = min(ring.limit for ring in rings)
-        found, near = [], {}
+        found, outline = [], {}
         for child in children:
             check()
             holds, on_edge, face = True, False, model.faces[child]
@@ -1100,7 +1116,7 @@ class _Application:
                 else:
                     ends = [[model.vertex_position(v) for v in (model.oriented_start_vertex(use), model.oriented_end_vertex(use))]
                             for use in loop]
-                    near[child] = min(near.get(child, math.inf), *(_distance(point, *pair) for pair in ends))
+                    outline.setdefault(child, []).extend(ends)
                     lines = [tuple(map(frame.uv, pair)) for pair in ends]
                     if not all(_segment_misses(*line, (at, at)) for line in lines):
                         on_edge = True
@@ -1109,30 +1125,40 @@ class _Application:
                 holds = holds and bool(turns) is (number == 0)
             if holds or on_edge:
                 found.append(child)
-        if not found and near and min(near.values()) <= limit:
-            found = [child for child in children if near.get(child, math.inf) <= min(near.values()) + 16 * _EPS * _size(point)]
+        if not found and outline:
+            away = {child: min(_square_distance(point, *pair) for pair in ends) for child, ends in outline.items()}
+            if min(away.values()) <= Fraction(limit) ** 2:
+                found = [child for child in away if away[child] == min(away.values())]
         if not found:
             raise GeometryError(f"the piece of face:{face_id} that holds an attachment is not certified")
         return found
 
     def station(self, model, child, item, point):
         """What changes in an attachment that a piece takes over: the coordinates of the same point on the piece. Those of
-        before stay when the piece has them. Rounding that moves the point is added to the stored residual; where that is
-        more than the tolerance of the joint, nothing is applied. A joint without a tolerance gets that of its residual."""
+        before stay when the piece has them. Where rounding moves the point, the residual is measured anew, from the source
+        to the new place; more than the tolerance of the joint: nothing is applied. A joint without one gets its residual."""
         def moved(uv):
             return float(np.linalg.norm(np.subtract(model.face_point(child, *uv), point)))
-        ways = [tuple(value.start for value in item.target_parameters), tuple(map(float, model.face_local_uv(child, point)))]
-        uv = min(ways, key=moved)
+        uv = tuple(value.start for value in item.target_parameters)
         by, face = moved(uv), model.faces[child]
-        chart = face.surface if face.parameterization is None else face.parameterization
-        size = _size(point) + (_size(chart.origin, chart.u_vector, chart.v_vector) if type(chart) is Plane else 0.)
-        residual = item.max_residual + by
-        if by > 32 * _EPS * size or by and item.tolerance_used and residual > item.tolerance_used:
-            raise GeometryError(f"an attachment does not keep its place on the piece face:{child} of a closed cut")
+        if by:
+            try:
+                uv = min(uv, tuple(map(float, model.face_local_uv(child, point))), key=moved)
+            except GeometryError:                                                                   # coordinates without an inverse
+                pass
+            by = moved(uv)
         changes = dict(target_parameters=tuple(ParameterRange(value, value) for value in uv))
         if item.target_kind is AttachmentTargetKind.SHEET or tuple(item.metadata.get("face_sequence", ())) == (item.target_id,):
             changes["metadata"] = {**item.metadata, "face_sequence": [child]}
         if by:
+            chart = face.surface if face.parameterization is None else face.parameterization
+            size = _size(point) + (_size(chart.origin, chart.u_vector, chart.v_vector) if type(chart) is Plane else 0.)
+            residual = item.max_residual + by
+            source = _source_point(model, item)
+            if source is not None:
+                residual = max(item.max_residual, float(np.linalg.norm(np.subtract(model.face_point(child, *uv), source))))
+            if by > 32 * _EPS * size or item.tolerance_used and residual > item.tolerance_used:
+                raise GeometryError(f"an attachment does not keep its place on the piece face:{child} of a closed cut")
             changes.update(max_residual=residual, tolerance_used=item.tolerance_used or residual)
         return changes
 
