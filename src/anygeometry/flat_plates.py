@@ -139,13 +139,19 @@ class CurvedPlate:
         if beyond_edges(face.surface, loops, model.tolerance.length, boxed=False) is None:
             self._outline = self._laid_out(loops)
 
-    def _side_points(self):
-        shares = np.linspace(0.0, 1.0, 17)[:, None]
-        return [curve[1] if curve is not None else start + shares * (end - start) if frame is None else frame.center + frame.radius * (
-            np.cos(frame.sweep * shares) * frame.e1 + np.sin(frame.sweep * shares) * frame.e2) for start, end, frame, curve in self._sides]
+    @staticmethod
+    def _sampled(side):
+        """The stations of a side that it is known by, and the function that gives its points."""
+        start, end, frame, curve = side
+        if curve is not None:
+            return curve[0], curve[2]
+        if frame is None:
+            return np.linspace(0.0, 1.0, 17), lambda places: start + np.asarray(places)[:, None] * (end - start)
+        return np.linspace(0.0, 1.0, 17), lambda places: frame.center + frame.radius * (
+            np.cos(frame.sweep * np.asarray(places))[:, None] * frame.e1 + np.sin(frame.sweep * np.asarray(places))[:, None] * frame.e2)
 
     def _outline_points(self):
-        return np.concatenate(self._side_points())
+        return np.concatenate([sample(stations) for stations, sample in map(self._sampled, self._sides)])
 
     def _as_large_as_the_face(self, wall):
         """The wall, or where the outline goes past what is stored of it, one that is long enough; the profile where it goes on."""
@@ -153,14 +159,20 @@ class CurvedPlate:
         shares = np.asarray(wall.local_uv_many(points), dtype=float)
         low, high = np.minimum(shares.min(axis=0), 0.0), np.maximum(shares.max(axis=0), 1.0)
         row = 0
-        for side in self._side_points():
-            part, row = shares[row:row + len(side)], row + len(side)
-            for way in (0, 1):
-                for sign in (-1.0, 1.0):
-                    top = int(np.argmax(sign * part[:, way]))
-                    if 0 < top < len(part) - 1:                    # the curve goes a little farther between two places
-                        end = part[top, way] + 2.0 * sign * np.abs(part[top - 1:top + 2, way] - part[top, way]).sum()
-                        low[way], high[way] = min(low[way], end), max(high[way], end)
+        for side in self._sides:
+            stations, sample = self._sampled(side)
+            part, row = shares[row:row + len(stations)], row + len(stations)
+            if side[2] is None and side[3] is None:
+                continue
+            for way, sign in ((0, -1.0), (0, 1.0), (1, -1.0), (1, 1.0)):
+                # The curve can go farther between two of the places than at any of them.
+                places, at = stations, sign * part[:, way]
+                for _ in range(5):
+                    top = int(np.argmax(at))
+                    places = np.linspace(places[max(top - 1, 0)], places[min(top + 1, len(places) - 1)], 17)
+                    at = sign * np.asarray(wall.local_uv_many(sample(places)), dtype=float)[:, way]
+                end = sign * at.max()
+                low[way], high[way] = min(low[way], end), max(high[way], end)
         if low.min() >= -1.0e-9 and high.max() <= 1.0 + 1.0e-9:
             return wall
         ranges = [(start + a * (end - start), start + b * (end - start)) for (start, end), a, b in zip((wall.u_range, wall.v_range), low, high)]
@@ -190,15 +202,9 @@ class CurvedPlate:
             for loop in loops:
                 first = at = None
                 for number, (_curve, forward) in enumerate(loop):
-                    start, end, frame, curve = self._sides[row]
+                    curve = self._sides[row][3]
                     row += 1
-                    if curve is not None:
-                        sample = curve[2]
-                    elif frame is None:
-                        sample = lambda places, start=start, way=end - start: start + np.asarray(places)[:, None] * way
-                    else:
-                        sample = lambda places, f=frame: f.center + f.radius * (
-                            np.cos(f.sweep * np.asarray(places))[:, None] * f.e1 + np.sin(f.sweep * np.asarray(places))[:, None] * f.e2)
+                    sample = self._sampled(self._sides[row - 1])[1]
                     stations = np.linspace(0.0, 1.0, 65) if curve is None else curve[0]
                     places = self._flat(sample(stations))
                     if self._around:

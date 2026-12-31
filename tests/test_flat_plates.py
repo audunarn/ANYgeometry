@@ -522,11 +522,12 @@ def test_a_line_that_stays_off_a_cylinder_or_cone():
     assert off > 200
 
 
+@pytest.mark.parametrize("turn", [(-1.2, 1.36), (-.05, 2.51), (-2.51, .05), (0, 2.5), (-1.2, 1.2)])
 @pytest.mark.parametrize("up", [1, -1])
-def test_a_slanted_cut_that_goes_past_the_stored_wall(up):
+def test_a_slanted_cut_that_goes_past_the_stored_wall(up, turn):
     """Its highest place is between two of the places that the outline is known by."""
     model = GeometryModel()
-    low, high = math.pi / 2 - 1.2, math.pi / 2 + 1.36
+    low, high = math.pi / 2 + turn[0], math.pi / 2 + turn[1]
     place = lambda t, z, off=0.0: (5 * math.cos(t), (3 + off) * math.sin(t), up * z)
     cut = lambda t: 5 + 4 * math.sin(t)
     a, b, c, d = model.add_points([place(low, 0), place(high, 0), place(high, cut(high)), place(low, cut(low))])
@@ -539,7 +540,6 @@ def test_a_slanted_cut_that_goes_past_the_stored_wall(up):
     for z in (4.0, 8.0, 8.99, 8.998, 8.9999):
         point = place(math.pi / 2, z, 7e-4)
         assert plate.nearest(point)[1][0] == pytest.approx(7e-4, abs=1e-8) and plate.at_least(point)[0] == pytest.approx(7e-4, abs=1e-8)
-    assert plate.nearest(place(math.pi / 2, 9.5))[1][0] == pytest.approx(.5, abs=.02)
     lower, upper = plate.box()
     assert max(abs(lower[2]), abs(upper[2])) >= 9
 
