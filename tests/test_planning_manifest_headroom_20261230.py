@@ -35,6 +35,7 @@ manifest = LoadedManifest(thaw_model(freeze_model(model)), include_host=True)
 parts = {'common': manifest.callables, **manifest.roles}
 print(json.dumps(dict(nodes=manifest.nodes, edges=max(part.graph['assembled_edges'] for part in parts.values()),
                       parts={name: part.nodes for name, part in parts.items()},
+                      without_model=LoadedManifest(include_host=True).nodes,
                       model=sum(part.authority_nodes for part in parts.values()))))
 '''
 
@@ -53,8 +54,8 @@ def test_the_record_of_the_reachable_code_leaves_a_tenth_of_its_bound_free():
                             env=dict(os.environ, PYTHONPATH=str(SOURCE.parents[1])))
     assert result.returncode == 0, result.stderr[-2000:]
     facts = json.loads(result.stdout.strip().splitlines()[-1])
-    # 200 members: counted for themselves, and not with the code (then the record would need 104,180).
-    assert facts['nodes'] == sum(facts['parts'].values()) and 5400 < facts['model'] < 6000, facts
+    # 200 members: counted for themselves, and not with the code (which would then be 5,568 more).
+    assert facts['nodes'] == facts['without_model'] and 5400 < facts['model'] < 6000, facts
     used = max(facts['nodes'], facts['edges'])
     assert used < WARNING, (
         f'{used:,} of {BOUND:,} are used: {facts}. Take code out of the reach of the planner, make the record smaller, or '
@@ -62,10 +63,11 @@ def test_the_record_of_the_reachable_code_leaves_a_tenth_of_its_bound_free():
 
 
 @numpy_profile_test
-def test_a_model_past_its_own_bound_is_declined():
+def test_a_model_past_its_own_bound_over_all_roles_is_declined():
     from anygeometry import GeometryModel, serialization
     from anygeometry._planning_qualification import QualificationDecline
     model = GeometryModel()
-    serialization._qualified_documents[model] = ('checksum', tuple(range(BOUND)), (True,))
-    with pytest.raises(QualificationDecline, match=f'authority metadata bound {BOUND} exceeded'):
+    serialization._qualified_documents[model] = ('checksum', tuple(range(42000)), (True,))
+    with pytest.raises(QualificationDecline, match=f'authority metadata bound {BOUND} exceeded') as caught:
         _planning_manifest.LoadedManifest(model, include_host=True)
+    assert set(caught.value.completed_roles) == {'common', 'constructor'}      # 42,000 there and 84,000 in host

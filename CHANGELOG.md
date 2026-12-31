@@ -4,12 +4,11 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
-- **Worker processes for models with more members, same results:** the planner's record of the model's incidence has a bound of its own (120,000) and
-  is no longer counted with the planner's code. On a plate with straight members of one axis edge 3,085 members fit, instead of 785;
-  then the limit for sending the model comes first.
-- **Changed limit, same results:** the planner's record of its own code and of the model's incidence may hold up to 120,000 objects, and as many
-  references between them, instead of 100,000 of each. When it needs more, a plan that was asked to use worker processes is made without them. Measured with a plate and straight
-  members of one axis edge: up to 785 members fit, before up to 45. Owner decision 333, 2026-12-30.
+- **Changed limits, same results:** the planner's record of its own code may hold up to 120,000 objects, and as many references between them,
+  instead of 100,000 of each (owner decision 333, 2026-12-30). The model's incidence, which is part of the record, has a bound of its own of
+  120,000 and is no longer counted with the code. When the record needs more, a plan that was asked to use worker processes is made without
+  them. Measured with a plate and straight members of one axis edge: 2,000 members fit, before up to 45. For still larger models the limit
+  of the model state walk (100,000) comes first.
 - **Faster, same results:** `plan_intersections(..., reuse=store)` now also remembers the pairs of neighbouring patches of one cylinder,
   cone or extruded wall. They were calculated again on every call, because their answer depends on whether the two faces are on one sheet;
   that is now part of the key. After a small edit of a pipe with 240 patches and 54 members the plan takes 2.4 s instead of 68 s. The first
