@@ -1335,8 +1335,6 @@ def _rolled(loop, cells, plates, surfaces, curves, size, square=True):
                 return ()
             arc, way = True, angle > 0
             lean = (goes(line, along) / first.radius / angle, 0.) if square else (0., 0.)
-            if not square and first.radius * abs(angle) < _STEEP * abs(rise):
-                return ()                           # neither along the axis nor clearly across it
         if math.hypot(*lean) > DIRECTION_TOLERANCE:
             return ()
         if sides and sides[-1][:2] == [arc, way]:

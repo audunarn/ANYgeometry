@@ -456,3 +456,15 @@ def test_the_control_points_do_not_say_which_way_an_end_goes(knot):
     places += [tuple(one + k / 5 * (two - one)) for k in range(1, 6)]; weights += [1.] * 5
     curve = NurbsCurve(5, tuple(knots), [tuple(map(float, place)) for place in places], tuple(weights))
     field = with_upper([(curve, (0., 4.), (last, 3.98))], 0., last, residual=1e-3); assert_no_strip(field)
+
+
+@pytest.mark.parametrize("more, one", [(9e-4, True), (1.1e-3, False)])
+def test_a_curve_may_be_steep_from_end_to_end_by_its_small_steep_part_alone(more, one):
+    """Review: a metre up with just enough lean, and then .9 mm almost straight up in the same curve; a place is 1 mm."""
+    def curve(stops, heights):
+        shell = Shell(); bent(shell, stops, heights); return next(iter(shell.model.edges.values())).curve, (stops[0], heights[0]), (stops[-1], heights[-1])
+    lean = 1 / 99.95 / R; stops, heights = [0., lean, lean + 2e-7 / R], [4., 5., 5. + more]; assert R * stops[-1] < .01 * (heights[-1] - heights[0])
+    field = with_upper([curve(stops, heights), curve([stops[-1], .07, .13], [heights[-1]] * 3)], 0., .13)
+    assert field.shape == (_STRIP if one else "curved")
+    if one:
+        assert field.arc_width == pytest.approx(.13 * R) and sorted(field.side_lengths) == pytest.approx([4., 5. + more])
