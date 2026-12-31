@@ -1055,6 +1055,74 @@ def test_the_openings_of_a_cut_can_come_in_another_order(names):
     assert [dict(model.faces[now(model, cut, key)[0]].metadata) for key in keys] == [{"plate_code": key} for key in keys]
 
 
+@pytest.mark.parametrize("names", [(), ("A",)])
+def test_an_opening_keeps_its_name_when_all_its_lines_are_drawn_anew(names):
+    from anygeometry import SketchEntity, SketchWire
+    model, *_rest, inside = authored(moved(INSIDE, 3))
+    sketch, cut = named_cut(model, inside, named_boxes([("A", 2, 2.25, 11)]), names)
+    right = FeatureOutputRef(cut.feature_id, "face/1", "face")
+    piece, = model.features.resolve(right, model)
+    model.set_face_metadata(piece.id, {"plate_code": "right"})
+    for step, x in enumerate((2.5, 3)):                             # what is known has to be there after an edit too
+        model = reload(model)
+        d = named_boxes([("A", x, x+.25, 11)])
+        lines = tuple(SketchEntity(f"new {step} {line.id}", "line", line.points) for line in d.entities)
+        d = SketchDefinition(d.points, version=2, entities=lines, wires=(SketchWire("A", tuple(line.id for line in lines), True),))
+        parameters, profile = named_inputs(sketch, d, names)
+        model.features.update(sketch.feature_id, parameters=d.to_parameters() | FLAT)
+        model.features.update(cut.feature_id, parameters=parameters, inputs=dict(cut.inputs) | {"profile": profile})
+        report = model.regenerate_features()
+        assert report.success, report.diagnostic
+        piece, = model.features.resolve(right, model)
+        assert dict(model.faces[piece.id].metadata) == {"plate_code": "right"}
+        assert area(model, piece.id) == pytest.approx((SIDE-x-.25)*SIDE-inside_area(), abs=1e-9)
+
+
+def inside_area():
+    return Polygon(INSIDE).area
+
+
+def test_the_plate_edge_has_no_old_division_left_when_the_plate_has_an_opening_inside_too():
+    model, shared, *_rest, inside = authored(moved(INSIDE, 3))
+    sketch, _cut = named_cut(model, inside, named_boxes([("A", 6, 8, 1)]), ("A",))
+    for x in (7, 6.5, 1):
+        model.features.update(sketch.feature_id, parameters=named_boxes([("A", x, x+2, 1)]).to_parameters() | FLAT)
+        assert model.regenerate_features().success
+        ends = [model.sample_edge(ref.id, [0., 1.])[:, 0].tolist() for ref in model.features.resolve(shared, model)]
+        assert sorted(ends) == [[0, x], [x, x+2], [x+2, 10]] and spans(model) == [(x, x+2)]
+
+
+@pytest.mark.parametrize("direct", [True, False])
+def test_the_edges_of_another_plate_on_a_line_of_the_sketch_stay_where_they_are(direct):
+    """The wall of the notch, drawn on past the plate, meets a notch in another plate with a beam on the edge part that is open."""
+    def deep(x):
+        d = named_boxes([("A", x, x+2, 1)])
+        return SketchDefinition(dict(d.points) | {"A0": (x, -10), "A1": (x+2, -10)}, version=2, entities=d.entities, wires=d.wires)
+    model, *_rest, inside = authored(moved(INSIDE, 3))
+    if direct:
+        other = model.add_plate(model.add_points([(2, -8, 0), (5, -8, 0), (5, -3, 0), (2, -3, 0)]))
+        apply_sketch_cut(model, other, [draw(model, rectangle(1, -7, 3, -6))])
+    else:
+        points = [model.features.append("geometry.point", parameters={"position": p}) for p in ((2, -8, 0), (5, -8, 0), (5, -3, 0), (2, -3, 0))]
+        ends = [FeatureOutputRef(point.feature_id, "point", "vertex") for point in points]
+        lines = [model.features.append("geometry.line", inputs={"start": (a,), "end": (b,)}) for a, b in zip(ends, ends[1:]+ends[:1])]
+        plate = model.features.append("geometry.face", inputs={
+            "edges": tuple(FeatureOutputRef(line.feature_id, "edge", "edge") for line in lines)})
+        second_cut(model, FeatureOutputRef(plate.feature_id, "face", "face"), ((1, -7), (3, -7), (3, -6), (1, -6)))
+    marked, = (ref for ref, tags in model.tags.items() if LOOSE in tags)
+    beam = model.add_member((marked.id,), name="beam")
+    sketch, _cut = named_cut(model, inside, deep(2), ("A",))
+    for x in (6, 2, 7):
+        model.features.update(sketch.feature_id, parameters=deep(x).to_parameters() | FLAT)
+        report = model.regenerate_features()
+        assert report.success, report.diagnostic
+        model = reload(model)
+        use, = model.members[beam].edge_use_ids
+        edge = model.member_edge_uses[use].edge_id
+        assert sorted(model.sample_edge(edge, [0., 1.])[:, 1]) == [-7, -6] and set(model.sample_edge(edge, [0., 1.])[:, 0]) == {2}
+        assert LOOSE in model.tags_for(EntityRef("edge", edge)) and spans(model) == sorted([(2, 2), (x, x+2)])
+
+
 def test_two_cuts_that_mark_the_same_edge_part_take_only_their_own_mark_away():
     """The deck and the web on one edge, both with a notch from x=2 to 4."""
     model, _shared, deck, web, sketch, cut = authored(rectangle_points(2, 4))

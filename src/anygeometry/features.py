@@ -1913,13 +1913,18 @@ class FeatureHistory:
                             return None
                 if crosses((record,), geometry):
                     # It divided the plate's edges as well: they are made again too.
-                    for reference in record.inputs["target"]:
-                        for references in self._records[positions[reference.feature_id]].inputs.values():
-                            for edge in references:
-                                if edge.kind == "edge":
-                                    if not isinstance(edge, FeatureOutputRef):
-                                        return None
-                                    earlier = min(earlier, positions[edge.feature_id])
+                    # The plate can have been through other cuts since.
+                    ways = list(record.inputs["target"])
+                    while ways:
+                        reference = ways.pop()
+                        if not isinstance(reference, FeatureOutputRef):
+                            return None
+                        source = self._records[positions[reference.feature_id]]
+                        earlier = min(earlier, positions[reference.feature_id])
+                        if reference.kind == "face":
+                            ways.extend(item for port, references in source.inputs.items() for item in references
+                                        if item.kind == "face" or item.kind == "edge" and
+                                        not (source.kind == "geometry.sketch.cut" and port == "profile"))
             if earlier == start:
                 return start, force_new
             start = earlier
@@ -1957,9 +1962,10 @@ class FeatureHistory:
         # model directly. Public atomic replay always makes its own clone.
         working = geometry if reuse_detached else geometry.clone(include_features=False)
         working.reserve_id_state(geometry.id_state())
-        from ._cut_lineage import take_marks_away
+        from ._cut_lineage import know_openings_again, take_marks_away
         take_marks_away(working, self._records[dirty_index:])
         replayed = deepcopy(self._records)
+        know_openings_again(replayed)
         by_id = {record.feature_id: record for record in replayed}
         previous_outputs = {
             (record.feature_id, key): geometry.resolve_ref(reference)
@@ -2430,6 +2436,8 @@ class FeatureHistory:
             working = from_dict(deepcopy(baseline))
         working.reserve_id_state(geometry.id_state())
         replayed = deepcopy(self._records)
+        from ._cut_lineage import know_openings_again
+        know_openings_again(replayed)
         def retain_prism_identity(record):
             # Retain IDs only after this feature's dependencies and inputs are
             # known to be active. Preloading blocked features would publish

@@ -25,6 +25,7 @@ Openings inside the plate never come here.
 from __future__ import annotations
 
 from dataclasses import dataclass, fields, replace
+from itertools import islice
 
 import numpy as np
 
@@ -59,7 +60,7 @@ def _known(record):
     ``lines``: for each piece, by its output key, the lines of the opening beside it and where on the line that begins.
     ``outlines``: the outline of each piece and of its holes; a line by its ends, an arc by its start, middle and end.
     ``openings``: the openings of the cut beside each piece, by their number in ``wires``, which has the name of each opening in
-    the sketch, if it is given, and of its lines.
+    the sketch, if it has one, and of its lines.
     ``edges``: the edges of the plate beside each piece, as places in the loops of the plate, which have their corners at ``plate``.
     ``renamed``: for each key that is not in use any more, the keys of the pieces that hold a part of what it named.
     """
@@ -87,10 +88,7 @@ def cut_as_before(geometry, face_id, wire_edges, record):
     """The outputs of the cut feature ``record``; its pieces keep the keys that they had before an edit."""
     from .sketch_cut import _cut_and_name
     names = [(ref.feature_id, ref.output_key) if hasattr(ref, "feature_id") else (None, ref.id) for ref in record.inputs["profile"]]
-    wires, given, start = [], record.parameters.get("wire_ids") or (), 0
-    for number, edges in enumerate(wire_edges):
-        wires.append((given[number] if len(given) == len(wire_edges) else None, names[start:start+len(edges)]))
-        start += len(edges)
+    wires = [(None, lines) for lines in _openings_of(record)]        # ``name_openings`` gives them their names
     lines, renamed, plate = _known(record)
     now = _openings_now(record.parameters.get(PIECES, {}).get("wires", ()), wires)
     plate = replace(plate, openings={key: {new for old in numbers for new in now[old]} for key, numbers in plate.openings.items()})
@@ -104,12 +102,46 @@ def cut_as_before(geometry, face_id, wire_edges, record):
 
 
 def _openings_now(olds, news):
-    """For each old opening the numbers of the new ones that it is: the one with its name, else those with a line of it."""
-    made = []
-    for name, lines in olds:
-        same = {i for i, (new, _lines) in enumerate(news) if name is not None and new == name}
-        made.append(same or {i for i, (_name, new) in enumerate(news) if {tuple(line) for line in lines} & set(new)})
-    return made
+    """For each old opening the numbers of the new ones that have a line of it."""
+    return [{i for i, (_name, new) in enumerate(news) if {tuple(line) for line in lines} & set(new)} for _name, lines in olds]
+
+
+def _openings_of(record):
+    """The names of the lines of each opening of a cut."""
+    names = iter([(ref.feature_id, ref.output_key) if hasattr(ref, "feature_id") else (None, ref.id) for ref in record.inputs["profile"]])
+    return [list(islice(names, int(size))) for size in record.parameters.get("wire_sizes", ())]
+
+
+def _names_in_sketch(record, features):
+    """For each opening of a cut its name in the sketch, with the sketch, or None."""
+    from .sketch_entities import sketch_wire_edge_keys, upgrade_sketch
+    from .sketch import SketchDefinition
+    known = {}
+    for sketch in {owner for lines in _openings_of(record) for owner, _key in lines if owner is not None}:
+        if features[sketch].kind == "geometry.sketch.plane":
+            definition = SketchDefinition.from_parameters(features[sketch].parameters)
+            for wire in upgrade_sketch(definition).wires:
+                if wire.closed:
+                    known[frozenset((sketch, key) for key in sketch_wire_edge_keys(definition, (wire.id,))[0])] = [sketch, wire.id]
+    return [known.get(frozenset(lines)) for lines in _openings_of(record)]
+
+
+def know_openings_again(records):
+    """Before a replay: an opening that has its name in the sketch still is the same one, whatever lines it is drawn with now."""
+    features = {record.feature_id: record for record in records}
+    for record in records:
+        if record.kind == CUT and record.parameters.get(PIECES, {}).get("wires"):
+            now = {tuple(name): lines for name, lines in zip(_names_in_sketch(record, features), _openings_of(record)) if name}
+            record.parameters[PIECES]["wires"] = [
+                [name, [list(line) for line in now.get(tuple(name or ()), lines)]] for name, lines in record.parameters[PIECES]["wires"]]
+
+
+def _name_openings(features):
+    """After a replay: what ``know_openings_again`` needs at the next one."""
+    for record in features.values():
+        if record.kind == CUT and record.outputs and record.parameters.get(PIECES, {}).get("wires"):
+            record.parameters[PIECES]["wires"] = [
+                [name, lines] for name, (_old, lines) in zip(_names_in_sketch(record, features), record.parameters[PIECES]["wires"])]
 
 
 def _mark_of(record, model):
@@ -117,18 +149,22 @@ def _mark_of(record, model):
     cut whose history is gone; then the cut remembers another one."""
     from ._opening_over_edge import LOOSE_EDGE_TAG
     used = {tag for tags in model.tags.values() for tag in tags}
-    mark, more = record.parameters.get(MARK) or f"{LOOSE_EDGE_TAG}:{record.feature_id}", 0
+    mark, more = _own_mark(record), 0
     while mark in used:
         more += 1
         record.parameters[MARK] = mark = f"{LOOSE_EDGE_TAG}:{record.feature_id}.{more}"
     return mark
 
 
+def _own_mark(record):
+    from ._opening_over_edge import LOOSE_EDGE_TAG
+    return record.parameters.get(MARK) or f"{LOOSE_EDGE_TAG}:{record.feature_id}"
+
+
 def take_marks_away(model, records):
     """Before these cuts are made again: an edge part is in an opening as long as the mark of another cut says so."""
     from ._opening_over_edge import LOOSE_EDGE_TAG
-    marks = {record.parameters.get(MARK) or f"{LOOSE_EDGE_TAG}:{record.feature_id}" for record in records
-             if record.kind == CUT and record.outputs}
+    marks = {_own_mark(record) for record in records if record.kind == CUT and record.outputs}
     for ref, tags in list(model.tags.items()):
         if own := marks.intersection(tags):
             others = any(tag.startswith(LOOSE_EDGE_TAG+":") for tag in tags-own)
@@ -150,10 +186,10 @@ def _drawn_lines(record, model, features):
 
 def _notch_edges(record, model, features):
     """``{name: edges}``: the edges of the plate on each line of the outline, and those that a later opening took the plate from."""
-    from ._opening_over_edge import LOOSE_EDGE_TAG
     around = {use.edge for ref in record.outputs.values() for item in model.resolve_ref(ref) if item.id in model.faces
               for loop in (model.faces[item.id].loop, *model.faces[item.id].holes) for use in loop}
-    around |= {ref.id for ref, tags in model.tags.items() if LOOSE_EDGE_TAG in tags and ref.id in model.edges}
+    marks = {_own_mark(cut) for cut in _cuts_on_the_plate(record, model, features)}
+    around |= {ref.id for ref, tags in model.tags.items() if marks & set(tags) and ref.id in model.edges}
     middles = {edge: freeze_edge(model, edge).evaluate(.5) for edge in sorted(around)}
     made = {}
     for name, line in _drawn_lines(record, model, features).items():
@@ -162,6 +198,22 @@ def _notch_edges(record, model, features):
               if (at := point_parameters(curve, middle, tolerance=4*model.tolerance.length))]
         made[name] = [EntityRef("edge", edge) for _at, edge in sorted(on)]
     return made
+
+
+def _cuts_on_the_plate(record, model, features):
+    """This cut and the later ones that cut what it has left, or what another feature has made of that."""
+    def faces(refs):
+        return {item for ref in refs if ref.kind == "face" for item in model.resolve_ref(ref)}
+    chain, left = {record.feature_id: record}, faces(record.outputs.values())
+    for other in features.values():
+        if other.feature_id in chain:
+            continue
+        inputs = [ref for refs in other.inputs.values() for ref in refs]
+        if (any(getattr(ref, "feature_id", None) in chain for ref in inputs)
+                or left & faces(ref for ref in inputs if not hasattr(ref, "feature_id"))):
+            chain[other.feature_id] = other
+            left |= faces(other.outputs.values())
+    return [cut for cut in chain.values() if cut.kind == CUT]
 
 
 def outline_part(curve):
@@ -405,6 +457,7 @@ def cut_lineage(records, replayed, geometry, working, baseline=()):
     ``divided`` holds the old and the new parts, in order, of each plate edge that a cut divides.
     ``baseline`` holds the references that a full replay started from; an incremental replay has none.
     """
+    _name_openings(replayed)
     history, new_history = geometry.replacement_history(), working.replacement_history()
     superseded = {ref for ref in baseline if ref in history and (
         ref not in new_history and working.resolve_ref(ref) == (ref,) or ref in new_history and new_history[ref] != history[ref])}
@@ -544,8 +597,19 @@ def move_owners(geometry, working, leads, divided):
         if not members:
             continue
         snapshots = _capture_member_ranges(working, members, lambda: None)
+        tolerance = working.tolerance.length
+        unchanged = len(olds) == len(news) and all(
+            np.abs(geometry.sample_edge(old.id, [0., .5, 1.])-working.sample_edge(new.id, [0., .5, 1.])).max() <= tolerance
+            for old, new in zip(olds, news))
         for identifier in members:
-            _divide_member(working, working.members[identifier], old_ids, [ref.id for ref in news])
+            member = working.members[identifier]
+            if unchanged:                                           # also a member on some of the parts only
+                for old, new in zip(old_ids, news):
+                    if any(working.member_edge_uses[use].edge_id == old for use in member.edge_use_ids):
+                        _divide_member(working, member, [old], [new.id])
+                        member = working.members[identifier]
+            else:
+                _divide_member(working, member, old_ids, [ref.id for ref in news])
         _remap_member_ranges(working, snapshots, {}, working.tolerance.length, lambda: None)
     children = []
     for old in sorted((ref for ref in leads if ref.kind == "face"), key=lambda ref: ref.id):
