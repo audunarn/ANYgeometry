@@ -4,6 +4,12 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Decided now (was "not decided"):** the strict audit of faces trimmed by the common curve of two NURBS surfaces, such as half a bow split by half a deck. The
+  audit could not bound the curve, so such a model never audited clean. It now does when the faces share the whole curve as a declared joint, also after save and
+  reload. The meaning of "clean" is unchanged, and pairs that were clean stay clean with the same work counts. **Still refused:** plates beside such faces; a curve that
+  crosses a crease of a surface, as a curved bulkhead at the knuckle of a bow; curves that are stored without boxes (height fields, some flat pairs, closed curves);
+  surfaces that cross at less than about 7 degrees, or up to about 30 where the curve ends slantwise at the side of a surface; a second crossing beside the
+  trims. **Time:** half a bow and half a deck take about 4.5 s on one processor.
 - **Decided now (was "not decided"):** the strict audit of flat plates cut against one NURBS shell. It had no rule for two pieces of one shell, two pieces of one
   plate, or an edge and a face on one plane or one NURBS surface, so such a model never audited clean. It now does when every joint is declared, also after save and
   reload. The meaning of "clean" is unchanged: two faces may come within the tolerance only within 8 tolerances of a vertex or edge they share. Pairs that were clean

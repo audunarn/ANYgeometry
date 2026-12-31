@@ -6,6 +6,7 @@ known by hand. Distances of random surfaces are sampled here with own formulas, 
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from fractions import Fraction as Q
 from functools import cache
 import json
@@ -216,6 +217,41 @@ def test_a_deck_moved_by_a_millionth_is_not_clean():
 def test_a_joint_that_is_not_declared_is_not_clean():
     model, _made, _joint = sheet_and_wall(declared=False)
     assert refused(model)
+
+
+def test_a_face_left_out_of_a_declared_joint_is_not_clean():
+    model, _made, joint = sheet_and_wall(faces='abc')
+    assert strict_audit(model).clean
+    on = Shared(WALL, model)
+    p, q = ends(WALL, parabola())
+    run = joint, model.edges[joint].start == on.vertex(p)
+    model.add_sheet((on.face([run, *on.chain(q, (1., 1.), (0., 1.), p)]),))
+    assert refused(model)
+
+
+@pytest.mark.parametrize('shares', [2, 1])
+def test_a_curve_of_two_edges_must_be_shared_whole(shares):
+    """The parabola in two edges, up to x = 1/2 and from there. The wall has both, or the first and its own copy of the second."""
+    whole = parabola()
+    halves = [replace(whole, domain=part) for part in ((0., .5), (.5, 1.))]
+    model, faces, first = GeometryModel(), [], None
+    for surface in SHEET, WALL:
+        on = Shared(surface, model)
+        own = whole.for_support(surface)
+        p, m, q = (tuple(map(float, point)) for point in own.chart([0., .5, 1.]))
+        runs = []
+        for k, (part, a, b) in enumerate(zip(halves, (p, m), (m, q))):
+            if first is None or k >= shares:
+                runs.append((model.add_curve(on.vertex(a), on.vertex(b), part.for_support(surface)), True))
+            else:
+                runs.append((first[k][0], True))
+        first = first or runs
+        low, high = ((0., 0.), (1., 0.)) if p[0] < q[0] else ((1., 0.), (0., 0.))
+        faces.append(on.face([*runs, *on.chain(q, high, low, p)]))
+        model.add_sheet((faces[-1],))
+    declare(model)
+    assert (shell_faces(model, *faces, TOL, Work()) is True) is (shares == 2)
+    assert refused(model) is (shares == 1)
 
 
 @pytest.mark.parametrize('faces', ['bd', 'bc', 'ad'])
