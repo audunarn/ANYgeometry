@@ -503,7 +503,8 @@ def test_a_class_of_the_callers_own_is_not_compared(today):
         assert new == old
 
 
-def test_the_model_number_of_a_handle_is_read_as_often_as_before(today):
+@pytest.mark.parametrize("which", ["class", "integer"])
+def test_the_model_number_of_a_handle_is_read_as_often_as_before(today, which):
     """Review 3: a copy of a handle reads its model number once more, which can be an object of the caller's own class."""
     from uuid import UUID
 
@@ -514,8 +515,15 @@ def test_the_model_number_of_a_handle_is_read_as_often_as_before(today):
         def __getattribute__(self, key):
             reads[0] += key == "int"
             return super().__getattribute__(key)
+    class Whole(int):
+        __hash__ = int.__hash__
+
+        def __eq__(self, other):
+            reads[0] += type(other) is int and other == 0
+            return super().__eq__(other)
     model = build(*ALONE)
-    handle = EntityHandle(Number(str(model.model_id)), "face", 1)
+    number = {"class": lambda: Number(str(model.model_id)), "integer": lambda: UUID(int=Whole(model.model_id.int))}[which]()
+    handle = EntityHandle(number, "face", 1)
 
     def count():
         reads[0] = 0
@@ -759,9 +767,12 @@ def test_what_a_plan_shows_of_its_cuts_decides_nothing():
     with pytest.raises(GeometryError, match="was copied, changed"):
         apply_intersections(model, plan, policy=POLICY)
     object.__setattr__(shown, "plate", 2)
-    object.__setattr__(shown.curve, "domain", (0., 1. - 1e-10))
-    with pytest.raises(GeometryError, match="was copied, changed"):
-        apply_intersections(model, plan, policy=POLICY)
+    for name, other in (("domain", (0., 1. - 1e-10)), ("surface", paraboloid(2.25)[0])):
+        own = getattr(shown.curve, name)
+        object.__setattr__(shown.curve, name, other)
+        with pytest.raises(GeometryError, match="was copied, changed"):
+            apply_intersections(model, plan, policy=POLICY)
+        object.__setattr__(shown.curve, name, own)
     assert to_dict(model) == before
 
 

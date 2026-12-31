@@ -348,6 +348,53 @@ def test_a_point_on_a_deck_with_coordinates_of_its_own_is_carried():
         assert np.linalg.norm(np.subtract(spot, model.vertex_position(item.source_id))) < 1e-9
 
 
+@pytest.mark.parametrize("target", ["sheet", "face"])
+def test_a_foot_just_beside_a_bulkhead_stays_on_its_side(target):
+    """Review 4: 5 nm to the right of the bulkhead, with a joint that is good to 1 nm; it went to the left piece."""
+    from anygeometry import apply_imprint, plan_imprint
+    model = GeometryModel()
+    dome(model)
+    floor = deck(model)
+    sheet = model.add_sheet((floor,))
+    plate(model, *upright(-.5, -2., 6., -1., 3.))
+    foot = (-.499999995, 2., .6)
+    pillar = beam(model, foot, (*foot[:2], .9))
+    only = ConnectionIntent.CONTACT_ONLY
+    apply_imprint(model, plan_imprint(model, ("member", pillar), (target, sheet if target == "sheet" else floor), policy=only), policy=only)
+    old, = [item for item in model.attachments.values() if item.member_id == pillar]
+    junctions = {item.id: item.attachment_ids for item in model.junctions.values()}
+    cut(model, [model.handle("face", face) for face in sorted(model.faces)])
+    new, = [item for item in model.attachments.values() if item.member_id == pillar]
+    assert new.id == old.id and all(model.junctions[item].attachment_ids == ids for item, ids in junctions.items())
+    face, = new.metadata["face_sequence"]
+    assert new.target_id == (sheet if target == "sheet" else face)
+    assert np.linalg.norm(np.subtract(model.face_point(face, *(part.start for part in new.target_parameters)), foot)) < 1e-14
+    assert max(model.vertex_position(model.oriented_start_vertex(use))[0] for use in model.faces[face].loop) == 5.
+
+
+def test_the_piece_inside_the_ring_keeps_the_coordinates_of_the_deck():
+    """Review 4: it lost them, and with them the only ones that cover it here."""
+    model = GeometryModel()
+    dome(model)
+    points = model.add_points(flat(.6))
+    floor = model.add_face([model.add_line(points[i], points[(i + 1) % 4]) for i in range(4)],
+                           surface=Plane((0., 0., .6), (1., 0., 0.), (0., 1., 0.)))
+    chart = Plane((-1., -1., .6), (6., 0., 0.), (0., 6., 0.))
+    model.set_face_parameterization(floor, chart)
+    far_beam(model)
+    middle = ParameterRange(.5, .5)
+    model.ensure_attachment(
+        None, AttachmentKind.VERTEX_ON_FACE, AttachmentTargetKind.FACE, floor, ParameterRange(0., 0.), (middle, middle),
+        source_kind="vertex", source_id=model.add_point(2., 2., .6), connection_intent=ConnectionIntent.CONNECT,
+        evidence=AttachmentEvidence.EXACT, max_residual=0., tolerance_used=1e-8)
+    cut(model)
+    children = [item.id for item in model.resolve_ref(EntityRef("face", floor))]
+    assert len(children) == 2 and all(model.face_point(face, u, v) == pytest.approx(chart.evaluate(u, v), abs=1e-15)
+                                      for face in children for u, v in ((.5, .5), (.75, .25)))
+    item, = [item for item in model.attachments.values() if item.target_kind is AttachmentTargetKind.FACE]
+    assert item.target_parameters == (middle, middle) and is_ring(model, model.faces[item.target_id].loop)
+
+
 def test_an_even_dome_turned_about_two_axes_stays_refused_and_quickly():
     """Main refuses it alone too, after a long search; the design accepts that. It is said while planning, not after the work."""
     model = GeometryModel()

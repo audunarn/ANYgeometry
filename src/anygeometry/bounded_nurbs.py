@@ -80,7 +80,8 @@ def call_note(model, operands, handles, policy, mode, seam):
     if not all(type(value) is EntityHandle or type(value) is EntityRef or type(value) is int or (
             type(value) is tuple and len(value) == 2 and type(value[0]) is str and type(value[1]) is int) for value in operands):
         return None
-    if any(type(handle.kind) is not str or type(handle.id) is not int or type(handle.model_id) is not UUID for handle in handles) or any(
+    if any(type(handle.kind) is not str or type(handle.id) is not int or type(handle.model_id) is not UUID
+                                                 or type(handle.model_id.int) is not int for handle in handles) or any(
             handle.kind not in ('face', 'sheet', 'member') for handle in handles):
         return None
     faces = {handle.id for handle in handles if handle.kind == 'face'}

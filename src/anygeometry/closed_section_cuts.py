@@ -817,7 +817,7 @@ def _signed(plan):
     if type(plan) is not RingPlan or type(plan.closed_cuts) is not tuple or any(type(cut) is not ClosedCut for cut in plan.closed_cuts):
         return None
     return _signature(plan), [(cut.plate, cut.shell, id(cut.curve), id(cut.parameters)) + (
-        (cut.curve.plane_record, cut.curve.path, cut.curve.domain) if type(cut.curve) is PlaneNurbsCurve else ()) for cut in plan.closed_cuts]
+        (cut.curve.plane_record, id(cut.curve.surface), cut.curve.path, cut.curve.domain) if type(cut.curve) is PlaneNurbsCurve else ()) for cut in plan.closed_cuts]
 
 
 def _issue(model, plan, cuts):
@@ -1002,7 +1002,7 @@ class _Application:
             for k, curve in enumerate(ring.pieces):
                 self.edges[ring.key, k] = model.add_curve(vertices[k], vertices[(k + 1) % len(vertices)], curve)
         for plate in sorted({ring.plate for ring in self.cuts.rings}):
-            self.points[plate] = [(item.id, point) for item, point in _on_sheet(model, plate)]
+            self.points[plate] = [(item.id, point, item.tolerance_used) for item, point in _on_sheet(model, plate)]
         for shell in {ring.shell for ring in self.cuts.rings}:
             for path in self.arrangements[shell].paths:
                 if path.source_edge is not None:
@@ -1042,25 +1042,26 @@ class _Application:
     def record(self, model, face_id, loops, children, check):
         """The pieces of a face are stored. The points of its sheet that were on it go to the piece that holds them."""
         self.made[face_id] = tuple(loops), tuple(children)
-        for identifier, point in self.points.get(face_id, ()):
+        for identifier, point, tolerance in self.points.get(face_id, ()):
             if point is None:
                 raise GeometryError(f"an attachment to the sheet of face:{face_id} is not carried by a closed cut")
-            child, uv = self.locate(model, face_id, children, point, check)[0]
+            child, uv = self.locate(model, face_id, children, point, tolerance, check)[0]
             item = model.attachments[identifier]
             model._put_structural("attachment", replace(
                 item, target_parameters=tuple(ParameterRange(value, value) for value in uv),
                 metadata={**item.metadata, "face_sequence": [child]}))
 
-    def locate(self, model, face_id, children, point, check):
+    def locate(self, model, face_id, children, point, tolerance, check):
         """The pieces of a cut plate that hold a stored point, as ``(face, its coordinates)``: by the same proofs as for a ring
-        the one piece it lies in, or every piece with an edge through the point, as main has it. Refused when not decided."""
+        the one piece it lies in, or every piece with an edge through the point, as main has it. Refused when not decided.
+        ``tolerance``: that of the stored joint. A point farther than that from an edge is on one side of it."""
         if type(model.faces[children[0]].surface) is not Plane:
             raise GeometryError("a point on a curved face with a closed cut is not carried")
         point = tuple(map(float, point))
         frame = self.cuts._frames[face_id]                  # the rings are in the frame of the whole plate; a piece can have another
         at = frame.uv(point)
         rings = [ring for ring in self.cuts.rings if ring.plate == face_id]
-        limit = min(ring.limit for ring in rings)
+        near = max(min(tolerance, *(ring.limit for ring in rings)), 32 * _EPS * (1. + max(map(abs, point))))
         inside, beside, sure = [], [], True
         for child in children:
             check()
@@ -1073,7 +1074,7 @@ class _Application:
                 else:
                     ends = [[model.vertex_position(v) for v in (model.oriented_start_vertex(use), model.oriented_end_vertex(use))]
                             for use in loop]
-                    if any(_distance(point, *pair) <= limit for pair in ends):
+                    if any(_distance(point, *pair) <= near for pair in ends):
                         touched = True
                         continue
                     turns = _turns([_line_item(*map(frame.uv, pair)) for pair in ends], (at, at), check)
@@ -1084,7 +1085,7 @@ class _Application:
         found = []
         for child in inside or beside:
             uv = model.face_local_uv(child, point)
-            if np.linalg.norm(np.asarray(model.face_point(child, *uv)) - point) <= limit:
+            if np.linalg.norm(np.asarray(model.face_point(child, *uv)) - point) <= near:
                 found.append((child, uv))
         if not sure or not found or len(found) != len(inside or beside) or len(inside) > 1 or inside and beside:
             raise GeometryError(f"the piece of face:{face_id} that holds an attachment is not certified")
