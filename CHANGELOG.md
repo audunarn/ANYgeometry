@@ -17,12 +17,27 @@ All notable user-visible changes to ANYgeometry are documented here.
   now names the vertex and the angle in its `details`); plates that lie diagonally across the shell and meet it at less than about 30 degrees; an edge that ends in the
   middle of a straight side of a face in its plane; gaps and pieces only 10 to 100 tolerances wide. **Time:** 6 frames take about 10 s on a small shell, 11 s on
   a ship's side and 28 s on a bow, on one processor.
+- **Fixed (wrong answer, missed joint):** short joints along an arc. A plate that dips a little past the end of a cylinder or cone wall, or whose
+  side pokes a little through it, touches it along a short arc, and a member or a seam can end close to another cut. `apply_intersections` could
+  leave wall and plate without a common edge there, or the wall loose from its neighbour on the rim, without a message (seen from 0.1 to 142 mm on
+  walls of about a metre). Three causes: the end of a short arc was found twice, as the end and as a station beside it, and was taken for a
+  crossing; a short circular joint was compared through the circle of three rounded points, which is another circle, and was stored twice; the same
+  for a short piece of a divided rim. **Changed result:** these contacts are joined, also many that were refused with `arrangement contains an
+  unresolved bridge`. A new joint so short that three points do not give its circle is stored as an `EllipticArc` instead of an `Arc`. The same for a plate that
+  passes inside the rim of a hole closer than the tolerance: between the two points where its joint meets the rim it now uses the edge of the
+  rim (it had an edge of its own there, 3 to 90 micrometres long). **Refused:**
+  a contact that would still be left out of a face, which was returned undivided or with a hole beside the joint: `arrangement contains an
+  unresolved bridge`, `a cell beside a joint is too small for the tolerances of this face` (joints of a millimetre on a face of kilometres, or in
+  a model in millimetres on a face of metres) or `a joint did not become one edge of both of its faces`
+  (also where a joint stops and goes on, and its two faces hold different edges on the place between).
 - **Fixed (error):** a flat plate against a cylinder, where the distance to the curve could not be bounded next to a fold, ended in a
   `TypeError` (`multiple values for argument 'reason'`). It is now the refusal that was meant, `unproved_evaluation`, with
   `cause: fold_distance_unproved` in its details.
-- **Changed limit, same results:** the planner's record of its own code and of the model's incidence may hold up to 120,000 objects, and as many
-  references between them, instead of 100,000 of each. When it needs more, a plan that was asked to use worker processes is made without them. Measured with a plate and straight
-  members of one axis edge: up to 785 members fit, before up to 45. Owner decision 333, 2026-12-30.
+- **Changed limits, same results:** the planner's record of its own code may hold up to 120,000 objects, and as many references between them,
+  instead of 100,000 of each (owner decision 333, 2026-12-30). The model's incidence, which is part of the record, has a bound of its own of
+  120,000 and is no longer counted with the code (owner decision 336, 2026-12-31). When the record needs more, a plan that was asked to use worker processes is made without
+  them. Measured with a plate and straight members of one axis edge: 2,000 members fit, before up to 45. For still larger models the limit
+  of the model state walk (100,000) comes first.
 - **Changed, same names and results:** `import anygeometry` loads 126 submodules instead of 174. The other 48 are loaded on the first use of one of
   their names: `anygeometry.NAME`, `from anygeometry import NAME` and `anygeometry.MODULE` work as before and give the same objects. They are the
   prepared and authored data queries, sketches, editing, overlaps and similar, which the planner's own processes never need. A planning process takes a
