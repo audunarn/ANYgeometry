@@ -17,6 +17,8 @@ result, and whether it refuses, depends on
 All of that is held or asked again here. Objects are compared by ``id``: those the reading returns are alive as long
 as its first result is, so their ``id`` cannot belong to another object. Any other object matters only by not being a
 function of its module, which is asked again. So nothing is kept alive that the reading does not keep itself.
+Python lets no dictionary, tuple, string, list, function or descriptor become an object of another type, so their
+types are asked for once; those of modules, classes and members are asked for again.
 
 It is meant for the ordinary state of the package. In any other, the answer is always False. No code of a caller can
 run here: names are used only when all of a namespace are exact strings, types and identities are read natively, and

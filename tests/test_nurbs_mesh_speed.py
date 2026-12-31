@@ -539,6 +539,16 @@ def test_a_member_whose_type_compares_with_its_own_code():
     assert answers[0] == PASSED and answers[1][0] is AttributeError
 
 
+@pytest.mark.parametrize('value', ({}, (1, 2), 'ab', [1], property(), staticmethod(len), classmethod(len), _nothing, _nothing.__code__),
+                         ids=lambda value: type(value).__name__)
+def test_python_lets_no_builtin_object_change_its_type(value):
+    """The look asks for the types of such objects once. If a later Python allows this, it must ask again."""
+    kind = type(value)
+    other = type('Other', (kind,), {'__slots__': ()}) if kind in (dict, tuple, str, list, property, staticmethod, classmethod) else ModuleType
+    with pytest.raises(TypeError):
+        value.__class__ = other
+
+
 def test_a_member_that_changes_its_own_type():
     """An object of a class can become one of another class in place."""
     from anygeometry import nurbs_section_faces
