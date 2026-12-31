@@ -5537,7 +5537,7 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
                 else:
                     outer,support,parameterization,corners=_child_support(model,child_definition,outer,holes,tolerance)
                     if _rings is not None and _rings.has(face.id) and support is face.surface:
-                        parameterization=face.parameterization      # as for a piece with holes: the coordinates stay
+                        parameterization=_rings.coordinates(face)
                 if corners is not None and len(corners)!=4:
                     corners=None
                 child = model.add_face_from_loop(outer, corners, surface=support)

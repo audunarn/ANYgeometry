@@ -58,7 +58,7 @@ from .plane_nurbs import charge_box, charge_split
 from .section_audit import _charging
 from .structural import ParameterRange
 from .support_curves import PlaneNurbsCurve
-from .surfaces import Plane
+from .surfaces import CoonsSurface, Plane
 
 #: Pairs of boxes looked at for one question of two curves; then the question counts as not decided.
 PAIR_LIMIT = 200_000
@@ -483,9 +483,14 @@ class Ring:
         It is asked here, in up to five, so that a cut for which it fails is refused before the work and not after."""
         from .plane_section_plate import loop_area
         count, ends = len(self.pieces), [piece.evaluate(0.) for piece in self.pieces]
-        loop_area(SimpleNamespace(
-            edges={k: SimpleNamespace(curve=piece, start=k, end=(k + 1) % count) for k, piece in enumerate(self.pieces)},
-            vertex_position=ends.__getitem__), [OrientedEdge(k, True) for k in range(count)], frame, check, levels=5)
+        try:
+            loop_area(SimpleNamespace(
+                edges={k: SimpleNamespace(curve=piece, start=k, end=(k + 1) % count) for k, piece in enumerate(self.pieces)},
+                vertex_position=ends.__getitem__), [OrientedEdge(k, True) for k in range(count)], frame, check, levels=5)
+        except GeometryError as error:
+            if str(error) != "bounded plate curved cycle orientation is not certified":
+                raise
+            raise _Definite("the area inside a closed cut is not certified, which every stored piece needs") from None
 
     def _require_height(self, frame, limit, check):
         """The part of the surface inside the ring leaves the plate's plane by more than the limit somewhere."""
@@ -1018,6 +1023,13 @@ class _Application:
     def has(self, face_id):
         return face_id in self.arrangements
 
+    @staticmethod
+    def coordinates(face):
+        """The coordinates that a piece of a plate with the plate's own plane takes over. Those that are read from the four
+        sides of the face itself end with it: the piece then has those of the plane."""
+        own = face.parameterization
+        return None if isinstance(own, CoonsSurface) and not own.has_boundaries else own
+
     def is_shell(self, face_id):
         return any(ring.shell == face_id for ring in self.cuts.rings)
 
@@ -1054,14 +1066,15 @@ class _Application:
     def locate(self, model, face_id, children, point, tolerance, check):
         """The pieces of a cut plate that hold a stored point, as ``(face, its coordinates)``: by the same proofs as for a ring
         the one piece it lies in, or every piece with an edge through the point, as main has it. Refused when not decided.
-        ``tolerance``: that of the stored joint. A point farther than that from an edge is on one side of it."""
+        A point is on an edge only when rounding cannot tell them apart; the tolerance of the joint moves it nowhere. Where the
+        coordinates are so large that rounding alone is more than that ``tolerance``, it is refused."""
         if type(model.faces[children[0]].surface) is not Plane:
             raise GeometryError("a point on a curved face with a closed cut is not carried")
         point = tuple(map(float, point))
         frame = self.cuts._frames[face_id]                  # the rings are in the frame of the whole plate; a piece can have another
         at = frame.uv(point)
         rings = [ring for ring in self.cuts.rings if ring.plate == face_id]
-        near = max(min(tolerance, *(ring.limit for ring in rings)), 32 * _EPS * (1. + max(map(abs, point))))
+        near = 8 * _EPS * (1. + max(map(abs, point)))
         inside, beside, sure = [], [], True
         for child in children:
             check()
@@ -1087,7 +1100,7 @@ class _Application:
             uv = model.face_local_uv(child, point)
             if np.linalg.norm(np.asarray(model.face_point(child, *uv)) - point) <= near:
                 found.append((child, uv))
-        if not sure or not found or len(found) != len(inside or beside) or len(inside) > 1 or inside and beside:
+        if not sure or 0. < tolerance < near or not found or len(found) != len(inside or beside) or len(inside) > 1 or inside and beside:
             raise GeometryError(f"the piece of face:{face_id} that holds an attachment is not certified")
         return found
 
