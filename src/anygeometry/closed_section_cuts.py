@@ -862,6 +862,20 @@ class RingCuts:
             loops.append(ends)
         return _plate_boundary(self._frames[face_id], loops)
 
+    def _oriented(self, face_id, paths, cell):
+        """A piece of a plate with every opening the other way round than its outline, and its boundary. A flat plate may have
+        been drawn with both the same way round; the check of a plate with a curved edge does not take that."""
+        boundary = self._cell_boundary(face_id, paths, cell)
+        areas = [sum(a[0] * b[1] - a[1] * b[0] for a, b in (item.line for item in loop)) for loop in boundary.loops]
+        if not all(areas):
+            raise RingRefused("the direction of an outline beside a closed cut is not certified")
+        holes = tuple(hole if (area > 0) != (areas[0] > 0) else tuple((index, not forward) for index, forward in reversed(hole))
+                      for hole, area in zip(cell.holes, areas[1:]))
+        if holes == cell.holes:
+            return cell, boundary
+        cell = replace(cell, holes=holes)
+        return cell, self._cell_boundary(face_id, paths, cell)
+
     def _with_rings(self, model, arrangement, check):
         face_id = arrangement.face_id
         side = PLATE if type(arrangement.support) is Plane else SHELL
@@ -872,7 +886,7 @@ class RingCuts:
             if side == SHELL:
                 cells.append((cell, _shell_boundary(model, model.faces[face_id], arrangement.support)))
             else:
-                cells.append((cell, self._cell_boundary(face_id, arrangement.paths, cell)))
+                cells.append(self._oriented(face_id, arrangement.paths, cell))
         for ring in mine:
             # A corner of a piece becomes a stored vertex, up to the tolerance of the face away, or a vertex merged with it.
             limit = ring.limit + 4 * arrangement.world_tolerance if side == PLATE else ring.limit

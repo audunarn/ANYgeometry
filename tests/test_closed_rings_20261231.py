@@ -3,12 +3,13 @@
 Until 2026-12-31 only the two faces alone were cut; with anything else in the call the planner refused. The tables were
 written by hand, before the code: every piece with its corners in order, its openings and the face it comes from."""
 import math
+from dataclasses import replace
 
 import numpy as np
 import pytest
 
-from anygeometry import (AttachmentEvidence, AttachmentKind, AttachmentTargetKind, ConnectionIntent, GeometryModel, ParameterRange,
-                         plan_intersections)
+from anygeometry import (AttachmentEvidence, AttachmentKind, AttachmentTargetKind, ConnectionIntent, GeometryModel, OrientedEdge,
+                         ParameterRange, plan_intersections)
 from anygeometry.entities import EntityRef
 from anygeometry.errors import GeometryError
 from anygeometry.joint_edges import query_joint_edge
@@ -164,8 +165,10 @@ def test_the_order_of_the_operands_does_not_matter(order):
     assert to_dict(first) == to_dict(second)
 
 
+@pytest.mark.parametrize("turned", [False, True])
 @pytest.mark.parametrize("where", ["deck beside", "deck inside", "dome beside", "dome inside"])
-def test_openings_go_to_the_piece_that_holds_them(where):
+def test_openings_go_to_the_piece_that_holds_them(where, turned):
+    """``turned``: the opening is drawn the same way round as the outline, which is allowed."""
     model = GeometryModel()
     support = shell()
     faces = dict(dome=patch(model, support), deck=deck(model))
@@ -179,7 +182,14 @@ def test_openings_go_to_the_piece_that_holds_them(where):
         chart = (low, low), (high, low), (high, high), (low, high)
         with_hole(model, faces["dome"], loop(model, support, chart))
         hole = tuple(tuple(round(float(x), 6) for x in support.evaluate(*point)) for point in chart)
-    hole = (hole[0], *hole[:0:-1])
+    if turned:
+        stored = model.faces[faces[face]]
+        with model.transaction():
+            model._put_entity("face", replace(stored, holes=tuple(
+                tuple(OrientedEdge(use.edge, not use.forward) for use in reversed(loop_)) for loop_ in stored.holes)))
+        assert model.validate_topology() == ()
+    # a piece of the deck has its opening the other way round than its outline; the dome's pieces keep what was drawn
+    hole = (hole[0], *hole[:0:-1]) if face == "deck" or not turned else hole
     expected = [*DOME, *DECK]
     number = dict(dome=0, deck=2)[face] + (place == "inside")
     name, outer, holes = expected[number]
