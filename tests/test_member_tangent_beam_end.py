@@ -292,3 +292,17 @@ def test_a_context_closed_during_the_float_finder_does_not_start_the_replacement
 
     with pytest.raises(R4MemberSupportRefusal):
         _support_roots(line, support, TOLERANCE, check)
+
+
+@pytest.mark.parametrize("origin, low", [
+    (7 * 2.0 ** -60, 1e-9 + 7 * 2.0 ** -51),  # the exact contact is 7 * 2^-50 inside the start, rounded onto it
+    (-2.0 ** -110, 0.0),  # the exact contact is 2^-100 before the start, its enclosure ends on it
+])
+def test_no_contact_is_added_at_an_end_it_is_not_exactly_at(origin, low):
+    k = 1 + 5 * 2.0 ** -50
+    support = Cylinder(origin=(origin, 0.0, 0.0), axis=(0.0, 0.0, 1.0), radial_direction=(1.0, 0.0, 0.0),
+                       radius=5 * k, height=4.0)
+    line = LinePath((3 * k, 4 * k, low), (3 * k + 2.0 ** -10, 4 * k, 1.0))
+    with pytest.raises(R4MemberSupportRefusal):
+        _support_roots(line, support, TOLERANCE, lambda: None)
+

@@ -1332,7 +1332,7 @@ def _same_contacts(curve, support, tolerance, published, check):
     lower, upper = _band(support, tolerance)
     radial = tuple(_radial_point(point, origin, axis, norm) for point in (curve.start, curve.end))
     coefficients = _power_coefficients(radial, radius)
-    stations, on_member = set(), set()
+    stations, on_member, exact_ones = set(), set(), set()
     for root in _polynomial_roots(coefficients, check):
         if root.hi < -END_WINDOW or root.lo > 1+END_WINDOW:
             continue
@@ -1343,8 +1343,11 @@ def _same_contacts(curve, support, tolerance, published, check):
         else:
             station = float((root.lo+root.hi)/2)
         stations.add(station)
-        if not (root.hi < 0 or root.lo > 1):
-            on_member.add(station)  # a contact past an end is no point of the member
+        if 0 <= root.lo and root.hi <= 1:  # fail closed: a contact past an end is no point of the member
+            on_member.add(station)
+            # a contact rounded onto an end it is not exactly at is not added unless the finder had it
+            if station not in (0.0, 1.0) or root.lo == root.hi == station:
+                exact_ones.add(station)
 
     def within(first, last):
         # a quadratic is in the band over the interval iff it is at both ends and at an interior vertex
@@ -1365,7 +1368,7 @@ def _same_contacts(curve, support, tolerance, published, check):
     refused = [_scalar(station) for station in published]
     for station in stations:
         check()
-        if station not in on_member and not any(close(Fraction(station), exact) for exact in refused):
+        if station not in exact_ones and not any(close(Fraction(station), exact) for exact in refused):
             return None
     ends_only = []
     for station, exact in zip(published, refused, strict=True):
