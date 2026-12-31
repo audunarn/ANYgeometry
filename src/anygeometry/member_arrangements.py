@@ -297,7 +297,7 @@ def _authored_member_arc_vertices(model, edge_id):
     return None
 
 
-def _face_hits(curve, domain, tolerance, check, *, arc_vertices=None):
+def _face_hits(curve, domain, tolerance, check, *, arc_vertices=None, units="m"):
     from .r4_angular_patch import angular_patch_enabled
     from .r4_trim_membership import trim_membership_enabled
     active = angular_patch_enabled() and trim_membership_enabled()
@@ -329,7 +329,7 @@ def _face_hits(curve, domain, tolerance, check, *, arc_vertices=None):
             roots = _support_roots(curve, domain.support, tolerance, polled)
         except R4MemberSupportRefusal:
             # a caller's cancellation is never taken for a refusal of the proof, whatever its class
-            hits = None if raised else _end_hits(curve, domain, tolerance, check)
+            hits = None if raised else _end_hits(curve, domain, tolerance, check, units)
             if hits is None:
                 raise
             return hits
@@ -343,7 +343,7 @@ def _face_hits(curve, domain, tolerance, check, *, arc_vertices=None):
     return ((parameter, tuple(curve.evaluate(parameter))) for parameter in hits)
 
 
-def _end_hits(curve, domain, tolerance, check):
+def _end_hits(curve, domain, tolerance, check, units):
     """The hits of a line whose stations are refused, where one end stands for its contacts; else ``None``.
 
     ``(end, position, distance)`` when the face holds the line from the contacts to the end, and when it holds the end
@@ -351,7 +351,7 @@ def _end_hits(curve, domain, tolerance, check):
     that whole stretch has no hit. ``None`` for a face with another part of it: an edge comes in between."""
     from .r4_legacy_member_support import end_for_contacts
     found = end_for_contacts(curve, domain.support, tolerance,
-                             _legacy_cylinder_roots(curve, domain.support, tolerance, check), check)
+                             _legacy_cylinder_roots(curve, domain.support, tolerance, check), check, units=units)
     if found is None:
         return None
     end, stations, distance = found
@@ -657,9 +657,9 @@ def _stays_positive(terms, low, high, guard=(1., 0., 0.)):
     return True
 
 
-def _axis_face_step(curve, domain, tolerance, check, arc_vertices):
+def _axis_face_step(curve, domain, tolerance, check, arc_vertices, units="m"):
     """The contacts of one axis with one face, or None and its clipped parts when it lies on the support."""
-    hits = _face_hits(curve, domain, tolerance, check, arc_vertices=arc_vertices)
+    hits = _face_hits(curve, domain, tolerance, check, arc_vertices=arc_vertices, units=units)
     return (None, _clip(domain, curve, tolerance, check)) if hits is None else (tuple(hits), None)
 
 
@@ -812,10 +812,10 @@ def plan_member_arrangements(model, selected, domains, traces, points, check, *,
             if any(path.source_edge == edge_id for loop in domain.boundaries for path in loop):
                 continue
             if reuse is None:
-                hits, parts = _face_hits(curve, domain, tolerance, check, arc_vertices=arc_vertices), None
+                hits, parts = _face_hits(curve, domain, tolerance, check, arc_vertices=arc_vertices, units=model.units), None
             else:
                 hits, parts = reuse.axis_face(curve, domain, tolerance, check, lambda: _axis_face_step(
-                    curve, domain, tolerance, check, arc_vertices))
+                    curve, domain, tolerance, check, arc_vertices, model.units), units=model.units)
             if hits is None:
                 for part in _clip(domain, curve, tolerance, check) if parts is None else parts:
                     traces[face_id].append(ArrangementPath(part, edge_id, (face_id,), False, members))

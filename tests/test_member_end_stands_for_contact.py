@@ -17,9 +17,13 @@ from anygeometry.exact_curves import EllipticArc
 from anygeometry.member_arrangements import MemberPointContact, _support_roots
 from anygeometry.r4_legacy_member_support import R4MemberSupportRefusal
 from anygeometry.surfaces import Cylinder
+from anygeometry.tolerance import TolerancePolicy
 from test_member_tangent_beam_end import RADIUS, TOLERANCE, _case, _quadratic, _reference_roots
 
-LIMIT = 2 * math.sqrt(2 * RADIUS * TOLERANCE)
+# With the tolerance of a model, 1e-9 m, the cap of 0.1 mm comes first here; with this one the touch itself is shorter.
+FINE = 1e-10
+LIMIT = 2 * math.sqrt(2 * RADIUS * FINE)
+CAP = 1e-4
 # The refused arm of the tripod, as stored.
 ARM = ((-28.19615242270663, 36.83716857408418, -16.0), (-28.19615242270663, 36.83716857408418, 3.4852813742385704))
 COLUMN = ((-25.47487373415291, 44.123775623954735, -1.4644660940672614),
@@ -116,29 +120,35 @@ def test_the_member_drawn_the_other_way():
 
 
 def _past(tolerances):
-    """How far the end goes past the tangent point to be so many tolerances off the inclined column."""
-    return math.sqrt(2 * ((RADIUS + tolerances * TOLERANCE) ** 2 - RADIUS ** 2))
+    """How far the end goes past the tangent point to be so many tolerances (``FINE``) off the inclined column."""
+    return math.sqrt(2 * ((RADIUS + tolerances * FINE) ** 2 - RADIUS ** 2))
+
+
+def _fine_case(*args, **options):
+    model, *rest = _case(*args, **options)
+    model.set_document_settings(tolerance=TolerancePolicy(length=FINE))
+    return model, *rest
 
 
 @pytest.mark.parametrize("degrees", [0, 6])
 @pytest.mark.parametrize("tolerances", [0.5, 0.99])
 def test_an_end_less_than_the_tolerance_off_the_surface(degrees, tolerances):
-    model, member, line, support = _case(degrees, end=_past(tolerances))
+    model, member, line, support = _fine_case(degrees, end=_past(tolerances))
     off = _quadratic(line, support)
-    assert abs(sum(off) / (2 * Fraction(RADIUS)) / Fraction(TOLERANCE) - Fraction(tolerances)) < Fraction(1, 1000)
+    assert abs(sum(off) / (2 * Fraction(RADIUS)) / Fraction(FINE) - Fraction(tolerances)) < Fraction(1, 1000)
     contact = _only_end(_plan(model, member), line, support)
-    assert contact.world_tolerance == TOLERANCE
-    assert 1e-4 < contact.stands_for_distance < LIMIT
+    assert contact.world_tolerance == FINE
+    assert 3e-5 < contact.stands_for_distance < LIMIT
 
 
 @pytest.mark.parametrize("tolerances", [1.01, 2.0])
 def test_an_end_more_than_the_tolerance_off_the_surface(tolerances):
     # turned, the contact of the line has no proved station: refused as before
-    model, member, _, _ = _case(6, end=_past(tolerances))
+    model, member, _, _ = _fine_case(6, end=_past(tolerances))
     with pytest.raises(R4MemberSupportRefusal):
         _plan(model, member)
     # not turned, the exact tangent point is a station, and the end is no contact: as before
-    model, member, line, support = _case(end=_past(tolerances))
+    model, member, line, support = _fine_case(end=_past(tolerances))
     contact, = _plan(model, member).contacts
     (_, parameter), = contact.member_parameters
     root, = _reference_roots(line, support)[0]
@@ -197,10 +207,69 @@ def test_the_reach_from_the_end_is_limited(slope, share, stands):
     if slope == math.pi / 2:                       # square to the axis the tolerance itself ends the stretch sooner
         line, support = _along(slope, share * LIMIT / 2)
         stands = share < 1
-    found = _stands(line, support, ())
+    found = _stands(line, support, (), FINE)
     assert (found is not None) == stands
     if stands:
         assert found[0] == 1 and abs(found[2] - float(_farthest(line, support))) <= 1e-18
+
+
+@pytest.mark.parametrize("tolerance", [1e-9, 1e-7, 1e-5])
+@pytest.mark.parametrize("share, stands", [(1 - 1e-9, True), (1 + 1e-9, False)])
+def test_the_reach_is_never_more_than_a_tenth_of_a_millimetre(tolerance, share, stands):
+    # at a slope of 0.05 the touch inside a tolerance is far longer: 2.2 mm for 1e-9 m
+    line, support = _along(0.05, share * CAP)
+    assert (_farthest(line, support) < Decimal("1e-4")) == stands
+    assert (_stands(line, support, (), tolerance) is not None) == stands
+
+
+@pytest.mark.parametrize("units, per_metre", [("m", 1), ("mm", 1000), ("cm", 100), ("in", 1 / 0.0254), ("ft", 1 / 0.3048)])
+def test_the_cap_is_in_the_units_of_the_model(units, per_metre):
+    from anygeometry.r4_legacy_member_support import end_for_contacts
+
+    for share, stands in ((0.999, True), (1.001, False)):
+        line, support = _along(0.05, share * CAP)
+        line = LinePath(*(tuple(per_metre * x for x in point) for point in (line.start, line.end)))
+        support = _column(tuple(per_metre * x for x in support.origin), support.axis, support.radial_direction,
+                          per_metre * RADIUS, per_metre * support.height)
+        found = end_for_contacts(line, support, 1e-7 * per_metre, (), lambda: None, units=units)
+        assert (found is not None) == stands
+        assert end_for_contacts(line, support, 1e-7 * per_metre, (), lambda: None, units="yard") is None
+
+
+def test_the_units_of_the_model_reach_the_rule_also_through_the_reuse_store_and_the_survey():
+    def case(units):
+        model, member, _, _ = _case(6, end=1.5e-4)         # over 0.1 mm in a model in metres, not in one in millimetres
+        model.set_document_settings(units=units)
+        return model, member
+
+    store = IntersectionReuse()
+    for units, stands in (("mm", True), ("m", False), ("yard", False), ("mm", True)):
+        for options in ({}, {"reuse": store}):
+            model, member = case(units)
+            if stands:
+                assert _plan(model, member, **options).contacts[0].stands_for_distance > 1e-4
+            else:
+                with pytest.raises(R4MemberSupportRefusal):
+                    _plan(model, member, **options)
+        found = survey_intersections(model, [*(model.handle("face", face) for face in model.faces), model.handle("member", member)],
+                                     policy=IntersectionBatchPolicy(member_face_connections=True))
+        assert bool(found.contacts) == stands and bool(found.refused) != stands
+
+
+def test_a_stored_answer_of_no_contact_is_only_for_models_in_the_same_units():
+    # a face elsewhere on the support: no contact where the end stands for it, a refusal where it does not
+    def case(units):
+        _, _, line, support = _case(6, end=1.5e-4)
+        model, member = _patched(line, support, below=-0.05)
+        model.set_document_settings(units=units)
+        return model, member
+
+    store = IntersectionReuse()
+    model, member = case("mm")
+    assert _plan(model, member, reuse=store).contacts == ()
+    model, member = case("m")
+    with pytest.raises(R4MemberSupportRefusal):
+        _plan(model, member, reuse=store)
 
 
 def test_a_beam_along_the_wall_for_longer_than_the_limit_is_refused():

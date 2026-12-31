@@ -17,8 +17,8 @@ import pytest
 from anygeometry import GeometryModel, IntersectionBatchPolicy, plan_intersections
 from anygeometry.arrangement_geometry import LinePath
 from anygeometry.exact_curves import EllipticArc
-from anygeometry.member_arrangements import _legacy_cylinder_roots, _support_roots
-from anygeometry.r4_legacy_member_support import R4MemberSupportRefusal
+from anygeometry.member_arrangements import MemberEndContact, MemberPointContact, _legacy_cylinder_roots, _support_roots
+from anygeometry.r4_legacy_member_support import R4MemberSupportRefusal, end_for_contacts
 from anygeometry.surfaces import Cylinder
 
 RADIUS = 6.0
@@ -151,14 +151,68 @@ def test_short_of_the_tangent_point_and_near_misses(case, expected):
     assert _contact_parameters(_plan(model, member)) == expected
 
 
+def _exact_distance(line, support):
+    """The distance in metres, in 50 digits, from the end of the line to its farthest exact contact before it."""
+    roots, _ = _reference_roots(line, support)
+    square = sum((Fraction(float(b)) - Fraction(float(a))) ** 2 for a, b in zip(line.start, line.end))
+    with localcontext() as context:
+        context.prec = 50
+        length = (Decimal(square.numerator) / Decimal(square.denominator)).sqrt()
+        return max((1 - root) * length for root in roots if root <= 1)
+
+
+@pytest.mark.parametrize("case, about", [
+    (dict(degrees=6), 1.3e-7),  # the stored line crosses by 1e-14 m: its exact contact is 1.3e-7 m short of the end
+    (dict(end=1e-6), 1e-6),  # the tangent point 1e-6 m short of an end that is itself on the column
+    (dict(end=1e-4 - 1e-14), 1e-4),  # just inside the cap of 0.1 mm
+])
+def test_an_end_close_to_its_contact_is_accepted_and_marked(case, about):
+    model, member, line, support = _case(**case)
+    with pytest.raises(R4MemberSupportRefusal):  # still no exact station of its own
+        _support_roots(line, support, TOLERANCE, lambda: None)
+    contact, = _plan(model, member).contacts
+    assert type(contact) is MemberEndContact
+    assert contact.member_parameters == ((member, 1.0),) and contact.position == tuple(line.evaluate(1.0))
+    exact = _exact_distance(line, support)
+    assert abs(float(exact) - about) < 0.05 * about and exact < Decimal("1e-4")
+    assert 0 <= Decimal(contact.stands_for_distance) - exact <= exact * Decimal("1e-15")
+
+
 @pytest.mark.parametrize("case", [
-    dict(degrees=6),  # the stored line crosses by 1e-14 m: the only proved station is 1.3e-7 m short of the end
-    dict(end=1e-6),  # the tangent point 1e-6 m short of an end that is itself on the column
     dict(degrees=9, end=1.0),  # through the tangent point, missing the stored column by 1e-15 m
+    dict(end=1e-4 + 1e-14), dict(degrees=6, end=1.01e-4),  # just over the cap of 0.1 mm, the end still on the column
 ])
 def test_a_contact_that_cannot_be_one_exact_point_stays_refused(case):
-    model, member, _, _ = _case(**case)
+    model, member, line, support = _case(**case)
+    if case["end"] < 1:
+        assert Decimal("1e-4") < _exact_distance(line, support) < Decimal("1.02e-4")
+        assert abs(sum(_quadratic(line, support))) < 2 * Fraction(RADIUS) * Fraction(TOLERANCE)
     with pytest.raises(R4MemberSupportRefusal):
+        _plan(model, member)
+
+
+@pytest.mark.parametrize("degrees", [0, 6])
+@pytest.mark.parametrize("depth, stands", [(0.99, True), (1.01, False)])
+def test_an_end_stands_for_no_contact_of_a_line_deeper_than_the_tolerance(degrees, depth, stands):
+    # the line enters the column 1e-6 m before its end, and would be so deep farther on
+    enters = 2 * math.sqrt(RADIUS * depth * TOLERANCE)
+    model, member, line, support = _case(degrees, out=-depth * TOLERANCE, end=1e-6 - enters)
+    c0, c1, c2 = _quadratic(line, support)
+    deepest = (c1 * c1 / (4 * c2) - c0) / (2 * Fraction(RADIUS))
+    assert abs(float(deepest / Fraction(TOLERANCE)) - depth) < 1e-3
+    assert abs(float(_exact_distance(line, support)) - 1e-6) < 1e-8
+    assert (end_for_contacts(line, support, TOLERANCE, (), lambda: None) is not None) == stands
+    # the exact proof has the crossing itself, so the rule is not asked: an ordinary contact there
+    contact, = _plan(model, member).contacts
+    assert type(contact) is MemberPointContact and contact.member_parameters[0][1] < 1
+
+
+@pytest.mark.parametrize("case, before", [(dict(degrees=6), 6e-8), (dict(end=1e-6), 5e-7)])
+def test_another_station_between_the_contact_and_the_end_stays_refused(case, before):
+    model, member, line, _ = _case(**case)
+    x, y, z = line.end
+    model.add_plate([model.add_point(x + a, y + b, z - before) for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1))])
+    with pytest.raises(R4MemberSupportRefusal, match="meets the member between the two"):
         _plan(model, member)
 
 

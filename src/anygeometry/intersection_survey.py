@@ -513,8 +513,8 @@ def _member_contacts(model, axes, domains, corners, outlines, boxes, lengths, be
             return
 
         def step():
-            return _axis_face_step(curve, domain, tolerance, check, None)
-        hits, parts = step() if session is None else session.axis_face(curve, domain, tolerance, check, step)
+            return _axis_face_step(curve, domain, tolerance, check, None, model.units)
+        hits, parts = step() if session is None else session.axis_face(curve, domain, tolerance, check, step, units=model.units)
         if hits is None:
             traces[face].extend([ArrangementPath(part, edge, (face,), False, owners) for part in parts])
             stations.setdefault(edge, []).extend(at for part in parts for end in (0., 1.)

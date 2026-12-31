@@ -1354,7 +1354,13 @@ def _same_contacts(curve, support, tolerance, published, check):
     return tuple(sorted(stations))
 
 
-def end_for_contacts(curve, support, tolerance, published, check):
+#: The farthest that the end of a member may be from a contact it stands for: 0.1 mm, in the units of the model.
+#: The units are those of the automation protocol; in a model in any other unit no end stands for a contact.
+END_REACH = {unit: Fraction(1, 10**4)/Fraction(metres) for unit, metres in
+             (("m", "1"), ("mm", "0.001"), ("cm", "0.01"), ("in", "0.0254"), ("ft", "0.3048"))}
+
+
+def end_for_contacts(curve, support, tolerance, published, check, *, units="m"):
     """``(end, stations, distance)`` when an end of a straight member stands for all its contacts; else ``None``.
 
     For a line whose stations the proof refused, replacement included: a beam that ends where it touches the
@@ -1365,8 +1371,10 @@ def end_for_contacts(curve, support, tolerance, published, check):
       wall.  A line that goes through it is never taken here, however close to the end it does so;
     * exactly one end lies in the tolerance band of the support (the band of the ``None`` certificate);
     * every exact contact and every station of ``published`` lies in the band and at most
-      ``2*sqrt(2*R*tolerance)`` of the member's length from that end: the chord of a circle of radius ``R`` at the
-      depth of the tolerance.  A contact farther away, so also one in mid-span, refuses the whole member.
+      ``2*sqrt(2*R*tolerance)`` of the member's length from that end, and never more than 0.1 mm (``END_REACH``,
+      with the ``units`` of the model).  The first is the length of a touch inside the tolerance: the chord of a
+      circle of radius ``R`` at that depth.  It grows with the root of a tolerance that a user sets, and the second
+      stops it.  A contact farther away, so also one in mid-span, refuses the whole member.
 
     The squared distance to the axis is convex along the line, so the whole line from each of them to the end is in
     the band.  An undecided distance counts as the larger one.  ``stations`` are the exact contacts, rounded, and
@@ -1374,7 +1382,8 @@ def end_for_contacts(curve, support, tolerance, published, check):
     """
     from .arrangement_geometry import LinePath
 
-    if type(curve) is not LinePath or published is None or not _r4_contexts_off():
+    reach = END_REACH.get(units)
+    if type(curve) is not LinePath or published is None or reach is None or not _r4_contexts_off():
         return None
     failed = []
 
@@ -1387,7 +1396,7 @@ def end_for_contacts(curve, support, tolerance, published, check):
 
     try:
         with solve_contexts():
-            return _proved(lambda guarded: _end_for_contacts(curve, support, tolerance, published, guarded),
+            return _proved(lambda guarded: _end_for_contacts(curve, support, tolerance, published, reach, guarded),
                            _contexts_off_check(outside_solve(polled)))
     except R4MemberSupportRefusal:
         if failed:
@@ -1395,7 +1404,7 @@ def end_for_contacts(curve, support, tolerance, published, check):
         return None
 
 
-def _end_for_contacts(curve, support, tolerance, published, check):
+def _end_for_contacts(curve, support, tolerance, published, reach, check):
     check()
     origin, axis, norm, radius = _radial_data(support)
     lower, upper = _band(support, tolerance)
@@ -1413,7 +1422,7 @@ def _end_for_contacts(curve, support, tolerance, published, check):
     if not contacts:
         return None
     length = sum((b-a)**2 for a, b in zip(exact_vector(curve.start), exact_vector(curve.end), strict=True))
-    limit = 8*radius*_scalar(tolerance)                                   # (2*sqrt(2*R*tolerance))**2
+    limit = min(8*radius*_scalar(tolerance), reach**2)                    # (2*sqrt(2*R*tolerance))**2, or the cap
     marks = [mark for root in contacts for mark in (root.lo, root.hi)]
     for mark in (*marks, *map(_scalar, published)):
         check()
