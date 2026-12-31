@@ -1342,10 +1342,10 @@ class FeatureHistory:
                 if not str(name).strip():
                     raise ValueError("a feature name cannot be empty")
                 record.name = str(name)
-            from ._cut_lineage import CUT, MADE_OF, MARK, PIECES, current_inputs, remember_outline
+            from ._cut_lineage import CUT, MADE_OF, MARK, PIECES, SHAPE, current_inputs, remember_outline
             made_of = remember_outline(record)
             if parameters is not None:
-                kept = {key: record.parameters[key] for key in (PIECES, MARK, MADE_OF) if record.kind == CUT and key in record.parameters}
+                kept = {key: record.parameters[key] for key in (PIECES, MARK, MADE_OF, SHAPE) if record.kind == CUT and key in record.parameters}
                 record.parameters = deepcopy(kept | dict(parameters))
             if inputs is not None:
                 record.inputs = current_inputs(self._records, {
@@ -1959,6 +1959,12 @@ class FeatureHistory:
         involved.
         """
 
+        from ._cut_lineage import keep_shapes, refuse_changed_plates
+        made_again = {record.feature_id for record in self._records[dirty_index:]}
+        try:
+            refuse_changed_plates(self._records, geometry, made_again)
+        except GeometryError as error:
+            return RegenerationReport(False, (), diagnostic=str(error))
         # Only the explicit disposable-stage entry point may consume this
         # model directly. Public atomic replay always makes its own clone.
         working = geometry if reuse_detached else geometry.clone(include_features=False)
@@ -2256,6 +2262,7 @@ class FeatureHistory:
                 if record.state == FeatureStatus.OK.value and record.outputs
                 else None
             )
+        keep_shapes(self._records, geometry, replayed, working, made_again)
         if reuse_detached:
             # Topology is already installed in the disposable stage and was
             # qualified after execution. restore still copies and validates
@@ -2430,6 +2437,11 @@ class FeatureHistory:
             )
         from .serialization import from_dict, to_dict
 
+        from ._cut_lineage import keep_shapes, refuse_changed_plates
+        try:
+            refuse_changed_plates(self._records, geometry, {record.feature_id for record in self._records})
+        except GeometryError as error:
+            return RegenerationReport(False, (), diagnostic=str(error))
         baseline = (
             to_dict(geometry, include_features=False)
             if self._baseline is None
@@ -2629,6 +2641,7 @@ class FeatureHistory:
                 if record.state == "ok" and record.outputs
                 else None
             )
+        keep_shapes(self._records, geometry, replayed, working, new_by_id)
         staged = FeatureHistory(
             baseline=baseline,
             records=replayed,

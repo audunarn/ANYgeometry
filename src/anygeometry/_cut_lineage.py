@@ -24,7 +24,9 @@ Openings inside the plate never come here.
 """
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, fields, replace
+from hashlib import sha256
 from itertools import islice
 
 import numpy as np
@@ -41,6 +43,7 @@ from .surfaces import Plane
 CUT = "geometry.sketch.cut"
 PIECES = "pieces"
 MADE_OF = "made_of"
+SHAPE = "shape"
 MARK = "mark"
 
 
@@ -97,6 +100,50 @@ def refuse_another_plate(records, geometry):
             old = there(record.parameters[MADE_OF]["target"])
             if old and not old & there(_outline(record)["target"]):
                 raise GeometryError(f"cut {record.feature_id} cannot be moved to another plate; delete it, and cut the other plate")
+
+
+def _shape(record, model):
+    """A checksum of the plates that a cut has now, with their edges and points, without names and properties."""
+    from .features import _closure_edge, _closure_face, _closure_vertex
+    faces = sorted({item.id for ref in record.outputs.values() for item in model.resolve_ref(ref)})
+    edges = sorted({use.edge for face in faces for loop in (model.faces[face].loop, *model.faces[face].holes) for use in loop})
+    points = sorted({point for edge in edges for point in _points_of(model, edge)})
+    payload = [[_closure_face(model.faces[face]) | {"metadata": None} for face in faces],
+               [_closure_edge(model.edges[edge]) for edge in edges], [_closure_vertex(model.vertices[point]) for point in points]]
+    return sha256(json.dumps(payload, sort_keys=True, allow_nan=False).encode()).hexdigest()
+
+
+def _points_of(model, edge):
+    """The ends of an edge and the points that shape it."""
+    curve = model.edges[edge].curve
+    return {model.edges[edge].start, model.edges[edge].end, *getattr(curve, "control_vertices", ()),
+            *((curve.via_vertex,) if hasattr(curve, "via_vertex") else ())}
+
+
+def keep_shapes(records, geometry, replayed, working, made):
+    """After a replay each cut over an edge remembers the shape of its plates, if it was made in this replay (``made``), or if
+    nothing had changed them before without a feature."""
+    old, features = {record.feature_id: record for record in records}, {record.feature_id: record for record in replayed}
+    for record in replayed:
+        if record.kind != CUT:
+            continue
+        if not record.outputs or not crosses((record,), _Replayed(working, features)):
+            record.parameters.pop(SHAPE, None)
+        elif record.feature_id in made or _shape(old[record.feature_id], geometry) == old[record.feature_id].parameters.get(SHAPE):
+            record.parameters[SHAPE] = _shape(record, working)
+
+
+def refuse_changed_plates(records, geometry, made):
+    """Refuse to make cuts (``made``) again on plates that were changed without a feature: the replay does not know that change."""
+    def faces(record):
+        return {item.id for ref in record.outputs.values() for item in geometry.resolve_ref(ref)}
+    cuts = [record for record in records if record.kind == CUT and record.outputs]
+    again = {face for record in cuts if record.feature_id in made for face in faces(record)}
+    for record in cuts:
+        if SHAPE in record.parameters and (record.feature_id in made or again & faces(record)) and (
+                _shape(record, geometry) != record.parameters[SHAPE]):
+            raise GeometryError(f"the plate of cut {record.feature_id} was changed without a feature (a point was moved, a hole was made or an edge was "
+                                "divided), and the edit would undo that; take the change back before the edit")
 
 
 def _known(record):
@@ -584,7 +631,7 @@ class _Followed:
     * one old part is all of the line, and leads to all of it;
     * the parts lead one to one when there are the same ones, in openings of the same cuts (``_same_row``);
     * what lies between two places where the line began, ended or was divided, and still does, has not moved.  One part there leads to
-      all that is there now, unless it was in an opening and some of it is in another one.  Several do too, and what is on
+      all that is there now, unless some of it was in an opening and is in the opening of another cut.  Several do too, and what is on
       them has to be on all of them;
     * every other part is uncertain.  It leads to all parts of the line, and what is on it has to be on all parts of the old one.
 
@@ -614,11 +661,15 @@ class _Followed:
         self.before, self.after, self.tolerance = before, after, tolerance
 
     def _other_opening(self, run, before, after, own):
-        """All was in openings, and some of it is in the openings of other cuts only now."""
+        """Some of it was in an opening, and is in the opening of another cut now."""
         i, i_end, j, j_end = run
-        then = [cuts for _beside, cuts in before.row(self.first, own)[0][i:i_end]]
-        now = [cuts for _beside, cuts in after.row(self.second, own)[0][j:j_end]]
-        return all(then) and any(cuts and not cuts & set().union(*then) for cuts in now)
+        then, now = before.row(self.first, own)[0], after.row(self.second, own)[0]
+
+        def over(a, x, b, y):
+            curve = freeze_edge(b.model, b.refs[y].id)
+            return any(point_parameters(curve, point, tolerance=4*b.model.tolerance.length) for point in a.points[x][1:-1])
+        return any(then[x][1] and now[y][1] and not then[x][1] & now[y][1] and (
+            over(self.first, x, self.second, y) or over(self.second, y, self.first, x)) for x in range(i, i_end) for y in range(j, j_end))
 
     def _in_place(self, tolerance):
         def near(a, b):
@@ -992,7 +1043,8 @@ def refuse_lost(geometry, working, records, lines, points):
     needs the same answer from all of them, also where the sketch says where its corner is now.
     """
     def beside(model, ref):
-        edges = (ref.id,) if ref.kind == "edge" else model.edges_using_vertex(ref.id)
+        edges = (ref.id,) if ref.kind == "edge" else (
+            *model.edges_using_vertex(ref.id), *model.control_edges_using_vertex(ref.id), *model.retired_controls.get(ref.id, ()))
         return any(model.faces_using_edge(edge) or any(map(_is_mark, model.tags.get(EntityRef("edge", edge), ()))) for edge in edges)
     around = {ref.id for line in lines for ref in line.first.refs}
     marks = {_own_mark(record) for record in records if record.kind == CUT}
@@ -1000,8 +1052,8 @@ def refuse_lost(geometry, working, records, lines, points):
     for record in records:
         for face in (item.id for ref in record.outputs.values() for item in geometry.resolve_ref(ref)) if record.kind == CUT else ():
             around |= {use.edge for loop in (geometry.faces[face].loop, *geometry.faces[face].holes) for use in loop}
-    refs = {EntityRef("edge", edge) for edge in around} | {EntityRef("vertex", vertex) for edge in around for vertex in (
-        geometry.edges[edge].start, geometry.edges[edge].end)}
+    refs = {EntityRef("edge", edge) for edge in around} | {
+        EntityRef("vertex", vertex) for edge in around for vertex in _points_of(geometry, edge)}
     for what, on in sorted(_things(geometry).items()):
         for ref in sorted(on & refs, key=lambda ref: (ref.kind, ref.id)):
             made = working.resolve_ref(ref)

@@ -13,7 +13,8 @@ All notable user-visible changes to ANYgeometry are documented here.
   the opening); a piece that an edit divides leads to all its parts, and pieces that hold much of several old ones join them. Refused by name: an edit that joins pieces on unlike sheets or
   with unlike metadata, and one after which it is not certain what a tag, group or member on a part of an edge belongs to (`it is not certain what tag 'x' is on after the edit`).
   Such a part is followed where its edge, or side of the opening, was one part, has the same parts in openings of the same cuts, or where the part has not moved;
-  what is on all parts stays on all. An edit that makes the plate again from its first state is refused when it would lose something that was given or added later. A cut over an edge cannot get another plate. A cut that has divided the plate stores in its parameters (`pieces`) what each piece lies beside.
+  what is on all parts stays on all. An edit that makes the plate again from its first state is refused when it would lose something that was given or added later. A cut over an edge cannot get another plate.
+  A cut over an edge stores a checksum of the shape of its plates (`shape`); an edit is refused when a plate was changed without a feature since (a moved point, a hole, a divided edge), which the replay would undo. A cut that has divided the plate stores in its parameters (`pieces`) what each piece lies beside.
   An opening inside the plate gives the same model as before, byte for byte. A slot in some directions, whose smooth corner was taken for a crossing, is no longer refused.
 - **Changed result (now refused):** `trim_face` refuses a hole that reaches over the outline of a flat plate by more than the length tolerance (`hole 0 is not
   strictly inside face 1: ...`), for lines and circular arcs. Circles over an edge could be accepted before, when no sampled point of them lay outside the plate.
