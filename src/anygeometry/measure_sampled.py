@@ -56,7 +56,8 @@ _FLAT_SAMPLES = 65  # and in the plane of a flat face
 _FLAT = 1e-6        # of a face's size: edges as near a plane as this can be sampled in it
 _CLOSE = 1e-9       # the model's own normal is kept, bit for bit, where it is as near as this to the surface's
 _DEFINED = (Straight, LineRange, Arc, Spline, EllipticArc, RationalConicSpan, NurbsCurve)      # curves that are what they evaluate to
-_AROUND = 0.25      # of its size: a display map that turns over as near a point leaves the side of the face uncertain there
+_AROUND = 0.25      # of its size: a display map that turns over as near a point, and
+_LEVEL = 1e-3       # as little above or below it, leaves the side of the face uncertain there
 _TRUE = 1e-6        # of an entity's size: how near its own surfaces a sample must be
 
 
@@ -206,6 +207,13 @@ class _Inside:
         if self.surface is not None and not _off_surface(self.surface, self.points(at.reshape(-1, 2)), self.limit) <= self.limit:
             raise GeometryError(f"the display map of face {self.face_id} could not be shown to follow its surface")
 
+    def require_no_fold(self, normal):
+        """The map between the edges of a notched plate can lie over the notch, and turn over to come back."""
+
+        turned = np.cross(*self.geometry.face_derivatives_many(self.face_id, self.grid())) @ normal
+        if not (np.all(turned >= 0.0) or np.all(turned <= 0.0)):
+            raise GeometryError(f"the (u, v) map of face {self.face_id} folds")
+
     def doubts(self):
         """What is to be said of the points: with a stored surface and a display map of its own, they are evaluated by that."""
 
@@ -253,10 +261,12 @@ class _Inside:
                 side, sure = float(np.copysign(1.0, turned[0])), k == 0
                 break
         # A map that turns over near by can pass the point twice, or have a strip there that was not found.
-        away = np.linalg.norm(samples[1] - point.point, axis=1)
-        around = samples[0][away <= _AROUND * float(np.linalg.norm(np.ptp(samples[1], axis=0))) + nearest[0].distance]
-        sure = sure and bool(np.all(side * self._turned(around, normal) >= -_CLOSE))
-        return side * normal, [] if sure else self._unsided()
+        away, extent = samples[1] - point.point, float(np.linalg.norm(np.ptp(samples[1], axis=0)))
+        beside = ((np.linalg.norm(away, axis=1) <= _AROUND * extent + nearest[0].distance)
+                  & (np.abs(away @ normal) <= _LEVEL * extent + nearest[0].distance))
+        sure = sure and bool(np.all(side * self._turned(samples[0][beside], normal) >= -_CLOSE))
+        read = [f"its side is that of the display map of face {self.face_id} as far as that was sampled"]
+        return side * normal, read if sure else self._unsided()
 
     def _turned(self, uv, normal):
         """How far the display map is turned to a direction: 1 along it, -1 against it. Left out where it has no normal."""
@@ -508,10 +518,12 @@ def _face_parts(geometry, face_id):
         inside.shown = shown
         inside.require_loops_on([edge.sample()[1] for edge in edges])
         inside.require_map_on_surface()
+        if plane is not None:
+            inside.require_no_fold(np.cross(*plane[0].axes))
     except GeometryError:
         if plane is None:
             raise
-        inside = plane[0]           # a slight warp, and no map of the model's follows the edges
+        inside = plane[0]           # a slight warp, and no map of the model's follows the edges, or it folds between them
     return [inside, *edges]
 
 

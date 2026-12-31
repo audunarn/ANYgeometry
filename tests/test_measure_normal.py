@@ -16,7 +16,7 @@ from anygeometry.entities import OrientedEdge
 from anygeometry.exact_curves import EllipticArc
 from anygeometry.extrusions import BezierDirectrix
 from anygeometry.operations import punch_hole, trim_face
-from anygeometry.nurbs import NurbsCurve, NurbsSurface
+from anygeometry.nurbs import NurbsCurve, NurbsSurface, cylinder_to_nurbs
 from anygeometry.surfaces import Cone, CoonsSurface, Cylinder, ExtrudedSurface, Plane, RuledSurface
 
 from test_measure_distance import (FRAMES, frame, H, L_SHAPE, Q, RECTANGLE, _Built, _bow, _calculated, _cylinder_face, _quarter, _quarter_shell, _skew_cylinder,
@@ -757,7 +757,7 @@ def test_a_point_on_the_stored_plane_is_not_said_to_be_off_it():
     face = _unit_square(model, Plane((0, 0, 0), (1, 0, 0), (0, 1, 0)), spline=True)
     model.set_face_parameterization(face, Plane((0, 0, 0), (0, 1, 0), (1, 0, 0)))
     made = measure(model, EntityRef("face", face), quantity="normal")
-    assert made.accuracy == "approximate" and "display map of face" not in made.note
+    assert made.accuracy == "approximate" and "can be on the display map" not in made.note
 
 
 @pytest.mark.parametrize("surface", [None, Plane((0, 0, 0), (1, 0, 0), (0, 1, 0))])
@@ -803,6 +803,51 @@ def test_a_side_is_that_of_a_display_map_that_does_not_turn_over(lift, ends):
     assert "its side is uncertain" not in made.note
 
 
+@pytest.mark.parametrize("off", [0., 1e-13, 1e-11, 1e-9])
+def test_a_notched_plate_is_not_measured_in_its_notch(off):
+    """Its own map folds over the notch; a corner off the plane by more than rounding had the plate sampled by that map."""
+
+    model = GeometryModel()
+    outline = [(0, 0), (4, 0), (4, 3), (3, 3), (3, 1), (1, 1), (1, 3), (0, 3)]
+    ids = model.add_points([(x, y, off * (k == 3)) for k, (x, y) in enumerate(outline)])
+    face = EntityRef("face", model.add_face([model.add_line(a, b) for a, b in zip(ids, ids[1:] + ids[:1])]))
+    x, y, _z = measure(model, face, quantity="normal").witnesses[0]
+    assert 0. <= x <= 4. and 0. <= y <= 3. and not (1. < x < 3. and y > 1.)
+    assert _on(model, face, (2, 2.2, 0)) == pytest.approx(1., abs=1e-6)
+    assert _on(model, face, (2, 2.2, .3)) == pytest.approx(math.hypot(1., .3), abs=1e-6)
+
+
+def test_a_side_read_from_a_display_map_is_never_said_to_be_more_than_sampled():
+    """The part on the plate is a millionth of the map, and its weights leave it to one end of that: the search can miss it."""
+
+    model, weight = GeometryModel(), .001
+    face = _unit_square(model, Plane((0, 0, 0), (1, 0, 0), (0, 1, 0)))
+    model.set_face_parameterization(face, NurbsSurface(
+        1, 1, (0, 0, 1e-6, 2e-6, 1, 1), (0, 0, 1, 1), tuple(((x, 0, z), (x, 1, z)) for x, z in ((0, 0), (1, 0), (1, 5e-7), (0, 5e-7))),
+        ((weight, weight), (1, 1), (1, 1), (1, 1))))
+    made = measure(model, EntityRef("face", face), quantity="normal")
+    assert abs(made.value[2]) == pytest.approx(1.) and "its side is that of the display map of face" in made.note and "as far as that was sampled" in made.note
+
+
+def test_a_bend_of_the_display_map_is_not_taken_for_a_turn():
+    """Three quarters of a long tube, shown on the same tube as a NURBS surface: a quarter turn on, it faces away from the point."""
+
+    model, turn, long = GeometryModel(), 1.5 * math.pi, 10.
+    support = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., long, 0., turn)
+
+    def at(angle, z):
+        return model.add_point(math.cos(angle), math.sin(angle), z)
+
+    a, b, c, d = at(0, 0), at(turn, 0), at(turn, long), at(0, long)
+    face = model.add_face([model.add_arc(a, at(turn / 2, 0), b), model.add_line(b, c), model.add_arc(c, at(turn / 2, long), d),
+                           model.add_line(d, a)], surface=support)
+    model.set_face_parameterization(face, cylinder_to_nurbs(support))
+    made = measure(model, EntityRef("face", face), quantity="normal")
+    x, y, _z = made.witnesses[0]
+    np.testing.assert_allclose(made.value, (x, y, 0.), atol=1e-5)
+    assert made.accuracy == "approximate" and "uncertain" not in made.note
+
+
 def test_a_strip_that_turns_over_a_few_nanometres_above_the_face_leaves_the_side_uncertain():
     """At a northing of 1e6 the search takes the strip above for the one on the plate."""
 
@@ -828,7 +873,7 @@ def test_a_display_map_without_an_inverse_does_not_refuse_the_normal():
     for turned, controls in ((1, ((p[0], p[3]), (p[1], p[2]))), (-1, ((p[0], p[1]), (p[3], p[2])))):
         model.set_face_parameterization(face.id, NurbsSurface(1, 1, ends, ends, controls))
         made = measure(model, face, quantity="normal")
-        assert made.accuracy == "approximate" and "side" not in made.note.replace("inside", "") and "can be on the display" not in made.note
+        assert made.accuracy == "approximate" and "uncertain" not in made.note and "can be on the display" not in made.note
         np.testing.assert_allclose(made.value, turned * np.array((-1, -1, 2)) / math.sqrt(6), atol=1e-6)
         np.testing.assert_allclose(made.witnesses[0], (.5, .5, .25), atol=1e-9)
     apart = measure(model, (EntityRef("vertex", model.add_point(.5 - .1, .5 - .1, .25 + .2)), face))
@@ -891,4 +936,4 @@ def test_a_point_on_a_flat_stored_map_is_not_said_to_be_off_it():
     apart, normal = measure(model, (point, face)), measure(model, face, quantity="normal")
     assert apart.value == pytest.approx(.1, abs=1e-12) and normal.value == (0., 0., 1.)
     for made in (apart, normal):
-        assert made.witnesses[-1][2] == 0. and "display map of" not in made.note
+        assert made.witnesses[-1][2] == 0. and "can be on the display map" not in made.note and "uncertain" not in made.note
