@@ -13,6 +13,7 @@ defended, as in the solver; no calculator tripwire is kept, decision 170).
 from dataclasses import dataclass
 from fractions import Fraction as Q
 from itertools import product
+from numbers import Rational
 from types import SimpleNamespace
 
 from .errors import GeometryError
@@ -368,6 +369,13 @@ def _segment_distance2(a, b, point):
     return sum((y-t*x)**2 for x, y in zip(along, away))
 
 
+def _exact(number):
+    """A number as a fraction of Python's own integers. One of numpy's inside a ``Fraction`` stays there, and can overflow."""
+    if isinstance(number, Rational):
+        return Q(int(number.numerator), int(number.denominator))
+    return Q(float(number))
+
+
 def contains_section_loop(plane, loop, point, tolerance, *, boundary=True):
     """Certified contact followed by exact branch-root parity, for loops of section edges and straight pieces.
 
@@ -386,8 +394,10 @@ def contains_section_loop(plane, loop, point, tolerance, *, boundary=True):
     mixed = not all(isinstance(c, PlaneNurbsCurve) for c in curves)
     if mixed and not all(type(x) is Q for x in point):
         raise GeometryError('mixed planar implicit containment is not qualified for a rounded point')
+    if mixed:
+        point = tuple(_exact(x) for x in point)
     world = frame.world(*point)
-    reach = Q(tolerance) if mixed else Q(float(tolerance))                     # a limit given exactly must not be rounded up
+    reach = _exact(tolerance) if mixed else Q(float(tolerance))                 # a limit given exactly must not be rounded up
     tol2 = reach**2
     places, edges, true_ends = {}, {}, {}
     for i, curve in enumerate(curves):

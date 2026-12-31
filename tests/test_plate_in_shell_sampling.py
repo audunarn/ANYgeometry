@@ -584,6 +584,19 @@ def test_a_limit_given_exactly_is_not_rounded_up():
     assert not domain.contains_loop(loop, point, limit-Q(1, 2**100), boundary=True)
 
 
+def test_whole_numbers_of_numpy_are_read_as_exact_numbers():
+    import numpy as np
+    from anygeometry.material_arrangement import MaterialDomain
+    loop, _, _ = half_disc(.1, .55, LinePath)
+    domain = MaterialDomain(1, LEVEL, (loop,))
+    for one in (1, np.int32(1), np.int64(1), np.uint64(1), np.float32(1), np.float64(1), np.array(1.), Q(np.int64(1)), 1., Q(1)):
+        assert domain.contains_loop(loop, (Q(0), Q(0)), one)
+        assert not domain.contains_loop(loop, (Q(0), Q(2**40)), one)
+        # a fraction keeps the number it is made of, and a product of two of numpy's can lose its leading digits without an error
+        far = Q(np.int64(2**40)), Q(np.int64(2**40))
+        assert not domain.contains_loop(loop, far, one)
+
+
 def test_what_a_failed_attempt_has_proven_is_forgotten(proofs):
     from anygeometry.branch_predicates import attempt
     from anygeometry._canonical_plate_joint import source_joint
