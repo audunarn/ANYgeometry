@@ -143,7 +143,7 @@ _MODEL_OPERATION_METHODS = {'common': ('_angle_on_arc_sweep', '_arc_frame', '_ca
 _VIEW_OPERATION_METHODS=frozenset(('__init__','__getattr__','chart_face','chart_edge','_connector_edge'))
 
 
-_MODEL_CALLER_SOURCE_PINS = {'anygeometry.arrangement_geometry': '96363eee47d30e113c2730e95c5ace1d5fd9766c1467d258942fbc769b1a687b', 'anygeometry.batch_intersections': '89cbd38bf89c1024c7f7bf0b47e69ba6bf9c44575e5c9e0b8aa733536dc2d540', 'anygeometry.intersections': '91a6ea47d7dd2559f4e45d1f09b2c84160ac5a19d42ec8c7fefac7d9868dda4a', 'anygeometry.material_arrangement': 'ed3ed017805c63d201ff006eb3503b72c34f7fc07bdc424e0cba4134b374fbfc', 'anygeometry.model': 'e5619fd02ae1118aa7ee8982145c5eaae424e723e03c10fbbf7bade92a213b6d', 'anygeometry.nurbs_sweep_chart': 'b89ff25198bab5cab66a3b0b9b8cc91fa7544f548d52a47cf9da06ef770c6f8a', 'anygeometry._translational_pairs': 'c92f8149fe6b742ad010a84b36bddedb252e0139618051171d4ed438366fa896', 'anygeometry': '702bd7e30e4cb2109648f51974366c413fc70585bb96e3eaf9cf85e98a3b65ab'}
+_MODEL_CALLER_SOURCE_PINS = {'anygeometry.arrangement_geometry': '96363eee47d30e113c2730e95c5ace1d5fd9766c1467d258942fbc769b1a687b', 'anygeometry.batch_intersections': '89cbd38bf89c1024c7f7bf0b47e69ba6bf9c44575e5c9e0b8aa733536dc2d540', 'anygeometry.intersections': '91a6ea47d7dd2559f4e45d1f09b2c84160ac5a19d42ec8c7fefac7d9868dda4a', 'anygeometry.material_arrangement': 'ed3ed017805c63d201ff006eb3503b72c34f7fc07bdc424e0cba4134b374fbfc', 'anygeometry.model': 'e5619fd02ae1118aa7ee8982145c5eaae424e723e03c10fbbf7bade92a213b6d', 'anygeometry.nurbs_sweep_chart': 'b89ff25198bab5cab66a3b0b9b8cc91fa7544f548d52a47cf9da06ef770c6f8a', 'anygeometry._translational_pairs': 'c92f8149fe6b742ad010a84b36bddedb252e0139618051171d4ed438366fa896', 'anygeometry': '6f3027b1ce1c646b3c5ec323a3b847387bfc2066c8e0a5032f87cd5236124ec4'}
 # Whole-file pins, looked up by the name of the module each binder reads;
 # tools/planning_source_pins.py checks every row against that module's source.
 _FILE_SOURCE_PINS = {
@@ -1087,7 +1087,7 @@ class CallableManifest:
                 if not execute or execution_key in execution_requests:
                     duplicate_edges+=1;return
                 key=('execution-upgrade',key,execution_key[1])
-            if len(scheduled_edges)>=100000:raise QualificationDecline('callable edge bound 100000 exceeded')
+            if len(scheduled_edges)>=120000:raise QualificationDecline('callable edge bound 120000 exceeded')
             scheduled_edges.add(key)
             if execute:execution_requests.add(execution_key)
             queue.append((path,value,definition,synthetic,execute))
@@ -1125,8 +1125,8 @@ class CallableManifest:
             return (name,qualname,module_pin(sys.modules[name]))
         def authority_data(value):
             nonlocal nodes
-            if nodes+(0 if self.budget is None else self.budget[0])>=100000:
-                raise QualificationDecline('authority metadata bound 100000 exceeded')
+            if nodes+(0 if self.budget is None else self.budget[0])>=120000:
+                raise QualificationDecline('authority metadata bound 120000 exceeded')
             nodes+=1
             typ=type(value)
             if value is None or typ in (bool,int,str):return (typ.__name__,value)
@@ -1201,8 +1201,8 @@ class CallableManifest:
                 raise QualificationDecline('owned function source outside package')
             return True
         while queue:
-            if nodes+(0 if self.budget is None else self.budget[0])>=100000:
-                refusals.append('callable closure truncated at 100000-node bound');break
+            if nodes+(0 if self.budget is None else self.budget[0])>=120000:
+                refusals.append('callable closure truncated at 120000-node bound');break
             path,value,definition,synthetic,execute=queue.pop();nodes+=1;binding_count+=1
             emit_definition=True
             typ=type(value)
@@ -1693,7 +1693,7 @@ class CallableManifest:
                     else:raise QualificationDecline('unsupported callable state: '+path)
             except (QualificationDecline,ImportError) as error:
                 refusals.append(path+': '+str(error))
-                if 'bound 100000 exceeded' in str(error):break
+                if 'bound 120000 exceeded' in str(error):break
         if cache_ids & definition_ids:raise QualificationDecline('registered cache aliases protected callable definition')
         self.nodes=nodes;self.edges=len(scheduled_edges)-initial_edges;self.duplicate_edges=duplicate_edges
         self.registered_stores=store_rows
@@ -1706,7 +1706,7 @@ class CallableManifest:
         self.graph=graph
         if self.budget is not None:
             self.budget[0]+=nodes
-            if self.budget[0]>100000:refusals.append('assembled role manifest bound 100000 exceeded')
+            if self.budget[0]>120000:refusals.append('assembled role manifest bound 120000 exceeded')
         if refusals:
             error=QualificationDecline('callable closure refused: '+str(refusals[:5]));error.refusals=refusals
             error.nodes=nodes;error.graph=graph
@@ -1841,8 +1841,8 @@ class LoadedManifest:
             for manifest in self.roles.values():manifest.verify(shared=shared,full=full)
         finally:
             if full:self.callables._immutable_evidence.release_parsing()
-        if sum(item.nodes for item in (self.callables,*self.roles.values()))>100000:
-            raise PlannerSourceChanged('assembled role manifest bound 100000 exceeded')
+        if sum(item.nodes for item in (self.callables,*self.roles.values()))>120000:
+            raise PlannerSourceChanged('assembled role manifest bound 120000 exceeded')
         try:
             if effective_settings()!=self.settings:
                 raise PlannerSourceChanged('loaded settings binding changed')
