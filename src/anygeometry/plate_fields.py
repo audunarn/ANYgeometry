@@ -1697,7 +1697,7 @@ def _spline_around(curve, axes, centre, radius, tolerance, start, level=True):
     """
     degree, knots, controls, spans = _in_frame(curve, axes, centre)
     left = [(*span, 0) for span in spans]
-    part = lambda *where: _part(controls, knots, degree, *where)
+    part = lambda *where: _part(controls, knots, degree, *where, exact=not level)
     ends = part(*left[0][:3])[0], part(*left[-1][:3])[-1]
     least, most = sorted(end[2] / end[3] for end in ends) if level else (-math.inf, math.inf)
     squares, turnings = _product(degree, degree), _product(degree, degree - 1)

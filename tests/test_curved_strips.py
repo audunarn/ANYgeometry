@@ -518,3 +518,14 @@ def test_what_is_cut_off_a_spline_does_not_make_its_heights_uncertain(degree):
     curve = replace(curve, domain=(.499, .501)); ends = tuple(tuple(map(float, curve.evaluate(at))) for at in (0., 1.))
     low, high = _heights(SimpleNamespace(face=0, number=0, points=ends), {0: {0: curve}}, (0., 0., 1.), (0., 0., 2.), 1e-9)
     assert high == pytest.approx(2., abs=5e-10) and high >= 2. - 4e-12 and low == pytest.approx(ends[0][2] - 2., abs=5e-10)
+
+
+def test_a_strip_keeps_the_digits_of_a_trimmed_spline_with_uneven_weights():
+    """Review: the last weight is 8e-5; a cylinder of 2 km and a place of 1e-9 m."""
+    model = ag.GeometryModel(tolerance=placed(1e-9).tolerance); radius = 2000.
+    curve = NurbsCurve(3, (0.,) * 4 + (1.,) * 4, ((2000., 0., 4.), (2000.0000000000002, .2699892020720687, 4.134994601036035), (
+        1999.9999271116626, .5399568003515998, 4.2699784001758), (1999.9999271000004, .539999993439, 4.2699999967195)), (1., .6666933272583333, .33338666666618066, 8e-5), (.1, 1.))
+    shell = Shell(radius=radius, model=model); low, high = (tuple(map(float, curve.evaluate(at))) for at in (0., 1.))
+    one, two = ((math.atan2(place[1], place[0]), place[2]) for place in (low, high)); ends = shell.point(*one), shell.point(*two)
+    shell.edges[frozenset(ends)] = model.add_curve(*ends, curve); shell.add([(one[0], 0.), (two[0], 0.), two, one]); field, = fields(model).fields
+    assert field.shape == _STRIP and sorted(field.side_lengths) == pytest.approx([low[2], high[2]], abs=1e-9)
