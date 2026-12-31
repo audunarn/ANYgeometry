@@ -4,6 +4,20 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Fixed (wrong coordinates):** the end of an intersection curve on a cylinder or an extruded wall that lies where the curve turns back
+  (a fold) and on the base curve of the first surface: the circle or profile its lengths are measured from. There the point was calculated as
+  the ratio of two rounding errors and could lie anywhere along the first surface; up to 8 km was measured. Met by `charts_support` with the larger
+  cylinder first, and by a turned elliptic or other extruded pipe crossed by a cylinder centred on its profile plane, about one end in thirty of the
+  random pairs tried. **Changed result:** those ends, and the points within 0.001 rad of them, are now on both surfaces to rounding. All other points
+  keep every bit. The exact proofs that repeat this calculation follow it.
+  **Changed result:** `connect` and `imprint` that were refused only because of these points (`computed points of its intersection curve do not lie
+  on both support surfaces`) are now applied: seen for an elliptic wall and a pipe whose axis lies in the plane of the wall's profile. The refusal
+  itself is unchanged.
+  `bounds()` of a curve whose fold lies on or close to that base curve now holds the points of the curve to about 1e-12 of its size; it
+  could miss the end. The same goes for a `QuadricIntersectionCurve` or `BezierQuadricCurve` that `transformed` has carried back from
+  far away: its box missed points by up to 4e-9 at 16,000 km. Boxes of ordinary curves keep every bit.
+  **Not corrected:** a first surface that is a cone, one whose straight lines are nearly parallel to the second surface,
+  and two surfaces that touch, or almost touch (within about 1e-9 of their size), at that point.
 - **Corrected (was a wrong "clean"):** a plate and a NURBS shell that cuts through itself. The strict audit took the section of
   the shell to be free of crossings in space, so it missed a shell that comes back through its own joint and more than the
   allowed 8 tolerances into the plate.
@@ -771,8 +785,9 @@ published; the latest release is 0.4.5. The entries below are on main only.
   `GeometryError` and an unchanged model, a `connect` or `imprint` application whose new
   `QuadricIntersectionCurve` edge computes a point off one of its two supports, or not finite (owner
   decision 220). Next to a fold the evaluator can lose precision: such imprints were applied with
-  edge points up to 134 units away from the pipe. In the sample jobs 8 of 523 applied imprints are
-  now refused. The test is a sample of 16 parameters, clustered at the ends, against
+  edge points up to 134 units away from the pipe. In the sample jobs 8 of 523 applied imprints
+  were refused when this was made (such points at a fold on the base curve of the wall are corrected since, see the "wrong
+  coordinates" entry at the top). The test is a sample of 16 parameters, clustered at the ends, against
   `TolerancePolicy.effective_surface_residual`. Known limits: it does not show that an accepted edge
   is right, since a point displaced along the curve next to a fold can lie on both surfaces; other
   curve classes are not checked; `query_intersection` and `evaluate` are unchanged.
@@ -800,7 +815,7 @@ published; the latest release is 0.4.5. The entries below are on main only.
   0.45 ms per point (median, ordinary joints at 1e-10); pass all parameters of an edge in one
   array call. Details: [Checked evaluation](docs/CHECKED_EVALUATION.md).
 
-- Known limit of `evaluate()` (see the checked evaluation entry above): on some fold charts
+- Known limit of `evaluate()` (see the checked evaluation entry above; corrected since, see the "wrong coordinates" entry at the top): on some fold charts
   of the intersection curves it returns points far off the supports (hundreds of units and more
   in the repository samples). `evaluate_checked` is the opt-in check: it returns only points it
   has shown to be within the given tolerance of both (unbounded) supports, and raises otherwise.
