@@ -1428,7 +1428,8 @@ def test_what_is_in_an_opening_does_not_go_to_the_openings_that_come_there_inste
     assert content(model) == before
 
 
-@pytest.mark.parametrize("what", ["tie", "point", "line", "plate", "sheet", "metadata", "datum", "moved corner", "hole", "hole beside"])
+@pytest.mark.parametrize("what", ["tie", "point", "line", "plate", "sheet", "metadata", "datum", "moved corner", "hole", "hole beside",
+                                  "turned beam", "turned beam on the cut edge", "part"])
 @pytest.mark.parametrize("feature", [True, False])
 def test_an_edit_that_makes_the_plate_again_does_not_lose_what_was_added_later(what, feature):
     from anygeometry.operations import punch_hole
@@ -1438,6 +1439,8 @@ def test_an_edit_that_makes_the_plate_again_does_not_lose_what_was_added_later(w
     plain = None if feature else EntityRef("face", model.add_plate([ref.id for ref in corners]))
     beside = model.add_plate([model.add_point(x, y, 0) for x, y in ((20, 0), (30, 0), (30, 10), (20, 10))])
     part = model.add_part(name="datums")
+    line = edge_there(model, (25, 0) if feature or what != "turned beam on the cut edge" else (5, 0))
+    beam = model.add_member((line.id,), name="beam")
     model.features.capture_baseline(model)
     target = plain or FeatureOutputRef(
         model.features.append("geometry.plate", inputs={"vertices": tuple(corners)}).feature_id, "face", "face")
@@ -1455,6 +1458,10 @@ def test_an_edit_that_makes_the_plate_again_does_not_lose_what_was_added_later(w
         model.add_plate([model.add_point(x, y, 0) for x, y in ((40, 0), (50, 0), (50, 10), (40, 10))])
     elif what == "datum":
         model.mark_construction_vertices((model.add_point(20, 0, 5),), part_id=part)
+    elif what == "part":
+        model.add_part(name="later")
+    elif what.startswith("turned beam"):
+        model.reverse_member(beam)
     elif what == "moved corner":
         model.move_point(corners[2].id, 10, 12, 0)
     elif what.startswith("hole"):

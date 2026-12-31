@@ -954,7 +954,18 @@ def refuse_not_as_it_was(geometry, working, records, replayed, baseline, only_cu
     for ref in _added_later(geometry, records, baseline, only_cuts):
         if not working.resolve_ref(ref):
             refuse(f"{'point' if ref.kind == 'vertex' else 'plate' if ref.kind == 'face' else ref.kind} {ref.id}, which was added later,")
-    for kind, name, own in (("member", "members", {"edge_use_ids"}), ("attachment", "attachments", {"target_id", "sheet_id", "target_parameters", "member_range"}),
+    def way(model, member):
+        """The points that a beam goes from and to, and the direction of each of its edges."""
+        uses = [model.member_edge_uses[use] for use in member.edge_use_ids]
+        first, last = ((edge.start, edge.end)[(use.orientation is Orientation.FORWARD) == end]
+                       for use, end in ((uses[0], False), (uses[-1], True)) for edge in (model.edges[use.edge_id],))
+        return (first, last, {use.metadata for use in uses}), {use.edge_id: use.orientation for use in uses}
+    for identifier, member in sorted(geometry.members.items()):
+        if identifier in working.members:
+            (ends, edges), (ends_now, edges_now) = way(geometry, member), way(working, working.members[identifier])
+            if ends != ends_now or any(edges_now.get(edge, turn) is not turn for edge, turn in edges.items()):
+                refuse(f"member {identifier}")
+    for kind, name, own in (("part", "parts", {"sheet_ids", "member_ids", "attachment_ids", "junction_ids"}), ("member", "members", {"edge_use_ids"}), ("attachment", "attachments", {"target_id", "sheet_id", "target_parameters", "member_range"}),
                             ("junction", "junctions", None)):
         for identifier, item in sorted(getattr(geometry, name).items()):
             other = getattr(working, name).get(identifier)
