@@ -242,6 +242,24 @@ def test_a_large_coordinate_across_the_axis_says_nothing_about_heights(up, one, 
     assert (field.shape == "curved rectangle") == one
 
 
+@pytest.mark.parametrize("far", [(0., 0., 0.), (3e6, 0., 0.), (0., 3e6, 0.)])
+@pytest.mark.parametrize("which, size, one", [("up", 1.5e-8, False), ("out", 1.5e-8, False), ("up", 5e-9, True), ("out", 5e-9, True)])
+def test_a_bow_is_no_smaller_far_away(which, size, one, far):
+    """Review: a place is 10 nm; the middle of an end is up, or out, by 15 nm, or by 5 nm, also 3,000 km away."""
+    shell = Shell((far, *HERE[1:]), model=GeometryModel(tolerance=replace(GeometryModel().tolerance, surface_residual=1e-6)))
+    curve = spline(shell, (0., PITCH), HIGH); points = [list(point) for point in curve.controls]
+    way = shell.axis if which == "up" else math.cos(PITCH / 2) * shell.side + math.sin(PITCH / 2) * shell.over
+    weight = curve.weights[1]; points[1] = tuple((np.array(points[1]) + size * (1 + weight) / weight * way).tolist())
+    field = with_top(shell, NurbsCurve(2, curve.knots, [tuple(point) for point in points], curve.weights)); assert (field.shape == "curved rectangle") == one
+
+
+@pytest.mark.parametrize("far", [(0., 0., 0.), (3e4, 0., 0.), (0., 0., 3e4)])
+def test_a_large_coordinate_away_from_the_axis_says_nothing_about_angles(far):
+    """A piece of .25 mm of the ruling at angle 0 goes round the axis by .1 nm: 4e-7 radians."""
+    shell = Shell((far, *HERE[1:])); shell.known[0., 2.5e-4] = shell.model.add_point(*(shell.at(0., 2.5e-4) + 1e-10 * shell.over))
+    shell.add([(0., 0.), (PITCH, 0.), (PITCH, HIGH), (0., HIGH), (0., 2.5e-4)]); field, = fields(shell.model).fields; assert_none(field)
+
+
 @pytest.mark.parametrize("scale", [1e155, 1e-200])
 def test_only_the_ratios_of_the_weights_of_a_spline_count(scale):
     """Review: the squares of these are too large, or too small, for a number."""
@@ -393,7 +411,7 @@ def test_the_angle_of_a_circle_or_an_ellipse_is_that_of_the_way_it_goes(sweep, b
         curve = ag.EllipticArc((1. + off, 2., 3.5), (R, 0., 0.), (0., R, rise), .3, sweep)
         points = tuple(map(tuple, curve.evaluate(np.linspace(0., 1., 17)).tolist()))
         plate_ = PlateDivision(0, None, 1e-8, (), (), Axis(), ())
-        return _around(FieldLine(0, 0, "joint", points[::-1] if back else points, (0, 1)), {0: [curve]}, tuple(map(tuple, np.eye(3).tolist())), plate_, 0.)
+        return _around(FieldLine(0, 0, "joint", points[::-1] if back else points, (0, 1)), {0: [curve]}, tuple(map(tuple, np.eye(3).tolist())), plate_)
     want = -sweep if back else sweep; assert angle() == want and (angle(off=1e-6) is None or abs(sweep) < .1)
     for slanted in (angle(1e-3), angle(-1e-3)):
         assert slanted is None if abs(sweep) > 1. else slanted == pytest.approx(want, abs=1e-12)       # past its highest or lowest point
