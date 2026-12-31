@@ -957,8 +957,8 @@ def _farthest(first, lower, upper, second, start, end):
         if type(second) is LinePath:
             share = np.clip(share, 0., 1.)
         return max(ends, float(np.linalg.norm(line[0]+share[:, None]*along-corners, axis=1).max())+out)+rounding
-    (one, out), (two, off) = hull(first, lower, upper), hull(second, start, end)
-    if type(first) is type(second) is BezierPath and len(one) == len(two):
+    if type(first) is type(second) is BezierPath and len(first.controls) == len(second.controls):
+        one, two = hull(first, lower, upper)[0], hull(second, start, end)[0]
         return float(np.linalg.norm(one-two, axis=1).max())+rounding
     if type(first) is type(second) is EllipticArc:
         turns = [curve.sweep_angle*(b-a) for curve, a, b in ((first, lower, upper), (second, start, end))]
@@ -971,7 +971,7 @@ def _farthest(first, lower, upper, second, start, end):
         turned = abs(abs(turns[1])-abs(turns[0]))/2
         bend = sum(float(np.linalg.norm(a-b)) for a, b in zip(*rays))+turned*sum(float(np.linalg.norm(b)) for b in rays[1])
         return ends+bend/8+rounding
-    return ends+out+off+rounding
+    return ends+_chord_bound(first, lower, upper)[2]+_chord_bound(second, min(start, end), max(start, end))[2]+rounding
 
 
 def _refuse_loose_joints(model, joints, planned_faces, tolerances, check):

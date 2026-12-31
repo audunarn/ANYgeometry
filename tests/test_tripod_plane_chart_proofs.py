@@ -219,3 +219,22 @@ def test_fold_distance_bound_is_inf_when_the_gradient_lower_bound_fails():
     support, _lo, _hi = build_plane_ruled_support(plane, cylinder, tolerance=1e-9)
     plan = get_poly_plan(support, cylinder)
     assert fold_distance_bound(plan, support, cylinder, (0.0,), (0.0, 1.0)) == math.inf     # chart end: D(0) is O(1)
+
+
+def test_a_curve_without_a_fold_distance_bound_is_refused_by_name():
+    """The refusal names its reason once: the cause of the missing bound is a detail beside it, not a second reason."""
+    from anygeometry.branch_algebra import get_poly_plan
+    from anygeometry.branch_curves import BezierQuadricCurve
+    from anygeometry.plane_ruled import build_plane_ruled_support
+    from anygeometry.plane_ruled_support import _validate_curves
+    eps = 1e-3
+    plane = Plane((1.0 + 2 * eps, 0.0, 0.0), (0.0, 1.0, 0.0), (-eps, 0.0, 1.0))
+    cylinder = unit_cylinder()
+    support, _lo, _hi = build_plane_ruled_support(plane, cylinder, tolerance=1e-9)
+    plan = get_poly_plan(support, cylinder)
+    curve = BezierQuadricCurve._make(support, plan.second, 0.0, 1.0, 1, "left_square")      # anchored far from the fold
+    with pytest.raises(PlaneRuledSupportError) as caught:
+        _validate_curves(plan, support, [curve], cylinder, 2.5e-10, (3, 4))
+    assert caught.value.reason == "unproved_evaluation"
+    assert caught.value.details["cause"] == "fold_distance_unproved" and caught.value.details["face_pair"] == (3, 4)
+    assert caught.value.to_diagnostic()["reason"] == "unproved_evaluation"

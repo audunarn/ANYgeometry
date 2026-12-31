@@ -4,6 +4,7 @@ The parameter error of a point on an arc grows as 1/sweep. The end of a short ar
 station beside it, so the free end of the arc in the plate was taken for a crossing and got no seams; the plate then
 stayed whole, without a message, while the wall was cut along the arc.
 """
+import itertools
 import math
 from dataclasses import replace
 
@@ -641,7 +642,7 @@ def test_a_joint_is_open_only_where_both_rims_stay_on_it(peaks, highest, loose):
 
 
 def test_the_bound_on_the_distance_of_two_pieces_holds():
-    """Never less than the distance seen at 200 stations, for every pair of kinds, and close to it for a short piece."""
+    """Never less than the true distance, for every pair of kinds, and close to it for two curves that are alike."""
     from anygeometry.arrangement_geometry import BezierPath
     from anygeometry.batch_intersections import _farthest
     rng = np.random.default_rng(1)
@@ -655,18 +656,33 @@ def test_the_bound_on_the_distance_of_two_pieces_holds():
             return EllipticArc(move(.5, -1., 0.), move(-.5, 1., 0.), move(1., .5, .2), 0., 1.)
         return BezierPath(tuple(move(k / (kind - 1), .3 * (k % 2), 0.) for k in range(kind)))
 
+    def nearest_point(curve, point):
+        low, high = 0., 1.
+        for count in (401, *12 * (21,)):
+            stations = np.linspace(low, high, count)
+            away = np.linalg.norm(curve.evaluate(stations) - point, axis=1)
+            best = int(away.argmin())
+            low, high = stations[max(0, best - 1)], stations[min(count - 1, best + 1)]
+        return float(stations[best]), float(away[best])
+
     kinds = ("line", "arc", 4, 5)
     for first in kinds:
         for second in kinds:
-            for shift in (1e-9, 1e-3, .3):
-                for _ in range(12):
-                    one, two = some(first, shift), some(second, shift)
-                    a, b, c, d = rng.uniform(size=4)
-                    a, b = sorted((a, b))
-                    seen = two.evaluate(np.linspace(c, d, 2001))
-                    away = max(np.linalg.norm(seen - point, axis=1).min() for point in one.evaluate(np.linspace(a, b, 200)))
-                    step = np.linalg.norm(np.diff(seen, axis=0), axis=1).max()
-                    assert _farthest(one, a, b, two, c, d) >= away - step
+            for shift in (1e-9, 1e-3, .1, .3):
+                for length in (.8, .1, .01):
+                    for _ in range(8):
+                        one, two = some(first, shift), some(second, shift)
+                        a = rng.uniform(0., 1. - length)
+                        points = one.evaluate(np.linspace(a, a + length, 9))
+                        nearest = [nearest_point(two, point) for point in points]
+                        bound = _farthest(one, a, a + length, two, nearest[0][0], nearest[-1][0])
+                        assert bound >= max(away for _, away in nearest) * (1 - 1e-9), (first, second, shift, length)
+    bowed = BezierPath(((0., 0., 0.), (.3, .4, 0.), (.7, .4, 0.), (1., 0., 0.)))          # the same ends, .3 apart between
+    straight = BezierPath(tuple((k / 4, 0., 0.) for k in range(5)))
+    round_ = EllipticArc((.5, 0., 0.), (-.5, 0., 0.), (0., .01, 0.), 0., math.pi)
+    for one, two in itertools.permutations((bowed, straight, round_, LinePath((0., 0., 0.), (1., 0., 0.))), 2):
+        away = max(nearest_point(two, point)[1] for point in one.evaluate(np.linspace(0., 1., 9)))
+        assert _farthest(one, 0., 1., two, 0., 1.) >= away * (1 - 1e-9)
     for kind in ("arc", 4):    # two curves alike: the bound is about their distance, not their bend
         rng = np.random.default_rng(2)
         one = some(kind, 0.)
