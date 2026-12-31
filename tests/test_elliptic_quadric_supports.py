@@ -682,3 +682,14 @@ def test_bounds_hold_the_points_of_an_array_and_of_clipped_patches():
             for points in (curve.evaluate(stations), np.array([curve.evaluate(float(t)) for t in stations])):
                 assert np.all(lo - 1e-12 <= points) and np.all(points <= hi + 1e-12)
             assert hi[2] - lo[2] < .15
+
+
+def test_bounds_of_one_point_hold_it_one_by_one_and_as_an_array():
+    first = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 2., 0., math.asin(.1) - 1e-13)
+    curves = charts_support(first, Cylinder((-1., 0., -7e-9), (1, 0, 0), (0, 1, 0), .1, 3.), tolerance=1e-6).curves
+    curves = [curve for curve in curves if curve.parameterization == "right_square"]
+    assert curves
+    for curve in curves:
+        lo, hi = curve.bounds(1., 1.)
+        for point in (curve.evaluate(1.), curve.evaluate(np.array([1.]))[0]):
+            assert np.all(lo <= point) and np.all(point <= hi)

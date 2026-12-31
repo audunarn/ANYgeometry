@@ -809,6 +809,8 @@ def _cached_bounds(curve, lower, upper):
     if lower == upper:
         point = curve.evaluate(lower)
         margin = 512 * _EPS * np.maximum(1.0, np.abs(point))
+        spread = np.abs(curve.evaluate(np.array([lower]))[0] - point)       # c/q beside a fold: an array rounds otherwise
+        margin = np.where(2 * spread > margin, margin + spread, margin)
         lo_a, hi_a = np.nextafter(point - margin, -np.inf), np.nextafter(point + margin, np.inf)
     else:
         theta_a, theta_b = (float(v) for v in curve._chart(np.asarray((lower, upper)))[0])
