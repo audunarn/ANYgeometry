@@ -25,7 +25,7 @@ the work is reported back. Each classifier returns ``True`` (certified clean) or
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from fractions import Fraction
 import math
 
@@ -824,7 +824,7 @@ def _vertex_face_clean(model, vertex_id, face, tolerance, work, outside) -> bool
     point = _ex(model.vertices[vertex_id].position)
     tol2 = Fraction(float(tolerance)) ** 2
     net = surface.exact_net()
-    with _charging(work):
+    with _charging(work) if _undecided(model, face) else nullcontext():     # the proof of a shared curve is work of this pair
         pending = [(_face_chart_box(model, face), 0)]
     while pending:
         rect, depth = pending.pop()

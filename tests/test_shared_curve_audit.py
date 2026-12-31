@@ -398,3 +398,11 @@ def test_points_closer_than_the_tolerance_are_within_the_certified_distance_of_t
         assert bound is None
     else:
         assert bound is None and far > 3 or far <= bound+1e-6 and bound <= 8
+
+
+def test_the_work_of_an_ordinary_model_is_as_before():
+    """A bow and a deck with a section edge: the counts of the report before the shared curves were added."""
+    from test_section_audit import bow_and_deck
+    built = bow_and_deck()
+    metrics = strict_audit(built[0] if isinstance(built, tuple) else built).metrics
+    assert (metrics.boxes_examined, metrics.subdivisions) == (950, 68)
