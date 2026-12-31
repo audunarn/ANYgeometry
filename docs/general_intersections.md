@@ -239,8 +239,14 @@ as it is. The call is still refused
 - when the NURBS face shares an edge with another face of the call (a wall under the dome). Leave that wall out of the call:
   it keeps its edge;
 - when a plate with a closed cut has a curved edge, or is also cut along a curve, as by a pipe through the same deck;
-- when a piece of the cut turns a whole quarter within one patch: its length does not converge. The same model is refused with the two
-  faces alone.
+- when a piece of the cut turns a whole quarter within one patch, so that its length does not converge, or when the area inside the
+  cut is not certified, which every stored piece needs. Both concern domes that lie at an angle to the axes of their own patches;
+- when the deck has the coordinates of its four sides (`CoonsSurface()` as parameterization) and is no parallelogram, or carries
+  interior edges or a joint along a line.
+
+Points that are fastened to the deck or to its sheet (columns, brackets) go to the piece that holds them, at the same place; one
+exactly on a common edge goes to every piece there, for a sheet to the first. Their residual is measured anew when rounding
+moves them, and the cut is refused if that is more than the tolerance of the joint. What is fastened to the dome is refused.
 
 It is not used with `plan_imprint`, `plan_volume_cut`, the planning mode `topology_certified`, the seam policy `ring_split`, inside a
 planning epoch, or with the experimental planners. Such a plan can be applied only as it was given out, to the model it was made
