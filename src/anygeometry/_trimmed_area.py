@@ -31,6 +31,8 @@ def outside_face(model, face, rect, tolerance, work) -> bool:
     chart = _Chart(face.surface)
     rect = tuple(tuple(Fraction(value) for value in span) for span in rect)
     loops = (face.loop,) + tuple(face.holes)
+    if any(type(model.edges[item.edge].curve).__name__ == 'NurbsSurfaceIntersectionCurve' for loop in loops for item in loop):
+        return False                                    # the place of such a trim in the chart is not read here
     pending = []
     for loop in loops:
         for item, after in zip(loop, tuple(loop[1:]) + (loop[0],)):

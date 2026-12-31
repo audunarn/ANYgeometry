@@ -15,7 +15,10 @@ also for the two heights (``2 g``).
 1. *Near in space is near along the support* (``_near_is_local``; NURBS supports only). Any two chart points whose images are
    within ``LOCAL_REACH`` span a chart rectangle on which ``|DS(x) d - D d| <= EPS |D d|`` for one matrix ``D`` and all
    ``d``. The image of the chart segment between them is then at most ``STRETCH = (1 + EPS)/(1 - EPS)`` times as long as their
-   distance in space, and along it the distance in space from its start grows.
+   distance in space, and along it the distance in space from its start grows. Below, this is asked of two kinds of pairs only: a
+   chart point of the one piece and one of the other (``p`` and ``q``; the end ``E`` of an edge and a boundary point of ``U``, whose
+   chart point is in both pieces), and the two ends of a closure. So when the whole rectangle of the pieces fails, as with a knuckle of the support
+   away from the other piece, it is enough to certify the pairs between the two chart boxes, and the closures (``closures_local``).
 2. *Edges.* Every edge of ``F`` that is not an edge of ``G`` is farther than ``near`` from every edge of ``G``, except in departures from
    shared vertices: both leave along a separating direction, strictly monotone, within ``ball`` (``_apart``, the rule of
    ``section_audit._joint_curves``). One point of the edge is certified outside ``G``, and a closure is within ``STRETCH g`` of
@@ -162,6 +165,16 @@ class _Cells:
             self._hulls[box] = np.min(lows, axis=0), np.max(highs, axis=0)
         return self._hulls[box]
 
+    def lengths(self, box):
+        """About how long the cell is in each chart direction."""
+        found = [0., 0.]
+        for net, _width, _height in self.nets(box):
+            points = net[..., :3] / net[..., 3:]
+            for axis in (0, 1):
+                steps = np.linalg.norm(np.diff(points, axis=axis), axis=-1).sum(axis=axis)
+                found[axis] = max(found[axis], float(np.max(steps)))
+        return found
+
     def farther(self, first, second, distance) -> bool:
         one, two = self.hull(first), self.hull(second)
         if one is None or two is None:
@@ -179,9 +192,21 @@ class _Cells:
         return self._local[box]
 
     def _is_local(self, box) -> bool:
+        columns = self.columns(box)
+        if columns is None:
+            return False
+        centres, ratios = [centre / length for centre, length, _spread in columns], 0.
+        for _centre, length, spread in columns:
+            ratios += (spread / length) ** 2
+        cosine = abs(float(centres[0] @ centres[1])) + 1e-12
+        return ratios * (1 + 1e-9) <= float(EPS) ** 2 * (1 - cosine)
+
+    def columns(self, box):
+        """For each chart direction the middle ``m`` of the derivative's values over the cell, ``|m|`` and a bound of their distance
+        from ``m``; ``None``: not certified, or ``m`` is zero."""
         hull = self.hull(box)
         if hull is None:
-            return False
+            return None
         about = (hull[0] + hull[1]) / 2
         radius = float(np.linalg.norm(hull[1] - hull[0])) / 2 * (1 + 1e-12)
         columns = [], []
@@ -200,18 +225,21 @@ class _Cells:
                 slack = (norms * (1 / low - 1 / high) / 2 + radius * turn / low + 4 * error * degree / size / low
                          + 1e-12 * norms / low)
                 columns[axis].append((difference * middle, slack))
-        centres, ratios = [], 0.
+        made = []
         for parts in columns:
             values = np.concatenate([part[0] for part in parts])
             centre = (values.min(axis=0) + values.max(axis=0)) / 2
             length = float(np.linalg.norm(centre))
             spread = max(float(np.max(np.linalg.norm(value - centre, axis=1))) + slack for value, slack in parts)
             if not length > 0 or not math.isfinite(spread):
-                return False
-            centres.append(centre / length)
-            ratios += (spread / length) ** 2
-        cosine = abs(float(centres[0] @ centres[1])) + 1e-12
-        return ratios * (1 + 1e-9) <= float(EPS) ** 2 * (1 - cosine)
+                return None
+            made.append((centre, length, spread))
+        return made
+
+
+def widened(box):
+    """The chart rectangle with some width in both directions: the derivatives of a cell need it."""
+    return tuple((max(0., low - 2. ** -20), min(1., high + 2. ** -20)) for low, high in box)
 
 
 def _quarters(box):
@@ -220,20 +248,25 @@ def _quarters(box):
     return ((a, u), (c, v)), ((a, u), (v, d)), ((u, b), (c, v)), ((u, b), (v, d))
 
 
-def _near_is_local(surface, region, distance, work) -> bool:
-    """Whether any two points of the chart rectangle ``region`` with images within ``distance`` span a local cell."""
-    memory = work.memory
-    if not all(low < high for low, high in (surface.u_range, surface.v_range)):
-        return False
-    known = memory.setdefault('cells', [])                              # one entry per surface, by value
-    index = next((i for i, (own, _cells) in enumerate(known) if own is surface or own == surface), None)
+def _cells(surface, work):
+    """The cells of a surface, one entry per surface, by value; and its number."""
+    known = work.memory.setdefault('cells', [])
+    index = next((i for i, (own, _made) in enumerate(known) if own is surface or own == surface), None)
     if index is None:
         index = len(known)
         known.append((surface, _Cells(surface)))
-    cells = known[index][1]
+    return known[index][1], index
+
+
+def _near_is_local(surface, region, distance, work, other=None) -> bool:
+    """Whether any two points of the chart rectangle ``region`` with images within ``distance`` span a local cell; ``other``: any
+    point of ``region`` and any of this rectangle."""
+    if not all(low < high for low, high in (surface.u_range, surface.v_range)):
+        return False
+    cells, index = _cells(surface, work)
 
     def compute(own):
-        pending = [(region, region, 0)]
+        pending = [(region, region if other is None else other, 0)]
         while pending:
             first, second, level = pending.pop()
             if not own.take():
@@ -252,7 +285,7 @@ def _near_is_local(surface, region, distance, work) -> bool:
             else:
                 pending += [(a, b, level + 1) for a in _quarters(first) for b in _quarters(second)]
         return True
-    return remembered(work, ('local', index, region, distance), compute)
+    return remembered(work, ('local', index, region, distance) + (() if other is None else (other,)), compute)
 
 
 # ------------------------------------------------------------------ 2. edges
@@ -261,7 +294,8 @@ def _near_is_local(surface, region, distance, work) -> bool:
 def _curve(model, edge_id, work):
     key = 'curve', edge_id
     if key not in work.memory:
-        work.memory[key] = _curve_of(model, edge_id)
+        from ._shared_curve_audit import curve_of
+        work.memory[key] = curve_of(model, edge_id, work.memory)
     return work.memory[key]
 
 
@@ -481,7 +515,8 @@ class _Support:
                 fits = kind == '_Line' or kind == '_Section' and _same_plane(self.surface, curve.curve)
             else:
                 fits = kind == '_Section' and curve.curve.surface == self.surface or (
-                    kind == '_ChartSegment' and curve.surface == self.surface)
+                    kind == '_ChartSegment' and curve.surface == self.surface) or (
+                    kind == 'SharedCurve' and curve.support(self.surface) is not None)
             if not fits:
                 return None
             steps.append(remembered(self.work, ('gap', edge_id, self.tolerance), lambda own, curve=curve: next((
@@ -513,12 +548,30 @@ class _Support:
                 if sum((high - low) ** 2 for low, high in rect) > limit * limit:
                     return False
                 point = tuple((low + high) / 2 for low, high in rect)
+            elif type(curve).__name__ == 'SharedCurve':
+                rect = curve.charts(parameter, parameter, curve.support(self.surface))
+                if sum((high - low) ** 2 for low, high in rect) > limit * limit:
+                    return False
+                point = tuple(Fraction(low + high) / 2 for low, high in rect)
             else:
                 point = tuple(curve.chart(parameter))
-            answers = (_inside(self.model, loop, point, chart, limit) for loop in loops)
+            if self.shared(face):
+                from .nurbs_curve_faces import _winding
+                from ._shared_curve_audit import face_loops
+                made, tolerance = face_loops(self.model, face, self.work.memory)
+                try:
+                    answers = iter([_winding(loop, point, tolerance) != 0 for loop in made])
+                except GeometryError:                                   # too near the boundary
+                    return False
+            else:
+                answers = (_inside(self.model, loop, point, chart, limit) for loop in loops)
         if next(answers) is False:
             return True
         return any(answer is True for answer in answers)
+
+    def shared(self, face) -> bool:
+        """Whether curves between two NURBS surfaces trim the face; then its chart is read as in ``nurbs_curve_faces``."""
+        return any(type(_curve(self.model, item.edge, self.work)).__name__ == 'SharedCurve' for _index, item in _uses(face))
 
     def edge_outside(self, edge_id, face, one_direction=False) -> bool:
         """Step 2 for one edge that is no edge of the face; ``one_direction``: the same at a vertex for all edges of the face."""
@@ -570,6 +623,14 @@ class _Support:
     def loop_signs(self, face) -> list | None:
         """Per loop: 1 when the face lies to the left of the loop in the chart, -1 to the right."""
         signs = []
+        if self.shared(face):
+            from .nurbs_curve_faces import _loop_direction, _Work
+            from ._shared_curve_audit import face_loops
+            made, tolerance = face_loops(self.model, face, self.work.memory)
+            try:
+                return [_loop_direction(loop, _Work(), tolerance) * (-1 if index else 1) for index, loop in enumerate(made)]
+            except GeometryError:
+                return None
         for index, loop in enumerate((face.loop,) + tuple(face.holes)):
             try:
                 sign = next((1 if low > 0 else -1 for low, high in self.areas(loop) if low > 0 or high < 0), None)
@@ -647,10 +708,35 @@ class _Support:
             if isinstance(curve, _Section):
                 low, high = curve.curve.chart_bounds()
                 boxes.append(tuple((max(0., float(a)), min(1., float(b))) for a, b in zip(low, high)))
+            elif type(curve).__name__ == 'SharedCurve':
+                boxes.append(curve.charts(0., 1., curve.support(self.surface)))
             else:
                 boxes.append(curve.chart_box(0., 1.))
         region = tuple((min(box[k][0] for box in boxes), max(box[k][1] for box in boxes)) for k in range(2))
-        return _near_is_local(self.surface, region, reach, self.work)
+        if _near_is_local(self.surface, region, reach, self.work):
+            return True
+        return (len(boxes) == 2 and _near_is_local(self.surface, widened(boxes[0]), reach, self.work, widened(boxes[1]))
+                and all(self.closures_local(face) for face in faces))
+
+    def closures_local(self, face) -> bool:
+        """Step 1 for the ends of consecutive edges of a face. The proof uses step 1 between a point of the one piece and a point of the
+        other, and between these ends, for the closures. So a knuckle of the support away from the other piece does no harm."""
+        from .nurbs_section_faces import _Chart, _ends
+        from ._shared_curve_audit import face_loops
+        chart, cells = _Chart(self.surface), _cells(self.surface, self.work)[0]
+        if self.shared(face):
+            loops = [[use.oriented(use.item.ends) for use in loop] for loop in face_loops(self.model, face, self.work.memory)[0]]
+        else:
+            loops = [[_ends(self.model, item, chart) for item in loop] for loop in (face.loop,) + tuple(face.holes)]
+        for ends in loops:
+            for (_start, end), (start, _end) in zip(ends, ends[1:] + ends[:1]):
+                if end == start and all(low == high for low, high in end):
+                    continue                                            # no closure
+                if not self.work.take():
+                    return False
+                if not cells.local(widened([(float(min(a[0], b[0])), float(max(a[1], b[1]))) for a, b in zip(end, start)])):
+                    return False
+        return True
 
 
 def _same_support(first, second) -> bool:

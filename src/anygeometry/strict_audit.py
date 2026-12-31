@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass
 import re
 from typing import TYPE_CHECKING
@@ -288,13 +289,33 @@ class _StrictAuditState:
 
     def _edge_length(self, edge_id: int) -> float:
         if edge_id not in self._edge_length_cache:
+            if type(self.model.edges[edge_id].curve).__name__ == "NurbsSurfaceIntersectionCurve":
+                # it scales tolerances only: a bound from above from the proved boxes, not the slow integral
+                from ._shared_curve_audit import shared_curve
+                shared = shared_curve(self.model, edge_id, self._section_work().memory)
+                if shared is not None:
+                    self._edge_length_cache[edge_id] = shared.length()
+                    return self._edge_length_cache[edge_id]
             self._edge_length_cache[edge_id] = self.model.edge_length(edge_id)
         return self._edge_length_cache[edge_id]
 
     def _face_extent(self, face_id: int) -> float:
         if face_id not in self._face_extent_cache:
-            self._face_extent_cache[face_id] = feature_extent(self.face_points(face_id))
+            face = self.model.faces[face_id]
+            if type(face.surface).__name__ == "NurbsSurface" and self._shared_curve_box(face) is not None:
+                # it scales tolerances only: a bound from above, not 33 slow points of each curve
+                self._face_extent_cache[face_id] = float(np.linalg.norm(self.face_bounds(face_id).extents)) * (1.0 + 1e-12)
+            else:
+                self._face_extent_cache[face_id] = feature_extent(self.face_points(face_id))
         return self._face_extent_cache[face_id]
+
+    def _shared_curve_box(self, face):
+        """The box of a NURBS face with trims between two surfaces that the audit knows; ``None`` for all other faces."""
+        from .nurbs_intersection_faces import has_intersection_edges
+        if not has_intersection_edges(self.model, face):
+            return None
+        from ._shared_curve_audit import face_bounds
+        return face_bounds(self.model, face, self._section_work())
 
     def _plane_local_uv(self, plane: Plane, point: object) -> tuple[float, float]:
         # Retain the frame so a temporary Plane identity cannot be reused
@@ -764,6 +785,11 @@ class _StrictAuditState:
             # a retained part of a line, whose exact ends the vertices round
             bounds = AABB.from_points((*edge.curve.bounds(), self.model.vertex_position(edge.start),
                                        self.model.vertex_position(edge.end)))
+        elif type(edge.curve).__name__ == "NurbsSurfaceIntersectionCurve":
+            # the proved boxes of a curve between two NURBS surfaces, whose ends the vertices round
+            from ._shared_curve_audit import curve_bounds
+            bounds = AABB.from_points((*curve_bounds(self.model, edge_id, self._section_work().memory),
+                                       self.model.vertex_position(edge.start), self.model.vertex_position(edge.end)))
         else:  # pragma: no cover - future curve family, deliberately fail closed
             raise GeometryError(f"unsupported curve type {type(edge.curve).__qualname__}")
         self._edge_bounds[edge_id] = bounds
@@ -907,7 +933,8 @@ class _StrictAuditState:
         surface = face.surface
         if type(surface).__name__ == "NurbsSurface":
             # The support's exact sub-patch enclosure of the trims' chart box (A3b).
-            box = self.model.conservative_face_bounds(face_id)
+            known = self._shared_curve_box(face)
+            box = self.model.conservative_face_bounds(face_id) if known is None else (*known[0], *known[1])
             bounds = bounds.union(AABB.from_points((box[:3], box[3:])))
         elif isinstance(surface, (Cylinder, Cone)):
             from ._whole_face_reach import model_loops, whole_box
@@ -1577,6 +1604,14 @@ class _StrictAuditState:
         edge = self.model.edges[edge_id]
         if vertex_id in self._dependent_vertices(edge):
             return _PairClassification(True)
+        if type(edge.curve).__name__ == "NurbsSurfaceIntersectionCurve":
+            from ._shared_curve_audit import vertex_edge
+            work = self._section_work()
+            verdict = vertex_edge(self.model, vertex_id, edge_id, self.tolerance, self._edge_length(edge_id), work)
+            self._record_section_work(work)
+            if verdict is True:
+                return _PairClassification(True)
+            return self.unclassified(vertex_key, edge_key, "vertex_shared_curve_not_certified")
         point = self.model.vertex_position(vertex_id)
         closest, parameter, distance = self.model.closest_edge_point(edge_id, point)
         extent = max(self._edge_length(edge_id), distance)
@@ -1989,7 +2024,8 @@ class _StrictAuditState:
         )
         names = {type(first.curve).__name__, type(second.curve).__name__}
         if ("PlaneNurbsCurve" in names or names == {"CurveOnSurface", "Straight"}
-                or "LineRange" in names and names <= {"LineRange", "Straight", "CurveOnSurface"}):
+                or "LineRange" in names and names <= {"LineRange", "Straight", "CurveOnSurface"}
+                or "NurbsSurfaceIntersectionCurve" in names):
             # section edges, and curves on NURBS supports against lines: certified under the strict
             # tolerance contract (B1-P4d, owner option a), no generic fallback
             from .section_audit import edge_edge
@@ -2009,6 +2045,17 @@ class _StrictAuditState:
             # (review A3b B-S4: matching counts let a near-duplicate vertex pass).
             if shared_ends_consistent(first, second) and certify_only_shared_ends(first.curve, second.curve):
                 return _PairClassification(True)
+            if first.curve.support != second.curve.support:
+                # edges on two surfaces, whose common vertex need not be the exact end of both
+                from ._shared_curve_audit import curve_of, ends_coincide
+                from .section_audit import edge_edge
+                work = self._section_work()
+                curves = [curve_of(self.model, edge.id, work.memory) for edge in (first, second)]
+                if None not in curves and not ends_coincide(*curves, pair_length_tolerance):
+                    verdict = edge_edge(self.model, first.id, second.id, pair_length_tolerance, work, self.tolerance.angular)
+                    self._record_section_work(work)
+                    if verdict is True:
+                        return _PairClassification(True)
             # No fallback: the general bounded-curve route can miss crossings (its Newton
             # steps may leave their box; review A3b round 2), so fail closed.
             return self.unclassified(first_key, second_key, "curve_on_nurbs_pair_not_certified")
@@ -4315,6 +4362,17 @@ class _StrictAuditState:
                 self.collector.record_classification(classified=False)
 
     def run(self) -> None:
+        with self._curve_proofs():
+            self._run()
+
+    def _curve_proofs(self):
+        """One proof of each curve between two NURBS surfaces for the whole audit."""
+        if any(type(edge.curve).__name__ == "NurbsSurfaceIntersectionCurve" for edge in self.model.edges.values()):
+            from .nurbs_intersection_curve import intersection_curve_operation
+            return intersection_curve_operation()
+        return nullcontext()
+
+    def _run(self) -> None:
         from .solid_regions import validate_regions
         if self.model._transaction_journal is not None:  # noqa: SLF001 - decision 234 (coordinator)
             self.issue(AuditCode.CHECK_FAILED, AuditSeverity.BLOCKER,
@@ -4342,7 +4400,10 @@ class _StrictAuditState:
             )
         if change_set.revision_before > change_set.revision_after:
             raise GeometryError("ChangeSet revisions are not monotonic")
+        with self._curve_proofs():
+            self._run_changed(change_set)
 
+    def _run_changed(self, change_set: ChangeSet) -> None:
         self.audit_changed_structural(change_set)
         active = self.audit_changed_spatial_pairs(change_set)
         edge_ids = {identifier for kind, identifier in active if kind == "edge"}
