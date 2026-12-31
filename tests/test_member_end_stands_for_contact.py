@@ -11,7 +11,7 @@ import math
 import numpy as np
 import pytest
 
-from anygeometry import GeometryModel, IntersectionBatchPolicy, IntersectionReuse, plan_intersections, survey_intersections
+from anygeometry import GeometryError, GeometryModel, IntersectionBatchPolicy, IntersectionReuse, plan_intersections, survey_intersections
 from anygeometry.arrangement_geometry import LinePath
 from anygeometry.exact_curves import EllipticArc
 from anygeometry.member_arrangements import MemberPointContact, _support_roots, _legacy_cylinder_roots
@@ -352,6 +352,32 @@ def test_an_edge_of_the_face_between_contact_and_end_refuses(rims):
         _plan(model, member)
 
 
+@pytest.mark.parametrize("before", [1.1e-9, 1.3e-9, 2e-9, 3.9e-9])
+def test_an_edge_crossed_more_than_the_tolerance_before_the_end_refuses(before):
+    # the end is on the face; for the first two it is also within the tolerance of the rim that the member crosses
+    line, support = LinePath(*ARM), _column(*COLUMN)
+    model, member = _patched(line, support, below=before * math.sqrt(0.5))
+    error, found = _plan_and_survey(model, member)
+    assert isinstance(error, R4MemberSupportRefusal)
+    assert not found.contacts and [item.operands for item in found.refused] == [(("member", member), ("face", *model.faces))]
+
+
+@pytest.mark.parametrize("lift, clear", [(0.0, True), (0.3, True), (0.8, False)])
+def test_a_line_that_passes_over_an_edge_above_the_wall_crosses_it(lift, clear):
+    # the ruled wall is level here: the line runs ``lift`` tolerances above it, square to the edge
+    from anygeometry.member_arrangements import _crosses_not
+
+    support = _column((0.0, 0.0, -10.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0), height=20.0)
+    height = RADIUS + lift * TOLERANCE
+    ring = EllipticArc((0.0, 0.0, 0.0), (RADIUS, 0.0, 0.0), (0.0, RADIUS, 0.0), -0.25, 0.5)
+    over = LinePath((height, 0.0, -2e-9), (height, 0.0, 1e-9))
+    assert not _crosses_not(over, ring, support, 0.0)
+    # beside it: proved only where the distance along the wall is more than the height
+    beside = LinePath((height, 0.0, 0.5e-9), (height, 0.0, 3e-9))
+    assert _crosses_not(beside, ring, support, 0.0)
+    assert _crosses_not(beside, ring, support, 0.7 * TOLERANCE) == (not clear)
+
+
 def test_the_one_exception_a_member_that_ends_on_an_edge_with_its_contact_past_it():
     # As the arms of the tripod at the mitre of two columns: the face begins at the end of the member and goes on from
     # there, so none of it is between the exact contact and the end.
@@ -396,7 +422,7 @@ def _plan_and_survey(model, *members, **options):
     found = survey_intersections(model, operands, policy=policy)
     try:
         return plan_intersections(model, operands, policy=policy), found
-    except R4MemberSupportRefusal as error:
+    except GeometryError as error:
         return error, found
 
 
@@ -460,6 +486,21 @@ def test_a_plate_within_the_tolerance_of_the_exact_contact_is_at_that_contact_an
     plate = _plate_across(model, line.end[2] - float(_farthest(line, support)) - beyond, line.end[0], line.end[1])
     with pytest.raises(R4MemberSupportRefusal, match=rf"face:{plate} meets the member between"):
         _plan(model, member)
+
+
+@pytest.mark.parametrize("short, refused", [(1.3e-7, True), (2.0e-8, True), (1e-3, False)])
+def test_the_approximate_hit_of_a_warped_plate_counts_in_the_survey(short, refused):
+    model, member, line, _ = _arm()
+    column, = model.faces
+    x, y, z = line.end
+    corners = [model.add_point(x + a / 2, y + b / 2, z - short + 0.01 * a * b) for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+    plate = model.add_face([model.add_line(a, b) for a, b in zip(corners, corners[1:] + corners[:1])])
+    error, found = _plan_and_survey(model, member)
+    assert isinstance(error, GeometryError)                   # the plan has no warped plates
+    assert [contact.face_id for contact in found.contacts] == ([plate] if refused else [column, plate])
+    assert found.approximate
+    reasons = [item.reason for item in found.refused if item.operands == (("member", member), ("face", column))]
+    assert len(reasons) == refused and all(f"face:{plate} meets the member between the two" in item for item in reasons)
 
 
 def test_a_patch_elsewhere_on_the_same_support_has_no_contact():

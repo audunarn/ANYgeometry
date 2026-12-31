@@ -527,6 +527,7 @@ def _member_contacts(model, axes, domains, corners, outlines, boxes, lengths, be
             for at, position in warped_plate_hits(corners[face], curve, margin, tolerance, unsure):
                 contacts.append(MemberPointContact(face, position, _member_parameters(model, edge, at, owners), (edge,), tolerance))
                 near_contacts.append(len(contacts) - 1)
+                stations.setdefault(edge, []).append(at)      # approximate, but reported: it counts for an end too
             for member in owners:
                 approximated(("member", member), ("face", face))
             return

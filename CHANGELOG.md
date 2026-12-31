@@ -5,14 +5,22 @@ All notable user-visible changes to ANYgeometry are documented here.
 ## Unreleased
 
 - **Decided now (was refused):** a straight member that ends where it only touches a cylinder, when its stored line has the exact contact a
-  little before the end (0.3 micrometres for an arm of the tripod). The end now stands for that contact, so no stub is left. Only where the
-  exact proof refuses; the line, also continued past its end, is nowhere deeper in the cylinder than the tolerance; and all its contacts are
-  within `2*sqrt(2*R*tolerance)` of the end and never more than 0.1 mm from it. The first is the length of a touch inside the tolerance of the
-  model: 0.03 mm for a radius of 0.1 m and 1e-9 m, 0.09 mm for 1 m; from 1.25 m on, and with a larger tolerance, the 0.1 mm decides. It is
-  converted to the units of the model (m, mm, cm, in or ft; in other units the member is refused as before). **Added:** such a contact in `IntersectionPlan.contacts`
-  is a `member_arrangements.MemberEndContact`, and `stands_for_distance` is the distance in metres; it is 0 for every other contact.
-  Plans made before are the same, with the same checksums. **Refused:** a station of another face, edge or member between the two, and such a
-  contact at a node between two edges of a member. `encode_intersection_plan` refuses a plan with such a contact.
+  little before the end (0.3 micrometres for an arm of the tripod). A beam's end may stand for a contact up to `2*sqrt(2*R*tolerance)`
+  away when the whole stretch between them lies on the surface within the tolerance, so no stub is left. The distance is never more than
+  0.1 mm. The formula is the length of a touch inside the tolerance of the model: 0.03 mm for a radius of 0.1 m and 1e-9 m, 0.09 mm for
+  1 m; from 1.25 m on, and with a larger tolerance, the 0.1 mm decides. It is converted to the units of the model (m, mm, cm, in or ft; in
+  other units the member is refused as before). Only where the exact proof refuses, where the line, also continued past its end, is nowhere
+  deeper in the cylinder than the tolerance, and where all its contacts are that close to the end. **Added:** such a contact in
+  `IntersectionPlan.contacts` is a `member_arrangements.MemberEndContact`, and `stands_for_distance` is the distance in metres; it is 0 for
+  every other contact. Plans made before are the same, with the same checksums.
+  **Still refused:** a station of another face, edge or member between the two; an edge of the face itself that the member crosses more
+  than the tolerance before its end; and such a contact at a node between two edges of a member. The survey leaves the end out in the same
+  cases, also for a hit at a warped plate, which is approximate. Where the member ends on an edge of the face and the exact contact is past
+  that edge, coordinates of about 700 m or more can be too coarse for the proof, and it is refused.
+  **Not saved for reuse:** `encode_intersection_plan` refuses a plan with such a contact, so the plan is made again the next time.
+- **Corrected:** the stations of a straight member that touches a cylinder at its end are now its exact contacts where the calculated ones
+  could not be proved. A calculated station farther than the tolerance from every exact contact is not moved there: the member is refused,
+  unless its end stands for the contact by the rule above.
 - **Fixed (wrong coordinates):** the end of an intersection curve on a cylinder or an extruded wall that lies where the curve turns back
   (a fold) and on the base curve of the first surface: the circle or profile its lengths are measured from. There the point was calculated as
   the ratio of two rounding errors and could lie anywhere along the first surface; up to 8 km was measured. Met by `charts_support` with the larger

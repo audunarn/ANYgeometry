@@ -386,29 +386,63 @@ def _end_hits(curve, domain, tolerance, check, units):
 def _ends_on_edge(curve, far, end, domain, tolerance):
     """Whether a line that ends on a face meets it only there, at an edge; its station ``far`` is off the face.
 
-    The end is within the tolerance of an edge, and from 4 times the tolerance before the end on, back to ``far``, the
-    line is proved to stay farther than the tolerance from every edge. So no part of the face is in between: neither an
-    edge that crosses the line before its end, nor one that it leaves at less than some 15 degrees. The arms of the
-    tripod need this: they end on the ring where two columns meet, at a corner of patches that lie beyond it."""
+    The end is within the tolerance of an edge. From ``far`` to 4 times the tolerance before the end the line is proved to
+    stay farther than the tolerance from every edge, so it is not one that leaves an edge at less than some 15 degrees.
+    From there to the tolerance before the end, within which two stations are one, it is proved to cross no edge. So no
+    part of the face is in between. The arms of the tripod need this: they end on the ring where two columns meet, at a
+    corner of patches that lie beyond it."""
     edges, point = [path.curve for loop in domain.boundaries for path in loop], np.asarray(curve.evaluate(end))
     if not any(np.linalg.norm(_nearest_on(edge, point) - point) <= tolerance for edge in edges):
         return False
-    start = curve.evaluate(far)
-    long = math.dist(start, point)
-    if long <= 4 * tolerance:
-        return True
-    last = tuple(curve.evaluate(end + (far - end) * (4 * tolerance / long)))
-    todo = [(LinePath(tuple(start), last), edge) for edge in edges]
+    long = math.dist(curve.evaluate(far), point)
+    todo, last = [], long
+    for stop, reach in ((4 * tolerance, tolerance), (tolerance, 0.)):
+        if last > stop:
+            ends = (tuple(curve.evaluate(end + (far - end) * (length / long))) for length in (last, stop))
+            chord, last = LinePath(*ends), stop
+            todo += [(chord, edge, reach) for edge in edges]
     for _ in range(512):                                     # a short piece near an arc is proved where the whole is not
         if not todo:
             return True
-        chord, edge = todo.pop()
-        if _clear_of(chord, edge, tolerance):
+        chord, edge, reach = todo.pop()
+        if _crosses_not(chord, edge, domain.support, reach):
             continue
         if math.dist(chord.start, chord.end) <= tolerance / 16:
             return False
         middle = tuple(chord.evaluate(.5))
-        todo += [(LinePath(chord.start, middle), edge), (LinePath(middle, chord.end), edge)]
+        todo += [(LinePath(chord.start, middle), edge, reach), (LinePath(middle, chord.end), edge, reach)]
+    return False
+
+
+def _crosses_not(chord, edge, cylinder, reach):
+    """Whether an edge is proved to stay farther than ``reach`` from a chord, and to cross it nowhere on the cylinder.
+
+    Where they cross, one point of each has the same nearest point on the cylinder, and these two are no farther apart than
+    their distances from it together. So the edge is halved until each piece is farther than that from the chord."""
+    def off_wall(first, last, off):
+        # the distance to the axis is convex along a segment, and nowhere less than its ends' by more than the sag
+        ends = [abs(float(np.linalg.norm(np.cross(np.asarray(item) - cylinder.origin, cylinder.axis))) - cylinder.radius)
+                for item in (first, last)]
+        return max(ends) + math.dist(first, last) ** 2 / cylinder.radius + off
+
+    height, todo = off_wall(chord.start, chord.end, 0.), [(0., 1.)]
+    for _ in range(512):
+        if not todo:
+            return True
+        lower, upper = todo.pop()
+        a, b, off = _chord_bound(edge, lower, upper)
+        need = off + max(reach, height + off_wall(a, b, off))
+        if math.dist(a, b):
+            clear = _clear_of(chord, LinePath(tuple(a), tuple(b)), need)
+        else:                                                # a ball
+            size = float(max(np.abs(a).max(), np.abs(chord.start).max()))
+            clear = math.dist(_nearest_on(chord, a), a) > need * (1 + 1e-9) + 1e-12 * size
+        if clear:
+            continue
+        middle = (lower + upper) / 2
+        if not lower < middle < upper or max(math.dist(a, b), off) <= math.dist(chord.start, chord.end) / 64:
+            return False
+        todo += [(lower, middle), (middle, upper)]
     return False
 
 
