@@ -18,7 +18,7 @@ from test_plate_fields import codes, fields, placed
 PLACE = 1e-8                                                # the tolerance of the plates here
 
 
-def cut(shell, one, two, level, slope=0., turned=0., stored="ellipse"):
+def cut(shell, one, two, level, slope=0., turned=0., stored="ellipse", back=False):
     """An end from one angle to another on the plane ``level + slope * R * cos(angle - turned)`` above the origin; the heights of its ends."""
     height = lambda angle: level + slope * R * math.cos(angle - turned); ends = [shell.point(angle, height(angle)) for angle in (one, two)]
     u = R * shell.side + slope * R * math.cos(turned) * shell.axis; v = R * shell.over + slope * R * math.sin(turned) * shell.axis
@@ -29,7 +29,10 @@ def cut(shell, one, two, level, slope=0., turned=0., stored="ellipse"):
         curve = ag.EllipticArc(centre, u, v, one, two - one)
     if stored == "spline":
         found = _as_spline(curve, np.zeros(3)); curve = NurbsCurve(2, found.knots, [tuple(item) for item in found.controls], tuple(found.weights))
-    shell.edges[frozenset(ends)] = shell.model.add_curve(*ends, curve)
+    if back:                                                # stored from its other end
+        curve = {"conic": lambda: replace(curve, domain=curve.domain[::-1]), "ellipse": lambda: ag.EllipticArc(centre, u, v, two, one - two),
+                 "spline": lambda: replace(curve, controls=curve.controls[::-1], weights=curve.weights[::-1])}[stored]()
+    shell.edges[frozenset(ends)] = shell.model.add_curve(*ends[::-1] if back else ends, curve)
     return (one, height(one)), (two, height(two))
 
 
@@ -410,3 +413,30 @@ def test_a_short_arc_with_a_small_radius_of_its_own_can_be_steep():
         line = ag.EllipticArc((5., 0., 0.), (1., 0., 0.), (0., 1., rise), -.0015, .003); ends = tuple(tuple(map(float, line.evaluate(at))) for at in (0., 1.))
         found = _across([SimpleNamespace(face=0, number=0, points=ends)], {0: {0: line}}, ((1., 0., 0.), (0., 1., 0.), (0., 0., 1.)), (0., 0., 0.), R, 1e-6, 1e-8)
         assert found == one
+
+
+@pytest.mark.parametrize("backs", [(False, True), (True, False), (True, True)])
+@pytest.mark.parametrize("stored", ["ellipse", "spline", "conic"])
+def test_which_way_the_pieces_of_an_end_are_stored_says_nothing(stored, backs):
+    """Review: one cut in two pieces, one of them stored from its other end."""
+    shell = Shell(); below = cut(shell, 0., .5, 0.); pieces = [cut(shell, low, high, 4., 1., SIN, stored, back) for low, high, back in zip((0., .2), (.2, .5), backs)]
+    shell.add([*below, pieces[1][1], pieces[1][0], pieces[0][0]]); field, = fields(shell.model).fields; top = 4 + 6 * math.sin(.5)
+    assert_strip(field, shell, (4., top), ((0., 0.), (4., top)), .5)
+
+
+def leaning(curve, tolerance=1e-3, loose=1e-3):
+    ends = tuple(tuple(map(float, curve.evaluate(at))) for at in (0., 1.))
+    return _across([SimpleNamespace(face=0, number=0, points=ends)], {0: {0: curve}}, ((1., 0., 0.), (0., 1., 0.), (0., 0., 1.)), (0., 0., 0.), R, loose, tolerance)
+
+
+def test_what_an_ellipse_moves_away_from_the_axis_is_not_its_way_round():
+    """Review: it stays within .3 mm of the cylinder, and its first 4 mm of rise are too steep."""
+    size = 2.666616652418568; assert not leaning(ag.EllipticArc((6 - size, 2., 4.), (size, -2., 0.), (.04, 0., 1.), 0., .03))
+
+
+def test_all_that_a_steep_part_rises_and_falls_counts():
+    """Review: a narrow span goes up by .74 mm, back, and up again; its control values are .9 mm apart. A place is 1 mm."""
+    turn = 1e-6; one, two = np.array((R, 0.)), R * np.array((math.cos(turn), math.sin(turn))); rises = [0., 9e-4, 0., 0., 0., 0., 9e-4, 0.]
+    places = [(*map(float, one + k / 7 * (two - one)), rise) for k, rise in enumerate(rises)]
+    curve = NurbsCurve(7, (0.,) * 8 + (1.,) * 8, places, (1., 24., 1., 48., 48., 1., 24., 1.)); z = curve.evaluate(np.linspace(0., 1., 100001))[:, 2]
+    assert np.abs(np.diff(z)).sum() > 1e-3 > np.ptp(z) and not leaning(curve)

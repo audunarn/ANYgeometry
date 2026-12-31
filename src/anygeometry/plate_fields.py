@@ -1472,28 +1472,31 @@ def _across(lines, curves, axes, middle, radius, loose, tolerance):
     on the cylinder, for a line that is up to ``loose`` from it.
     """
     def gentle(curve):
-        """Whether an ellipse rises for an angle of its own by much less than it goes round at least, by its shorter axis as seen along ``axes``."""
-        (a, b, rise), (c, d, more) = ([_dot(vector, axis) for axis in axes] for vector in (curve.u_vector, curve.v_vector))
-        one, two = a * a + b * b, c * c + d * d
-        return (2 * _STEEP) ** 2 * (rise * rise + more * more) <= (one + two - math.hypot(one - two, 2 * (a * c + b * d))) / 2
+        """Whether an ellipse is about a circle round the axis, as seen along it, and rises for its angle by less than half of what it may."""
+        (a, b, rise), (c, d, more), centre = ([_dot(vector, axis) for axis in axes] for vector in (
+            curve.u_vector, curve.v_vector, _step(middle, curve.center)))
+        half, part = (a * a + b * b + c * c + d * d) / 2, math.hypot(a * a + b * b - c * c - d * d, 2 * (a * c + b * d)) / 2       # its axes squared
+        wrong = max(abs(math.sqrt(max(0., size)) - radius) for size in (half + part, half - part)) + math.hypot(*centre[:2])
+        return wrong <= radius / 100 and 2 * _STEEP * math.hypot(rise, more) <= radius
 
-    left = [values for line in lines if not (isinstance(curves[line.face][line.number], EllipticArc) and gentle(curves[line.face][line.number]))
-            for values, _wrong, _halved in _parts(line, curves, axes, middle)]
-    if not left:
-        return True
-    way = math.copysign(1., sum(math.atan2(a[0] * b[1] - a[1] * b[0], a[0] * b[0] + a[1] * b[1])
-                                for values in left for part in (values.tolist(),) for a, b in zip(part, part[1:])))
-    way *= radius / (radius + loose) ** 2           # the product of a place and its step is the angle times the square of its distance
+    left = []
+    for line in lines:
+        if not (isinstance(curves[line.face][line.number], EllipticArc) and gentle(curves[line.face][line.number])):
+            parts = [values for values, _wrong, _halved in _parts(line, curves, axes, middle)]
+            back = sum(math.atan2(a[0] * b[1] - a[1] * b[0], a[0] * b[0] + a[1] * b[1])
+                       for values in parts for part in (values.tolist(),) for a, b in zip(part, part[1:])) < 0.
+            left += [values[::-1] for values in parts] if back else parts               # each curve is stored in one direction or the other
+    way = radius / (radius + loose) ** 2            # the product of a place and its step is the angle times the square of its distance
 
     def steep(values):
-        """How far a part rises, or 0. when it leans."""
+        """How far a part rises and falls in all, or 0. when it leans: no more than its control values do."""
         rows, turns, rises = values.tolist(), *([0.] * (2 * len(values) - 2) for _which in range(2))
         base = rows[0][2] / rows[0][3]; heights = [row[2] / row[3] - base for row in rows]
         for a, b, share in _product(len(rows) - 1, len(rows) - 2):
             p, q, r = rows[a], rows[b], rows[b + 1]
             turns[a + b] += share * way * (p[0] * (r[1] - q[1]) - p[1] * (r[0] - q[0]))
             rises[a + b] += share * _STEEP * p[3] * (r[3] * (heights[b + 1] - heights[a]) - q[3] * (heights[b] - heights[a]))
-        return 0. if all(abs(rise) <= turn for turn, rise in zip(turns, rises)) else max(heights) - min(heights)
+        return 0. if all(abs(rise) <= turn for turn, rise in zip(turns, rises)) else sum(abs(b - a) for a, b in zip(heights, heights[1:]))
 
     left = [(steep(values), values) for values in left]
     for _part in range(2000):
