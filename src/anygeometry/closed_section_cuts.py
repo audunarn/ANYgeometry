@@ -57,7 +57,7 @@ from .nurbs_section_faces import _Chart, _is_segment_pcurve, _piece_rect
 from .planar_exact import ExactPlane
 from .plane_nurbs import charge_box, charge_split
 from .section_audit import _charging
-from .structural import AttachmentTargetKind, ParameterRange
+from .structural import AttachmentTargetKind, Orientation, ParameterRange
 from .support_curves import PlaneNurbsCurve
 from .surfaces import CoonsSurface, Plane
 
@@ -856,6 +856,8 @@ class RingCuts:
         self.source = self.work = None
         self.faces = {face for ring in rings for face in (ring.plate, ring.shell)}
         self.bases, self.numbers = {}, {}
+        #: The coordinates for the pieces of every plate, from the plate as it is now: apply divides its edges first.
+        self.charts = {plate: _own_coordinates(model, plate) for plate in {ring.plate for ring in rings}}
 
     # what the general planner asks ------------------------------------------------------------------------
 
@@ -995,7 +997,9 @@ def _own_coordinates(model, face_id):
         return own
     if len(face.loop) == len(face.corners) == 4 and all(type(model.edges[use.edge].curve) is Straight for use in face.loop):
         first, along, far, up = (np.asarray(model.face_point(face_id, u, v)) for u, v in ((0., 0.), (1., 0.), (1., 1.), (0., 1.)))
-        if np.linalg.norm(first + far - along - up) <= 32 * _EPS * _size(first, along, far, up):
+        # In exact numbers; each of the four corners can be off by half a rounding of its own coordinates, and no more.
+        if all(abs(Fraction(a) + Fraction(c) - Fraction(b) - Fraction(d)) <= 2 * Fraction(math.ulp(max(map(abs, (a, b, c, d)))))
+               for a, b, c, d in zip(*(map(float, corner) for corner in (first, along, far, up)))):
             return Plane(tuple(first), tuple(along - first), tuple(up - first))
     raise _Definite(f"the plate face:{face_id} has the coordinates of its four sides, which its pieces do not have")
 
@@ -1018,8 +1022,11 @@ def _source_point(model, item):
     if item.source_kind == "vertex":
         return model.vertex_position(item.source_id)
     if item.member_id is not None and item.member_range.start == item.member_range.end:
-        from .member_joints import _member_point
-        return _member_point(model, item.member_id, item.member_range.start)
+        at = item.member_range.start
+        for use in (model.member_edge_uses[identifier] for identifier in model.members[item.member_id].edge_use_ids):
+            if use.parent_range.start <= at <= use.parent_range.end:
+                local = min(1., max(0., (at - use.parent_range.start) / use.parent_range.length))
+                return model.sample_edge(use.edge_id, np.array((1. - local if use.orientation is Orientation.REVERSED else local,)))[0]
     return None
 
 
@@ -1029,7 +1036,7 @@ class _Application:
     def __init__(self, cuts, plan):
         self.cuts, self.plan = cuts, plan
         self.edges, self.kept, self.before, self.made = {}, {}, {}, {}
-        self.points, self.charts = {}, {}
+        self.points = {}
         self.arrangements = {item.face_id: item for item in plan.arrangements if item.face_id in cuts.faces}
 
     def prepare(self, model):
@@ -1039,7 +1046,6 @@ class _Application:
             for k, curve in enumerate(ring.pieces):
                 self.edges[ring.key, k] = model.add_curve(vertices[k], vertices[(k + 1) % len(vertices)], curve)
         for plate in sorted({ring.plate for ring in self.cuts.rings}):
-            self.charts[plate] = _own_coordinates(model, plate)
             self.points[plate] = [(item.id, point) for item, point in _on_sheet(model, plate)]
         for shell in {ring.shell for ring in self.cuts.rings}:
             for path in self.arrangements[shell].paths:
@@ -1058,7 +1064,7 @@ class _Application:
 
     def coordinates(self, face_id):
         """The coordinates that a piece of a plate with the plate's own plane takes over."""
-        return self.charts.get(face_id)
+        return self.cuts.charts.get(face_id)
 
     def is_shell(self, face_id):
         return any(ring.shell == face_id for ring in self.cuts.rings)
@@ -1136,7 +1142,7 @@ class _Application:
     def station(self, model, child, item, point):
         """What changes in an attachment that a piece takes over: the coordinates of the same point on the piece. Those of
         before stay when the piece has them. Where rounding moves the point, the residual is measured anew, from the source
-        to the new place; more than the tolerance of the joint: nothing is applied. A joint without one gets its residual."""
+        to the new place; more than the tolerance of the joint: nothing is applied. A joint that states none (0) gets its residual as its tolerance."""
         def moved(uv):
             return float(np.linalg.norm(np.subtract(model.face_point(child, *uv), point)))
         uv = tuple(value.start for value in item.target_parameters)

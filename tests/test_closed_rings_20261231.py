@@ -448,10 +448,11 @@ def test_a_joint_on_a_large_deck_keeps_its_coordinates(u, v):
     assert tuple(part.start for part in item.target_parameters) == (u, v) and item.max_residual == 0.
 
 
-@pytest.mark.parametrize("small", [False, True])
-def test_coordinates_read_from_the_four_sides_of_the_deck_end_with_it(small):
+@pytest.mark.parametrize("small, bulkhead", [(False, False), (True, False), (True, True)])
+def test_coordinates_read_from_the_four_sides_of_the_deck_end_with_it(small, bulkhead):
     """Review 5: the pieces took over the mark for them, but they have no four sides, and no point of them could be asked.
-    Review 6: the plane of the deck need not cover it, so the pieces get the same coordinates as a plane."""
+    Review 6: the plane of the deck need not cover it, so the pieces get the same coordinates as a plane. Review 8: with a
+    bulkhead the deck has more than four edges when they are read."""
     from anygeometry.surfaces import CoonsSurface
     model = GeometryModel()
     dome(model)
@@ -459,7 +460,7 @@ def test_coordinates_read_from_the_four_sides_of_the_deck_end_with_it(small):
     floor = model.add_face([model.add_line(points[i], points[(i + 1) % 4]) for i in range(4)],
                            surface=Plane((0., 0., .6), (1., 0., 0.), (0., 1., 0.)) if small else
                            Plane((-1., -1., .6), (6., 0., 0.), (0., 6., 0.)))
-    far_beam(model)
+    plate(model, *upright(-.5, -2., 6., -1., 3.)) if bulkhead else far_beam(model)
     model.set_face_parameterization(floor, CoonsSurface())
     middle = ParameterRange(.5, .5)
     model.ensure_attachment(
@@ -469,15 +470,20 @@ def test_coordinates_read_from_the_four_sides_of_the_deck_end_with_it(small):
     cut(model)
     item, = [item for item in model.attachments.values() if item.target_kind is AttachmentTargetKind.FACE]
     assert is_ring(model, model.faces[item.target_id].loop)
-    for face in (item.id for item in model.resolve_ref(EntityRef("face", floor))):
+    pieces = [item.id for item in model.resolve_ref(EntityRef("face", floor))]
+    assert len(pieces) == 2 + bulkhead
+    for face in pieces:
+        if len(model.faces[face].loop) == 4 and not is_ring(model, model.faces[face].loop):
+            continue                                                                # the strip beside the bulkhead: a rectangle of its own
         assert model.face_point(face, *model.face_local_uv(face, (2., 2.5, .6))) == pytest.approx((2., 2.5, .6), abs=1e-14)
     assert model.face_point(item.target_id, *(part.start for part in item.target_parameters)) == pytest.approx((2., 2., .6), abs=1e-14)
 
 
-@pytest.mark.parametrize("target", ["sheet", "face"])
+@pytest.mark.parametrize("target", ["sheet", "face", "through"])
 def test_a_joint_is_measured_anew_when_rounding_moves_it(target):
     """Review 7: the joint of this foot, 0.9 nm above the deck, is stored with residual 0. Beside a slightly skew bulkhead and
-    with large coordinates it was moved by another 0.5 nm, together more than its 1 nm. Now it is refused, or as good as it says."""
+    with large coordinates it was moved by another 0.5 nm, together more than its 1 nm. Now it is refused, or as good as it says.
+    Review 8: the same for a beam of two edges, whose middle is 0.9 nm along the second one."""
     from anygeometry import apply_imprint, plan_imprint
     model = GeometryModel()
     dome(model, corner=(0., 300000.))
@@ -486,9 +492,18 @@ def test_a_joint_is_measured_anew_when_rounding_moves_it(target):
     ends = (-.5, 299998.), (-.499999999, 300006.)
     plate(model, (*ends[0], -1.), (*ends[1], -1.), (*ends[1], 3.), (*ends[0], 3.))
     foot = (-.4999999994, 300004., .6000000009)
-    pillar = beam(model, foot, (*foot[:2], .9))
-    only = ConnectionIntent.CONTACT_ONLY
-    apply_imprint(model, plan_imprint(model, ("member", pillar), (target, sheet if target == "sheet" else floor), policy=only), policy=only)
+    if target == "through":
+        line = model.add_points([(*foot[:2], z) for z in (-9.3999999991, .6, 10.6000000009)])
+        pillar = model.add_member([model.add_line(line[0], line[1]), model.add_line(line[1], line[2])])
+        spot = [ParameterRange(value, value) for value in ((foot[0] + 1.) / 6., 5. / 6.)]
+        model.ensure_attachment(pillar, AttachmentKind.MEMBER_THROUGH_FACE, AttachmentTargetKind.FACE, floor, ParameterRange(.5, .5),
+                                tuple(spot), connection_intent=ConnectionIntent.CONTACT_ONLY, max_residual=.901e-9, tolerance_used=1e-9,
+                                evidence=AttachmentEvidence.VERIFIED_APPROXIMATE, metadata={"face_sequence": [floor]})
+    else:
+        pillar = beam(model, foot, (*foot[:2], .9))
+        only = ConnectionIntent.CONTACT_ONLY
+        apply_imprint(model, plan_imprint(model, ("member", pillar), (target, sheet if target == "sheet" else floor), policy=only),
+                      policy=only)
     before = to_dict(model)
     plan = plan_intersections(model, [model.handle("face", face) for face in sorted(model.faces)], policy=POLICY)
     try:
@@ -530,15 +545,17 @@ def test_coordinates_without_an_inverse_are_kept():
 
 
 @pytest.mark.parametrize("corners, four", [
-    ([(-1., -1.), (5., -1.), (6., 5.), (-1., 5.)], (0, 1, 2, 3)), ([(-1., -1.), (2., -2.), (5., -1.), (5., 5.), (-1., 5.)], (0, 2, 3, 4))])
+    ([(-1., -1.), (5., -1.), (6., 5.), (-1., 5.)], (0, 1, 2, 3)),
+    ([(-1., 1999999.), (5., 1999999.), (4.9999999875, 2000005.), (-1., 2000005.)], (0, 1, 2, 3)),                       # review 8
+    ([(-1., -1.), (2., -2.), (5., -1.), (5., 5.), (-1., 5.)], (0, 2, 3, 4))])
 def test_coordinates_of_four_sides_that_are_no_plane_are_refused_in_time(corners, four):
     """Review 7: no plane has the same coordinates; they were lost or changed by a metre."""
     from anygeometry.surfaces import CoonsSurface
     model = GeometryModel()
-    dome(model)
+    dome(model, corner=(0., corners[0][1] + 1.))
     points = model.add_points([(*corner, .6) for corner in corners])
     lines = [model.add_line(points[i], points[(i + 1) % len(points)]) for i in range(len(points))]
-    floor = model.add_face_from_loop([OrientedEdge(line, True) for line in lines], four, surface=Plane((-1., -1., .6), (6., 0., 0.), (0., 6., 0.)))
+    floor = model.add_face_from_loop([OrientedEdge(line, True) for line in lines], four, surface=Plane((*corners[0], .6), (6., 0., 0.), (0., 6., 0.)))
     far_beam(model)
     model.set_face_parameterization(floor, CoonsSurface())
     before = to_dict(model)
