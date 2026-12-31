@@ -319,6 +319,38 @@ def test_arcs_with_the_same_ends_are_one_edge_only_where_they_are_nowhere_farthe
     assert _coincident_beside_tip(small, turned, 1e-9) and _coincident_beside_tip(turned, small, 1e-9)
     rest = arc((0., 0., 0.), (1e-6, 0., 0.), (0., 1e-6, 0.), 1., 2*math.pi - 1.)      # the other way round, same ends
     assert not _coincident_beside_tip(small, rest, 1e-9)
+    piece = arc((0., 0., 0.), (2., 0., 0.), (0., 2., 0.), 0., 1e-3)     # 2 mm of the rim, once through three points of it
+    refit = arc((2e-9, 0., 0.), (2.-2e-9, 0., 0.), (0., 2.-2e-9, 0.), 0., 1e-3)
+    assert _coincident_beside_tip(piece, refit, 1e-9) and _coincident_beside_tip(refit, piece, 1e-9)
+    low, high, thin = math.pi/6, math.pi/3, 1e-10      # review 8: flatter than the tolerance, one round the far end, one not
+    long = arc((0., 0., 0.), (1., 0., 0.), (0., thin, 0.), high, math.tau + low - high)
+    short = arc((0., thin*(1 + math.sqrt(3)), 0.), (1., -2*thin, 0.), (0., thin, 0.), -high, high - low)
+    assert not _coincident_beside_tip(long, short, 1e-9) and not _coincident_beside_tip(short, long, 1e-9)
+
+
+@pytest.mark.parametrize("half,shear,deck_first", ((200., 5e-8, False), (1000., 2e-7, True)))
+def test_a_loose_arc_beside_the_cut_is_not_taken_for_it(half, shear, deck_first):
+    """Review 8: 100 m from the axis an arc 2e-9 m off the wall was taken for the cut; under a bigger deck by the deck alone."""
+    model, radius, turned, wide = GeometryModel(), 100., .78, .7
+    def at(x, y, z):
+        return x*math.cos(turned) - y*math.sin(turned), x*math.sin(turned) + y*math.cos(turned), z
+    def deck():
+        return model.add_plate(model.add_points([(x*half, y*half, radius) for x, y in ((-1, -1), (1, -1), (1, 1), (-1, 1))]))
+    if deck_first:
+        deck()
+    along, across = radius*math.cos(wide), radius*math.sin(wide)
+    first, second, third, fourth, tip = model.add_points([at(*point) for point in (
+        (2*along, -2*across, 0.), (2*along, 2*across, 0.), (along, across, radius), (along, -across, radius), (0., 0., 2*radius))])
+    rim = model.add_curve(first, second, EllipticArc((0., 0., 0.), at(2*radius, 0., 0.), at(0., 2*radius, 0.), -wide, 2*wide))
+    model.add_face([rim, model.add_line(second, third), model.add_line(third, tip), model.add_line(tip, fourth),
+                    model.add_line(fourth, first)],
+                   surface=Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2*radius, 0., 2*radius, turned - wide, 2*wide))
+    model.add_curve(fourth, third, EllipticArc(at(0., -shear*math.cos(wide), radius), at(radius, shear, 0.), at(0., radius, 0.),
+                                               -wide, 2*wide))
+    if not deck_first:
+        deck()
+    with pytest.raises(GeometryError, match="passes close to the apex"):
+        _connect(model)
 
 
 def _shallow(height):

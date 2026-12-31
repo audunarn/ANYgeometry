@@ -4338,25 +4338,39 @@ def _require_cuts_used(model, arrangements):
                 raise GeometryError(NEAR_APEX_REFUSAL)
 
 
+def _arcs_apart(curve, other):
+    """An upper limit of the distance between two arcs all along; far more than that when the one goes the other way round."""
+    one, two = (np.column_stack((arc.u_vector, arc.v_vector)) for arc in (curve, other))
+    left, _sizes, right = np.linalg.svd(one.T @ two)
+    turn = left @ right                             # the turn (or mirror) of the angles that fits the two best
+    angles = other.start_angle + other.sweep_angle * np.linspace(0., 1., 33)
+    rest, offset = two - one @ turn, np.asarray(other.center) - curve.center
+    gaps = offset[:, None] + rest @ (np.cos(angles), np.sin(angles))
+    # between two of the angles the gap leaves the straight line by no more than its second derivative allows
+    apart = float(np.linalg.norm(gaps, axis=0).max() + np.linalg.norm(rest) * (other.sweep_angle / 32) ** 2 / 8)
+    own = [curve.start_angle, curve.start_angle + curve.sweep_angle]
+    if (np.linalg.det(turn) * other.sweep_angle > 0.) != (curve.sweep_angle > 0.):
+        own.reverse()
+    beyond = 0.
+    for angle, end in zip((angles[0], angles[-1]), own, strict=True):
+        across, up = turn @ (math.cos(angle), math.sin(angle))
+        between = end + ((math.atan2(up, across) - end + math.pi) % math.tau - math.pi) * np.linspace(0., 1., 9)
+        points = one @ (np.cos(between), np.sin(between))
+        beyond = max(beyond, float(np.linalg.norm(points - points[:, :1], axis=0).max()))
+    return apart + beyond
+
+
 def _coincident_beside_tip(curve, other, tolerance):
     """:func:`_coincident` for a cut of a cone stored from its rim to its tip, between the same two vertices.
 
-    That compares two arcs relative to their radius. An arc micrometres across is asked for more digits than a coordinate
-    has, and plate and cone got an edge each. Here the limit is the tolerance as a length, all along. What still lies in one
-    place without being taken as one edge is refused."""
-    apart = math.inf
-    if isinstance(curve, EllipticArc) and isinstance(other, EllipticArc):
-        # points at angles that differ by the turn (or mirror) that fits best are nowhere farther apart than ``apart``
-        one, two = (np.column_stack((arc.u_vector, arc.v_vector)) for arc in (curve, other))
-        left, _sizes, right = np.linalg.svd(one.T @ two)
-        middle = other.start_angle + other.sweep_angle / 2
-        across, up = left @ right @ (math.cos(middle), math.sin(middle))
-        # the same way round between the two vertices: the middle of the one lies in the sweep of the other
-        if math.copysign(1., curve.sweep_angle) * (math.atan2(up, across) - curve.start_angle) % math.tau < abs(curve.sweep_angle):
-            apart = np.linalg.norm(np.asarray(other.center) - curve.center) + np.linalg.norm(two - one @ left @ right)
-    if apart <= tolerance or _coincident(curve, other, tolerance):
+    That compares two arcs relative to their radius: an arc micrometres across is asked for more digits than a coordinate
+    has, so plate and cone got an edge each, and one of 100 m may be off by 1e-7 m. Here the limit is the tolerance as a
+    length, all along. What still lies in one place without being taken as one edge is refused."""
+    arcs = isinstance(curve, EllipticArc) and isinstance(other, EllipticArc)
+    if _arcs_apart(curve, other) <= tolerance if arcs else _coincident(curve, other, tolerance):
         return True
-    if apart <= 4 * tolerance or all(point_parameters(other, curve.evaluate(t / 8), tolerance=tolerance) for t in range(1, 8)):
+    if arcs and _coincident(curve, other, tolerance) or all(
+            point_parameters(other, curve.evaluate(t / 8), tolerance=tolerance) for t in range(1, 8)):
         from .quadric_supports import NEAR_APEX_REFUSAL
         raise GeometryError(NEAR_APEX_REFUSAL)
     return False
@@ -5238,6 +5252,7 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
         from .r4_member_decomposition import MemberJunctionArrangement, prepare_junction, retire_caps
         exact_contacts = {}
         certified_cells = []
+        edges_on, shared_cuts = {}, []      # of cones stored from rim to tip and their partners: a cut is one edge on both
         for arrangement in plan.arrangements:
             check()
             tolerance = arrangement.world_tolerance
@@ -5249,6 +5264,10 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
                 exact_contacts[(arrangement.face_id,arrangement.root_edge)] = root_id
             else:
                 mapping = {index: edge(path, arrangement.face_id,index) for index, path in enumerate(arrangement.paths)}
+                for index, path in enumerate(arrangement.paths) if tip_faces else ():
+                    edges_on.setdefault(arrangement.face_id, set()).add(mapping[index].edge)
+                    if path.source_edge is None and not tip_faces.isdisjoint(path.owners):
+                        shared_cuts.extend((owner, mapping[index].edge) for owner in path.owners)
             strip = strip_sources.get(face.id)
             if isinstance(strip,NotchedSource):
                 for index, use in mapping.items():
@@ -5346,6 +5365,9 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
             if cone_contact is not None:
                 from .r4_cone_interior import apply_cone_interior_contact
                 joint_ids.add(apply_cone_interior_contact(model,cone_contact,children,check))
+        if any(edge_id not in edges_on.get(owner, ()) for owner, edge_id in shared_cuts):
+            from .quadric_supports import NEAR_APEX_REFUSAL
+            raise GeometryError(NEAR_APEX_REFUSAL)
         if cone_interiors:
             raise GeometryError("paired cone graph is missing its two-cell arrangement")
         if any(set(owners)!={pair[0],pair[1]} for pair,owners in notched_caps.items()):
