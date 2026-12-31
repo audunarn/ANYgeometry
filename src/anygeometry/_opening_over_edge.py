@@ -7,7 +7,7 @@ when an outline does not lie wholly inside; an outline inside is a hole and neve
   outline or not: that is asked at the middle of each of its edges that is not on an outline, and all must agree. Where one
   cell is left, the plate keeps its number; several cells replace it and take over its properties through lineage.
 * **Edges.** An edge of the plate, or of a hole in it, is split where an outline crosses it. A plate and a member on that edge
-  stay, and get the points. A part of the edge in the opening that bounds no plate any more is tagged ``cut_opening_edge``. The
+  stay, and get the points. A part of the edge in the opening is tagged ``cut_opening_edge``, also where another plate still uses it. The
   outlines are not changed: a whole line of an outline is used as it is, a cut-off part of one becomes a line of its own.
 * **Sheets.** A sheet hangs together, so each part of one that the opening cuts loose becomes a sheet of its own in the same
   Part, with the same name and rules. A declared joint of sheets stays on the parts of its edge where two sheets are left.
@@ -16,7 +16,8 @@ when an outline does not lie wholly inside; an outline inside is a hole and neve
 * **Checked after it.** The pieces and the part cut away together have the area of the plate; every piece passes the test for
   loops that ``sketch_cut`` makes of a hole (``_require_clear_loops``); no piece is turned over.
 
-:func:`require_holes_on_plate` is the test of ``trim_face`` and ``punch_hole``: a finished hole may not reach over the outline of a flat plate.
+:func:`require_holes_on_plate` is the test of ``trim_face`` and ``punch_hole``: a finished hole may not reach over the
+outline of a flat plate.
 """
 from __future__ import annotations
 
@@ -33,7 +34,7 @@ from .planar_area import planar_loop_area
 from .structural import AttachmentTargetKind, ConnectivityPolicy, JunctionKind
 from .surfaces import Plane
 
-#: Tag of an edge of a cut plate that lies in the opening and bounds no plate any more.
+#: Tag of a part of an edge of a cut plate that lies in the opening. Another plate may still use it.
 LOOSE_EDGE_TAG = "cut_opening_edge"
 
 
@@ -322,9 +323,12 @@ def cut_over_edge(model, face_id, outlines, plane, _require_clear_loops):
     if len(children) > 1:
         model.record_replacement(EntityRef("face", face_id), tuple(EntityRef("face", child) for child in children))
     renew_sheets(model, children)
+    left_beside = {use.edge for child in children for loop in (model.faces[child].loop, *model.faces[child].holes) for use in loop}
     for edge in publisher.plate:
+        if edge in left_beside:
+            continue
+        model.tag(EntityRef("edge", edge), LOOSE_EDGE_TAG)
         if not model.faces_using_edge(edge):
-            model.tag(EntityRef("edge", edge), LOOSE_EDGE_TAG)
             held = [item.id for item in model.attachments.values()
                     if item.target_kind is AttachmentTargetKind.EDGE and item.target_id == edge]
             if held and not model.members_using_edge(edge):

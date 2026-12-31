@@ -4,8 +4,11 @@ A replay of the feature history cuts the plate again. The number of pieces, and 
 the roles that ``features`` compares one to one do not apply. The rules here are:
 
 * a piece keeps its number (``face/1``) when it is the only one that has a part of the plate's own outline in common with the old
-  piece of that number, or more of it than with other old pieces.  A piece that an edit divides leads to all its parts, which
-  get new numbers.  The one piece of a plate leads to all new ones; all lead to the one piece that is left, if they are alike;
+  piece of that number, and most of it.  A piece that an edit divides leads to all its parts, which get new numbers.  A new
+  piece that holds parts of several old ones joins them, and is made only if they are alike;
+* that a piece gets a little plate from the one beside it, where the line of the opening between them has moved, is neither:
+  both still lie beside their line, and the part is at most half of what each has kept;
+* the one piece of a plate leads to all new ones; all lead to the one piece that is left, if they are alike;
 * where no part of the outline is in common, as when a strip moves by more than its width or the plate itself has moved, the
   lines of the opening beside a piece tell which it is.  A piece that is known in neither way gets a new number, and a number
   that is gone leads to the pieces that hold a part of what it named, if any;
@@ -164,7 +167,7 @@ def _beside_the_same_plate(now, before, tolerance):
 
 
 def name_pieces(sides, plate, previous, renamed, before, tolerance):
-    """``(keys, divided)``: the output keys of the pieces of a cut, and the new keys of the parts of each old piece that is divided.
+    """``(keys, leads)``: the output keys of the pieces of a cut, and for each old key that is gone the keys of what holds its plate.
 
     ``sides`` and ``plate`` know the new pieces by their number, ``previous`` and ``before`` the old ones by their key.
     A key is not used again for another piece, so what named an old piece that is gone finds none and is refused.
@@ -172,31 +175,40 @@ def name_pieces(sides, plate, previous, renamed, before, tolerance):
     if len(sides) == 1:
         return ["face"], {}
     olds = {key: lines for key, lines in previous.items() if key != "face"}                # that is the whole plate
+    new = {i: lines for i, lines in enumerate(sides)}
+    common = {(i, key): sum(_common_length(p, q, tolerance) for p in plate.outline[i] for q in before.outline.get(key, ()))
+              for i in new for key in olds}
+    common = {pair: length for pair, length in common.items() if length > 100*tolerance}
     parent = {}
-    for i in range(len(sides)):
-        common = {key: sum(_common_length(p, q, tolerance) for p in plate.outline[i] for q in before.outline.get(key, ())) for key in olds}
-        best = max(common, key=lambda key: (common[key], key), default=None)
-        if best is not None and common[best] > 100*tolerance:
-            parent[i] = best
+    for (i, key), length in sorted(common.items(), key=lambda item: (item[1], item[0][1])):
+        parent[i] = key                                             # the longest is the last
+
+    def moved_with_its_line(i, key):
+        """The new piece has some plate of the old piece ``key`` because the line between two pieces has moved a little."""
+        mine = parent[i]
+        rest = [j for j in new if parent.get(j) == key and set(new[j]) & set(olds[key])]
+        return bool(rest) and bool(set(new[i]) & set(olds[mine])) and 2*common[i, key] <= min(
+            common[i, mine], max(common[j, key] for j in rest))
+    held = {pair for pair in common if parent[pair[0]] == pair[1] or not moved_with_its_line(*pair)}
 
     def ranked(items):
         return sorted(items, key=lambda key: min(items[key].items(), default=(1 << 30, 0.)))
-    new = {i: lines for i, lines in enumerate(sides)}
     order, old_order, beside = ranked(new), ranked(olds), _beside_the_same_plate(plate, before, tolerance)
-    left, open_keys = [i for i in new if i not in parent], [key for key in olds if key not in parent.values()]
+    left, open_keys = [i for i in new if i not in parent], [key for key in olds if not any(pair[1] == key for pair in common)]
     pairs = sorted((-len(set(new[i]) & set(olds[key])), abs(order.index(i)-old_order.index(key)), order.index(i), i, key)
                    for i in left for key in open_keys if set(new[i]) & set(olds[key]) and beside(i, key))
     for shared, _apart, _rank, i, key in pairs:
-        if i in parent or key in parent.values():
+        if i in parent or any(pair[1] == key for pair in held):
             continue
         if len(new) != len(olds) and any(other[0] == shared and (other[3] == i) != (other[4] == key) for other in pairs):
             continue
         parent[i] = key
+        held.add((i, key))
     used = {int(key.partition("/")[2]) for key in (*olds, *renamed) if key != "face"}
     free = (number for number in range(len(new)+len(used)+max(used, default=0)+1) if number not in used)
-    children = {key: [i for i in parent if parent[i] == key] for key in olds}
-    names = [parent[i] if i in parent and len(children[parent[i]]) == 1 else f"face/{next(free)}" for i in new]
-    return names, {key: [names[i] for i in mine] for key, mine in children.items() if len(mine) > 1}
+    holders = {key: [i for i in new if (i, key) in held] for key in olds}
+    names = [parent[i] if i in parent and holders[parent[i]] == [i] else f"face/{next(free)}" for i in new]
+    return names, {key: [names[i] for i in mine] for key, mine in holders.items() if mine and key not in names}
 
 
 def renamed_pieces(record, key):
@@ -431,7 +443,10 @@ def _require_alike(model, pieces):
 
 
 def move_owners(geometry, working, leads, divided):
-    """Give the new pieces and edge parts in ``working``, which still holds the old ones, to the sheets and members."""
+    """Give the new pieces and edge parts in ``working``, which still holds the old ones, to the sheets and members.
+
+    The new pieces take the metadata of the old ones as well, which are alike where they are joined.
+    """
     from ._opening_over_edge import renew_sheets
     from .edge_attachment_remapping import _capture_member_ranges, _remap_member_ranges
     for olds, news in divided:
@@ -447,6 +462,10 @@ def move_owners(geometry, working, leads, divided):
         _remap_member_ranges(working, snapshots, {}, working.tolerance.length, lambda: None)
     children = []
     for old in sorted((ref for ref in leads if ref.kind == "face"), key=lambda ref: ref.id):
+        if old.id in working.faces and working.faces[old.id].metadata:
+            for ref in leads[old]:
+                if not working.faces[ref.id].metadata:
+                    working.set_face_metadata(ref.id, dict(working.faces[old.id].metadata))
         if working._face_structural_uses.get(old.id):
             made = [ref.id for ref in leads[old] if not working._face_structural_uses.get(ref.id)]
             working._replace_structural_face_ownership(old.id, made)
@@ -454,11 +473,13 @@ def move_owners(geometry, working, leads, divided):
     renew_sheets(working, children)
 
 
-def drop_loose_tags(model):
-    """The mark of an edge part in an opening is gone when a plate uses the part that is in its place now."""
+def drop_loose_tags(model, records):
+    """The mark of an edge part in an opening is gone when a plate with openings uses the part that is in its place now."""
     from ._opening_over_edge import LOOSE_EDGE_TAG
+    pieces = {ref.id for record in records if record.kind == CUT
+              for output in record.outputs.values() for ref in model.resolve_ref(output)}
     for ref in [ref for ref, tags in model.tags.items() if LOOSE_EDGE_TAG in tags]:
-        if ref.kind == "edge" and model.faces_using_edge(ref.id):
+        if ref.kind == "edge" and pieces.intersection(model.faces_using_edge(ref.id)):
             model.untag(ref, LOOSE_EDGE_TAG)
 
 

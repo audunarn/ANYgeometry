@@ -229,7 +229,7 @@ def test_the_neighbour_plate_and_the_beam_on_the_edge_stay():
     assert sum(model.edge_length(item) for item in parts) == pytest.approx(length)
     assert {use.edge for use in model.faces[web].loop} >= set(parts)
     assert [deck in model.faces_using_edge(item) for item in parts] == [True, False, True]
-    assert not any(LOOSE in model.tags_for(EntityRef("edge", item)) for item in parts)      # the web still uses it
+    assert [LOOSE in model.tags_for(EntityRef("edge", item)) for item in parts] == [False, True, False]   # though the web uses it
 
 
 def test_edges_without_a_plate_are_marked():
@@ -480,7 +480,8 @@ def test_edits_with_an_authored_plate_and_a_plate_beside_it(steps):
         assert [use.parent_range.length for use in uses] == pytest.approx([model.edge_length(edge)/SIDE for edge in parts])
         assert len(parts) == (1 if points is INSIDE else 2 if max(points)[0] > SIDE else 3)
         assert {use.edge for use in model.faces[now(model, web)[0]].loop} >= set(parts)
-        assert not any(LOOSE in tags for reference, tags in model._tags.items() if model.faces_using_edge(reference.id))
+        beside = {use.edge for item in made for use in model.faces[item].loop}
+        assert [LOOSE in model.tags_for(EntityRef("edge", part)) for part in parts] == [part not in beside for part in parts]
         # a name given to one piece or edge part goes to what is in its place
         for name, items in names.items():
             assert {ref.id for ref in model.group(name)} == items(made, parts), (name, number)
@@ -806,6 +807,43 @@ def test_what_is_on_a_piece_goes_to_both_its_parts_and_not_to_the_piece_beside_i
             assert [set(state.group(name)) for name in ("left", "right")] == [set(state.features.resolve(key, state)) for key in keys]
     assert redraw(model, sketch, leg(4, 12)).success
     assert [area(model, model.features.resolve(key, model)[0].id) for key in keys] == pytest.approx([40, 40])
+
+
+@pytest.mark.parametrize("make", [features, authored])
+def test_pieces_that_each_hold_a_part_of_both_old_ones_are_joined_and_not_mixed_up(make):
+    """The strip turns from upright to level: each new piece has a half of the left and a half of the right one."""
+    model, *_rest, sketch, cut = make(ACROSS)
+    assert model.regenerate_features().success
+    keys = [FeatureOutputRef(cut.feature_id, key, "face") for key in ("face/0", "face/1")]
+    level = ((-1, 5.7), (11, 3.3), (11, 4.3), (-1, 6.7))
+    if make is authored:                                            # alike they are joined, unlike they are refused
+        model.add_sheet([now(model, cut, "face/0")[0]], name="left")
+        model.add_sheet([now(model, cut, "face/1")[0]], name="right")
+        before = content(model)
+        report = redraw(model, sketch, level)
+        assert not report.success and "on different sheets" in str(report.diagnostic)
+        assert all(content(model)[part] == before[part] for part in ("faces", "edges"))
+        return
+    assert redraw(model, sketch, level).success
+    pieces = set(model.features.get(cut.feature_id).outputs.values())
+    assert len(pieces) == 2
+    for key in keys:
+        assert set(model.features.resolve(key, model)) == pieces
+
+
+def test_the_metadata_of_a_plate_stays_on_what_is_left_of_it():
+    model, *_rest, sketch, cut = authored(moved(ACROSS, 3.9))
+    left, right = (FeatureOutputRef(cut.feature_id, key, "face") for key in ("face/0", "face/1"))
+    for key, name in ((left, "P1"), (right, "P2")):
+        model.set_face_metadata(model.features.resolve(key, model)[0].id, {"plate_code": name})
+    assert redraw(model, sketch, ACROSS).success
+    assert [dict(model.faces[model.features.resolve(key, model)[0].id].metadata) for key in (left, right)] == [
+        {"plate_code": "P1"}, {"plate_code": "P2"}]
+    assert not redraw(model, sketch, INSIDE).success                 # one plate cannot have both
+    assert redraw(model, sketch, moved(ACROSS, 3.9)).success
+    assert redraw(model, sketch, ((7.9, -1), (10.1, -1), (10.1, 11), (7.9, 11))).success     # nothing is left of the right piece
+    ref, = model.features.resolve(left, reload(model))
+    assert dict(reload(model).faces[ref.id].metadata) == {"plate_code": "P1"}
 
 
 def test_a_second_cut_on_a_piece_that_the_first_one_divides_is_refused():
