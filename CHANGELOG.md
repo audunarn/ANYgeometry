@@ -20,9 +20,11 @@ All notable user-visible changes to ANYgeometry are documented here.
 - **Fixed (error):** a flat plate against a cylinder, where the distance to the curve could not be bounded next to a fold, ended in a
   `TypeError` (`multiple values for argument 'reason'`). It is now the refusal that was meant, `unproved_evaluation`, with
   `cause: fold_distance_unproved` in its details.
-- **Changed limit, same results:** the planner's record of its own code and of the model's incidence may hold up to 120,000 objects, and as many
-  references between them, instead of 100,000 of each. When it needs more, a plan that was asked to use worker processes is made without them. Measured with a plate and straight
-  members of one axis edge: up to 785 members fit, before up to 45. Owner decision 333, 2026-12-30.
+- **Changed limits, same results:** the planner's record of its own code may hold up to 120,000 objects, and as many references between them,
+  instead of 100,000 of each (owner decision 333, 2026-12-30). The model's incidence, which is part of the record, has a bound of its own of
+  120,000 and is no longer counted with the code (owner decision 336, 2026-12-31). When the record needs more, a plan that was asked to use worker processes is made without
+  them. Measured with a plate and straight members of one axis edge: 2,000 members fit, before up to 45. For still larger models the limit
+  of the model state walk (100,000) comes first.
 - **Changed, same names and results:** `import anygeometry` loads 126 submodules instead of 174. The other 48 are loaded on the first use of one of
   their names: `anygeometry.NAME`, `from anygeometry import NAME` and `anygeometry.MODULE` work as before and give the same objects. They are the
   prepared and authored data queries, sketches, editing, overlaps and similar, which the planner's own processes never need. A planning process takes a
