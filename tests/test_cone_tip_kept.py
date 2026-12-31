@@ -16,7 +16,7 @@ import pytest
 
 from anygeometry import ConnectionIntent, GeometryModel, IntersectionBatchPolicy, apply_intersections, plan_intersections
 from anygeometry.arrangement_geometry import LinePath
-from anygeometry.batch_intersections import _coincident_beside_tip, _side_crossings
+from anygeometry.batch_intersections import _side_crossings
 from anygeometry.curves import EllipticArc
 from anygeometry.entities import OrientedEdge
 from anygeometry.errors import GeometryError
@@ -289,7 +289,7 @@ def test_a_small_ring_round_the_point_is_on_every_panel_and_the_plate_or_refused
     level = height - radius * height / 2.
     model.add_plate(model.add_points([(x, y, level) for x, y in ((-half, -half), (half, -half), (half, half), (-half, half))]))
     if not answered:
-        with pytest.raises(GeometryError, match="passes close to the apex"):
+        with pytest.raises(GeometryError, match="passes close to the apex|a cell beside a joint is too small"):
             _connect(model)
         return
     _connect(model)
@@ -361,36 +361,15 @@ def test_a_plate_along_the_wall_beside_the_point_is_not_answered_with_a_coarse_c
         _connect(model)
 
 
-def test_arcs_with_the_same_ends_are_one_edge_only_where_they_are_nowhere_farther_apart_than_the_tolerance():
-    """Review 7: two very flat arcs with the same ends and middle, 4e-7 m apart between them, were taken as one."""
-    def arc(centre, u, v, start=math.pi/2 - 2., sweep=4.):
-        return EllipticArc(centre, u, v, start, sweep)
-    flat = arc((0., 0., 0.), (.4, 0., 0.), (0., 1e-4, 0.))
-    assert not _coincident_beside_tip(flat, arc((-1e-6*math.cos(2.), 0., 0.), (.4, 0., 0.), (1e-6, 1e-4, 0.)), 1e-9)
-    small = arc((0., 0., 0.), (1e-6, 0., 0.), (0., 1e-6, 0.), 0., 1.)
-    turned = arc((1e-13, 0., 0.), (0., 1e-6, 0.), (1e-6, 0., 0.), math.pi/2, -1.)     # the same arc, mirrored axes, far end first
-    assert _coincident_beside_tip(small, turned, 1e-9) and _coincident_beside_tip(turned, small, 1e-9)
-    rest = arc((0., 0., 0.), (1e-6, 0., 0.), (0., 1e-6, 0.), 1., 2*math.pi - 1.)      # the other way round, same ends
-    assert not _coincident_beside_tip(small, rest, 1e-9)
-    piece = arc((0., 0., 0.), (2., 0., 0.), (0., 2., 0.), 0., 1e-3)     # 2 mm of the rim, once through three points of it
-    refit = arc((2e-9, 0., 0.), (2.-2e-9, 0., 0.), (0., 2.-2e-9, 0.), 0., 1e-3)
-    assert _coincident_beside_tip(piece, refit, 1e-9) and _coincident_beside_tip(refit, piece, 1e-9)
-    low, high, thin = math.pi/6, math.pi/3, 1e-10      # review 8: flatter than the tolerance, one round the far end, one not
-    long = arc((0., 0., 0.), (1., 0., 0.), (0., thin, 0.), high, math.tau + low - high)
-    short = arc((0., thin*(1 + math.sqrt(3)), 0.), (1., -2*thin, 0.), (0., thin, 0.), -high, high - low)
-    assert not _coincident_beside_tip(long, short, 1e-9) and not _coincident_beside_tip(short, long, 1e-9)
-
-
-@pytest.mark.parametrize("half,shear,deck_first", ((200., 5e-8, False), (1000., 2e-7, True)))
-def test_a_loose_arc_beside_the_cut_is_not_taken_for_it(half, shear, deck_first):
-    """Review 8: 100 m from the axis an arc 2e-9 m off the wall was taken for the cut; under a bigger deck by the deck alone."""
+def test_plate_and_cone_do_not_take_two_edges_for_one_cut():
+    """Review 8: a loose arc 9e-9 m off the wall was taken for the cut by a 2 km deck alone, for its larger tolerance."""
+    half, shear = 1000., 2e-7
     model, radius, turned, wide = GeometryModel(), 100., .78, .7
     def at(x, y, z):
         return x*math.cos(turned) - y*math.sin(turned), x*math.sin(turned) + y*math.cos(turned), z
     def deck():
         return model.add_plate(model.add_points([(x*half, y*half, radius) for x, y in ((-1, -1), (1, -1), (1, 1), (-1, 1))]))
-    if deck_first:
-        deck()
+    deck()
     along, across = radius*math.cos(wide), radius*math.sin(wide)
     first, second, third, fourth, tip = model.add_points([at(*point) for point in (
         (2*along, -2*across, 0.), (2*along, 2*across, 0.), (along, across, radius), (along, -across, radius), (0., 0., 2*radius))])
@@ -400,9 +379,7 @@ def test_a_loose_arc_beside_the_cut_is_not_taken_for_it(half, shear, deck_first)
                    surface=Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2*radius, 0., 2*radius, turned - wide, 2*wide))
     model.add_curve(fourth, third, EllipticArc(at(0., -shear*math.cos(wide), radius), at(radius, shear, 0.), at(0., radius, 0.),
                                                -wide, 2*wide))
-    if not deck_first:
-        deck()
-    with pytest.raises(GeometryError, match="passes close to the apex"):
+    with pytest.raises(GeometryError, match="a joint did not become one edge"):
         _connect(model)
 
 

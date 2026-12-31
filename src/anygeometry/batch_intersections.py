@@ -51,7 +51,7 @@ from .analytic_supports import plane_cylinder_support, cylinder_cylinder_support
 from .arrangement_geometry import (LinePath, BezierPath, freeze_edge,
                                    point_parameters, curve_junctions, _junction_bounds_policy)
 from .entities import EntityRef, OrientedEdge
-from .curves import Straight
+from .curves import Arc, DegenerateArcError, Straight, arc_frame
 from .errors import GeometryError
 from .exact_curves import EllipticArc, CylinderIntersectionCurve
 from .extruded_supports import extruded_support
@@ -904,12 +904,230 @@ def _event_subpath(path, start, end, *, source_parameters=False):
     return replace(path,curve=path.curve.subcurve(start,end))
 
 
+def _takes_place_of(first, second, tolerance):
+    """Whether a straight piece and an arc (or another straight piece) have the same ends and lie within the tolerance.
+
+    An arc of less than half a turn is C + cos(h) M + sin(h) N, h from -H to H: no point is farther from its chord
+    than its middle is from the middle of the chord, (1 - cos H) |M|. With ends e and middles m apart the curves are
+    then within m + 2e of each other. Other pairs of curves have no such bound here and are not decided."""
+    line, other = (first, second) if type(first) is LinePath else (second, first)
+    if type(line) is not LinePath or not (
+            type(other) is LinePath or type(other) is EllipticArc and abs(other.sweep_angle) <= 3.):
+        return False
+    one, two = (curve.evaluate(np.asarray((0., 1., .5))) for curve in (line, other))
+    return bool(np.linalg.norm(one[2]-two[2])+2*min(
+        np.linalg.norm(one[:2]-ends, axis=1).max() for ends in (two[:2], two[1::-1])) <= tolerance)
+
+
+def _runs_on(curve, corner, toward):
+    """Whether a curve that ends at ``corner`` goes on there, about, in the direction ``toward``."""
+    end, before = curve.evaluate(np.asarray((0., .01) if np.linalg.norm(curve.evaluate(0.)-corner)
+                                            <= np.linalg.norm(curve.evaluate(1.)-corner) else (1., .99)))
+    return bool((end-before) @ toward > .9*np.linalg.norm(end-before)*np.linalg.norm(toward))
+
+
+def _farthest(first, lower, upper, second, start, end):
+    """A length that every point of ``first`` between two parameters is proved to have to ``second`` at most.
+
+    ``second`` counts between the parameters ``start`` and ``end`` that belong to ``lower`` and ``upper``, in either
+    order. The bound goes to the distance of the ends as the piece gets shorter.
+
+    A line and a curve: a curve stays within its hull, and the distance to a segment is largest at a corner of it. Seen
+    from the line, the curve passes every height between its ends, so the point beside each is as near as the curve is to
+    the line. Two Bezier curves of one degree, or two arcs: the difference of the points at the same share of both pieces.
+    It is a Bezier curve, or leaves its chord by an eighth of its largest second derivative times the square of the step.
+    Other pairs: each stays near its chord (:func:`_chord_bound`), and two chords are farthest apart at an end."""
+    def hull(curve, a, b):
+        """Corners of a hull of a piece, and what the piece may be outside of them."""
+        if type(curve) is BezierPath:
+            corners = np.asarray(curve.subcurve(min(a, b), max(a, b)).controls)
+            return corners if a <= b else corners[::-1], 0.
+        return np.asarray(curve.evaluate(np.asarray((a, b)))), _chord_bound(curve, min(a, b), max(a, b))[2]
+
+    points, others = (curve.evaluate(np.asarray(at)) for curve, at in ((first, (lower, upper)), (second, (start, end))))
+    ends = float(np.linalg.norm(points-others, axis=1).max())
+    size = max(float(np.abs((curve.center, curve.u_vector, curve.v_vector)).sum(axis=0).max())
+               if type(curve) is EllipticArc else float(np.abs(hull(curve, 0., 1.)[0]).max()) for curve in (first, second))
+    rounding = 64*np.finfo(float).eps*size
+    if LinePath in (type(first), type(second)):
+        line, (corners, out) = ((others, hull(first, lower, upper)) if type(second) is LinePath else
+                                (points, hull(second, start, end)))
+        along = line[1]-line[0]
+        share = (corners-line[0]) @ along/max(float(along @ along), np.finfo(float).tiny)
+        if type(second) is LinePath:
+            share = np.clip(share, 0., 1.)
+        return max(ends, float(np.linalg.norm(line[0]+share[:, None]*along-corners, axis=1).max())+out)+rounding
+    if type(first) is type(second) is BezierPath and len(first.controls) == len(second.controls):
+        one, two = hull(first, lower, upper)[0], hull(second, start, end)[0]
+        return float(np.linalg.norm(one-two, axis=1).max())+rounding
+    if type(first) is type(second) is EllipticArc:
+        turns = [curve.sweep_angle*(b-a) for curve, a, b in ((first, lower, upper), (second, start, end))]
+        rays = []
+        for curve, middle, turn in ((first, (lower+upper)/2, turns[0]), (second, (start+end)/2, turns[1])):
+            angle = curve.start_angle+curve.sweep_angle*middle
+            u, v = np.asarray(curve.u_vector), np.asarray(curve.v_vector)
+            rays.append((turn**2*(u*math.cos(angle)+v*math.sin(angle)),
+                         turn*abs(turn)*(v*math.cos(angle)-u*math.sin(angle))))
+        turned = abs(abs(turns[1])-abs(turns[0]))/2
+        bend = sum(float(np.linalg.norm(a-b)) for a, b in zip(*rays))+turned*sum(float(np.linalg.norm(b)) for b in rays[1])
+        return ends+bend/8+rounding
+    return ends+_chord_bound(first, lower, upper)[2]+_chord_bound(second, min(start, end), max(start, end))[2]+rounding
+
+
+def _refuse_loose_joints(model, joints, planned_faces, tolerances, check):
+    """Refuse where the joint of two faces stops at one vertex and goes on from another in the same direction, and in
+    between, on the curve of the joint, each face has edges of its own that are proved to stay within the tolerance of
+    those of the other: the faces are loose there. Without that proof the answer stands: a rim that leaves the joint is
+    no fault. There is a proof for lines, arcs, ellipses and Bezier curves, not for other edges.
+
+    Each side is one set of edges, so it does not matter how it is divided. A face that uses edges of both sides has a
+    thin cell between them; that is not loose. Edges that are only near each other, as the ends of two faces between
+    two joints side by side, are no joint."""
+    from .material_arrangement import _closest
+
+    def curve(edge_id):
+        try:
+            return freeze_edge(model, edge_id)
+        except DegenerateArcError:
+            edge = model.edges[edge_id]
+            return LinePath(tuple(model.vertex_position(edge.start)), tuple(model.vertex_position(edge.end)))
+
+    def place(vertex):
+        return np.asarray(model.vertex_position(vertex))
+
+    ends = {}
+    for edge_id, owners in joints:
+        for ref in ((edge_id,) if edge_id in model.edges else
+                    (item.id for item in model.resolve_ref(EntityRef("edge", edge_id)))):
+            for pair in ((a, b) for a in owners for b in owners if a < b and a in tolerances and b in tolerances):
+                for corner in (model.edges[ref].start, model.edges[ref].end):
+                    ends.setdefault(pair, {}).setdefault(corner, []).append(ref)
+
+    def side(start, own, other, corners, joint):
+        """The edges of one face alone that run on from the joint or from each other, and the vertices they reach."""
+        found, reached, todo = {}, set(), [(start, None)]
+        while todo:
+            vertex, last = todo.pop()
+            for edge_id in model.topological_edges_using_vertex(vertex):
+                check()
+                faces = planned_faces(edge_id)
+                if edge_id in found or own not in faces or other in faces:
+                    continue
+                edge = model.edges[edge_id]
+                far = edge.end if edge.start == vertex else edge.start
+                if any(_runs_on(item, place(at), place(far)-place(vertex)) for item, at in (
+                        *((item, start) for item in joint), *(((last, vertex),) if last is not None else ()))):
+                    found[edge_id] = (vertex, far)
+                    if far not in reached:
+                        reached.add(far)
+                        if far not in corners:
+                            todo.append((far, curve(edge_id)))
+        return found, reached
+
+    def spread(items, along):
+        """Curves, and about the part of the gap that each covers, seen in the direction of the gap."""
+        heights = np.array([item.evaluate(np.linspace(0., 1., 5)) @ along for item in items])
+        slack = np.ptp(heights, axis=1)/8
+        return along, items, heights.min(axis=1)-slack, heights.max(axis=1)+slack
+
+    def near(edge_id, others, tolerance):
+        """Whether an edge is proved to stay within the tolerance of other curves.
+
+        Each piece of it is compared with one other curve, between the points nearest to its ends (:func:`_farthest`).
+        It is halved until the bound is within the tolerance, or an end is not."""
+        item, (along, items, lows, highs) = curve(edge_id), others
+        proved = (LinePath, EllipticArc, BezierPath)
+        if type(item) not in proved:
+            return False
+
+        def at(t):
+            """A point of the edge, and for each curve beside it the parameter and the distance of its nearest point."""
+            check()
+            point = item.evaluate(float(t))
+            height, beside = float(point @ along), {}
+            for k in np.flatnonzero((lows-tolerance <= height) & (height <= highs+tolerance)):
+                if type(items[k]) in proved:
+                    u = _closest(items[k], point)[0]
+                    beside[k] = u, float(np.linalg.norm(items[k].evaluate(float(u))-point))
+            return t, beside
+
+        cuts = {0., 1.}
+        heights = np.sort(item.evaluate(np.asarray((0., 1.))) @ along)
+        for k in np.flatnonzero((lows <= heights[1]) & (highs >= heights[0])):
+            for end in items[k].evaluate(np.asarray((0., 1.))) if math.isfinite(lows[k]) else ():
+                check()
+                cuts.add(float(_closest(item, end)[0]))        # where one of the others takes over from the next
+        stations = [at(t) for t in sorted(cuts)]
+        todo, left = list(zip(stations, stations[1:])), 256+4*len(stations)
+        while todo:
+            (low, before), (high, after) = todo.pop()
+            if min((d for _, d in before.values()), default=math.inf) > tolerance:
+                return False
+            if min((d for _, d in after.values()), default=math.inf) > tolerance:
+                return False
+            if any(_farthest(item, low, high, items[k], before[k][0], after[k][0]) <= tolerance
+                   for k in before.keys() & after.keys()):
+                continue
+            left -= 1
+            middle = at((low+high)/2)
+            if left < 0 or not low < middle[0] < high:
+                return False
+            todo += ((low, before), middle), (middle, (high, after))
+        return True
+
+    def connects(edges, start, goal):
+        beside, seen, todo = {}, {start}, [start]
+        for one, two in edges.values():
+            beside.setdefault(one, set()).add(two)
+            beside.setdefault(two, set()).add(one)
+        while todo:
+            new = beside.get(todo.pop(), set())-seen
+            seen |= new
+            todo.extend(new)
+        return goal in seen
+
+    for (a, b), corners in ends.items():
+        tolerance = min(tolerances[a], tolerances[b])
+        for start in sorted(corners):
+            joint = [curve(edge_id) for edge_id in corners[start]]
+            first, there = side(start, a, b, corners, joint)
+            if not first or there.isdisjoint(corners):
+                continue
+            second, too = side(start, b, a, corners, joint)
+            for goal in sorted((there & too & corners.keys())-{start}):
+                check()
+                beyond = [curve(edge_id) for edge_id in corners[goal]]
+                if not any(_runs_on(item, place(goal), place(start)-place(goal)) for item in beyond):
+                    continue
+                along = place(goal)-place(start)
+                along = along/np.linalg.norm(along)
+                sides = [first, second]
+                known = [item for item in (*joint, *beyond) if type(item) in (LinePath, EllipticArc)]
+                if len(known) == len(joint)+len(beyond):    # the curve of the joint goes on through the gap
+                    known = [whole for item in known for whole in (
+                        (LinePath(tuple(place(start)), tuple(place(goal))),) if type(item) is LinePath else
+                        (replace(item, start_angle=item.start_angle+turn, sweep_angle=math.tau) for turn in (0., math.pi)))]
+                    known = along, known, np.full(len(known), -math.inf), np.full(len(known), math.inf)
+                    sides = [{edge_id: at for edge_id, at in edges.items() if near(edge_id, known, tolerance)}
+                             for edges in sides]
+                one, two = sides
+                for _ in range(2):    # each side against the other
+                    beside = spread([curve(other) for other in two], along) if two else None
+                    one, two = two, {edge_id: at for edge_id, at in one.items() if two and near(edge_id, beside, tolerance)}
+                if (connects(one, start, goal) and connects(two, start, goal)
+                        and not {face for edge_id in one for face in model.faces_using_edge(edge_id)}
+                        & {face for edge_id in two for face in model.faces_using_edge(edge_id)}):
+                    raise GeometryError("a joint did not become one edge of both of its faces")
+
+
 def _normalise_cells(arrangement):
     # Kernel loops have at least three edges. Analytic lenses and circles can
     # have two mathematical edges; split one chart without adding a seam.
-    split = set()
+    split, sides = set(), dict.fromkeys(range(len(arrangement.paths)), 0)
     for cell in arrangement.cells:
         for loop in (cell.outer, *cell.holes):
+            for index, _ in loop:
+                sides[index] += 1
             if len(loop) == 2:
                 first,second = (index for index,_ in loop)
                 # A certified cap carries the same source interval on both
@@ -917,6 +1135,17 @@ def _normalise_cells(arrangement):
                 if arrangement.paths[first].event is not None and arrangement.paths[second].event is None:
                     first = second
                 split.add(first)
+    # A cell too small for the area tolerance of its face is left out. Beside a joint the face then has a hole, or
+    # no joint at all, without a message: every joint and member line inside a face has a cell on both sides,
+    # or nothing is planned. (Seams join nothing; a rebuilt cap names no source edge.) One cell is right where the
+    # path takes the place of a piece of the boundary, as a plate does that touches the rim of a round plate.
+    counted = tuple(zip(arrangement.paths, sides.values(), strict=True))
+    for path, count in counted:
+        if (count != 2 and path.source_edge is None and (path.owners or path.member_ids)
+                and not (count and any(_takes_place_of(path.curve, rim.curve, arrangement.world_tolerance)
+                                       for rim, left in counted if not left and rim.source_edge is not None))):
+            raise GeometryError(f"intersection material arrangement face:{arrangement.face_id}: "
+                                "a cell beside a joint is too small for the tolerances of this face")
     if not split:
         return arrangement
     paths, mapping = [], {}
@@ -2954,6 +3183,10 @@ def _witnessed_pair(first, second, model, tolerance, check, plan, point_contacts
         raise _WitnessRefusal() from error
 
 
+def _is_end_tip(surface):
+    return type(surface) is Cone and surface.radius_end == 0. and surface.radius_start > 0.
+
+
 def _end_tip_section(plane, cone, tolerance):
     """The :class:`~.quadric_supports.SteepSection` of a plane and a cone stored from its rim to its tip, else None."""
     if not _is_end_tip(cone):
@@ -4293,7 +4526,6 @@ def _prepare_intersections(model, operands, *, policy, route,
             from .r4_child_support import intact_strip_caps
             intact_caps=intact_strip_caps(model,arrangements,check)
         arrangements=_synchronize_boundary_events(arrangements,check,intact_caps)
-        _require_cuts_used(model,arrangements)
     axes=_synchronize_member_events(arrangements,axes,check)
     plan_type, options = IntersectionPlan, {}
     if coincident_contacts and any(traces[face] or points[face]
@@ -4345,61 +4577,6 @@ def _seal_exact_route(plan, seam_policy):
     route_checksum = _route_binding(plan.content_checksum, "exact", None, None, seam_policy, version)
     return carrier(**values, planning_mode="exact", route_checksum=route_checksum,
                                  seam_policy=seam_policy, seam_policy_version=version)
-
-
-def _is_end_tip(surface):
-    return type(surface) is Cone and surface.radius_end == 0. and surface.radius_start > 0.
-
-
-def _require_cuts_used(model, arrangements):
-    """Refuse when a cut of a cone stored from its rim to its tip has not a piece on either side, on it or on its plate.
-
-    A small ring is less than the area that a big plate resolves: the plate stayed whole while the cone was cut."""
-    tips = {face_id for face_id, face in model.faces.items() if _is_end_tip(face.surface)}
-    for arrangement in arrangements if tips else ():
-        uses = [index for cell in arrangement.cells for walk in (cell.outer, *cell.holes) for index, _forward in walk]
-        for index, path in enumerate(arrangement.paths):
-            if path.source_edge is None and not path.member_ids and not tips.isdisjoint(path.owners) and uses.count(index) != 2:
-                from .quadric_supports import NEAR_APEX_REFUSAL
-                raise GeometryError(NEAR_APEX_REFUSAL)
-
-
-def _arcs_apart(curve, other):
-    """An upper limit of the distance between two arcs all along; far more than that when the one goes the other way round."""
-    one, two = (np.column_stack((arc.u_vector, arc.v_vector)) for arc in (curve, other))
-    left, _sizes, right = np.linalg.svd(one.T @ two)
-    turn = left @ right                             # the turn (or mirror) of the angles that fits the two best
-    angles = other.start_angle + other.sweep_angle * np.linspace(0., 1., 33)
-    rest, offset = two - one @ turn, np.asarray(other.center) - curve.center
-    gaps = offset[:, None] + rest @ (np.cos(angles), np.sin(angles))
-    # between two of the angles the gap leaves the straight line by no more than its second derivative allows
-    apart = float(np.linalg.norm(gaps, axis=0).max() + np.linalg.norm(rest) * (other.sweep_angle / 32) ** 2 / 8)
-    own = [curve.start_angle, curve.start_angle + curve.sweep_angle]
-    if (np.linalg.det(turn) * other.sweep_angle > 0.) != (curve.sweep_angle > 0.):
-        own.reverse()
-    beyond = 0.
-    for angle, end in zip((angles[0], angles[-1]), own, strict=True):
-        across, up = turn @ (math.cos(angle), math.sin(angle))
-        between = end + ((math.atan2(up, across) - end + math.pi) % math.tau - math.pi) * np.linspace(0., 1., 9)
-        points = one @ (np.cos(between), np.sin(between))
-        beyond = max(beyond, float(np.linalg.norm(points - points[:, :1], axis=0).max()))
-    return apart + beyond
-
-
-def _coincident_beside_tip(curve, other, tolerance):
-    """:func:`_coincident` for a cut of a cone stored from its rim to its tip, between the same two vertices.
-
-    That compares two arcs relative to their radius: an arc micrometres across is asked for more digits than a coordinate
-    has, so plate and cone got an edge each, and one of 100 m may be off by 1e-7 m. Here the limit is the tolerance as a
-    length, all along. What still lies in one place without being taken as one edge is refused."""
-    arcs = isinstance(curve, EllipticArc) and isinstance(other, EllipticArc)
-    if _arcs_apart(curve, other) <= tolerance if arcs else _coincident(curve, other, tolerance):
-        return True
-    if arcs and _coincident(curve, other, tolerance) or all(
-            point_parameters(other, curve.evaluate(t / 8), tolerance=tolerance) for t in range(1, 8)):
-        from .quadric_supports import NEAR_APEX_REFUSAL
-        raise GeometryError(NEAR_APEX_REFUSAL)
-    return False
 
 
 def _coincident(first, second, tolerance):
@@ -4937,12 +5114,14 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
                     bound = interior.parameter(arrangement.face_id,path_index,int(parameter)) if interior is not None else None
                     fractions.setdefault(edge_id, set()).update(
                         (bound,) if bound is not None else point_parameters(original, point, tolerance=tolerance))
+        split_arcs = {}
         for edge_id, values in sorted(fractions.items()):
             tolerance = min((tolerances_by_face[face_id] for face_id in model.faces_using_edge(edge_id)
                              if face_id in tolerances_by_face),
                             default=next((axis.world_tolerance for axis in plan.axes
                                           if axis.edge_id == edge_id), model.tolerance.length))
             current, previous = edge_id, 0.
+            through_points = isinstance(model.edges[edge_id].curve, Arc)
             exact_stations = exact_splits[edge_id][1] if edge_id in exact_splits else {}
             original = originals[edge_id]
             unique = []
@@ -5019,12 +5198,14 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
                         # its primary record instead of lingering unsealed.
                         _drop_edge_subcurve_records(_edge_preimage_draft,
                             (current, left, right))
+                if through_points:      # the circle through three rounded points of a short piece is another one
+                    split_arcs[left] = original.subcurve(float(previous), float(fraction))
+                    split_arcs[right] = original.subcurve(float(fraction), 1.)
                 current, previous = right, fraction
             if exact_stations:
                 section_descendants[edge_id].add(current)
 
-        edge_curves = {edge_id: freeze_edge(model, edge_id) for edge_id in model.edges}
-        tip_faces = {face_id for face_id, face in model.faces.items() if _is_end_tip(face.surface)}
+        edge_curves = {edge_id: split_arcs.get(edge_id) or freeze_edge(model, edge_id) for edge_id in model.edges}
         used_vertices = {vertex for edge in model.edges.values() for vertex in (edge.start, edge.end)}
         vertex_sources = {identifier: {
             *[("face", face_id) for edge_id in model.edges_using_vertex(identifier)
@@ -5162,6 +5343,10 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
             return identifier
 
         exact_section_edges = {}
+        planned_as = {}
+
+        def planned_faces(edge_id):         # a face that is cut already counts as the face of the plan
+            return {planned_as.get(face_id, face_id) for face_id in model.faces_using_edge(edge_id)}
 
         def edge(path, face_id, path_index):
             check()
@@ -5239,8 +5424,22 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
                 if not candidates:
                     raise GeometryError("oblique cap path lacks its original rational edge or split descendant")
             else:
-                same = _coincident if tip_faces.isdisjoint((face_id, *path.owners)) else _coincident_beside_tip
-                candidates = [edge_id for edge_id in incident if same(curve,edge_curves[edge_id],tolerance)]
+                candidates = [edge_id for edge_id in incident if _coincident(curve,edge_curves[edge_id],tolerance)]
+            seam = path.decomposition
+            if seam and not candidates:
+                # The rim of another face can pass a joint closer than the tolerance: the joint of the two faces stops
+                # at the rim and goes on behind it, and the seam between lies on the rim. It is that edge, or the faces
+                # would be loose there. No other edge that happens to be near is taken, and no seam across two joints.
+                candidates = [edge_id for edge_id in incident if _takes_place_of(curve,edge_curves[edge_id],tolerance)]
+                if candidates:
+                    here,there = (np.asarray(model.vertex_position(v)) for v in (start,end))
+                    joined = set.intersection(*({owner for other in arrangement.paths for t in (0.,1.) if other.owners
+                        and np.linalg.norm(other.curve.evaluate(t)-corner) <= tolerance
+                        and _runs_on(other.curve,corner,goal-corner) for owner in other.owners}
+                        for corner,goal in ((here,there),(there,here))))-{face_id}
+                    candidates = [edge_id for edge_id in candidates if joined & planned_faces(edge_id)
+                                  and face_id not in planned_faces(edge_id)]
+                seam = not candidates
             if candidates:
                 edge_id = min(candidates)
                 if _edge_preimage_draft is not None and len(candidates) > 1:
@@ -5263,22 +5462,40 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
                     midpoint = r3.output(r3.Station.on_curve(curve, Fraction(1, 2)), tolerance)
                 else:
                     midpoint = curve.evaluate(.5)
-                via = model.add_point(*midpoint)
-                model.mark_construction_vertices((via,))
-                edge_id = model.add_arc(start, via, end)
+                # The circle through three stored points of a short arc has a rounded center and radius (or none). Where it
+                # is not the circle of the plan, by the least tolerance of the joined faces (.99: rounding), the arc is
+                # stored as it is. But an end moved to a vertex farther than a curve may end from it keeps the three points.
+                corners = np.asarray((model.vertex_position(start), model.vertex_position(end)))
+                ends = curve.evaluate(np.asarray((0., 1.)))
+                moved = np.any(np.linalg.norm(ends-corners, axis=1) > model.tolerance.effective_curve_fit_residual(
+                    float(np.linalg.norm(ends[1]-ends[0]))))
+                least = min(tolerances_by_face.get(owner, tolerance) for owner in (face_id, *path.owners))
+                try:
+                    frame = arc_frame(corners[0], midpoint, corners[1])
+                    stored = moved or _coincident(curve, EllipticArc(
+                        frame.center, frame.radius*frame.e1, frame.radius*frame.e2, 0., frame.sweep), .99*least)
+                except DegenerateArcError:
+                    stored = False
+                if stored:
+                    via = model.add_point(*midpoint)
+                    model.mark_construction_vertices((via,))
+                    edge_id = model.add_arc(start, via, end)
+                    edge_curves[edge_id] = curve            # the other face finds the arc of the plan
+                else:
+                    edge_id = model.add_curve(start, end, curve)
             else:
                 edge_id = model.add_curve(start, end, curve)
             edge_curves.setdefault(edge_id, freeze_edge(model, edge_id))
-            if path.owners:
+            if path.owners or path.decomposition and not seam:
                 joint_ids.add(edge_id)
-            if path.decomposition:
+            if seam:
                 model.tag(EntityRef("edge", edge_id), "intersection_decomposition_seam")
             return OrientedEdge(edge_id, model.edges[edge_id].start == start)
 
         from .r4_member_decomposition import MemberJunctionArrangement, prepare_junction, retire_caps
         exact_contacts = {}
         certified_cells = []
-        edges_on, shared_cuts = {}, []      # of cones stored from rim to tip and their partners: a cut is one edge on both
+        joint_faces = {}
         for arrangement in plan.arrangements:
             check()
             tolerance = arrangement.world_tolerance
@@ -5290,10 +5507,13 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
                 exact_contacts[(arrangement.face_id,arrangement.root_edge)] = root_id
             else:
                 mapping = {index: edge(path, arrangement.face_id,index) for index, path in enumerate(arrangement.paths)}
-                for index, path in enumerate(arrangement.paths) if tip_faces else ():
-                    edges_on.setdefault(arrangement.face_id, set()).add(mapping[index].edge)
-                    if path.source_edge is None and not tip_faces.isdisjoint(path.owners):
-                        shared_cuts.extend((owner, mapping[index].edge) for owner in path.owners)
+            held = {mapping[index].edge for cell in arrangement.cells for loop in (cell.outer, *cell.holes) for index, _ in loop}
+            for index, path in enumerate(arrangement.paths):
+                if path.owners:
+                    joint_faces.setdefault(mapping[index].edge, (path.owners, set()))[1].add(arrangement.face_id)
+                if mapping[index].edge not in held and set(model.faces_using_edge(mapping[index].edge)) - {face.id}:
+                    # This face takes another edge in its place, and would come loose from its neighbour.
+                    raise GeometryError("a joint did not become one edge of both of its faces")
             strip = strip_sources.get(face.id)
             if isinstance(strip,NotchedSource):
                 for index, use in mapping.items():
@@ -5383,6 +5603,7 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
                             if classify_point(certificate,point,tolerance).state!="Boundary":
                                 raise GeometryError("published notched child has an unqualified boundary vertex")
                 children.append(child)
+            planned_as.update(dict.fromkeys(children, face.id))
             if retired_caps:
                 retire_caps(model,retired_caps)
             remap_face_attachments(model, face, children, snapshots,check)
@@ -5391,9 +5612,8 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
             if cone_contact is not None:
                 from .r4_cone_interior import apply_cone_interior_contact
                 joint_ids.add(apply_cone_interior_contact(model,cone_contact,children,check))
-        if any(edge_id not in edges_on.get(owner, ()) for owner, edge_id in shared_cuts):
-            from .quadric_supports import NEAR_APEX_REFUSAL
-            raise GeometryError(NEAR_APEX_REFUSAL)
+        if any(owner in tolerances_by_face and owner not in used for owners, used in joint_faces.values() for owner in owners):
+            raise GeometryError("a joint did not become one edge of both of its faces")
         if cone_interiors:
             raise GeometryError("paired cone graph is missing its two-cell arrangement")
         if any(set(owners)!={pair[0],pair[1]} for pair,owners in notched_caps.items()):
@@ -5550,6 +5770,9 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
             for edge_id in sorted(joint_ids):
                 declare_joint_edge(model,edge_id,
                     model.tolerance.effective_length(model.edge_length(edge_id)))
+        # Whatever the cause, and after every merge of vertices and edges.
+        _refuse_loose_joints(model, ((edge_id, owners) for edge_id, (owners, _) in joint_faces.items()),
+                             planned_faces, tolerances_by_face, check)
         if certified_cells:
             # T-b/D8 E2a (S10): every vertex of the batch is mapped now (later arrangements, member and
             # face contacts can merge vertices of earlier faces); the persisted cells of every
