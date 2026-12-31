@@ -1321,7 +1321,8 @@ def _same_contacts(curve, support, tolerance, published, check):
 
     A station belongs to a replacement station when the whole line between them lies in the tolerance
     band of the support: the replacement is the exact contact, so the face is asked about the true point.
-    An end on the support that is no contact of its own stands for a station only within the tolerance
+    An end on the support with no contact of the member on it (none at all, or one just past it) stands
+    for a station only within the tolerance
     (there is no exact point to ask about).  A contact within 32 eps of an end is that end.  ``None`` also
     when one contact would be two points: two different replacement stations, or a station and an end,
     with the whole line between them in the band.  All decided exactly.
@@ -1331,16 +1332,19 @@ def _same_contacts(curve, support, tolerance, published, check):
     lower, upper = _band(support, tolerance)
     radial = tuple(_radial_point(point, origin, axis, norm) for point in (curve.start, curve.end))
     coefficients = _power_coefficients(radial, radius)
-    stations = set()
+    stations, on_member = set(), set()
     for root in _polynomial_roots(coefficients, check):
         if root.hi < -END_WINDOW or root.lo > 1+END_WINDOW:
             continue
         if root.hi <= END_WINDOW:
-            stations.add(0.0)
+            station = 0.0
         elif root.lo >= 1-END_WINDOW:
-            stations.add(1.0)
+            station = 1.0
         else:
-            stations.add(float((root.lo+root.hi)/2))
+            station = float((root.lo+root.hi)/2)
+        stations.add(station)
+        if not (root.hi < 0 or root.lo > 1):
+            on_member.add(station)  # a contact past an end is no point of the member
 
     def within(first, last):
         # a quadratic is in the band over the interval iff it is at both ends and at an interior vertex
@@ -1351,7 +1355,7 @@ def _same_contacts(curve, support, tolerance, published, check):
                 parameters.append(vertex)
         return not any(_outside(_value(coefficients, parameter), lower, upper) for parameter in parameters)
 
-    roots = {Fraction(station) for station in stations}
+    roots = {Fraction(station) for station in on_member}
     ends = {Fraction(end) for end in (0, 1) if within(Fraction(end), Fraction(end))}
     length = sum((b-a)**2 for a, b in zip(exact_vector(curve.start), exact_vector(curve.end), strict=True))
     near = _scalar(tolerance)**2

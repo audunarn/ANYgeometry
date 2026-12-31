@@ -239,6 +239,25 @@ def test_an_end_the_face_does_not_take_cannot_stand_for_a_station_it_takes():
         _plan(model, member)
 
 
+def test_a_contact_past_the_end_is_not_a_contact_of_the_member():
+    # the only exact root lies 4e-15 past the end; the face takes the float station and not the end
+    model = GeometryModel()
+    a, b = model.add_point(-3.25, 1.0, -1.0), model.add_point(-4e-15, 1.0, 1.0)
+    member = model.add_member([model.add_line(a, b)])
+    top, angles = 0.99999998, (math.pi / 3, 2 * math.pi / 3)
+    support = Cylinder(origin=(0.0, 0.0, -1.0), axis=(0.0, 0.0, 1.0), radial_direction=(1.0, 0.0, 0.0), radius=1.0,
+                       height=4.0, start_angle=math.pi / 3, sweep_angle=math.pi / 3)
+    corners = [model.add_point(math.cos(at), math.sin(at), height) for height in (0.0, top) for at in angles]
+    arcs = [model.add_curve(corners[i], corners[i + 1],
+                            EllipticArc((0.0, 0.0, height), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), angles[0],
+                                        angles[1] - angles[0]))
+            for i, height in ((0, 0.0), (2, top))]
+    model.add_face([arcs[0], model.add_line(corners[1], corners[3]), arcs[1], model.add_line(corners[2], corners[0])],
+                   corners=(0, 1, 2, 3), surface=support)
+    with pytest.raises(R4MemberSupportRefusal):
+        _plan(model, member)
+
+
 def test_the_face_is_asked_about_the_exact_root():
     # the float finder's station lies on the face; the exact root lies 6e-9 m above its top edge
     model = GeometryModel()
