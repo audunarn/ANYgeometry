@@ -573,8 +573,11 @@ def exact_region(geometry, face_id, curves, e, pad):
         first, normal = axes[0], axes[2]
     region = FlatRegion(uses, e, pad, origin, normal, first)
     off = region.off()
-    region.tilt = (8.0 * _EPS / slant if isinstance(shape, Plane)
-                   else 2.0 * math.sqrt(len(points)) * off / float(spread[1]) + 8.0 * _EPS)
+    region.tilt = 8.0 * _EPS / slant if isinstance(shape, Plane) else 0.0
+    if shape is None or shape is not face.surface:      # the edges are the face, not a plane it is only shown on
+        if isinstance(shape, Plane):
+            spread = np.linalg.svd(points - points.mean(axis=0), compute_uv=False)
+        region.tilt += (2.0 * math.sqrt(len(points)) * off / float(spread[1]) if spread[1] > 0.0 else np.inf) + 8.0 * _EPS
     if shape is not None and not isinstance(shape, Plane):
         hull, factor = _shape_points(face_id, shape)
         off = max(off, factor * float(np.max(np.abs((hull - origin) @ normal))))
@@ -739,27 +742,44 @@ def _between_rings(region):
     return [point for _width, point in found[:24]]
 
 
-def _follows(geometry, face_id, region, tol) -> bool:
-    """Whether a plane, cylinder or cone for display is the stored surface: 25 points and normals, one side."""
+def _same_surface(stored, shown, near) -> bool:
+    """Whether a plane, cylinder or cone for display runs along the stored one: to ``near``, and to 1e-6 in direction.
 
-    steps = np.linspace(0.0, 1.0, 5)
-    uv = np.stack(np.meshgrid(steps, steps, indexing="ij"), axis=-1).reshape(-1, 2)
-    points = np.asarray(geometry.evaluate_face_many(face_id, uv), dtype=float)
-    normals = np.asarray(geometry.face_normal_many(face_id, uv), dtype=float)
-    side = 0.0
-    for point, shown in zip(points, normals):
-        if not region.foot(point)[1] <= 0.125 * tol:
-            return False
-        if isinstance(region, FlatRegion):
-            true = region.normal
-        elif region.read(point)[0] > max(region.margin, region.blur / _DIRECTION):
-            true = region.outward(point)
-        else:
-            continue                # at the apex
-        side = side or math.copysign(1.0, float(shown @ true))
-        if not float(np.linalg.norm(side * shown - true)) <= _DIRECTION:
-            return False
-    return side != 0.0
+    Read from what defines the two, so that it holds everywhere and not only at some points.
+    """
+
+    if stored is None or shown is stored or isinstance(stored, CoonsSurface) and not stored.has_boundaries:
+        return True
+    if type(shown) is not type(stored):
+        return False
+    origin, base = (np.asarray(item.origin, dtype=float) for item in (shown, stored))
+    if isinstance(shown, Plane):
+        u, v = (np.asarray(item, dtype=float) for item in (shown.u_vector, shown.v_vector))
+        normals = []
+        for first, second in ((u, v), (np.asarray(stored.u_vector, dtype=float), np.asarray(stored.v_vector, dtype=float))):
+            normal = np.cross(first / np.linalg.norm(first), second / np.linalg.norm(second))
+            slant = float(np.linalg.norm(normal))
+            if not 16.0 * _EPS <= _DIRECTION * slant:
+                return False
+            normals.append(normal / slant)
+        heights = (np.asarray((origin, origin + u, origin + v, origin + u + v)) - base) @ normals[1]
+        return (float(np.linalg.norm(np.cross(*normals))) <= 0.5 * _DIRECTION
+                and float(np.max(np.abs(heights))) <= near)
+
+    def radii(item):
+        return ((float(item.radius_start), float(item.radius_end)) if isinstance(item, Cone)
+                else (float(item.radius), float(item.radius)))
+
+    axis = np.asarray(stored.axis, dtype=float)
+    height, (r0, r1) = float(stored.height), radii(stored)
+    slope = (r1 - r0) / height
+    ends = origin - base + np.asarray((0.0, float(shown.height)))[:, None] * np.asarray(shown.axis, dtype=float)
+    along = ends @ axis
+    beside = float(np.max(np.linalg.norm(ends - along[:, None] * axis, axis=1)))
+    other = float(np.max(np.abs(np.asarray(radii(shown)) - (r0 + slope * along))))
+    # The axes nearly one line, the radii nearly equal at both ends: so is all between them. The directions follow.
+    turned = (2.0 * beside + 2.0 * other) / abs(float(shown.height))
+    return beside + other <= near and turned <= 0.25 * _DIRECTION
 
 
 def exact_normal(geometry, face_id):
@@ -783,7 +803,7 @@ def exact_normal(geometry, face_id):
     display = geometry.faces[face_id].parameterization
     if display is not None and not isinstance(display, (Plane, Cylinder, Cone)):
         raise NotExact(f"face {face_id} has a display map with a normal that can vary")
-    if display is not None and not _follows(geometry, face_id, region, tol):
+    if display is not None and not _same_surface(geometry.faces[face_id].surface, display, 0.125 * tol):
         raise NotExact(f"the display map of face {face_id} does not follow its surface")
     middle = np.asarray(geometry.face_point(face_id, 0.5, 0.5), dtype=float)
     foot, height = region.foot(middle)

@@ -322,6 +322,7 @@ def test_the_exact_normal_agrees_with_the_display_map():
 @pytest.mark.parametrize("shown", [
     Plane((0, 0, -.05), (1, 0, .1), (0, 1, 0)),             # the reviewer's: 0.1 rad off
     Plane((0, 0, 0), (1, 0, 3e-6), (0, 1, 0)),              # a little more than is promised
+    Plane((0, 0, -1.5e-6), (1, 0, 3e-6), (0, 1, 0)),        # the same about the middle
     Plane((0, 0, .1), (1, 0, 0), (0, 1, 0)),                # beside it
 ])
 def test_a_plane_for_display_that_is_not_the_stored_one_leaves_no_exact_normal(shown):
@@ -330,7 +331,60 @@ def test_a_plane_for_display_that_is_not_the_stored_one_leaves_no_exact_normal(s
     model.set_face_parameterization(face, shown)
     made = measure(model, EntityRef("face", face), quantity="normal")
     assert made.accuracy == "approximate" and "display map" in made.note and "does not follow its surface" in made.note
-    np.testing.assert_allclose(made.value, (0, 0, 1), atol=1e-5)
+    np.testing.assert_allclose(made.value, (0, 0, 1), atol=1e-12)
+
+
+@pytest.mark.parametrize("width, rise, accuracy", [(1e-5, 3e-11, "approximate"), (1e-3, 9e-11, "exact"), (1., 0., "exact")])
+def test_a_plane_a_face_is_only_shown_on_is_not_the_face(width, rise, accuracy):
+    """The edges are the face where no surface is stored: 3e-6 rad off, and called exact."""
+
+    model = GeometryModel()
+    ids = model.add_points(((0, 0, 0), (1, 0, 0), (1, width, 0), (0, width, 0)))
+    face = model.add_face([model.add_line(a, b) for a, b in zip(ids, ids[1:] + ids[:1])])
+    model.set_face_parameterization(face, Plane((0, 0, 0), (1, 0, 0), (0, width, rise)))
+    made = measure(model, EntityRef("face", face), quantity="normal")
+    assert made.accuracy == accuracy
+    if accuracy == "exact":
+        assert np.linalg.norm(np.cross(made.value, (0, 0, 1))) <= 1e-6
+
+
+def test_a_cylinder_that_only_touches_the_stored_one_at_the_samples_is_seen():
+    """Four turns: every fourth of them, and so all 25 points, on the line the two have in common."""
+
+    model = GeometryModel()
+    a, b, c, d, e, g = model.add_points(((1, 0, 0), (.6, .8, 0), (0, 1, 0), (1, 0, 1), (.6, .8, 1), (0, 1, 1)))
+    face = model.add_face((model.add_arc(a, b, c), model.add_line(c, g), model.add_arc(d, e, g), model.add_line(d, a)),
+                          surface=Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 1, 0, Q))
+    model.set_face_parameterization(face, Cylinder((.3, .4, 0), (0, 0, 1), (.6, .8, 0), .5, 1, 0, 8 * math.pi))
+    with pytest.raises(GeometryError, match="cannot measure the normal"):
+        measure(model, EntityRef("face", face), quantity="normal")
+
+
+@pytest.mark.parametrize("shown, accuracy", [
+    (Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 0, 1, 0, Q), "exact"),
+    (Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, .2, .8, 0, Q), "exact"),          # a part of it
+    (Cone((0, 0, 1), (0, 0, -1), (1, 0, 0), 0, 1, 1, 0, -Q), "exact"),          # from the tip down
+    (Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 1e-5, 1, 0, Q), None),
+])
+def test_the_normal_of_a_cone_with_its_tip_and_a_display_map(shown, accuracy):
+    model = GeometryModel()
+    a, b, c, d = model.add_points(((1, 0, 0), (.6, .8, 0), (0, 1, 0), (0, 0, 1)))
+    face = model.add_face((model.add_arc(a, b, c), model.add_line(c, d), model.add_line(d, a)),
+                          surface=Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 0, 1, 0, Q))
+    ref = EntityRef("face", face)
+    before = measure(model, ref, quantity="normal")
+    np.testing.assert_allclose(before.value, (.5, .5, math.sqrt(.5)), atol=1e-12)
+    model.set_face_parameterization(face, shown)
+    try:
+        made = measure(model, ref, quantity="normal")
+    except GeometryError:
+        assert accuracy is None
+        return
+    assert made.accuracy == (accuracy or "approximate")
+    x, y, _z = made.witnesses[0]
+    if accuracy:
+        turned = np.array((x, y, math.hypot(x, y))) / (math.hypot(x, y) * math.sqrt(2))
+        assert min(np.linalg.norm(turned - made.value), np.linalg.norm(turned + made.value)) <= 1e-9
 
 
 @pytest.mark.parametrize("radius, start, accuracy", [(1., 0., "exact"), (1., .1, "exact"), (1. + 1e-6, 0., None)])

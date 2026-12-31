@@ -790,6 +790,15 @@ def test_a_sampled_distance_whose_square_overflows(far):
         assert made.accuracy == "approximate" and made.value == pytest.approx(.5 * far, rel=1e-12)
 
 
+def test_samples_that_share_a_large_coordinate_are_told_apart():
+    """The end, 1.41 away, was taken for the middle, 1 away."""
+
+    model = GeometryModel()
+    a, b, p = model.add_points(((1e200, 0, 0), (1e200, 2, 0), (1e200, 1, 1)))
+    made = measure(model, (EntityRef("edge", model.add_line(a, b)), EntityRef("vertex", p)))
+    assert made.accuracy == "approximate" and made.value == pytest.approx(1., abs=1e-9)
+
+
 def test_an_intersection_curve_is_not_exact():
     """Finding 2: a raw curve point over 100 m off its own surfaces was taken as proof of a distance of 0.
 
