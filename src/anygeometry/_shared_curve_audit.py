@@ -102,6 +102,12 @@ class Proof:
         self.stations = [self._station(chain, j) for j in range(self.count + 1)]
         self._tubes = {}
 
+    def place(self):
+        """A key from the geometry alone, to take curves in an order that does not depend on their numbers in the model."""
+        surface = self.surfaces[0]
+        return (surface.degree_u, surface.degree_v, surface.knots_u, surface.knots_v, surface.controls, surface.weights or (),
+                self.stations[0])
+
     def _station(self, chain, j):
         """The station in knot coordinates, narrowed."""
         from .nurbs_surface_intersection._intervals import Interval
@@ -707,7 +713,7 @@ def _surfaces_meet(joint, regions, tolerance, cells, work):
 
 def _joint_curves(model, face, surface, work, edges=None):
     """The shared curves between a face's surface and another one among the face's edges, or among those of them that are in ``edges``,
-    when they are the whole of their owners. In the order of the edges' numbers, wherever the loop starts."""
+    when they are the whole of their owners. In an order of their geometry: where the loop starts and the numbers do not matter."""
     found, spans = [], {}
     for loop in (face.loop,) + tuple(face.holes):
         for item in loop:
@@ -727,7 +733,7 @@ def _joint_curves(model, face, surface, work, edges=None):
             reach = max(reach, high)
         if reach < curve.proof.count:
             return []                                                   # a part of the curve is no such edge
-    return sorted(found, key=lambda item: item[0])
+    return sorted(found, key=lambda item: (item[1].proof.place(), sorted(item[1].ends)))
 
 
 def _near_the_joint(curves, face, box, tolerance, work):

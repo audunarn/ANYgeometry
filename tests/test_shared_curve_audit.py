@@ -432,28 +432,30 @@ def test_the_work_of_an_edge_and_a_face_does_not_depend_on_where_the_loop_starts
 
 
 def test_two_curves_with_opposite_owners_cost_the_same_in_any_order():
-    """Between y = 1/4 and 3/4, a strip of the sheet and the tunnel's floor share both curves; the order of remembering is free."""
+    """Between y = 1/4 and 3/4, a strip of the sheet and the tunnel's floor share both curves. The order in which they are
+    remembered is free, and so are their numbers in the model."""
     second = tunnel()
-    shapes = [next(c for c in (at_crossing(*pair, k) for k in (0, 1)) if (ends(SHEET, c)[0][1] < .5) is low)
-              for pair, low in (((SHEET, second), True), ((second, SHEET), False))]
-    model, faces, runs = GeometryModel(), [], []
-    for surface in SHEET, second:
-        on = Shared(surface, model)
-        places = [ends(surface, shape) for shape in shapes]
-        if not runs:
-            runs = [on.curve(shape.for_support(surface), *place)[0] for shape, place in zip(shapes, places)]
-        uses = [(run, model.edges[run].start == on.vertex(place[0])) for run, place in zip(runs, places)]
-        (a, b), (d, c) = places
-        faces.append(on.face([uses[0], *on.chain(b, c), back(uses[1]), *on.chain(d, a)]))
+    both = [next(c for c in (at_crossing(*pair, k) for k in (0, 1)) if (ends(SHEET, c)[0][1] < .5) is low)
+            for pair, low in (((SHEET, second), True), ((second, SHEET), False))]
     counts = set()
-    for order in runs, runs[::-1]:
-        work = Work()
-        work.memory = {}
-        with intersection_curve_operation():
-            for run in order:
-                shared.shared_curve(model, run, work.memory)
-            assert shell_faces(model, *faces, TOL, work) is True
-        counts.add((work.boxes, work.subdivisions))
+    for shapes in both, both[::-1]:
+        model, faces, runs = GeometryModel(), [], []
+        for surface in SHEET, second:
+            on = Shared(surface, model)
+            places = [ends(surface, shape) for shape in shapes]
+            if not runs:
+                runs = [on.curve(shape.for_support(surface), *place)[0] for shape, place in zip(shapes, places)]
+            uses = [(run, model.edges[run].start == on.vertex(place[0])) for run, place in zip(runs, places)]
+            (a, b), (d, c) = places
+            faces.append(on.face([uses[0], *on.chain(b, c), back(uses[1]), *on.chain(d, a)]))
+        for order in runs, runs[::-1]:
+            work = Work()
+            work.memory = {}
+            with intersection_curve_operation():
+                for run in order:
+                    shared.shared_curve(model, run, work.memory)
+                assert shell_faces(model, *faces, TOL, work) is True
+            counts.add((work.boxes, work.subdivisions))
     assert len(counts) == 1
 
 
@@ -506,7 +508,8 @@ def polynomial(points):
 @pytest.mark.parametrize('seed', range(8))
 def test_points_closer_than_the_tolerance_are_within_the_certified_distance_of_the_curve(seed):
     """z = f(x, y) and y = g(x, z). Where they cross at an angle a, points of the one that are 1 tolerance from the other are
-    up to 1 / sin(a) tolerances from the curve, but for the bend of the surfaces, 1e-6 here: that is measured with own formulas at 400 points of the curve."""
+    up to 1 / sin(a) tolerances from the curve, to the first order in the tolerance: that is measured with own formulas at 400
+    points of the curve."""
     random = np.random.default_rng(seed)
     lean = random.uniform(-.8, .8)
     f = [[(i/2, j/2, .3*random.normal()) for j in range(3)] for i in range(3)]
