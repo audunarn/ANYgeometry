@@ -503,6 +503,50 @@ def test_a_class_of_the_callers_own_is_not_compared(today):
         assert new == old
 
 
+def test_the_model_number_of_a_handle_is_read_as_often_as_before(today):
+    """Review 3: a copy of a handle reads its model number once more, which can be an object of the caller's own class."""
+    from uuid import UUID
+
+    from anygeometry.identity import EntityHandle
+    reads = [0]
+
+    class Number(UUID):
+        def __getattribute__(self, key):
+            reads[0] += key == "int"
+            return super().__getattribute__(key)
+    model = build(*ALONE)
+    handle = EntityHandle(Number(str(model.model_id)), "face", 1)
+
+    def count():
+        reads[0] = 0
+        return plan_intersections(model, [handle, 2], policy=POLICY).content_checksum, reads[0]
+    assert count() == today(count)
+
+
+@pytest.mark.parametrize("which", ["deck", "dome"])
+def test_a_beam_fastened_along_the_sheet_of_a_cut_face_is_refused(which):
+    """Review 3: the joint along the deck stayed one piece across both sides of the ring."""
+    from anygeometry import apply_imprint, plan_imprint
+    model = build(lambda model: patch(model, paraboloid(2.)[0]), lambda model: deck(model, 1.5), far_beam)
+    for face in (1, 2):
+        model.add_sheet((face,))
+    if which == "deck":
+        rail = beam(model, (.1, 2., 1.5), (3.9, 2., 1.5))
+        apply_imprint(model, plan_imprint(model, ("member", rail), ("sheet", 2), policy=ConnectionIntent.CONTACT_ONLY),
+                      policy=ConnectionIntent.CONTACT_ONLY)
+    else:
+        from anygeometry.structural import AttachmentEvidence, AttachmentKind, AttachmentTargetKind, ParameterRange
+        rail = beam(model, (2., 2., 2.), (2., 2., 3.))
+        half = ParameterRange(.5, .5)
+        model.ensure_attachment(rail, AttachmentKind.MEMBER_ENDPOINT_ON_SHEET, AttachmentTargetKind.SHEET, 1, ParameterRange(0., 0.),
+                                (half, half), sheet_id=1, connection_intent=ConnectionIntent.CONNECT,
+                                evidence=AttachmentEvidence.EXACT, max_residual=0., tolerance_used=1e-8)
+    before = to_dict(model)
+    with pytest.raises(GeometryError, match="is not one point|attachments on the curved face"):
+        plan_intersections(model, [("face", 1), ("face", 2), ("member", 1)], policy=POLICY)
+    assert to_dict(model) == before
+
+
 def test_the_limit_of_pairs_of_the_bounded_route_ends_the_call(today, entered):
     makes = dome, deck, lambda model: deck(model, 3.)
     few = policy(max_candidate_pairs=2)
@@ -712,6 +756,10 @@ def test_what_a_plan_shows_of_its_cuts_decides_nothing():
             apply_intersections(model, plan, policy=POLICY)
     object.__setattr__(plan, "closed_cuts", kept)
     object.__setattr__(shown, "plate", 99)
+    with pytest.raises(GeometryError, match="was copied, changed"):
+        apply_intersections(model, plan, policy=POLICY)
+    object.__setattr__(shown, "plate", 2)
+    object.__setattr__(shown.curve, "domain", (0., 1. - 1e-10))
     with pytest.raises(GeometryError, match="was copied, changed"):
         apply_intersections(model, plan, policy=POLICY)
     assert to_dict(model) == before

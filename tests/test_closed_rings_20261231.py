@@ -286,6 +286,68 @@ def test_what_the_faces_carry_goes_to_their_pieces(bulkhead):
     assert model.validate_topology() == () and not model._validate_structural()
 
 
+@pytest.mark.parametrize("bulkhead", [None, -.5])
+def test_a_beam_end_on_the_sheet_of_the_deck_goes_to_the_piece_that_holds_it(bulkhead):
+    """Review 3: a joint of an earlier call is stored for the sheet and names the face it is on; it kept the face that is gone,
+    with coordinates that are 0.75 m away on the piece."""
+    from anygeometry import apply_imprint, plan_imprint
+    model = GeometryModel()
+    dome(model)
+    points = model.add_points([(-1., -1., .6), (5., -1., .6), (5., 5., .6), (-1., 5., .6)])
+    floor = model.add_face([model.add_line(points[i], points[(i + 1) % 4]) for i in range(4)],
+                           surface=Plane((-2., -2., .6), (8., 0., 0.), (0., 8., 0.)))
+    sheet = model.add_sheet((floor,))
+    if bulkhead is not None:
+        plate(model, *upright(bulkhead, -2., 6., -1., 3.))
+    feet = [(-1., 5., .6), (5., 2., .6)]
+    for foot in feet:
+        pillar = beam(model, foot, (*foot[:2], .9))
+        apply_imprint(model, plan_imprint(model, ("member", pillar), ("sheet", sheet), policy=ConnectionIntent.CONNECT),
+                      policy=ConnectionIntent.CONNECT)
+    centre = ParameterRange(.5, .5)                                             # (2, 2, .6), inside the ring
+    model.ensure_attachment(beam(model, (2., 2., .6), (2., 2., .9)), AttachmentKind.MEMBER_ENDPOINT_ON_SHEET,
+                            AttachmentTargetKind.SHEET, sheet, ParameterRange(0., 0.), (centre, centre), sheet_id=sheet,
+                            connection_intent=ConnectionIntent.CONNECT, evidence=AttachmentEvidence.EXACT, max_residual=0.,
+                            tolerance_used=1e-8, metadata={"face_sequence": [floor], "note": "kept"})
+    feet.append((2., 2., .6))
+    before = sorted(item.id for item in model.attachments.values() if item.target_kind is AttachmentTargetKind.SHEET)
+    assert len(before) == 3 and all(tuple(model.attachments[item].metadata["face_sequence"]) == (floor,) for item in before)
+    cut(model, [model.handle("face", face) for face in sorted(model.faces)])
+    children = {item.id for item in model.resolve_ref(EntityRef("face", floor))}
+    disc = next(face for face in children if is_ring(model, model.faces[face].loop))
+    for foot, identifier in zip(feet, before):
+        item = model.attachments[identifier]
+        face, = item.metadata["face_sequence"]
+        assert face in children and (face == disc) == (foot == feet[2]) and item.target_id == sheet
+        assert np.linalg.norm(np.subtract(model.face_point(face, *(part.start for part in item.target_parameters)), foot)) < 1e-9
+        x = [model.vertex_position(model.oriented_start_vertex(use))[0] for use in model.faces[face].loop]
+        assert min(x) <= foot[0] <= max(x)
+    assert item.metadata["note"] == "kept"
+    assert model.validate_topology() == () and not model._validate_structural()
+    assert to_dict(from_dict(to_dict(model))) == to_dict(model)
+
+
+def test_a_point_on_a_deck_with_coordinates_of_its_own_is_carried():
+    """Review 3: the piece keeps the coordinates of the deck, here with the two directions exchanged; the point was refused."""
+    model = GeometryModel()
+    dome(model)
+    floor = deck(model)
+    far_beam(model)
+    model.set_face_parameterization(floor, Plane((-1., -1., .6), (0., 6., 0.), (6., 0., 0.)))
+    for spot in ((4.8, 1., .6), (2., 2.5, .6), (5., 2., .6), (-1., -1., .6)):
+        model.ensure_attachment(
+            None, AttachmentKind.VERTEX_ON_FACE, AttachmentTargetKind.FACE, floor, ParameterRange(0., 0.),
+            tuple(ParameterRange(value, value) for value in model.face_local_uv(floor, spot)), source_kind="vertex",
+            source_id=model.add_point(*spot), connection_intent=ConnectionIntent.CONNECT, evidence=AttachmentEvidence.EXACT,
+            max_residual=0., tolerance_used=1e-8)
+    cut(model)
+    stored = [item for item in model.attachments.values() if item.target_kind is AttachmentTargetKind.FACE]
+    assert len({item.target_id for item in stored}) == 2
+    for item in stored:
+        spot = model.face_point(item.target_id, *(part.start for part in item.target_parameters))
+        assert np.linalg.norm(np.subtract(spot, model.vertex_position(item.source_id))) < 1e-9
+
+
 def test_an_even_dome_turned_about_two_axes_stays_refused_and_quickly():
     """Main refuses it alone too, after a long search; the design accepts that. It is said while planning, not after the work."""
     model = GeometryModel()

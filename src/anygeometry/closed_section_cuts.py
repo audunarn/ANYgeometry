@@ -56,6 +56,7 @@ from .nurbs_section_faces import _Chart, _is_segment_pcurve, _piece_rect
 from .planar_exact import ExactPlane
 from .plane_nurbs import charge_box, charge_split
 from .section_audit import _charging
+from .structural import ParameterRange
 from .support_curves import PlaneNurbsCurve
 from .surfaces import Plane
 
@@ -638,13 +639,32 @@ class _Reach:
         return apart(body, edge_body(curve), self.limit(size, float(np.linalg.norm(high - low))), poll)
 
 
+def _on_sheet(model, face_id):
+    """The attachments to a sheet of this face whose station is on the face, as ``(attachment, its point or None)``. They name
+    their face. No point: it cannot be carried, also when the name is that of a face which has become this one since. An
+    attachment of a face that was cut into several before keeps the old name, as main leaves it: it is not one of this face."""
+    found = []
+    for sheet in sorted({model.face_uses[use].sheet_id for use in model._face_structural_uses.get(face_id, ())}):
+        for item in (model.attachments[identifier] for identifier in sorted(model._target_attachments.get(("sheet", sheet), ()))):
+            names, point = item.metadata.get("face_sequence", ()), None
+            known = isinstance(names, (tuple, list)) and names and all(type(name) is int for name in names)
+            now = {ref.id for name in names for ref in model.resolve_ref(EntityRef("face", name))} if known else {face_id}
+            if face_id not in now or face_id not in names and len(now) > 1:
+                continue
+            if known and tuple(names) == (face_id,) and len(item.target_parameters) == 2 and all(
+                    value.start == value.end for value in item.target_parameters):
+                point = tuple(map(float, model.face_point(face_id, *(value.start for value in item.target_parameters))))
+            found.append((item, point))
+    return found
+
+
 def _require_carried_shell(model, face_id):
     """4.3: what is fastened to the NURBS face is not moved to its pieces."""
     from .joint_edges import query_joint_edge
     from .plane_split import _qualify_sheet_ownership
     face = model.faces[face_id]
     _qualify_sheet_ownership(model, face_id)
-    if model._target_attachments.get(("face", face_id)) or model._source_attachments.get(("face", face_id)):
+    if model._target_attachments.get(("face", face_id)) or model._source_attachments.get(("face", face_id)) or _on_sheet(model, face_id):
         raise _Definite(f"attachments on the curved face:{face_id} are not carried to the pieces of a closed cut")
     if model.interior_edges_for_face(face_id):
         raise _Definite(f"interior edges of the curved face:{face_id} are not carried to the pieces of a closed cut")
@@ -659,7 +679,7 @@ def _require_carried_shell(model, face_id):
 
 
 def _require_carried_plate(model, face_id):
-    """Sheets as for a flat plate today; points are carried by :meth:`RingPlan.piece_of`; attachments along a line are not."""
+    """Sheets as for a flat plate today; points are carried by :meth:`_Application.locate`; attachments along a line are not."""
     owners = [model.face_uses[use] for use in sorted(model._face_structural_uses.get(face_id, ()))]
     shared = all(owner.metadata.get("anygeometry.shared_region") is True for owner in owners) and len(
         {owner.sheet_id for owner in owners}) == len(owners)
@@ -671,6 +691,9 @@ def _require_carried_plate(model, face_id):
     for identifier in sorted(model._target_attachments.get(("face", face_id), ())):
         if any(value.start != value.end for value in model.attachments[identifier].target_parameters):
             raise _Definite(f"an attachment along a line on the plate face:{face_id} is not carried by a closed cut")
+    for _item, point in _on_sheet(model, face_id):
+        if point is None:
+            raise _Definite(f"an attachment to the sheet of the plate face:{face_id} is not one point, which a closed cut does not carry")
     for identifier in sorted(model._source_attachments.get(("face", face_id), ())):
         if model.attachments[identifier].target_kind is not AttachmentTargetKind.VERTEX:
             raise _Definite(f"an attachment along a line on the plate face:{face_id} is not carried by a closed cut")
@@ -793,7 +816,8 @@ def _signed(plan):
     from .bounded_nurbs import _signature
     if type(plan) is not RingPlan or type(plan.closed_cuts) is not tuple or any(type(cut) is not ClosedCut for cut in plan.closed_cuts):
         return None
-    return _signature(plan), [(cut.plate, cut.shell, id(cut.curve), id(cut.parameters)) for cut in plan.closed_cuts]
+    return _signature(plan), [(cut.plate, cut.shell, id(cut.curve), id(cut.parameters)) + (
+        (cut.curve.plane_record, cut.curve.path, cut.curve.domain) if type(cut.curve) is PlaneNurbsCurve else ()) for cut in plan.closed_cuts]
 
 
 def _issue(model, plan, cuts):
@@ -847,7 +871,7 @@ class RingCuts:
             raise GeometryError("geometry changed during intersection planning")
 
     def shown(self):
-        return tuple(ClosedCut(ring.plate, ring.shell, ring.curve, ring.cuts) for ring in self.rings)
+        return tuple(ClosedCut(ring.plate, ring.shell, replace(ring.curve), ring.cuts) for ring in self.rings)
 
     def start(self, model, arrangements, domains, tolerances):
         """Step 3: a face that only a ring cuts starts as one piece: all its own loops, with their own directions."""
@@ -956,12 +980,19 @@ class _Holder:
 # ------------------------------------------------------------------------------------------------ apply
 
 
+def _distance(point, first, last):
+    """From a point to a straight edge, in metres."""
+    point, first, along = np.asarray(point), np.asarray(first), np.subtract(last, first)
+    at = min(1., max(0., float(along @ (point - first)) / float(along @ along)))
+    return float(np.linalg.norm(first + at * along - point))
+
+
 class _Application:
     """One application of a plan with rings to a copy of the model."""
 
     def __init__(self, cuts, plan):
         self.cuts, self.plan = cuts, plan
-        self.edges, self.kept, self.before, self.made = {}, {}, {}, {}
+        self.edges, self.kept, self.before, self.made, self.points = {}, {}, {}, {}, {}
         self.arrangements = {item.face_id: item for item in plan.arrangements if item.face_id in cuts.faces}
 
     def prepare(self, model):
@@ -970,6 +1001,8 @@ class _Application:
             vertices = [model.add_point(*map(float, ring.curve.evaluate(t))) for t in ring.cuts[:-1]]
             for k, curve in enumerate(ring.pieces):
                 self.edges[ring.key, k] = model.add_curve(vertices[k], vertices[(k + 1) % len(vertices)], curve)
+        for plate in sorted({ring.plate for ring in self.cuts.rings}):
+            self.points[plate] = [(item.id, point) for item, point in _on_sheet(model, plate)]
         for shell in {ring.shell for ring in self.cuts.rings}:
             for path in self.arrangements[shell].paths:
                 if path.source_edge is not None:
@@ -1006,39 +1039,56 @@ class _Application:
         """The arrangement as the general planner made it: main's check of its stored cells is made without the rings."""
         return self.cuts.bases.get(arrangement.face_id, arrangement)
 
-    def record(self, face_id, loops, children):
+    def record(self, model, face_id, loops, children, check):
+        """The pieces of a face are stored. The points of its sheet that were on it go to the piece that holds them."""
         self.made[face_id] = tuple(loops), tuple(children)
+        for identifier, point in self.points.get(face_id, ()):
+            if point is None:
+                raise GeometryError(f"an attachment to the sheet of face:{face_id} is not carried by a closed cut")
+            child, uv = self.locate(model, face_id, children, point, check)[0]
+            item = model.attachments[identifier]
+            model._put_structural("attachment", replace(
+                item, target_parameters=tuple(ParameterRange(value, value) for value in uv),
+                metadata={**item.metadata, "face_sequence": [child]}))
 
     def locate(self, model, face_id, children, point, check):
-        """The piece of a cut plate that a stored point lies in, by the same proofs as for a ring; refused otherwise."""
+        """The pieces of a cut plate that hold a stored point, as ``(face, its coordinates)``: by the same proofs as for a ring
+        the one piece it lies in, or every piece with an edge through the point, as main has it. Refused when not decided."""
         if type(model.faces[children[0]].surface) is not Plane:
             raise GeometryError("a point on a curved face with a closed cut is not carried")
         point = tuple(map(float, point))
         frame = self.cuts._frames[face_id]                  # the rings are in the frame of the whole plate; a piece can have another
         at = frame.uv(point)
         rings = [ring for ring in self.cuts.rings if ring.plate == face_id]
-        found = []
+        limit = min(ring.limit for ring in rings)
+        inside, beside, sure = [], [], True
         for child in children:
-            loops, near = [], False
-            face = model.faces[child]
-            for loop in (face.loop, *face.holes):
+            check()
+            holds, touched, face = True, False, model.faces[child]
+            for number, loop in enumerate((face.loop, *face.holes)):
                 ring = next((ring for ring in rings if loop[0].edge in (self.edges[ring.key, k] for k in range(len(ring.pieces)))), None)
                 if ring is not None:
-                    loops.append([ring.items[PLATE]])
-                    near = near or not _clear([_Piece(_segment_box(point, point), 0., 1.)], ring.world, ring.limit, check)
+                    turns = _turns([ring.items[PLATE]], (at, at), check)
+                    sure = sure and _clear([_Piece(_segment_box(point, point), 0., 1.)], ring.world, ring.limit, check)
                 else:
-                    loops.append([_line_item(*(frame.uv(model.vertex_position(v)) for v in (
-                        model.oriented_start_vertex(use), model.oriented_end_vertex(use)))) for use in loop])
-            turns = [_turns(loop, (at, at), check) for loop in loops]
-            if near or None in turns:
-                raise GeometryError(f"the piece of face:{face_id} that holds an attachment is not certified")
-            if turns[0] and not any(turns[1:]):
-                found.append(child)
-        if len(found) == 1:
-            uv = tuple(min(1., max(0., float(value))) for value in model.faces[found[0]].surface.local_uv(point))
-            if np.linalg.norm(np.asarray(model.face_point(found[0], *uv)) - point) <= min(ring.limit for ring in rings):
-                return found[0], uv
-        raise GeometryError(f"the piece of face:{face_id} that holds an attachment is not certified")
+                    ends = [[model.vertex_position(v) for v in (model.oriented_start_vertex(use), model.oriented_end_vertex(use))]
+                            for use in loop]
+                    if any(_distance(point, *pair) <= limit for pair in ends):
+                        touched = True
+                        continue
+                    turns = _turns([_line_item(*map(frame.uv, pair)) for pair in ends], (at, at), check)
+                sure = sure and turns is not None
+                holds = holds and bool(turns) is (number == 0)
+            if holds:
+                (beside if touched else inside).append(child)
+        found = []
+        for child in inside or beside:
+            uv = model.face_local_uv(child, point)
+            if np.linalg.norm(np.asarray(model.face_point(child, *uv)) - point) <= limit:
+                found.append((child, uv))
+        if not sure or not found or len(found) != len(inside or beside) or len(inside) > 1 or inside and beside:
+            raise GeometryError(f"the piece of face:{face_id} that holds an attachment is not certified")
+        return found
 
     def verify(self, model, check):
         """Rows 5 and 8 to 10 on the finished copy. Anything else than what was planned: nothing is applied."""

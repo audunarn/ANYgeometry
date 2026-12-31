@@ -3899,7 +3899,7 @@ def _plan_by_route(model, operands, handles, policy, effective, mode, seam, reus
         return existing
     native=capture_native_supports(model) if _epoch_plan_required(model) else None
     if effective.face_connections and handles_bounded(model, handles):
-        plan = plan_bounded(model, handles, effective, stored_policy=stored, note=note)
+        plan = plan_bounded(model, handles, effective, stored_policy=stored, **({} if note is None else {'note': note}))
         if native is not None:
             if capture_native_supports(model) != native:
                 raise GeometryError('bounded epoch source native geometry changed during planning')
@@ -5559,7 +5559,7 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
             if retired_caps:
                 retire_caps(model,retired_caps)
             if _rings is not None:
-                _rings.record(face.id, loops, children)
+                _rings.record(model, face.id, loops, children, check)
             remap_face_attachments(model, face, children, snapshots,check,**({} if _rings is None or not _rings.has(face.id)
                 else dict(locate=lambda point: _rings.locate(model, face.id, children, point, check))))
             model.record_replacement(face.ref, tuple(EntityRef("face", child) for child in children))

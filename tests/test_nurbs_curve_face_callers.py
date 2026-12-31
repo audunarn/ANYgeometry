@@ -895,6 +895,7 @@ MODULE_REFUSES = names("""
 # arguments too. Volume cuts, selections, display and moments are called on their own below.
 MODULE_OTHERS = names("""
     bounded_cut_graph.stage_bounded bounded_cut_graph.tag_auxiliary several_plates.stage_several
+    bounded_nurbs.call_note closed_section_cuts.find_rings closed_section_cuts.plan_after_refusal
     attachment_remapping.capture_face_attachments attachment_remapping.remap_face_attachments
     attachment_stations.certified_angular_attachment_station
     attachment_stations.certified_tangent_attachment_station attachment_stations.has_qualified_vertex_attachment
@@ -1320,7 +1321,7 @@ READERS = list(readers())
 # What these say about the face is true or nothing: a list of its edges, a digest, or "not mine".
 HARMLESS = names("""
     _straight_face_contacts._patch_corners _translational_pairs._sweep batch_intersections._authored_rectangles
-    bounded_cut_cells._boundary_edges cleaner._polygon_data curves.has_certified_boundary curves.has_in_plane_curves
+    bounded_cut_cells._boundary_edges cleaner._polygon_data closed_section_cuts._require_carried_shell curves.has_certified_boundary curves.has_in_plane_curves
     existing_material_preparation.neighbour_edges
     extruded_supports.extruded_support face_measures._loops face_moments._chart_box face_moments.has_hole_directions
     face_moments.winding_with_outer hydrostatics._hull_points interior_edges._coalesced_trim
