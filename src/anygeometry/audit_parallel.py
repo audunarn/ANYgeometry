@@ -38,7 +38,8 @@ def _classify_batch(connection, transfer, receipt, context, policy, qualificatio
         collector = _BatchCollector(context.model_id, context.revision, scope=context.scope, policy=policy)
         collector.record_candidates(len(pairs))
         state = _StrictAuditState(model, context, collector, qualification=qualification)
-        state.classify_spatial_pairs(pairs)
+        with state._curve_proofs():
+            state.classify_spatial_pairs(pairs)
         # finish() may synthesize aggregate incomplete/unverified issues. Only
         # merge original pair issues; the parent synthesizes aggregates once.
         try:

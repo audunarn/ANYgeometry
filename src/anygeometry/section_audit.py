@@ -539,7 +539,10 @@ def _face_chart_box(model, face):
             if type(curve).__name__ == 'NurbsSurfaceIntersectionCurve':
                 from ._shared_curve_audit import shared_curve
                 own = shared_curve(model, item.edge, getattr(CURRENT_WORK.get(), 'memory', None))
-                low, high = zip(*own.charts(0., 1., own.support(face.surface)))
+                support = None if own is None else own.support(face.surface)
+                if support is None:
+                    raise GeometryError(f"edge {item.edge} is not on the surface of face {face.id} for the audit")
+                low, high = zip(*own.charts(0., 1., support))
                 lows.append(low)
                 highs.append(high)
                 continue

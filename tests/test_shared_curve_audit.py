@@ -339,6 +339,16 @@ def test_the_verdict_and_the_work_do_not_depend_on_what_was_remembered():
     assert all(counts)
 
 
+def test_the_parallel_audit_gives_the_same_report():
+    from anygeometry.audit_parallel import strict_audit_parallel
+    model, _made, _joint = sheet_and_wall(faces='ac')
+    serial = strict_audit(model)
+    parallel = strict_audit_parallel(model, workers=2, min_candidates=1)
+    parallel = getattr(parallel, 'report', parallel)
+    assert serial.clean and parallel.clean
+    assert serial.metrics.boxes_examined == parallel.metrics.boxes_examined
+
+
 def test_a_budget_that_runs_out_refuses():
     model, made, _joint = sheet_and_wall()
     full = Work()
