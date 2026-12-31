@@ -169,7 +169,7 @@ def bezier_contact_split_parameter(event, descendant, previous):
     return float(parameter)
 
 
-def _support_roots(curve, support, tolerance, check, *, certify_roots=True):
+def _support_roots(curve, support, tolerance, check, *, certify_roots=True, takes_up=None):
     """Main's support answer: ``None`` (curve on the support) or contact stations.
 
     On a cylinder the answer is main's float result, proved by
@@ -224,11 +224,14 @@ def _support_roots(curve, support, tolerance, check, *, certify_roots=True):
         if type(curve) is BezierPath:
             return polynomial_support_roots(curve.controls, support, tolerance, check)
         raise GeometryError("R4 cylinder member path has no certified support events")
-    published = _legacy_cylinder_roots(curve, support, tolerance, check)
     if isinstance(support, Cylinder):
-        from .r4_legacy_member_support import certified_cylinder_stations
+        from .r4_legacy_member_support import _r4_contexts_off, certified_cylinder_stations
+        replace = _r4_contexts_off()  # before the float finder polls the caller
+        published = _legacy_cylinder_roots(curve, support, tolerance, check)
         return certified_cylinder_stations(curve, support, tolerance, published, check,
-                                           certify_roots=certify_roots)
+                                           certify_roots=certify_roots, replace=replace,
+                                           takes_up=takes_up)
+    published = _legacy_cylinder_roots(curve, support, tolerance, check)
     return published
 
 
@@ -314,8 +317,14 @@ def _face_hits(curve, domain, tolerance, check, *, arc_vertices=None, units="m")
         if type(curve) is BezierPath:
             from .r4_support_events import bezier_member_face_hits
             return bezier_member_face_hits(curve, domain, tolerance, check)
+    def takes_up(station, end):
+        # an end stands for a refused station only where the end is on the face whenever the station is
+        return (not domain.contains(curve, station, tolerance)
+                or on_face(domain, curve.evaluate(end), tolerance))
+
     if type(curve) is LinePath and type(domain.support) is Cylinder:
-        from .r4_legacy_member_support import R4MemberSupportRefusal
+        from .r4_legacy_member_support import R4MemberSupportRefusal, _r4_contexts_off
+        off = _r4_contexts_off()  # before the narrow path polls the caller
         raised = []
 
         def polled():
@@ -326,15 +335,15 @@ def _face_hits(curve, domain, tolerance, check, *, arc_vertices=None, units="m")
                 raise
 
         try:
-            roots = _support_roots(curve, domain.support, tolerance, polled)
+            roots = _support_roots(curve, domain.support, tolerance, polled, takes_up=takes_up)
         except R4MemberSupportRefusal:
             # a caller's cancellation is never taken for a refusal of the proof, whatever its class
-            hits = None if raised else _end_hits(curve, domain, tolerance, check, units)
+            hits = None if raised or not off else _end_hits(curve, domain, tolerance, check, units)
             if hits is None:
                 raise
             return hits
     else:
-        roots = _support_roots(curve, domain.support, tolerance, check)
+        roots = _support_roots(curve, domain.support, tolerance, check, takes_up=takes_up)
     if roots is None:
         return None
     hits = [parameter for parameter in roots if domain.contains(curve, parameter, tolerance)]

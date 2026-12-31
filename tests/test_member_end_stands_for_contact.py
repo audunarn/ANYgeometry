@@ -14,7 +14,7 @@ import pytest
 from anygeometry import GeometryModel, IntersectionBatchPolicy, IntersectionReuse, plan_intersections, survey_intersections
 from anygeometry.arrangement_geometry import LinePath
 from anygeometry.exact_curves import EllipticArc
-from anygeometry.member_arrangements import MemberPointContact, _support_roots
+from anygeometry.member_arrangements import MemberPointContact, _support_roots, _legacy_cylinder_roots
 from anygeometry.r4_legacy_member_support import R4MemberSupportRefusal
 from anygeometry.surfaces import Cylinder
 from anygeometry.tolerance import TolerancePolicy
@@ -147,13 +147,16 @@ def test_an_end_more_than_the_tolerance_off_the_surface(tolerances):
     model, member, _, _ = _fine_case(6, end=_past(tolerances))
     with pytest.raises(R4MemberSupportRefusal):
         _plan(model, member)
-    # not turned, the exact tangent point is a station, and the end is no contact: as before
+    # not turned, the tangent point is exact, but main's two float stations are each more than the tolerance from
+    # it, so the narrow replacement does not move them there; the end is off the surface and stands for nothing
     model, member, line, support = _fine_case(end=_past(tolerances))
-    contact, = _plan(model, member).contacts
-    (_, parameter), = contact.member_parameters
     root, = _reference_roots(line, support)[0]
-    assert type(contact) is MemberPointContact and contact.stands_for_distance == 0
-    assert parameter < 1 and abs(Decimal(parameter) - root) < Decimal("1e-15")
+    published = _legacy_cylinder_roots(line, support, FINE, lambda: None)
+    assert len(published) == 2
+    assert all(abs(Decimal(station) - root) * Decimal(math.dist(line.start, line.end)) > Decimal(FINE)
+               for station in published)
+    with pytest.raises(R4MemberSupportRefusal):
+        _plan(model, member)
 
 
 @pytest.mark.parametrize("beyond", [2e-10, 9e-10, 1e-7])
