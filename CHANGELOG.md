@@ -17,6 +17,9 @@ All notable user-visible changes to ANYgeometry are documented here.
   now names the vertex and the angle in its `details`); plates that lie diagonally across the shell and meet it at less than about 30 degrees; an edge that ends in the
   middle of a straight side of a face in its plane; gaps and pieces only 10 to 100 tolerances wide. **Time:** 6 frames take about 10 s on a small shell, 11 s on
   a ship's side and 28 s on a bow, on one processor.
+- **Fixed (error):** a flat plate against a cylinder, where the distance to the curve could not be bounded next to a fold, ended in a
+  `TypeError` (`multiple values for argument 'reason'`). It is now the refusal that was meant, `unproved_evaluation`, with
+  `cause: fold_distance_unproved` in its details.
 - **Changed limit, same results:** the planner's record of its own code and of the model's incidence may hold up to 120,000 objects, and as many
   references between them, instead of 100,000 of each. When it needs more, a plan that was asked to use worker processes is made without them. Measured with a plate and straight
   members of one axis edge: up to 785 members fit, before up to 45. Owner decision 333, 2026-12-30.
