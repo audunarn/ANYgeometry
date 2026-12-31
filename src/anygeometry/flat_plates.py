@@ -8,6 +8,7 @@ at least ``CURVE_POINTS`` places, and in finer steps where they are nearest.
 not flat or on a cylinder, a cone or an extruded wall :class:`CurvedPlate` uses it."""
 from __future__ import annotations
 
+import itertools
 import math
 
 import numpy as np
@@ -512,6 +513,8 @@ class FlatPlate:
                       for y1, y2, t1, t2 in zip(heights, heights[1:], turns, turns[1:])]
             self._sides.append((a, b, (center, frame.radius, e1, e2, frame.sweep, pieces)))
         self._curves = _Curves(flat)
+        ends = np.array([(b, c) if arc is None else (arc[0] - arc[1], arc[0] + arc[1]) for b, c, arc in self._sides], dtype=float).reshape(-1, 2, 2)
+        self._lows, self._highs = ends.min(axis=1), ends.max(axis=1)
 
     def _flat(self, point):
         return (np.asarray(point, dtype=float) - self.origin) @ self.axes[:2].T
@@ -561,7 +564,13 @@ class FlatPlate:
         with np.errstate(divide="ignore", invalid="ignore"):
             places.append(float(np.divide((self.origin - start) @ self.axes[2], way @ self.axes[2])))
             size = flat_way @ flat_way
-            for b, c, arc in self._sides:
+            # Only a side beside the stretch of the line that is near the plane can be crossed or touched there.
+            slope, room = (heights[1] - heights[0]) / length, 2.0 * self.tolerance
+            low, high = sorted(((-room - heights[0]) / slope, (room - heights[0]) / slope)) if slope else (0.0, length)
+            stretch = a + np.clip([[low], [high]], 0.0, length) * flat_way
+            room += 1.0e-12 * (np.abs(stretch).max() + length)
+            near = ((self._highs >= stretch.min(axis=0) - room) & (self._lows <= stretch.max(axis=0) + room)).all(axis=1)
+            for b, c, arc in itertools.compress(self._sides, near):
                 places += [float(np.divide((point - a) @ flat_way, size)) for point in (b, c)]
                 if arc is None:
                     side = c - b

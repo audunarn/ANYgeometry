@@ -414,6 +414,32 @@ def test_a_line_beside_the_plane_needs_no_measurement(monkeypatch):
     assert plate.first_contact((1, 1, .9 * plate.tolerance), (7, 1, 1)) == 0
 
 
+def test_a_line_through_the_plane_looks_at_the_near_openings_only(monkeypatch):
+    """The first contact of random lines is the one that all sides give, and a slightly inclined stiffener is measured at a few places."""
+    model, random = GeometryModel(), np.random.default_rng(7)
+    face, holes = model.add_plate(model.add_points([(0, 0, 0), (8, 0, 0), (8, 5, 0), (0, 5, 0)])), []
+    for x, y in ((x, y) for x in (1, 2.5, 4, 5.5, 7) for y in (1, 2.5, 4)):
+        ring = model.add_points([(x + .3, y, 0), (x, y + .3, 0), (x - .3, y, 0), (x, y - .3, 0)])
+        holes.append(tuple(OrientedEdge(model.add_arc(ring[k], ring[k + 1], ring[(k + 2) % 4]), True) for k in (0, 2)))
+    model._put_entity("face", replace(model.faces[face], holes=tuple(holes)))
+    plate = flat_plate(model, face)
+    asked, real, touched = [], type(plate).nearest, 0
+    monkeypatch.setattr(type(plate), "nearest", lambda self, points: asked.append(len(points)) or real(self, points))
+    assert plate.first_contact((2, 1.75, 4e-4), (5, 1.75, -4e-4)) == pytest.approx(1.5) and sum(asked) <= 12
+    lows, highs = plate._lows, plate._highs
+    for number in range(400):
+        ends = random.uniform((-1, -1, 0), (9, 6, 0), (2, 3))
+        ends[:, 2] = random.choice([(0, 0), (1e-3, -2e-3), (4e-4, 0), (0, 1), (2, -1), (5e-10, 5e-10)])
+        if number % 4 == 0:
+            ends[0, :2] = random.choice([1, 2.5, 4]) + .3, random.choice([1, 2.5, 4])                              # on a rim
+        plate._lows, plate._highs = lows, highs
+        found = plate.first_contact(*ends)
+        plate._lows, plate._highs = lows - 1e6, highs + 1e6
+        assert found == plate.first_contact(*ends)
+        touched += found is not None
+    assert touched > 200
+
+
 def test_other_openings_are_not_measured(monkeypatch):
     """Of 40 oval openings only the four quarters of the near one are; the answers are the same as with it alone."""
     import anygeometry.flat_plates as module
