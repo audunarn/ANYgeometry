@@ -2099,10 +2099,11 @@ class FeatureHistory:
         edge_directions: Dict[EntityRef, bool] = {}
         new_by_id = {record.feature_id: record for record in replayed}
         working_history = working.replacement_history()
-        from ._cut_lineage import cut_lineage, move_owners, turned_edges
+        from ._cut_lineage import cut_lineage, move_owners, refuse_lost, refuse_uncertain
         try:
-            leads, _, divided = cut_lineage(self._records, new_by_id, geometry, working)
-            edge_directions.update(dict.fromkeys(turned_edges(geometry, working, leads), True))
+            leads, _, lines = cut_lineage(self._records, new_by_id, geometry, working)
+            refuse_uncertain(geometry, leads, lines)
+            edge_directions.update((old, True) for line in lines for old in line.turned() if old in leads)
             for (feature_id, key), old_items in previous_outputs.items():
                 new_binding = new_by_id[feature_id].outputs.get(key)
                 descendants = (
@@ -2233,12 +2234,14 @@ class FeatureHistory:
                 _discard_equivalent_unpublished_owners(
                     working,geometry,discard_new,discarded_roles)
                 if leads:
-                    move_owners(geometry, working, leads, divided)
+                    move_owners(geometry, working, leads, lines)
                 _transfer_regenerated_structural_owners(
                     working,geometry,retire_old,transition_by_old,edge_directions,leads)
                 remove_exact(discard_new)
                 remove_exact(retire_old)
                 working.record_replacements_atomic((*discarded_roles.items(),*pending_transitions))
+                if leads:
+                    refuse_lost(geometry, working, self._records)
         except GeometryError as error:
             return RegenerationReport(
                 False,
