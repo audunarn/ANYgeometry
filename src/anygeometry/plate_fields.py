@@ -60,7 +60,7 @@ What the fields mean, for strength or for a mesh, is for the caller to say. Cont
     length of the line, .4 micrometres on 4 m. The lines of a side agree so two by two, from end to end of each of them, and the two lines
     that meet at a corner are so at a right angle. Opposite sides differ by at most 1e-4 of the shorter one, in metres and in angle; the
     mean of the two is given.
-  - An arc can be stored as a circle, an ellipse or a spline; the planner gives the cuts of level planes as such too. A spline is
+  - An arc can be stored as a circle, an ellipse, a conic span or a spline; the planner gives the cuts of level planes as such too. A spline is
     judged by its control points, which hold it between them; if these do not decide it, it is no arc. Nor is any other curve: the
     general lines between two curved surfaces, and curves in the parameters of a surface. A straight line is an arc only where the
     arc between its ends is as good as straight.
@@ -130,6 +130,7 @@ from .line_ranges import LineRange
 from .material_arrangement import MaterialDomain
 from .nurbs import CurveOnSurface, NurbsCurve, NurbsSurface
 from .plane_ruled import PlaneRuledSupport
+from .rational_conic_span import RationalConicSpan
 from .serialization import to_dict
 from .surfaces import Cone, Cylinder, ExtrudedSurface, Plane
 
@@ -1287,7 +1288,7 @@ def _rolled(loop, cells, plates, surfaces, curves, size):
     # Per side whether it is an arc, which way it goes, its angle, its first and last end, and how much each of its lines leans.
     sides = []
     for line, one, two in zip(loop, steps[::2], steps[1::2]):
-        across, rise = math.hypot(two[0] - one[0], two[1] - one[1]), two[2] - one[2]
+        across, rise = math.hypot(two[0] - one[0], two[1] - one[1]), _dot(_step(line.points[0], line.points[-1]), along)
         if len(line.points) == 2 and across <= DIRECTION_TOLERANCE * abs(rise) + rounding:
             arc, way, angle = False, rise > 0, 0.
             out = _unit(tuple(one[0] * a + one[1] * b for a, b in zip(*axes[:2])))
@@ -1296,6 +1297,7 @@ def _rolled(loop, cells, plates, surfaces, curves, size):
             angle = _around(line, curves, axes, plates[line.face])        # also of a curve that looks straight
             if not angle:
                 return ()
+            angle = turn(one, two) + math.tau * round((angle - turn(one, two)) / math.tau)      # about the axis of the field
             arc, way = True, angle > 0
             lean = goes(line, along) / first.radius / angle, 0.
         if math.hypot(*lean) > DIRECTION_TOLERANCE:
@@ -1351,7 +1353,11 @@ def _around(line, curves, axes, plate):
         if any(abs(math.hypot(*at) - own.radius) > tolerance for at in (one, two, [a + part * b for a, b in zip(one, step)])):
             return None
         return math.atan2(_dot(_cross(one, two), axes[2]), _dot(one, two))
-    if not isinstance(curve, (EllipticArc, NurbsCurve, BezierPath)):
+    if isinstance(curve, RationalConicSpan):        # exact: the spline that it is
+        a, b = curve.domain
+        curve = SimpleNamespace(degree=2, knots=None, domain=(0., 1.), weights=[float(1 + a * a), float(1 + a * b), float(1 + b * b)],
+                                controls=[tuple(map(float, point)) for point in curve._bezier_controls(0, 1)])
+    if not isinstance(curve, (EllipticArc, NurbsCurve, BezierPath, SimpleNamespace)):
         return None
     if isinstance(curve, EllipticArc):
         u, v, begin, sweep = curve.u_vector, curve.v_vector, curve.start_angle, curve.sweep_angle

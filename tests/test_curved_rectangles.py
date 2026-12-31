@@ -11,6 +11,7 @@ from anygeometry.arrangement_geometry import LinePath, freeze_edge
 from anygeometry.branch_curves import BezierQuadricCurve, BezierRuledSupport
 from anygeometry.extrusions import EllipseDirectrix
 from anygeometry.nurbs import NurbsCurve
+from anygeometry.rational_conic_span import RationalConicSpan
 from anygeometry.plate_fields import DIRECTION_TOLERANCE, FieldLine, PlateDivision, PlateField, _around, _spline_around, plate_fields
 from test_intersection_survey import POLICY, beam, operands, plate
 from test_plate_fields import codes, fields, placed
@@ -268,6 +269,30 @@ def test_where_a_cylinder_is_stored_from_says_nothing_about_its_lines(up, one, l
     shell.known[round(piece, 12), round(up, 12)] = shell.model.add_point(*shell.at(piece, up))
     shell.add([(0., 0.), (piece, up), (PITCH, 0.), (PITCH, HIGH), (0., HIGH)]); field, = fields(shell.model).fields
     assert (field.shape == "curved rectangle") == one
+
+
+@pytest.mark.parametrize("out, one", [(0., True), (5e-9, True), (2e-8, False)])
+def test_an_arc_may_be_a_conic_span(out, one):
+    """Review: the planner makes such arcs where a plate meets the end of a cylinder."""
+    shell, wide = Shell(model=GeometryModel(tolerance=replace(GeometryModel().tolerance, surface_residual=1e-6))), math.pi / 2
+    for z in (0., HIGH):
+        ends = shell.point(0., z), shell.point(wide, z)
+        shell.edges[frozenset(ends)] = shell.model.add_curve(*ends, RationalConicSpan((0, 0, z), (R, 0, 0), (0, R, 0), (0, 1)))
+    shell.panel(high=wide); field, = fields(shell.model).fields; assert_rectangle(field, shell, wide)
+    shell = Shell(model=GeometryModel(tolerance=shell.model.tolerance)); ends = shell.point(0., HIGH), shell.point(wide, HIGH); more = 2.4 * out
+    shell.edges[frozenset(ends)] = shell.model.add_curve(*ends, RationalConicSpan((-more, -more, HIGH), (R + more, more, 0), (more, R + more, 0), (0, 1)))
+    shell.panel(high=wide); field, = fields(shell.model).fields; assert (field.shape == "curved rectangle") == one
+
+
+def test_the_lean_of_an_arc_is_about_the_axis_of_the_cylinder():
+    """Review: a circle of 2 cm with its centre off by 8 nm turns less about the axis than about itself; the lean is 1.0000002e-7."""
+    radius, turn = .02, .5; model = GeometryModel()
+    arc = lambda z, rise: ag.EllipticArc((8e-9, 0., z), (radius, 0., 0.), (0., radius, rise / math.sin(turn)), 0., turn)
+    low, high = arc(-4., 0.), arc(0., 9.999998164596272e-10)
+    a, b, c, d = (model.add_point(*map(float, curve.evaluate(at))) for curve, at in ((low, 0.), (low, 1.), (high, 1.), (high, 0.)))
+    model.add_face([model.add_curve(a, b, low), model.add_line(b, c), model.add_curve(d, c, high), model.add_line(d, a)],
+                   surface=ag.Cylinder((0., 0., -5.), (0., 0., 1.), (1., 0., 0.), radius, 9., -.1, math.tau))
+    field, = fields(model).fields; assert_none(field)
 
 
 @pytest.mark.parametrize("scale", [1e155, 1e-200])
