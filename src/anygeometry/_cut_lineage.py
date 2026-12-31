@@ -15,10 +15,9 @@ the roles that ``features`` compares one to one do not apply. The rules here are
   the opening beside a piece tell which it is.  A piece that is known in neither way gets a new number, and a number that is
   gone leads to the pieces that hold a part of what it named, if any;
 * a part of a plate edge that is where it was leads to itself.  Between two of those, the parts lead one to one when there
-  are the same parts as before, in openings of the same cuts, else to the parts that they overlap, and the points between
-  the old parts lead nowhere;
-* the edges of the plate on a line of the opening lead to those on that line now, in the same way.  Where they have other parts
-  and overlap none, as when the line has moved too, each leads to all that are in its place;
+  are the same parts as before, in openings of the same cuts, else to the parts that they overlap (those at the ends also to
+  what lies past them, and each to all when nothing overlaps), and the points between the old parts lead nowhere;
+* the edges of the plate on a line of the opening lead to those on that line now, in the same way;
 * sheets and members of the plate go along: a member on a divided edge takes all the new parts of it;
 * what the replaced run recorded for a plate or edge of the baseline is not history any more: the new run records its own.
 
@@ -502,6 +501,22 @@ def _parts_in_place(olds, old_model, news, new_model):
     return made
 
 
+def _reached(first, old_model, second, new_model):
+    """For each old part the new ones that it leads to: those that it overlaps, and at the ends those past the old line's end.
+
+    So no new part is left out.  Where the line has moved and nothing overlaps, each leads to all.
+    """
+    made = [[_overlap(old, old_model, new, new_model) for new in second] for old in first]
+    met = [any(row[j] for row in made) for j in range(len(second))]
+    if first and any(met):
+        for j in range(len(second)):
+            if not any(met[:j+1]):
+                made[0][j] = True
+            elif not any(met[j:]):
+                made[-1][j] = True
+    return [(old, tuple(new for new, yes in zip(second, row) if yes) if any(met) else tuple(second)) for old, row in zip(first, made)]
+
+
 def _edge_parts(olds, old_model, news, new_model):
     pairs = []
     there = {vertex for new in news for vertex in (new_model.edges[new.id].start, new_model.edges[new.id].end)}
@@ -509,8 +524,7 @@ def _edge_parts(olds, old_model, news, new_model):
         if len(first) == len(second) == 1:
             pairs.append((first[0], second[0]))
             continue
-        for old in first:
-            yield old, tuple(new for new in news if _overlap(old, old_model, new, new_model))
+        yield from _reached(first, old_model, second, new_model)
         for old in first[:-1]:                                      # old crossing points without a counterpart
             if old_model.edges[old.id].end not in there:
                 yield EntityRef("vertex", old_model.edges[old.id].end), ()
@@ -630,9 +644,9 @@ def cut_lineage(records, replayed, geometry, working, baseline=()):
         if olds and news and any(len(first) != 1 or len(second) != 1 for first, second in parts):
             divided.append((_along(geometry, olds), _along(working, news)))         # a member has to be on all of them
         for first, second in parts:
-            for old in first:
+            for old, made in _reached(first, geometry, second, working):
                 if old not in stay:
-                    lead(old, [new for new in second if _overlap(old, geometry, new, working)] or second)
+                    lead(old, made)
     for olds, news in drawn:                                        # what is on a wall follows the plate, and not the drawing
         if olds != news and news and not len(olds) == len(news) == 1:
             lead_edges(olds, news)

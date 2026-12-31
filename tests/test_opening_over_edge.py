@@ -1214,7 +1214,7 @@ def edge_there(model, middle):
 
 
 def tagged(model, name):
-    return sorted(ref for ref, tags in model.tags.items() if name in tags)
+    return sorted((ref for ref, tags in model.tags.items() if name in tags), key=lambda ref: ref.id)
 
 
 @pytest.mark.parametrize("boxes,which,box,middles", [
@@ -1242,6 +1242,16 @@ def test_what_is_on_a_part_that_stays_is_on_that_part_only(boxes, which, box, mi
     for middle, ref in refs.items():
         now_there = edge_there(model, middle)
         assert model.resolve_ref(ref) == (now_there,) and tagged(model, str(middle)) == [now_there]
+
+
+def test_what_is_on_a_whole_wall_is_on_all_of_it_when_an_edit_moves_and_divides_it():
+    model, sketches = box_cuts(((3, -1, 5, 3), (7, -1, 7.5, 4)))
+    beam = model.add_member((edge_there(model, (4, 3)).id,), name="top")
+    model.tag(edge_there(model, (4, 3)), "top")
+    redraw_box(model, sketches[0], (4, -1, 9, 3))
+    parts = tagged(reload(model), "top")
+    assert sorted(ref.id for ref in parts) == sorted(model.member_edge_uses[use].edge_id for use in model.members[beam].edge_use_ids)
+    assert sorted(model.sample_edge(ref.id, [.5])[0][0] for ref in parts) == [5.5, 7.25, 8.25]
 
 
 def test_what_is_on_a_wall_does_not_go_to_the_loose_line_of_the_sketch():
