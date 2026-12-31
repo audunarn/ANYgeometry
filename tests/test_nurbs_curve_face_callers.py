@@ -887,7 +887,7 @@ MODULE_KNOWN = names("""
 MODULE_REFUSES = names("""
     bounded_nurbs.plan_bounded edge_attachment_remapping.split_edge_attachments face_measures.face_area_centroid
     hydrostatics.float_at hydrostatics.hydrostatics material_pair.domains_for_pair
-    measure_exact.exact_distance measure_exact.exact_normal measure_sampled.normal_note measure_sampled.sampled_distance measure_sampled.sampled_normal
+    measure_exact.exact_distance measure_exact.exact_normal measure_sampled.sampled_distance measure_sampled.sampled_normal
     material_pair.query_exact_pair oriented_normals.flat_face_normal oriented_normals.oriented_face_normal
     separating_plane_certificate.face_record_from_model shell_volume.closed_shell
     shell_volume.enclosed_volume
@@ -940,7 +940,7 @@ MODULE_OTHERS = names("""
     local_sweep_plane_contact.validate_sweep_plane_window loft.build_loft loft.loft_profile_options
     loft.loft_profiles_from_sketch loft_circles.build_circle_loft loft_circles.circle_options
     loft_circles.circle_profile material_pair.recovered_extrusion member_arrangements.plan_member_arrangements
-    measure_exact.exact_curve measure_exact.exact_region measure_exact.tolerance measure_sampled.sampled_note
+    measure_exact.exact_curve measure_exact.exact_region measure_exact.tolerance
     member_joints.declare_member_boundaries member_joints.declare_member_contacts
     nurbs_curve_faces.curve_trimmed_face_contains nurbs_intersection_faces.require_not_curve_trimmed
     nurbs_intersection_faces.loop_area nurbs_intersection_faces.qualify_closed_loop

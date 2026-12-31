@@ -8,7 +8,7 @@ on any other. The distance is that between two
 such points. The real one can always be smaller. Between vertices and edges whose
 curve is what defines them it is normally too large, as both points are on them;
 a point on a face is inside its trim only as far as that was sampled, so there the
-real distance can also be larger (:func:`sampled_note`). A part of a trim that is
+real distance can also be larger; the note says so. A part of a trim that is
 narrower than the samples can be missed. What lies between a curved edge and
 the side of the polygon that stands for it is left out: nothing cut away is
 taken for the face there, and a point of the face there is measured to the edge.
@@ -204,8 +204,15 @@ class _Inside:
         if self.surface is not None and not _off_surface(self.surface, self.points(at.reshape(-1, 2)), self.limit) <= self.limit:
             raise GeometryError(f"the display map of face {self.face_id} could not be shown to follow its surface")
 
+    def doubts(self):
+        """What is to be said of the points: with a stored surface and a display map of its own, they are evaluated by that."""
+
+        return [] if self.surface is None else [
+            f"it can be on the display map of face {self.face_id}, which was only found to be within a millionth of the face's size "
+            "from its surface"]
+
     def normal(self, at):
-        """The unit normal, in the direction of the model's own."""
+        """The unit normal, in the direction of the model's own, and what is to be said of its side."""
 
         shown = self._read_normal(at)
         if self.surface is None:
@@ -229,7 +236,7 @@ class _Inside:
         """Also without its display map a face has the side the model shows: that of the display map where it is nearest."""
 
         if self.shown is None or self.shown.faces[self.face_id].parameterization is None:
-            return normal
+            return normal, []
         point, whole = _Point(self.points(at[None])[0]), _Whole(self.shown, self.face_id)
         samples = whole.sample()
         nearest = [_Pair(distance, point, np.zeros(1), point.point[0], whole, samples[0][j], samples[1][j])
@@ -237,21 +244,32 @@ class _Inside:
         for pair in nearest:
             pair.refine(_ROUNDS)
         nearest.sort(key=lambda pair: pair.distance)
-        turned = np.asarray(self.shown.face_normal_many(self.face_id, [pair.at_b for pair in nearest]), dtype=float) @ normal
-        if nearest[0].distance <= _TRUE * float(np.linalg.norm(np.ptp(samples[1], axis=0))):
-            turned = turned[:1]                 # there it is; elsewhere the map can be on another part of a folded face
-        if not (np.all(turned >= 0.5) or np.all(turned <= -0.5)):
-            raise GeometryError(f"the display map of face {self.face_id} does not follow its surface")
-        return np.copysign(1.0, turned[0]) * normal
+        extent = float(np.linalg.norm(np.ptp(samples[1], axis=0)))
+        rounding = 64.0 * _EPS * (extent + float(np.max(np.abs(point.point))))
+        sides, here = [], []
+        for pair in nearest:
+            try:
+                turned = float(self.shown.face_normal_many(self.face_id, (pair.at_b,))[0] @ normal)
+            except GeometryError:               # it has none there
+                continue
+            if abs(turned) >= 0.5:
+                sides.append(np.copysign(1.0, turned))
+                # A miss along the map is one of the search; a height over it is another part of the map, or a map that is not on the face.
+                if pair.distance <= _TRUE * extent and abs(float((pair.q - point.point[0]) @ normal)) <= rounding:
+                    here.append(sides[-1])
+        if here:                                # elsewhere the map can be on another part of a folded face
+            return here[0] * normal, [] if len(set(here)) == 1 else self._unsided()
+        return (sides[0] if sides else 1.0) * normal, self._unsided()
+
+    def _unsided(self):
+        return [f"its side is uncertain: the display map of face {self.face_id} is not on the face there, not along it, or more than once"]
 
     def _towards(self, shown, true):
         """A display map can lie on a surface and still not run along it."""
 
         turned = float(true @ shown)
-        if not abs(turned) >= 0.5:
-            raise GeometryError(f"the (u, v) map of face {self.face_id} does not follow its surface")
         true = np.copysign(1.0, turned) * true
-        return shown if float(np.linalg.norm(true - shown)) <= _CLOSE else true
+        return (shown if float(np.linalg.norm(true - shown)) <= _CLOSE else true), [] if abs(turned) >= 0.5 else self._unsided()
 
     def sample(self):
         uv = self.grid()
@@ -277,11 +295,25 @@ class _Whole(_Inside):
         return uv[np.all((uv >= 0.0) & (uv <= 1.0), axis=1)]
 
     def grid(self):
-        t = np.linspace(0.0, 1.0, 5 * _GRID + 1)
-        return np.stack(np.meshgrid(t, t, indexing="ij"), axis=-1).reshape(-1, 2)
+        shown = self.geometry.faces[self.face_id].parameterization
+        return np.stack(np.meshgrid(*(_stations(shown, way) for way in "uv"), indexing="ij"), axis=-1).reshape(-1, 2)
 
     def step(self):
         return np.full(2, 0.2 / _GRID)
+
+
+def _stations(surface, way):
+    """Samples along one way of a map, also in the narrow spans of a NURBS surface."""
+
+    t = np.linspace(0.0, 1.0, 5 * _GRID + 1)
+    knots = np.asarray(getattr(surface, f"knots_{way}", ()), dtype=float)
+    if len(knots):
+        low, high = getattr(surface, f"{way}_range")
+        knots = (knots - low) / (high - low)
+        spans = np.unique(np.concatenate(((0.0, 1.0), knots[(knots > 0.0) & (knots < 1.0)])))
+        if len(spans) <= 100:
+            t = np.unique(np.concatenate((t, spans, (spans[:-1, None] + np.diff(spans)[:, None] * np.asarray((0.25, 0.5, 0.75))).ravel())))
+    return t
 
 
 class _InPlane(_Inside):
@@ -301,7 +333,14 @@ class _InPlane(_Inside):
         return (points - self.origin) @ self.axes.T / self.size
 
     def normal(self, at):
-        return self._facing(self._towards(self._read_normal((0.5, 0.5)), np.cross(*self.axes)), at)
+        true = np.cross(*self.axes)
+        if self.shown.faces[self.face_id].parameterization is None:
+            return self._towards(self._read_normal((0.5, 0.5)), true)
+        try:                    # the model's own numbers where they are right; the side is that of the display map at the point
+            true = self._towards(self._read_normal((0.5, 0.5)), true)[0]
+        except GeometryError:
+            pass
+        return self._facing(true, at)
 
 
 def _in_plane(geometry, face_id):
@@ -523,7 +562,7 @@ def _starts(at_a, a, step_a, at_b, b, step_b):
 
 
 def sampled_distance(geometry, first, second):
-    """``(point on first, point on second)``: the nearest pair of samples found."""
+    """``((point on first, point on second), note)``: the nearest pair of samples found, and what is known of it."""
 
     sides = [[(part, *part.sample()) for part in _parts(geometry, reference)] for reference in (first, second)]
     starts = []
@@ -547,41 +586,23 @@ def sampled_distance(geometry, first, second):
         raise GeometryError("no finite point of them could be sampled")
     best.a.confirm(best.at_a)
     best.b.confirm(best.at_b)
-    return best.p, best.q
+    return (best.p, best.q), _note(geometry, {first: sides[0][0][0], second: sides[1][0][0]})
 
 
-def sampled_note(geometry, first, second):
+def _note(geometry, parts):
     """What is known of the number, and no more: whether the two points are on the entities, never how far off it is."""
 
     doubts = []
-    for reference in dict.fromkeys((first, second)):
+    for reference, part in parts.items():
         if reference.kind == "face":
             doubts.append(f"the point on face {reference.id} is inside its trim only as far as the trim was sampled")
-            doubts += _shown_on(geometry, reference.id)
+            doubts += part.doubts()
         elif reference.kind == "edge" and not isinstance(geometry.edges[reference.id].curve, _DEFINED):
             doubts.append(f"the point on edge {reference.id} is on it only as well as its curve can be evaluated")
     known = "this is the distance between the nearest sampled points"
     if doubts:
         return "; ".join((known, *doubts, "the real distance can be smaller or larger"))
     return f"{known}; both are on the entities, the real distance can be smaller"
-
-
-def normal_note(geometry, face_id):
-    require_not_curve_trimmed(geometry, geometry.faces[face_id], "a measurement")
-    return "; ".join(("the point it is taken at is inside the trim only as far as the trim was sampled", *_shown_on(geometry, face_id)))
-
-
-def _shown_on(geometry, face_id):
-    """Where a stored surface has a display map of its own, the points inside the face are evaluated by that."""
-
-    face = geometry.faces[face_id]
-    stored = stored_shape(face)
-    if face.parameterization is None or face.parameterization is stored or stored is None:
-        return []
-    if isinstance(stored, Plane) and _in_plane(geometry, face_id) is not None:
-        return []                               # those were taken in the plane itself
-    return [f"it can be on the display map of face {face_id}, which was only found to be within a millionth of the face's size "
-            "from its surface"]
 
 
 class _Pair:
@@ -603,7 +624,7 @@ class _Pair:
 
 
 def sampled_normal(geometry, face_id):
-    """``(unit normal, point)`` at the ``(u, v)`` middle or, where that is off the sampled trim, well inside it."""
+    """``((unit normal, point), note)`` at the ``(u, v)`` middle or, where that is off the sampled trim, well inside it."""
 
     inside = _face_parts(geometry, face_id)[0]
     flat = isinstance(inside, _InPlane)
@@ -612,7 +633,9 @@ def sampled_normal(geometry, face_id):
         at = inside.chart(np.asarray(geometry.face_point(face_id, 0.5, 0.5), dtype=float))
     if not len(inside._kept(at[None])):  # noqa: SLF001
         at = _deepest(inside)
-    return inside.normal(at), inside.points(at[None])[0]
+    normal, doubts = inside.normal(at)
+    known = "the point it is taken at is inside the trim only as far as the trim was sampled"
+    return (normal, inside.points(at[None])[0]), "; ".join((known, *inside.doubts(), *doubts))
 
 
 def _deepest(inside):
@@ -628,4 +651,4 @@ def _deepest(inside):
     return uv[int(np.argmax(np.linalg.norm(offset - t[..., None] * step, axis=2).min(axis=1)))]
 
 
-__all__ = ["normal_note", "sampled_distance", "sampled_normal", "sampled_note"]
+__all__ = ["sampled_distance", "sampled_normal"]

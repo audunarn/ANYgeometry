@@ -17,7 +17,7 @@ from .entities import EntityRef, OrientedEdge
 from .errors import GeometryError
 from .face_measures import face_area_centroid
 from .measure_exact import NotExact, exact_distance, exact_normal
-from .measure_sampled import normal_note, sampled_distance, sampled_normal, sampled_note
+from .measure_sampled import sampled_distance, sampled_normal
 from .identity import EntityHandle, EntityKey, validate_local_id
 from .model import GeometryModel
 from .operations import transform
@@ -1199,7 +1199,7 @@ def _edge_centroid(geometry: GeometryModel, edge_id: int) -> np.ndarray:
     return np.sum(0.5 * (points[1:] + points[:-1]) * lengths[:, None], axis=0) / total
 
 
-def _exact_or_sampled(exact, sampled, what, names):
+def _exact_or_sampled(exact, sampled, names):
     """``(result, accuracy, note)``; a :class:`GeometryError` where not even a sampled answer can be given."""
 
     with np.errstate(all="ignore"):         # what is not finite is refused by name
@@ -1211,7 +1211,8 @@ def _exact_or_sampled(exact, sampled, what, names):
         except (GeometryError, ArithmeticError, ValueError) as error:
             reason = f"it could not be measured exactly ({error})"
         try:
-            return sampled(), "approximate", f"{reason}; {what}"
+            made, known = sampled()
+            return made, "approximate", f"{reason}; {known}"
         except (GeometryError, ArithmeticError, ValueError) as error:
             raise GeometryError(f"cannot measure {names}: {error}") from error
 
@@ -1222,7 +1223,6 @@ def _distance(geometry: GeometryModel, first: EntityRef, second: EntityRef) -> M
         return replace(made, witnesses=made.witnesses[::-1])
     (a, b), accuracy, note = _exact_or_sampled(
         lambda: exact_distance(geometry, first, second), lambda: sampled_distance(geometry, first, second),
-        sampled_note(geometry, first, second),
         f"the distance between {first.kind} {first.id} and {second.kind} {second.id}")
     with np.errstate(all="ignore"):
         value = float(np.linalg.norm((np.asarray(a) - np.asarray(b))[None, None, :], axis=2)[0, 0])
@@ -1238,7 +1238,7 @@ def _distance(geometry: GeometryModel, first: EntityRef, second: EntityRef) -> M
 def _normal(geometry: GeometryModel, face_id: int) -> Measurement:
     (value, point), accuracy, note = _exact_or_sampled(
         lambda: exact_normal(geometry, face_id), lambda: sampled_normal(geometry, face_id),
-        normal_note(geometry, face_id), f"the normal of face {face_id}")
+        f"the normal of face {face_id}")
     return Measurement("normal", tuple(float(item) for item in value), "1",
                        (tuple(float(item) for item in point),), accuracy, note)
 
@@ -1262,8 +1262,9 @@ def measure(
       with their holes. The distance is 0 where they touch or cross, and right
       to ``max(model length tolerance, 1e-12 * largest |coordinate|)``. This
       covers vertices, straight and circular edges, and flat faces bounded by
-      those (:mod:`anygeometry.measure_exact`); a normal is exact on such a
-      face without a display map.
+      those (:mod:`anygeometry.measure_exact`). A normal is exact on such a
+      face without a display map; where the face has no stored surface either,
+      only if each of its four sides is one straight edge.
     * ``"approximate"``: the distance between the two nearest points sampled on
       the entities, faces as trimmed as far as the trim is sampled
       (:mod:`anygeometry.measure_sampled`). The real distance can be smaller
@@ -1271,14 +1272,15 @@ def measure(
       :attr:`Measurement.note` says why it is approximate and which of the two.
       From a vertex to a cylinder or cone face bounded by circles about its
       axis and straight generators, and for the normal of such a face or of a
-      flat one with a display map on its plane, the number is calculated on the
-      surface instead of sampled, and the note says so.
+      flat one with a display map on its plane or without a stored surface, the
+      number is calculated on the surface instead of sampled, and the note says so.
 
     The witnesses of a distance are the two nearest points, and the witness of
     a normal is the point of the face it is taken at. The normal is that
     of the stored surface, on the side of ``du x dv``, at the ``(u, v)`` middle
     or, where that is off the face, at another point. Where a display map does
-    not follow the stored surface it is approximate, or refused.
+    not follow the stored surface it is approximate, or refused; where such a
+    map does not tell which side is up, the note says that the side is uncertain.
     For all other quantities the accuracy is ``None``, which means "not
     stated". It does not mean exact.
     """

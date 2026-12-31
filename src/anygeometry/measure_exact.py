@@ -59,7 +59,6 @@ _DIRECTION = 1e-6       # radians a normal may be off
 _SMALLEST = 1e-30       # the least tolerance: they must not underflow either
 _LARGEST = 1e50         # fourth powers of lengths are formed
 _OWN = 16               # points each way where a face's own map is asked for its normal
-_BESIDE = 1e-9          # of a side: as near a joint of its edges, the map is asked on both sides of it
 _CUTS = 9               # pieces an arc is first split into: at most 40 degrees each
 
 
@@ -773,36 +772,38 @@ def _between_rings(region):
     return [point for _width, point in found[:24]]
 
 
-def _on_own_map(geometry, face_id, region, normal):
-    """Points inside a flat face without a stored surface at which its own map, built from its edges, has this normal.
+def _smooth(face, curves) -> bool:
+    """Whether each side of the face is one straight edge.
+
+    Only then its own map, built from its edges, has no crease: one can run across the face from every joint
+    between two edges of a side, with another slope beyond it, or the other side of the face up.
+    """
+
+    return all(len(side) == 1 and isinstance(curves[side[0].edge], Segment) for side in face.sides())
+
+
+def _on_own_map(geometry, face_id, region):
+    """Points inside a flat face without a stored surface at which its own map, built from its edges, has its normal.
 
     The edges lie in the plane to rounding only. Where the map is squeezed together the rounding shows as a slope, which can be
     anywhere: so the map is asked at each point itself, the ``(u, v)`` middle first and then the points farthest from the edges.
-    From a joint between two edges of a side a crease can run across the face. On it the map gives the slope of the one side,
-    of the other or a mean, so that there it is asked beside the crease too.
+    It must have the side there that it has at the middle.
     """
 
-    joints = ([], [])
-    for k, side in enumerate(geometry.faces[face_id].sides()):
-        _chain, _lengths, total, cumulative, _edges = geometry._chain_data(side)  # noqa: SLF001
-        ends = cumulative[1:-1] / total
-        joints[k % 2].append(ends if k < 2 else 1.0 - ends)
-    joints = [np.concatenate(item) for item in joints]
-
-    def level(u, v):
-        _point, du, dv = geometry._topology_face_point_and_derivatives(face_id, u, v)  # noqa: SLF001
+    def read(u, v):
+        point, du, dv = geometry._topology_face_point_and_derivatives(face_id, u, v)  # noqa: SLF001
         own = np.cross(du, dv)
         length = float(np.linalg.norm(own))
-        return length > 0.0 and float(np.linalg.norm(np.cross(own / length, normal))) <= _DIRECTION
+        return point, own / length if length > 0.0 else np.zeros(3)
 
-    def beside(t, ends):
-        return (t - 2.0 * _BESIDE, t + 2.0 * _BESIDE) if np.any(np.abs(ends - t) <= _BESIDE) else (t,)
+    normal = math.copysign(1.0, float(read(0.5, 0.5)[1] @ region.normal)) * region.normal
 
     def points(stations):
         found = []
         for u, v in stations:
-            if level(u, v) and all(level(a, b) for a in beside(u, joints[0]) for b in beside(v, joints[1])):
-                point = np.asarray(geometry._topology_face_point(face_id, u, v), dtype=float)  # noqa: SLF001
+            point, own = read(u, v)
+            if float(np.linalg.norm(own - normal)) <= _DIRECTION:
+                point = np.asarray(point, dtype=float)
                 foot, _height = region.foot(point)
                 if region.inside(foot):
                     found.append((region.clearance(foot), foot, point))
@@ -867,7 +868,8 @@ def exact_normal(geometry, face_id):
     """``((unit normal, point inside the face), doubt)``, or :class:`NotExact`.
 
     ``doubt`` is empty, or says why the normal is calculated but not claimed to be
-    exact: on a cylinder or cone, and for a face with a display map.
+    exact: on a cylinder or cone, for a face with a display map, and for a flat face
+    without a stored surface unless each of its four sides is one straight edge.
 
     For a face without a stored surface or on a plane, cylinder or cone, not for
     one with a ruled, Coons or NURBS map that is as good as flat, nor for one whose
@@ -878,7 +880,8 @@ def exact_normal(geometry, face_id):
     """
 
     tol, pad = tolerance(geometry, (geometry.entity_ref("face", face_id),))
-    region = exact_region(geometry, face_id, {}, 0.125 * tol, pad)
+    curves: dict = {}
+    region = exact_region(geometry, face_id, curves, 0.125 * tol, pad)
     flat = isinstance(region, FlatRegion)
     if flat and region.mapped:
         raise NotExact(f"face {face_id} is on a stored map that is only as good as flat: its normal can vary")
@@ -919,12 +922,16 @@ def exact_normal(geometry, face_id):
         shown = true
     if float(np.linalg.norm(true - shown)) <= 1e-9:
         true = shown
-    if bare:                    # between two edges, or along one, that lie so far off it the surface has this slope
+    if bare:
+        if not doubt and not _smooth(geometry.faces[face_id], curves):
+            doubt = (f"face {face_id} has no stored surface and a side that is not one straight edge: "
+                     "its normal is calculated, but not proved")
+        # Between two edges, or along one, that lie so far off it the surface has this slope.
         shortest = min(curve.r * abs(curve.sweep) if isinstance(curve, Arc) else float(np.linalg.norm(curve.b - curve.a))
                        for curve in region.uses)
 
         try:
-            for foot, point in _on_own_map(geometry, face_id, region, true):
+            for foot, point in _on_own_map(geometry, face_id, region):
                 if 8.0 * region.slack <= _DIRECTION * min(region.clearance(foot), shortest):
                     return (true, point), doubt
         except GeometryError as reason:
