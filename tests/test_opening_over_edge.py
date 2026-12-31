@@ -3193,3 +3193,44 @@ def test_a_plate_is_moved_and_divided_and_both_features_deleted_before_the_first
     model.features.append("geometry.transform", inputs={"entities": (deck,)}, parameters=shift)
     second_cut(model, deck, EDGE)
     assert areas_of(model) == [99, 100]
+
+
+@pytest.mark.parametrize("shape", ["generator.cylinder", "generator.cone", "geometry.revolve"])
+@pytest.mark.parametrize("first", [INSIDE, EDGE], ids=["inside first", "over the edge first"])
+def test_saving_and_loading_is_no_change_by_hand(shape, first):
+    """Review round 23: loading sets the direction of a slanted cylinder to the last digit again."""
+    for axis in ([1, 0, 1], [1, 2, 3], [.3, -.7, .2], [-3, 1, .1]):
+        model, *_rest, sketch, _cut = authored(first)
+        if shape == "geometry.revolve":
+            ends = [model.features.append("geometry.point", parameters={"position": position}) for position in ([33, 1, 0], [34, 2, 5])]
+            line = model.features.append("geometry.line", inputs={port: (FeatureOutputRef(end.feature_id, "point", "vertex"),)
+                                                                  for port, end in zip(("start", "end"), ends)})
+            made = model.features.append(shape, inputs={"edges": (FeatureOutputRef(line.feature_id, "edge", "edge"),)}, parameters={
+                "axis_point": [30, 0, 0], "axis_direction": axis, "angle": 1.})
+        else:
+            radius = {"radius": 2} if shape == "generator.cylinder" else {"radius_start": 2, "radius_end": 1}
+            made = model.features.append(shape, parameters=radius | {"height": 4, "origin": [30, 0, 0], "axis": axis})
+        report = model.regenerate_features()
+        assert report.success, report.diagnostic
+        faces = [FeatureOutputRef(made.feature_id, key, "face") for key, ref in model.features.get(made.feature_id).outputs.items() if ref.kind == "face"]
+        assert faces
+        angle = np.cos(.7), np.sin(.7)
+        model.features.append("geometry.copy", inputs={"entities": tuple(faces)}, parameters={
+            "matrix": [[angle[0], -angle[1], 0, 100], [angle[1], angle[0], 0, 7], [0, 0, 1, .3], [0, 0, 0, 1]]})
+        report = model.regenerate_features()
+        assert report.success, report.diagnostic
+        for points in (EDGE, DEEPER, EDGE):
+            for _ in range(2):                                      # (not ``reload``: the last digit of a direction changes)
+                model = from_dict(json.loads(json.dumps(to_dict(model))))
+            report = redraw(model, sketch, points)
+            assert report.success, report.diagnostic
+
+
+def test_a_small_change_by_hand_is_found_after_saving_and_loading():
+    model, *_rest, sketch, _cut = authored(EDGE)
+    other = far_plate(model)[0]
+    face = model.features.get(other.feature_id).outputs["face"].id
+    corner = model.edges[model.faces[face].loop[0].edge].start
+    x, y, z = model.vertex_position(corner)
+    model.move_point(corner, x+1e-6, y, z)
+    refused(model, sketch, DEEPER, "without a feature")

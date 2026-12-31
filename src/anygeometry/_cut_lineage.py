@@ -124,6 +124,15 @@ def _lines_of(sketch, record, features):
 _OF_WHAT_IT_NAMES = ("geometry.line", "geometry.arc", "geometry.spline", "geometry.face", "geometry.plate")
 
 
+def _rounded(value):
+    """Loading a saved file sets the direction of a cylinder again, and with that its last digits: no change that anyone has made."""
+    if isinstance(value, float):
+        return round(float(value), 9)+0.                            # (+0.: no -0.)
+    if isinstance(value, dict):
+        return {key: _rounded(item) for key, item in value.items()}
+    return [_rounded(item) for item in value] if isinstance(value, (list, tuple)) else value
+
+
 def _shapes(records, model, deleted=(), points=(), loose=True, unknown=()):
     """``{feature: checksum}`` of the geometry that each feature has made, as it is now; ``feature<source`` of each thing that it was made from, if not of
     that itself; and ``rest`` of all that no feature has made.
@@ -139,7 +148,7 @@ def _shapes(records, model, deleted=(), points=(), loose=True, unknown=()):
         *(ref for record in records if record.kind == "geometry.point" for ref in outputs[record.feature_id]), *points), {"kind": "point of a feature"})
 
     def checksum(refs, memo):
-        made = sorted(json.dumps(_exact_entity_payload(ref, model, memo) | {"metadata": None}, sort_keys=True, allow_nan=False) for ref in refs)
+        made = sorted(json.dumps(_rounded(_exact_entity_payload(ref, model, memo) | {"metadata": None}), sort_keys=True, allow_nan=False) for ref in refs)
         return sha256("\n".join(made).encode()).hexdigest()[:32]
     made, by_id = {}, {record.feature_id: record for record in records}
     for record in records:
