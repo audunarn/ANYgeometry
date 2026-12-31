@@ -1079,6 +1079,7 @@ class FeatureHistory:
             raise GeometryError("next feature ID must be a positive integer")
         self._next_id = int(next_id)
         self._owner: GeometryModel | None = None
+        self._gone: list = []                                       # see ``_cut_lineage.deleted_features``; not saved
         self.validate()
 
     def _bind_owner(self, owner: "GeometryModel") -> None:
@@ -1162,6 +1163,7 @@ class FeatureHistory:
             "baseline": self._baseline,
             "records": self._records,
             "next_id": self._next_id,
+            **({"gone": self._gone} if self._gone else {}),
         }
 
     def restore(self, snapshot: Mapping[str, Any]) -> None:
@@ -1172,6 +1174,7 @@ class FeatureHistory:
     def _restore_unchecked(self, snapshot: Mapping[str, Any]) -> None:
         self._baseline = deepcopy(snapshot.get("baseline"))
         self._records = deepcopy(list(snapshot.get("records", ())))
+        self._gone = deepcopy(list(snapshot.get("gone", ())))
         raw_next = snapshot.get("next_id", 1)
         if isinstance(raw_next, bool) or not isinstance(raw_next, Integral):
             raise GeometryError("next feature ID must be a positive integer")
@@ -1223,6 +1226,7 @@ class FeatureHistory:
         from .serialization import to_dict
 
         self._baseline = to_dict(geometry, include_features=False)
+        self._gone = []
 
     def append(
         self,
@@ -1294,8 +1298,9 @@ class FeatureHistory:
         )
 
         def apply() -> None:
-            from ._cut_lineage import remember_deleted, remember_state, state_of
+            from ._cut_lineage import deleted_features, remember_deleted, remember_state, state_of
             state = state_of(self._records)
+            self._gone = self._gone+deleted_features(self._records, removed)
             remember_deleted(self._records, removed)
             self._records[:] = [
                 item for item in self._records if item.feature_id not in removed
@@ -1971,10 +1976,10 @@ class FeatureHistory:
         involved.
         """
 
-        from ._cut_lineage import ByHand
+        from ._cut_lineage import ByHand, still_there
         try:
             by_hand = ByHand(self._records, geometry, self._baseline, registry,
-                             {record.feature_id for record in self._records[dirty_index:]})
+                             {record.feature_id for record in self._records[dirty_index:]}, gone=self._gone)
         except GeometryError as error:
             return RegenerationReport(False, (), diagnostic=str(error))
         # Only the explicit disposable-stage entry point may consume this
@@ -2305,13 +2310,14 @@ class FeatureHistory:
             # Topology is already installed in the disposable stage and was
             # qualified after execution. restore still copies and validates
             # all history fields; no borrowed mutable history escapes.
-            self.restore({"baseline":self._baseline,"records":replayed,"next_id":self._next_id})
+            self.restore({"baseline":self._baseline,"records":replayed,"next_id":self._next_id,"gone":still_there(self._gone,replayed,working)})
         else:
             staged = FeatureHistory(
                 baseline=self._baseline,
                 records=replayed,
                 next_id=self._next_id,
             )
+            staged._gone = still_there(self._gone, replayed, working)
             from .r4_trim_membership import deciding_document
             with deciding_document():           # publishing a replay, not a load
                 geometry.restore_design(
@@ -2477,7 +2483,7 @@ class FeatureHistory:
 
         from ._cut_lineage import ByHand
         try:
-            by_hand = ByHand(self._records, geometry, self._baseline, registry)
+            by_hand = ByHand(self._records, geometry, self._baseline, registry, gone=self._gone)
         except GeometryError as error:
             return RegenerationReport(False, (), diagnostic=str(error))
         baseline = (
@@ -2706,6 +2712,7 @@ class FeatureHistory:
             records=replayed,
             next_id=self._next_id,
         )
+        staged._gone = [] if replayed else self._gone               # without a feature, what they had made is still there
         from .r4_trim_membership import deciding_document
         with deciding_document():           # publishing a replay, not a load
             geometry.restore_design(

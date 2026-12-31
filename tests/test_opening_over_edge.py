@@ -2946,3 +2946,136 @@ def test_a_transform_is_edited_and_the_first_opening_added_in_one_update():
     second_cut(model, target, EDGE)                                 # makes the model again
     assert sorted(round(outline_middle(model, face)[1], 6) for face in model.faces if model.vertex_position(
         model.edges[model.faces[face].loop[0].edge].start)[0] > 20) == [7, 27, 47]
+
+
+@pytest.mark.parametrize("change", ["another plate too", "copy one plate less", "beside a plate of no feature", "copy another plate too"])
+def test_an_edited_feature_takes_another_plate_with_the_first_opening_in_one_update(change):
+    """Review round 20, finding 2: what the features have made and what nobody has made is then divided in another way than before."""
+    def shift(y):
+        return {"matrix": [[1, 0, 0, 0], [0, 1, 0, y], [0, 0, 1, 0], [0, 0, 0, 1]]}
+    results = []
+    for separate in (True, False):
+        model = GeometryModel()
+        first, second, deck = (EntityRef("face", model.add_plate(model.add_points([(x+dx, y, 0) for x, y in four_corners(0, 0, 10, 10)]))) for dx in (30, 60, 0))
+        corners = [model.edges[use.edge] for use in model.faces[first.id].loop]
+        side = next(edge for edge in corners if all(model.vertex_position(v)[1] == 0 for v in (edge.start, edge.end)))
+        model.add_plate((side.end, side.start, *model.add_points([(30, 0, -3), (40, 0, -3)])))
+        model.features.capture_baseline(model)
+        both = change == "copy one plate less"
+        kind = "geometry.copy" if change.startswith("copy") else "geometry.transform"
+        feature = model.features.append(kind, parameters=shift(.5), inputs={"entities": (first, second) if both else (first,)})
+        report = model.regenerate_features()
+        assert report.success, report.diagnostic
+        if change == "beside a plate of no feature":
+            model.features.update(feature.feature_id, parameters=shift(1))
+        else:
+            model.features.update(feature.feature_id, inputs={"entities": (first,) if both else (first, deck)})
+        if separate:
+            assert model.regenerate_features().success
+        second_cut(model, deck, EDGE)                               # makes the model again
+        results.append(sorted((round(area(model, face), 6), *(round(float(x), 6) for x in outline_middle(model, face))) for face in model.faces))
+    assert results[0] == results[1]
+
+
+@pytest.mark.parametrize("by_hand", ["a plate is moved", "a plate is added"])
+def test_a_change_by_hand_is_found_beside_an_edited_feature(by_hand):
+    """As before round 20: only what the edited feature has to do with is not looked at."""
+    model = GeometryModel()
+    first, deck, other = (EntityRef("face", model.add_plate(model.add_points([(x+dx, y, 0) for x, y in four_corners(0, 0, 10, 10)]))) for dx in (30, 0, 60))
+    model.features.capture_baseline(model)
+    shift = [[[1, 0, 0, 0], [0, 1, 0, y], [0, 0, 1, 0], [0, 0, 0, 1]] for y in (1, 2)]
+    feature = model.features.append("geometry.transform", parameters={"matrix": shift[0]}, inputs={"entities": (first,)})
+    assert model.regenerate_features().success
+    if by_hand == "a plate is moved":
+        model.move_point(model.edges[model.faces[other.id].loop[0].edge].start, 59, -1, 0)
+    else:
+        model.add_plate(model.add_points([(x+90, y, 0) for x, y in four_corners(0, 0, 10, 10)]))
+    model.features.update(feature.feature_id, parameters={"matrix": shift[1]})
+    with pytest.raises(AssertionError, match="without a feature"):
+        second_cut(model, deck, EDGE)
+
+
+@pytest.mark.parametrize("between", ["one update", "update between", "copy of the model"])
+@pytest.mark.parametrize("deleted", ["copy", "opening"])
+def test_the_only_feature_is_deleted_before_the_first_opening_over_an_edge(deleted, between):
+    """Found with random updates: what it had made stays until the next replay, and was not changed by hand."""
+    model = GeometryModel()
+    deck, other = (EntityRef("face", model.add_plate(model.add_points([(x+dx, y, 0) for x, y in four_corners(0, 0, 10, 10)]))) for dx in (0, 30))
+    model.features.capture_baseline(model)
+    if deleted == "copy":
+        feature = model.features.append("geometry.copy", inputs={"entities": (other,)}, parameters={
+            "matrix": [[1, 0, 0, 0], [0, 1, 0, 20], [0, 0, 1, 0], [0, 0, 0, 1]]})
+        assert model.regenerate_features().success
+        model.features.remove(feature.feature_id)
+    else:
+        sketch, cut = second_cut(model, deck, four_corners(6, 6, 7, 7))
+        model.features.remove(cut.feature_id)
+        model.features.remove(sketch.feature_id)
+    if between != "one update":
+        assert model.regenerate_features().success
+    if between == "copy of the model":
+        model = model.clone()
+    second_cut(model, deck, EDGE)
+    assert len(model.faces) == 2
+
+
+def test_a_plate_added_by_hand_is_not_lost_when_the_only_feature_is_deleted():
+    model = GeometryModel()
+    deck, other = (EntityRef("face", model.add_plate(model.add_points([(x+dx, y, 0) for x, y in four_corners(0, 0, 10, 10)]))) for dx in (0, 30))
+    model.features.capture_baseline(model)
+    feature = model.features.append("geometry.copy", inputs={"entities": (other,)}, parameters={
+        "matrix": [[1, 0, 0, 0], [0, 1, 0, 20], [0, 0, 1, 0], [0, 0, 0, 1]]})
+    assert model.regenerate_features().success
+    model.add_plate(model.add_points([(x+90, y, 0) for x, y in four_corners(0, 0, 10, 10)]))
+    model.features.remove(feature.feature_id)
+    with pytest.raises(AssertionError, match="without a feature"):
+        second_cut(model, deck, EDGE)
+
+
+def test_deleted_features_are_remembered_only_until_the_next_replay_and_never_saved():
+    model = GeometryModel()
+    deck = EntityRef("face", model.add_plate(model.add_points([(x, y, 0) for x, y in four_corners(0, 0, 10, 10)])))
+    model.features.capture_baseline(model)
+    sketch, cut = second_cut(model, deck, INSIDE)
+    before = model.design_snapshot()
+    model.features.remove(cut.feature_id)
+    model.features.remove(sketch.feature_id)
+    assert model.regenerate_features().success
+    after = model.design_snapshot()
+    assert [record.kind for record, _next in after["features"]["gone"]] == ["geometry.sketch.cut", "geometry.sketch.plane"]
+    assert "gone" not in json.dumps(to_dict(model))
+    model.restore_design(before)
+    assert "gone" not in model.design_snapshot()["features"]
+    model.restore_design(after)
+    second_cut(model, deck, EDGE)
+    assert "gone" not in model.design_snapshot()["features"] and len(model.faces) == 1
+
+
+def test_an_opening_deleted_long_ago_does_not_count():
+    """The only opening is deleted, another one is drawn inside, and then one over the edge; the plate has kept its number."""
+    model = GeometryModel()
+    deck = EntityRef("face", model.add_plate(model.add_points([(x, y, 0) for x, y in four_corners(0, 0, 10, 10)])))
+    model.features.capture_baseline(model)
+    sketch, cut = second_cut(model, deck, INSIDE)
+    model.features.remove(cut.feature_id)
+    model.features.remove(sketch.feature_id)
+    assert model.regenerate_features().success
+    second_cut(model, deck, four_corners(6, 6, 7, 7))
+    face, = model.faces
+    second_cut(model, EntityRef("face", face), EDGE)
+    assert len(model.faces) == 1
+
+
+def test_another_feature_comes_between_the_deletion_and_the_opening():
+    model = GeometryModel()
+    deck, other = (EntityRef("face", model.add_plate(model.add_points([(x+dx, y, 0) for x, y in four_corners(0, 0, 10, 10)]))) for dx in (0, 30))
+    model.features.capture_baseline(model)
+    shift = {"matrix": [[1, 0, 0, 0], [0, 1, 0, 20], [0, 0, 1, 0], [0, 0, 0, 1]]}
+    copy = model.features.append("geometry.copy", inputs={"entities": (other,)}, parameters=shift)
+    assert model.regenerate_features().success
+    model.features.remove(copy.feature_id)
+    assert model.regenerate_features().success
+    model.features.append("geometry.copy", inputs={"entities": (deck,)}, parameters=shift)
+    assert model.regenerate_features().success
+    second_cut(model, deck, EDGE)
+    assert len(model.faces) == 4                                    # the deleted copy too, as it is without an opening over an edge
