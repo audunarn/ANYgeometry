@@ -384,6 +384,17 @@ class FlatRegion(_Region):
         return count
 
 
+def _square(support, near) -> bool:
+    """Whether the stored directions of a cylinder or cone are square, so that it is one to ``near``."""
+
+    frame = np.stack([np.asarray(item, dtype=float) for item in
+                      (support.axis, support.radial_direction, support.circumferential_direction)])
+    skew = float(np.max(np.abs(frame @ frame.T - np.eye(3))))
+    radii = (support.radius_start, support.radius_end) if isinstance(support, Cone) else (support.radius,)
+    reach = float(np.max(np.abs(support.origin))) + float(max(radii)) + abs(float(support.height))
+    return skew <= 64.0 * _EPS and skew * reach <= near
+
+
 class RoundRegion(_Region):
     """A cylinder or cone, read along the generator at each azimuth.
 
@@ -405,13 +416,13 @@ class RoundRegion(_Region):
         if (not max(map(abs, numbers)) <= _LARGEST
                 or not 4.0 * _EPS * (float(np.max(np.abs(self.origin))) + self.r0 + abs(self.rise)) <= e):
             raise NotExact("its origin or radius is too large for the coordinates of its edges")
+        # A height read a little wrong moves a point along the surface by so much more, the shallower the cone.
+        if not self.blur * math.hypot(self.rise, self.height) <= 0.25 * e * abs(self.height):
+            raise NotExact("it is too shallow for its height to be read")
         self.axis = np.asarray(support.axis, dtype=float)
         self.radial = np.asarray(support.radial_direction, dtype=float)
         self.around = np.asarray(support.circumferential_direction, dtype=float)
-        frame = np.stack((self.axis, self.radial, self.around))
-        skew = float(np.max(np.abs(frame @ frame.T - np.eye(3))))
-        reach = float(np.max(np.abs(self.origin))) + self.r0 + abs(self.rise) + abs(self.height)
-        if not (skew <= 64.0 * _EPS and skew * reach <= 0.5 * e):
+        if not _square(support, 0.5 * e):
             raise NotExact("its stored directions are not square to each other")
         # Read in a square frame: far along the axis from the origin a skew of some eps is an error beside the axis.
         self.radial = self.radial - float(_dot(self.radial, self.axis)) / float(_dot(self.axis, self.axis)) * self.axis
@@ -557,6 +568,8 @@ def exact_region(geometry, face_id, curves, e, pad):
             raise NotExact(f"face {face_id} is on a {type(face.surface).__name__} and {reason}") from None
     points = np.asarray(points)
     shape = flat_shape(face)
+    if isinstance(shape, Plane) and shape is not face.surface:
+        shape = None                # the edges are the face, not a plane it is only shown on
     if isinstance(shape, Plane):
         first, second = (np.asarray(item, dtype=float) for item in (shape.u_vector, shape.v_vector))
         first, second = first / np.linalg.norm(first), second / np.linalg.norm(second)
@@ -574,12 +587,10 @@ def exact_region(geometry, face_id, curves, e, pad):
         first, normal = axes[0], axes[2]
     region = FlatRegion(uses, e, pad, origin, normal, first)
     off = region.off()
-    region.tilt = 8.0 * _EPS / slant if isinstance(shape, Plane) else 0.0
-    if shape is None or shape is not face.surface:      # the edges are the face, not a plane it is only shown on
-        if isinstance(shape, Plane):
-            spread = np.linalg.svd(points - points.mean(axis=0), compute_uv=False)
+    region.tilt = (8.0 * _EPS / slant if isinstance(shape, Plane)
+                   else 2.0 * math.sqrt(len(points)) * off / float(spread[1]) + 8.0 * _EPS)
+    if shape is None:
         region.slack = off + pad
-        region.tilt += (2.0 * math.sqrt(len(points)) * off / float(spread[1]) if spread[1] > 0.0 else np.inf) + 8.0 * _EPS
     if shape is not None and not isinstance(shape, Plane):
         hull, factor = _shape_points(face_id, shape)
         off = max(off, factor * float(np.max(np.abs((hull - origin) @ normal))))
@@ -750,7 +761,7 @@ def _same_surface(stored, shown, near) -> bool:
     Read from what defines the two, so that it holds everywhere and not only at some points.
     """
 
-    if stored is None or shown is stored or isinstance(stored, CoonsSurface) and not stored.has_boundaries:
+    if shown is stored:
         return True
     if type(shown) is not type(stored):
         return False
@@ -772,6 +783,8 @@ def _same_surface(stored, shown, near) -> bool:
         return ((float(item.radius_start), float(item.radius_end)) if isinstance(item, Cone)
                 else (float(item.radius), float(item.radius)))
 
+    if not _square(shown, near):
+        return False
     axis, along = (np.asarray(item.axis, dtype=float) for item in (stored, shown))
     height, length = float(stored.height), float(shown.height)
     (r0, r1), rim = radii(stored), radii(shown)
@@ -812,7 +825,13 @@ def exact_normal(geometry, face_id):
     display = geometry.faces[face_id].parameterization
     if display is not None and not isinstance(display, (Plane, Cylinder, Cone)):
         raise NotExact(f"face {face_id} has a display map with a normal that can vary")
-    if display is not None and not _same_surface(geometry.faces[face_id].surface, display, 0.125 * tol):
+    bare = flat and region.slack > 0.0          # no stored surface: the plane of its edges
+    if bare and not region.slack <= 4.0 * pad:
+        raise NotExact(f"the edges of face {face_id} lie in one plane to the tolerance, but not to rounding: "
+                       "the slope between them can vary")
+    if display is not None and not _same_surface(
+            Plane(tuple(region.origin), tuple(region.e1), tuple(region.e2)) if bare else geometry.faces[face_id].surface,
+            display, 0.125 * tol):
         raise NotExact(f"the display map of face {face_id} does not follow its surface")
     middle = np.asarray(geometry.face_point(face_id, 0.5, 0.5), dtype=float)
     foot, height = region.foot(middle)
@@ -829,13 +848,17 @@ def exact_normal(geometry, face_id):
         raise NotExact(f"the (u, v) map of face {face_id} does not follow its surface")
     sign = math.copysign(1.0, turned)
     true = sign * outward
+    if bare:                    # its own map must agree: one that is squeezed together shows the rounding as a slope
+        own = np.asarray(geometry.face_normal_many(face_id, ((0.5, 0.5),)), dtype=float)[0]
+        if not float(np.linalg.norm(own - true)) <= _DIRECTION:
+            raise NotExact(f"the (u, v) map of face {face_id} does not follow the plane of its edges")
     try:                        # the model's own normal is kept, bit for bit, where it is right
         shown = np.asarray(geometry.face_normal(face_id, 0.5, 0.5), dtype=float)
     except GeometryError:
         shown = true
     if float(np.linalg.norm(true - shown)) <= 1e-9:
         true = shown
-    if flat and region.slack:   # between two edges, or along one, that lie so far off it the surface has this slope
+    if bare:                    # between two edges, or along one, that lie so far off it the surface has this slope
         shortest = min(curve.r * abs(curve.sweep) if isinstance(curve, Arc) else float(np.linalg.norm(curve.b - curve.a))
                        for curve in region.uses)
 

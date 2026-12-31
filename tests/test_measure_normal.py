@@ -334,7 +334,7 @@ def test_a_plane_for_display_that_is_not_the_stored_one_leaves_no_exact_normal(s
     np.testing.assert_allclose(made.value, (0, 0, 1), atol=1e-12)
 
 
-@pytest.mark.parametrize("width, rise, accuracy", [(1e-5, 3e-11, "approximate"), (1e-3, 9e-11, "approximate"), (1e-3, 1e-11, "exact"), (1., 0., "exact")])
+@pytest.mark.parametrize("width, rise, accuracy", [(1e-5, 3e-11, "approximate"), (1e-3, 9e-11, "exact"), (1e-3, 9e-10, "approximate"), (1., 0., "exact")])
 def test_a_plane_a_face_is_only_shown_on_is_not_the_face(width, rise, accuracy):
     """The edges are the face where no surface is stored: 3e-6 rad off, and called exact."""
 
@@ -358,7 +358,55 @@ def test_the_narrow_end_of_a_nearly_flat_face_is_steeper_than_the_rest(shown):
     if shown:                       # its middle is in the narrow end
         model.set_face_parameterization(face, Plane((0, 0, 0), (2 * u, 0, 0), (0, 2 * v * (w + (1 - w) * u), 0)))
     made = measure(model, EntityRef("face", face), quantity="normal")
-    assert made.accuracy == "approximate" and "could be proved" in made.note
+    assert made.accuracy == "approximate" and "not to rounding" in made.note
+
+
+def test_a_squeezed_map_of_a_nearly_flat_face_leaves_no_exact_normal():
+    """1e-5 rad off, a metre from every edge: the middle of the map is squeezed together to 1e-5."""
+
+    model = GeometryModel()
+    dx, dz = 1e-5, 1e-10
+    low = [(0, 0, 0), (.5 - dx / 2, -.5, 0), (.5 + dx / 2, .5, dz), (1, 0, dz)]
+    ids = model.add_points(low + [(x, y + 3, z) for x, y, z in reversed(low)])
+    face = model.add_face_from_loop([OrientedEdge(model.add_line(a, b), True) for a, b in zip(ids, ids[1:] + ids[:1])],
+                                    corners=(0, 3, 4, 7))
+    made = measure(model, EntityRef("face", face), quantity="normal")
+    assert made.accuracy == "approximate" and "not to rounding" in made.note
+
+
+def test_a_plane_that_was_rejected_is_not_sampled():
+    """The normal 1e-4 off, and a point 5e-5 above the face at 3e-11 from it."""
+
+    model = GeometryModel()
+    ids = model.add_points(((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (.5, .5, 5e-5)))
+    lines = [model.add_line(a, b) for a, b in zip(ids[:4], ids[1:4] + ids[:1])]
+    face, above = EntityRef("face", model.add_face(lines)), EntityRef("vertex", ids[4])
+    model.set_face_parameterization(face.id, Plane((0, 0, 0), (1, 0, 0), (0, 1, 1e-4)))
+    made = measure(model, face, quantity="normal")
+    assert made.accuracy == "approximate" and "display map" in made.note
+    np.testing.assert_allclose((*made.value, made.witnesses[0][2]), (0, 0, 1, 0), atol=1e-12)
+    away = measure(model, (above, face))
+    assert away.value == pytest.approx(5e-5, abs=1e-12) and away.witnesses[1][2] == pytest.approx(0, abs=1e-12)
+    bow = EntityRef("edge", model.add_spline(ids[4], [model.add_point(.6, .6, 1)], model.add_point(.7, .5, 1)))
+    assert measure(model, (bow, face)).value == pytest.approx(5e-5, abs=1e-9)           # sampled: the same plane
+
+
+def test_a_cylinder_for_display_with_a_skew_frame_is_not_the_stored_one():
+    """3.7e-4 off the cylinder, with the same origin, axis, height and radius."""
+
+    model = GeometryModel()
+    stored = Cylinder((0, 0, 0), (1, 1, 1), (1, -1, 0), 1, 1, -.5, 1)
+    arcs = [EllipticArc(tuple(v * stored.axis), tuple(stored.radial_direction), tuple(stored.circumferential_direction), -.5, 1)
+            for v in (0, 1)]
+    a, b, c, d = (model.add_point(*arc.evaluate(t)) for arc in arcs for t in (0, 1))
+    face = model.add_face((model.add_curve(a, b, arcs[0]), model.add_line(b, d), model.add_curve(c, d, arcs[1]),
+                           model.add_line(c, a)), surface=stored)
+    assert measure(model, EntityRef("face", face), quantity="normal").accuracy == "exact"
+    model.set_face_parameterization(face, Cylinder(stored.origin, (1, 1, 1), (1 + 1e-14, 1 - 1e-14, 1), 1, 1, -.5, 1))
+    try:
+        assert measure(model, EntityRef("face", face), quantity="normal").accuracy == "approximate"
+    except GeometryError as error:
+        assert "display map" in str(error) or "cannot measure the normal" in str(error)
 
 
 @pytest.mark.parametrize("stored, shown", [

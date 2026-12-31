@@ -806,6 +806,27 @@ def test_samples_whose_distances_have_no_square_are_told_apart():
     assert made.accuracy == "approximate" and made.value == pytest.approx(1e-163, rel=1e-6, abs=0.)
 
 
+@pytest.mark.parametrize("height", [2.**-52, 2.**-43, 2.**-30, 2.**-10])
+def test_a_point_on_a_shallow_cone_is_on_it(height):
+    """0.5, and exact: its height was read as that of the rim."""
+
+    model = GeometryModel()
+    cone = Cone((0, 0, 1), (0, 0, 1), (1, 0, 0), 0, 2, height)
+    third = 2 * math.pi / 3
+    arcs = [EllipticArc((0, 0, 1 + height), (2, 0, 0), (0, 2, 0), k * third, third) for k in range(3)]
+    ids = [model.add_point(*arc.evaluate(0)) for arc in arcs]
+    face = EntityRef("face", model.add_face([model.add_curve(a, b, c) for a, b, c in zip(ids, ids[1:] + ids[:1], arcs)], surface=cone))
+    for station in (.75, .3, .99):
+        vertex = EntityRef("vertex", model.add_point(*cone.evaluate(.1, station)))
+        try:
+            made = measure(model, (vertex, face))
+        except GeometryError as error:
+            assert "cannot measure the distance" in str(error) and height < 2.**-10
+            continue
+        assert made.value <= (1e-9 if made.accuracy == "exact" else 1e-2)
+        assert made.accuracy == "exact" or height < 2.**-10
+
+
 def test_an_intersection_curve_is_not_exact():
     """Finding 2: a raw curve point over 100 m off its own surfaces was taken as proof of a distance of 0.
 

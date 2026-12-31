@@ -279,11 +279,11 @@ def _in_plane(geometry, face_id):
     if not isinstance(shape, Plane) or shape is not face.surface:       # the edges are the face
         axes = np.linalg.svd(every - origin, full_matrices=False)[2]
         off = float(np.max(np.abs((every - origin) @ axes[2])))
-        if isinstance(shape, Plane):    # a plane it is only shown on must be near, and gives no more than that
-            normal = np.cross(shape.u_vector, shape.v_vector)
-            if not np.max(np.abs((every - np.asarray(shape.origin, dtype=float)) @ (normal / np.linalg.norm(normal)))) <= _FLAT * size:
-                return None
-        elif shape is not None:         # as good as flat, or not at all
+        if isinstance(shape, Plane):    # a plane it is only shown on says nothing of where the face is
+            if not off <= _FLAT * size:
+                raise GeometryError(f"face {face_id} has no stored surface, and its edges do not lie on the plane it is shown on")
+            return _InPlane(geometry, face_id, origin, axes[:2], size, coarse, loops), True
+        if shape is not None:           # as good as flat, or not at all
             try:
                 hull, factor = _shape_points(face_id, shape)
             except NotExact:
