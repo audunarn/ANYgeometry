@@ -16,8 +16,8 @@ also for the two heights (``2 g``).
    within ``LOCAL_REACH`` span a chart rectangle on which ``|DS(x) d - D d| <= EPS |D d|`` for one matrix ``D`` and all
    ``d``. The image of the chart segment between them is then at most ``STRETCH = (1 + EPS)/(1 - EPS)`` times as long as their
    distance in space, and along it the distance in space from its start grows. Below, this is asked of two kinds of pairs only: a
-   point of the one piece and one of the other (``p`` and ``q``; the end ``E`` of an edge and a boundary point of ``U``, which is in
-   both pieces), and the two ends of a closure. So when the whole rectangle of the pieces fails, as with a knuckle of the support
+   chart point of the one piece and one of the other (``p`` and ``q``; the end ``E`` of an edge and a boundary point of ``U``, whose
+   chart point is in both pieces), and the two ends of a closure. So when the whole rectangle of the pieces fails, as with a knuckle of the support
    away from the other piece, it is enough to certify the pairs between the two chart boxes, and the closures (``closures_local``).
 2. *Edges.* Every edge of ``F`` that is not an edge of ``G`` is farther than ``near`` from every edge of ``G``, except in departures from
    shared vertices: both leave along a separating direction, strictly monotone, within ``ball`` (``_apart``, the rule of

@@ -239,9 +239,12 @@ class Proof:
     def _station_boxes(self, j):
         """Boxes at a station, for each of the surfaces' polynomial pieces that touch it, with the claim of ``valid``.
 
-        In a box around the station the two pieces meet in one graph. A way along it from there is the curve, where the curve has a
-        segment in that piece: it goes on to an end of the curve, which is not in the box. Every other way leaves a chart, or the piece:
-        a coordinate that is at an edge of the piece there is strictly monotone."""
+        In a box around the station the two pieces meet in one graph. The certificate has the other three coordinates strictly inside
+        the box for every value of the free one, so the graph leaves the box at the two ends of the free interval only. A way along it
+        from the station is the curve, where the curve has a segment in that piece. The curve then stays the graph up to the end of the
+        box: no end of the curve is in the box, and it does not leave the piece. For the box passes a knot line only if the station is on
+        it, and then that coordinate is strictly monotone. Every other way leaves a chart, or the piece, at the station: a coordinate
+        that is at an edge there is strictly monotone."""
         from .nurbs_surface_intersection._certificate import _Pair, certify_prepared
         from .nurbs_surface_intersection._intervals import Interval
         from .nurbs_surface_intersection._section_points import cofactors
@@ -264,8 +267,9 @@ class Proof:
             ways = [1, -1]                                              # of the free coordinate, that are not the curve
             for way, (i, own) in beside.items():
                 old = speeds[self.free[i]]
-                if spans == own and old.excludes_zero():
-                    ways.remove(way * self.forward[i] * (1 if (old.lo > 0) == (speeds[free].lo > 0) else -1))
+                along = way * self.forward[i] * (1 if (old.lo > 0) == (speeds[free].lo > 0) else -1)
+                if spans == own and old.excludes_zero() and along in ways:
+                    ways.remove(along)
             for power in _END_SIZES:
                 size = Fraction(1, 1 << power)
                 box = [(low - size / 2, high + size / 2) if k == free else (low - size, high + size) for k, (low, high) in enumerate(place)]
@@ -274,7 +278,7 @@ class Proof:
                     continue                                            # the box passes a knot line that is not at the station
                 there = self._in_charts([(a + low * (b - a), a + high * (b - a)) for (low, high), (a, b) in zip(box, knots)])
                 if any(all(low <= y and x <= high for (low, high), (x, y) in zip(there, end)) for end in ends):
-                    continue
+                    continue                                            # it meets the box of an end of the curve
                 _charge()
                 view = pair.anchored(tuple(box))
                 if not certify_prepared(view, knots, free, [Interval(*box[k]) for k in range(4) if k != free],

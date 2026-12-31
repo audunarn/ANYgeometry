@@ -1141,7 +1141,7 @@ def shell_faces(model, first_id: int, second_id: int, tolerance: float, work: Wo
     try:
         with _charging(work):
             return True if faces_clean(model, first, second, tolerance, work) else None
-    except PlaneNurbsNotCertified:
+    except (PlaneNurbsNotCertified, GeometryError):
         return None
 
 
