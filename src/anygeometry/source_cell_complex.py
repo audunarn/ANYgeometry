@@ -393,7 +393,6 @@ def _manifold(cells, boundary_sides, hole_count):
 from ._quad_bound_reuse import quad_bound_operation
 
 
-@quad_bound_operation()
 def _boundary_failure_kind(cell, cell_index, fans, boundary_sides, error_limit, check, *, cell_error_limit=None):
     """Diagnose only the exact side law; boundary incidence alone proves nothing.
 
@@ -560,6 +559,7 @@ def _quadratic_cell(model, regions, chords, chart, face_id, cell, cell_index, si
     return surface_error, error+transport, tuple(float(x) for x in uv_centroid)
 
 
+@quad_bound_operation()
 def certify_source_cells(model, regions, chords, cells, surface_error, check, *, face_error_limits=(), local_limit_query=None, local_allocation_records=None, station_records=None):
     from .prepared_material_curvilinear import CurvilinearMaterialCell
     sources = {chart.face.id: chart for region in regions.regions for chart in region.sources}

@@ -5,6 +5,8 @@ alone grant no whole-cell material coverage authority.
 """
 from dataclasses import dataclass, fields, is_dataclass
 from fractions import Fraction as Q
+from itertools import chain as _chain, compress as _compress, repeat as _repeat
+from operator import attrgetter as _attrgetter, is_ as _is
 from itertools import product
 from weakref import WeakKeyDictionary, ref
 from uuid import UUID
@@ -1109,7 +1111,7 @@ def _cell_reference_calculator_context():
         (plane, ('project','source_node','source_side','derivative_intervals','add','mul')),
         (maps._SideMemo, ('__init__','__getattr__','_ranges','box','derivative')),
         (maps, ('_source_box','_float_down','_float_up')),
-        (enclosure, ('source_enclosure','_context','_canonical_literals','_keywords')),
+        (enclosure, ('source_enclosure','_context','_canonical_literals','_checked_literals','_keywords')),
         (planar.ExactPlane, ('__init__','__post_init__','world','uv','uv_direction','offset')),
         (planar, ('_add','_sub','_scale','exact','exact_vector','exact_cross','exact_dot')),
         (metric, ('derivative_intervals','_homogeneous','_rect','_range',
@@ -1656,6 +1658,46 @@ def _sampling_anchor_eligible(chart):
             and path.curve.surface == chart.support for path in loop) for loop in chart.boundaries))
 
 
+_STRINGS, _DEFAULTS, _KEYWORDS = frozenset({str}), frozenset({tuple, type(None)}), frozenset({dict, type(None)})
+
+
+class _SameObjects(tuple):
+    """Objects compared by identity only: no comparison of a held default, keyword or binding can run."""
+    __slots__ = ()
+    __hash__ = None
+
+    def __eq__(self, other):
+        return type(other) is _SameObjects and len(self) == len(other) and all(map(_is, self, other))
+
+    def __ne__(self, other):
+        return not self == other
+
+
+_FUNCTION_FIELDS = _attrgetter('__code__', '__defaults__', '__kwdefaults__', '__globals__')
+_ABSENT = object()
+_ANCHOR_LOOKUPS = ((), (), ())
+
+
+def _anchor_lookups(codes, namespaces):
+    """The names each namespace is asked for by these functions, once each: ``((namespace.get, names), ...)``.
+
+    A code object cannot change, so the names of the very same code objects over the very same namespaces are kept.
+    The bindings themselves are read on every call.
+    """
+    global _ANCHOR_LOOKUPS
+    held_codes, held_namespaces, lookups = _ANCHOR_LOOKUPS
+    if (len(held_codes) != len(codes) or not all(map(_is, held_codes, codes))
+            or not all(map(_is, held_namespaces, namespaces))):
+        grouped = {}
+        for code, namespace in zip(codes, namespaces):
+            if any(type(key) is not str for key in code.co_names):
+                raise GeometryError('boundary sampling anchor calculator context changed')
+            grouped.setdefault(id(namespace), (namespace, {}))[1].update(dict.fromkeys(code.co_names))
+        lookups = tuple((namespace.get, tuple(names)) for namespace, names in grouped.values())
+        _ANCHOR_LOOKUPS = codes, namespaces, lookups
+    return lookups
+
+
 def _sampling_anchor_context():
     """Finite owner numerical slice, including actual global dispatch bindings."""
     from types import FunctionType, ModuleType
@@ -1678,34 +1720,15 @@ def _sampling_anchor_context():
     if any(type(namespace) is not dict or any(type(name) is not str
             for name in dict.keys(namespace)) for namespace in owner_namespaces):
         raise GeometryError('boundary sampling anchor calculator context changed')
-    modules = (nurbs_domain,nurbs_section_faces,branch_predicates,support_curves,surface_capabilities)
-    functions = []
-    for owner in modules:
-        namespace = ModuleType.__getattribute__(owner,'__dict__')
-        if type(namespace) is not dict or any(type(name) is not str for name in dict.keys(namespace)):
-            raise GeometryError('boundary sampling anchor calculator context changed')
-        functions.extend((owner,name,value) for name,value in dict.items(namespace)
-                         if type(value) is FunctionType and value.__globals__ is namespace)
-
-    def pin(function):
-        # Identity-first pairs retain the old objects without comparing any
-        # default/keyword/global payload, including signed-zero tuples.
-        if type(function) is not FunctionType:
-            raise GeometryError('boundary sampling anchor calculator context changed')
-        code,defaults,keywords,namespace = (function.__code__,function.__defaults__,
-            function.__kwdefaults__,function.__globals__)
-        if ((defaults is not None and type(defaults) is not tuple)
-                or (keywords is not None and type(keywords) is not dict)
-                or type(namespace) is not dict or any(type(key) is not str for key in code.co_names)):
-            raise GeometryError('boundary sampling anchor calculator context changed')
-        if keywords is not None and any(type(key) is not str for key in dict.keys(keywords)):
-            raise GeometryError('boundary sampling anchor calculator context changed')
-        items = (() if keywords is None else tuple((key,id(dict.__getitem__(keywords,key)),
-            dict.__getitem__(keywords,key)) for key in sorted(dict.keys(keywords))))
-        bindings = tuple((key,id(dict.__getitem__(namespace,key)),dict.__getitem__(namespace,key))
-            for key in code.co_names if dict.__contains__(namespace,key))
-        return (id(function),function,id(code),code,id(defaults),defaults,
-                id(keywords),keywords,items,id(namespace),namespace,bindings)
+    # Every binding below is read on every call. The reads are made in bulk and kept as one row of objects that is
+    # compared by identity, with their names and places beside it.
+    places, functions = [], []
+    for index,namespace in enumerate(owner_namespaces[:5]):
+        values = tuple(dict.values(namespace))
+        for name,value in _compress(zip(dict.keys(namespace),values), map(_is,map(type,values),_repeat(FunctionType))):
+            if value.__globals__ is namespace:
+                places.append((index,name))
+                functions.append(value)
     classes = (dict.__getitem__(owner_namespaces[5],'MaterialDomain'),
                dict.__getitem__(owner_namespaces[1],'_Chart'),
                dict.__getitem__(owner_namespaces[2],'_Arc'),PlaneNurbsCurve,
@@ -1715,35 +1738,49 @@ def _sampling_anchor_context():
                dict.__getitem__(owner_namespaces[7],'TrimmedSurfaceChart'))
     if any(type(cls) is not type for cls in classes):
         raise GeometryError('boundary sampling anchor calculator context changed')
-    # Keep the raw bindings alive and compare identity BEFORE the object.
     # A new descriptor is not invoked, and its __eq__ cannot participate.
-    namespaces = []
-    for cls in classes:
+    objects = [*owners[:5],*classes]
+    for index,cls in enumerate(classes):
         namespace = type.__getattribute__(cls,'__dict__')
-        if any(type(name) is not str for name in namespace):
+        if not _STRINGS.issuperset(map(type,namespace)):
             raise GeometryError('boundary sampling anchor calculator context changed')
-        namespaces.append((id(cls),cls,tuple((name,id(value),value)
-            for name,value in sorted(class_entries(cls),key=lambda entry: entry[0]))))
-    methods = []
-    for cls in classes:
-        for name,value in type.__getattribute__(cls,'__dict__').items():
-            if type(value) in (staticmethod,classmethod):
+        entries = dict(class_entries(cls))
+        names = tuple(sorted(entries))
+        places.append((index,names))
+        objects.extend(map(entries.__getitem__,names))
+        for name,value in namespace.items():
+            kind = type(value)
+            if kind is FunctionType:
+                pass
+            elif kind is staticmethod or kind is classmethod:
                 value = value.__func__
-                if type(value) is not FunctionType:
-                    raise GeometryError('boundary sampling anchor calculator context changed')
-            elif type(value) is not FunctionType:
+            elif kind is property:
+                accessors = value.fget,value.fset,value.fdel
+                places.append((index,name,tuple(f is None for f in accessors)))
+                functions.extend(f for f in accessors if f is not None)
                 continue
-            methods.append((cls,name,value))
-    rows = []
-    for owner,name,function in (*functions,*methods):
-        rows.append((id(owner),owner,name,pin(function)))
-    own = (_sampling_anchor_arithmetic,_sampling_anchor_eligible,_sampling_anchor_context)
-    properties = tuple((cls,name,id(value),tuple(None if f is None else
-        pin(f)
-        for f in (value.fget,value.fset,value.fdel)))
-        for cls in classes for name,value in vars(cls).items() if type(value) is property)
-    return (tuple(namespaces),tuple(rows),tuple((id(cls),cls) for cls in classes),
-            tuple(pin(f) for f in own),properties)
+            else:
+                continue
+            places.append((index,name))
+            functions.append(value)
+    functions.extend((_sampling_anchor_arithmetic,_sampling_anchor_eligible,_sampling_anchor_context))
+    if not {FunctionType}.issuperset(map(type,functions)):
+        raise GeometryError('boundary sampling anchor calculator context changed')
+    codes,defaults,keywords,namespaces = zip(*map(_FUNCTION_FIELDS,functions))
+    if (not _DEFAULTS.issuperset(map(type,defaults)) or not _KEYWORDS.issuperset(map(type,keywords))
+            or not {dict}.issuperset(map(type,namespaces))):
+        raise GeometryError('boundary sampling anchor calculator context changed')
+    for values in keywords:
+        if values is not None:
+            if not _STRINGS.issuperset(map(type,dict.keys(values))):
+                raise GeometryError('boundary sampling anchor calculator context changed')
+            names = tuple(sorted(values))
+            places.append(names)
+            objects.extend(map(values.get,names,_repeat(_ABSENT)))
+    objects.extend(_chain(functions,codes,defaults,keywords,namespaces))
+    for get,names in _anchor_lookups(codes,namespaces):
+        objects.extend(map(get,names,_repeat(_ABSENT)))
+    return tuple(places),_SameObjects(objects)
 
 
 _sampling_anchor_choice = _sampling_arithmetic_producer(_sampling_anchor_arithmetic,anchor_choice=True)

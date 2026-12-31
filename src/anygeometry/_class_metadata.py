@@ -20,6 +20,8 @@ _BASES = type.__dict__["__mro__"].__get__
 _NAME = type.__dict__["__name__"].__get__
 # Plain containers, iterated without a caller's code: a dictionary holds names with their documentation.
 _SLOTS = (tuple, list, dict, set, frozenset)
+# The only names ``python_entry`` can accept.
+_PYTHON_ENTRIES = frozenset(("__annotate_func__", "__annotations_cache__", "__slotnames__"))
 # The body of the producer ``typing`` gives a NamedTuple; without it (another Python) no producer is recognised.
 _EAGER = getattr(getattr(typing, "_make_eager_annotate", None), "__code__", None)
 _PRODUCER_CODES = tuple(code for code in _EAGER.co_consts if type(code) is types.CodeType) if _EAGER else ()
@@ -109,7 +111,7 @@ def entry_count(namespace, slot_names, known=()):
 def class_entries(cls, known=()):
     """The entries of ``cls`` as name / value pairs, without those Python added since the snapshot with names ``known``."""
     return tuple((name, value) for name, value in _NAMESPACE(cls).items()
-                 if name in known or not python_entry(cls, name, value))
+                 if name in known or name not in _PYTHON_ENTRIES or not python_entry(cls, name, value))
 
 
 def python_entry(cls, name, value):

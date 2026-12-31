@@ -43,11 +43,12 @@ _KEYWORD_DEFAULTS = tuple(_keyword_defaults(row[2]) for row in _FUNCTIONS)
 def quad_bound_operation():
     # Nested public validations get their own storage and cannot poison an
     # outer operation. At most one complete literal bound is retained.
-    state = {'entry': None, 'hits': 0, 'calculations': 0}
+    state = {'entry': None, 'hits': 0, 'calculations': 0, 'open': True}
     token = _ACTIVE.set(state)
     try:
         yield state
     finally:
+        state['open'], state['entry'] = False, None         # a copied context may still hold this state
         _ACTIVE.reset(token)
 
 
@@ -94,7 +95,7 @@ def _key(support, uv, xyz, orientation):
 
 def quadratic_quad_bound(support, uv, xyz, orientation):
     state = _ACTIVE.get()
-    if state is None or not _context(support):
+    if state is None or not state['open'] or not _context(support):
         return polynomial.quad_residual_bound(support, uv, xyz, orientation)
     p, q = support.degree_u, support.degree_v
     if (type(p) is not int or type(q) is not int or p not in (1, 2) or q not in (1, 2)

@@ -5,6 +5,7 @@ original capability path, including its exceptions and override behaviour.
 """
 from types import MethodType
 from fractions import Fraction
+from operator import is_
 import math
 
 from . import nurbs
@@ -100,9 +101,52 @@ def _canonical_literals(surface):
     return True
 
 
+_CHECKED = {}                                    # id of a control net -> its last checked surface fields
+
+
+def _checked_literals(surface):
+    """``(numerators, denominators, moderate)`` of the exact net of a surface with canonical literals, else None.
+
+    Every checked field is a number or a tuple of tuples of numbers, by exact type, so it cannot change. What the
+    walk found is kept for the very same objects, which are held here, and is found again for any other. The row
+    is the exact net in the order of its points: ``(w*x, w*y, w*z, w)``, normalized.
+    """
+    fields = (surface.degree_u, surface.degree_v, surface.controls, surface.weights, surface.knots_u, surface.knots_v,
+              surface.u_range, surface.v_range)
+    held = _CHECKED.get(id(fields[2]))
+    if held is not None and all(map(is_, held[0], fields)):
+        return held[1]
+    if not _canonical_literals(surface):
+        return None
+    exact = []
+    for i, row in enumerate(fields[2]):
+        for j, point in enumerate(row):
+            weight = Fraction(1) if fields[3] is None else Fraction(fields[3][i][j])
+            exact.extend([Fraction(x)*weight for x in point])
+            exact.append(weight)
+    result = ([x.numerator for x in exact], [x.denominator for x in exact],
+              all(abs(x) <= 1e300 for row in fields[2] for point in row for x in point))
+    if len(_CHECKED) >= 16:
+        _CHECKED.clear()
+    _CHECKED[id(fields[2])] = fields, result
+    return result
+
+
+def enclosure_is_total(surface):
+    """Whether ``source_enclosure`` of a box inside the chart is certain to return a finite enclosure of this surface.
+
+    Canonical literals and positive weights make every hull point a convex combination of the controls, and controls
+    this far below the largest double leave room for the rounding margin. The box is never empty, as
+    ``_knot_interval`` widens it inside a range of positive length. Nothing is charged or kept by the enclosure.
+    """
+    literals = _checked_literals(surface) if _context(surface) else None
+    return literals is not None and literals[2]
+
+
 def source_enclosure(surface, box):
     """Return the original Enclosure exactly, or call the original path."""
-    if not _context(surface) or not _canonical_literals(surface):
+    literals = _checked_literals(surface) if _context(surface) else None
+    if literals is None:
         return caps.capabilities(surface).enclosure(box)
     # Same order and operations as _nurbs_capabilities, including NumPy's
     # floating margin, followed by the same interval mapping as patch_bounds.
@@ -119,30 +163,22 @@ def source_enclosure(surface, box):
     # ``matches`` is ``net == surface.exact_net()`` for exact Fraction entries. It is
     # decided from the live literals without building that net: the doubles are
     # dyadic, and equal Fractions have equal parts.
-    matches = (type(net) is tuple and all(type(row) is tuple for row in net) and all(
-        type(point) is tuple and all(type(x) is Fraction for x in point) for row in net for point in row))
-    if matches and any(type(getattr(x, name, None)) is not int for name in ('_numerator', '_denominator')
-                       for row in net for point in row for x in point):
-        matches = not net != surface.exact_net()
-    elif matches:
-        weights = surface.weights
-        matches = (len(net) == len(surface.controls)
-                   and all(len(row) == len(controls) for row, controls in zip(net, surface.controls))
-                   and all(len(point) == 4 for row in net for point in row))
-        for i, controls in enumerate(surface.controls if matches else ()):
-            for j, control in enumerate(controls):
-                point = net[i][j]
-                wn, wd = (1, 1) if weights is None else weights[i][j].as_integer_ratio()
-                if point[3]._numerator != wn or point[3]._denominator != wd:
-                    matches = False
-                for x, value in zip(point, control):
-                    n, d = value.as_integer_ratio()
-                    a, b = x._numerator, x._denominator
-                    if (a != n or b != d) if weights is None else (
-                            b < 1 or b & (b-1) or (b != 1 and not a & 1) or a*d*wd != n*wn*b):
-                        matches = False
-            if not matches:
-                break
+    matches = type(net) is tuple and {tuple}.issuperset(map(type, net))
+    if matches:
+        points = [point for row in net for point in row]
+        entries = [x for point in points if type(point) is tuple for x in point]
+        matches = {tuple}.issuperset(map(type, points)) and {Fraction}.issuperset(map(type, entries))
+    if matches:
+        try:
+            numerators, denominators = [x._numerator for x in entries], [x._denominator for x in entries]
+        except AttributeError:
+            numerators = denominators = (None,)
+        if not {int}.issuperset(map(type, numerators)) or not {int}.issuperset(map(type, denominators)):
+            matches = not net != surface.exact_net()
+        else:
+            matches = ([len(row) for row in net] == [len(row) for row in surface.controls]
+                       and all(len(point) == 4 for point in points)
+                       and numerators == literals[0] and denominators == literals[1])
     if not matches:
         return caps.capabilities(surface).enclosure(box)
     points = surface.knot_patch_hull(u,v,net)

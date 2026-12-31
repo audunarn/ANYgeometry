@@ -4,6 +4,10 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Faster, same results:** the proofs behind a mesh on a NURBS face. The bound of a quad on a face of degree 1 or 2 is calculated once for its
+  four parts again (since 2026-10-28 it was calculated four times), and in whole numbers. The guards of the boundary sampling read the same bindings
+  as before at every step, but in bulk. The enclosure of a box no longer checks an unchanged control net again, and a box that is split in any
+  case no longer encloses its middle. Same nodes, elements, receipts, refusals and charged work.
 - **Fixed (error):** a flat plate against a cylinder, where the distance to the curve could not be bounded next to a fold, ended in a
   `TypeError` (`multiple values for argument 'reason'`). It is now the refusal that was meant, `unproved_evaluation`, with
   `cause: fold_distance_unproved` in its details.
