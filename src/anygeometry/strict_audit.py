@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass
 import re
 from typing import TYPE_CHECKING
@@ -2024,8 +2025,7 @@ class _StrictAuditState:
         names = {type(first.curve).__name__, type(second.curve).__name__}
         if ("PlaneNurbsCurve" in names or names == {"CurveOnSurface", "Straight"}
                 or "LineRange" in names and names <= {"LineRange", "Straight", "CurveOnSurface"}
-                or "NurbsSurfaceIntersectionCurve" in names
-                or names == {"CurveOnSurface"} and first.curve.support != second.curve.support):
+                or "NurbsSurfaceIntersectionCurve" in names):
             # section edges, and curves on NURBS supports against lines: certified under the strict
             # tolerance contract (B1-P4d, owner option a), no generic fallback
             from .section_audit import edge_edge
@@ -2045,6 +2045,14 @@ class _StrictAuditState:
             # (review A3b B-S4: matching counts let a near-duplicate vertex pass).
             if shared_ends_consistent(first, second) and certify_only_shared_ends(first.curve, second.curve):
                 return _PairClassification(True)
+            if first.curve.support != second.curve.support:
+                # edges on two surfaces, whose common vertex need not be the exact end of both
+                from .section_audit import edge_edge
+                work = self._section_work()
+                verdict = edge_edge(self.model, first.id, second.id, pair_length_tolerance, work, self.tolerance.angular)
+                self._record_section_work(work)
+                if verdict is True:
+                    return _PairClassification(True)
             # No fallback: the general bounded-curve route can miss crossings (its Newton
             # steps may leave their box; review A3b round 2), so fail closed.
             return self.unclassified(first_key, second_key, "curve_on_nurbs_pair_not_certified")
@@ -4351,12 +4359,15 @@ class _StrictAuditState:
                 self.collector.record_classification(classified=False)
 
     def run(self) -> None:
+        with self._curve_proofs():
+            self._run()
+
+    def _curve_proofs(self):
+        """One proof of each curve between two NURBS surfaces for the whole audit."""
         if any(type(edge.curve).__name__ == "NurbsSurfaceIntersectionCurve" for edge in self.model.edges.values()):
             from .nurbs_intersection_curve import intersection_curve_operation
-            with intersection_curve_operation():                # one proof of each such curve for the whole audit
-                self._run()
-        else:
-            self._run()
+            return intersection_curve_operation()
+        return nullcontext()
 
     def _run(self) -> None:
         from .solid_regions import validate_regions
@@ -4386,7 +4397,10 @@ class _StrictAuditState:
             )
         if change_set.revision_before > change_set.revision_after:
             raise GeometryError("ChangeSet revisions are not monotonic")
+        with self._curve_proofs():
+            self._run_changed(change_set)
 
+    def _run_changed(self, change_set: ChangeSet) -> None:
         self.audit_changed_structural(change_set)
         active = self.audit_changed_spatial_pairs(change_set)
         edge_ids = {identifier for kind, identifier in active if kind == "edge"}

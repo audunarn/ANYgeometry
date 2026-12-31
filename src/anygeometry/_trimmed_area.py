@@ -35,6 +35,8 @@ def outside_face(model, face, rect, tolerance, work) -> bool:
     for loop in loops:
         for item, after in zip(loop, tuple(loop[1:]) + (loop[0],)):
             curve = model.edges[item.edge].curve
+            if type(curve).__name__ == 'NurbsSurfaceIntersectionCurve':
+                return False                    # its place in the chart is not read here
             if not isinstance(curve, PlaneNurbsCurve) and not _is_segment_pcurve(curve):
                 return False
             own = curve.surface if isinstance(curve, PlaneNurbsCurve) else curve.support

@@ -3,11 +3,40 @@
 The contract is that of ``section_audit``, unchanged. A stored curve of the general route proves itself
 (``nurbs_surface_intersection._saved_curve``): in the box of each of its segments, one box in the charts of both surfaces, the
 surfaces meet in ONE graph over the segment's free coordinate, and between the segment's stations that graph is the curve.
-``SharedCurve`` reads its boxes and directions from there.
+``SharedCurve`` reads its boxes and directions from there, for the rules of ``section_audit`` for two edges and those of
+``_same_support_audit`` for pieces of one surface. Curves of the scalar route have no such boxes: refused.
+
+*Two surfaces that share a curve* (``_surfaces_meet``). Lengths are in tolerances. Let ``p`` on ``S1`` and ``q`` on ``S2`` be less
+than 1 apart. Pairs of chart cells are halved until the hulls of each are farther than 1 apart, or both of these hold.
+
+1. *A common point of the surfaces is near* (``_common_point``). Widen the cells by a margin and cut them at the edges of the charts:
+   ``K = K1 x K2``, convex. For each surface ``|DS(x) d - D d| <= e |D d|`` over its cell for one matrix ``D`` and every ``d``, so by
+   the mean value along chart segments, also across knot lines, ``h = S1 - S2`` changes from ``x`` to ``x + d`` by ``D1 d1 - D2 d2`` and
+   an error of at most ``e (|D1 d1| + |D2 d2|)``. The planes of ``D1`` and ``D2`` are not parallel. So every ``y`` is ``L1 y - L2 y`` with
+   ``Li y`` in the plane of ``Di``, and adding ``s |y| T`` to both, ``T`` along both planes, changes nothing. At each edge of a chart
+   that a cell touches, ``s`` is large enough that no such step leaves the chart. Where ``h`` is not zero, the step for ``y = -t h`` with
+   small ``t`` lowers ``|h|`` at the rate ``c = 1 - e (|L1| + |L2| + 2 s) > 0`` at least, over a way ``|Di di|`` of at most
+   ``max|Li| + s``. By Ekeland's principle on the compact ``K`` there is a point with ``h = 0`` within ``r = (max|Li| + s)/c`` of ``(p, q)``,
+   measured by ``max |Di di|``: a point where ``|h| + (c/(max|Li| + s)) |.|`` is least from ``(p, q)`` on cannot have a step that lowers
+   it. The margin is longer than ``r`` in both charts, so the way does not end at it. In space the point is within ``(1 + e) r`` of both.
+2. *It is on the shared curves* (``_Joint.holds``). ``K`` is covered by boxes in which every common point within both charts is on a
+   shared curve. They are the segments' boxes between their stations and somewhat past them (``Proof._over``), and own boxes around
+   stations where these leave gaps (``Proof._station_boxes``).
+
+So ``p`` and ``q`` are within ``(1 + e) r <= JOINT_BALL`` of a shared curve. The whole of each curve must be shared edges of the two faces,
+so that is the contract for two faces. No trim is asked: surfaces that meet anywhere else in the rectangles are refused, also when
+that is outside the faces.
+
+*An edge on the one surface and a face on the other.* A point of the edge closer than 1 to the face is within the largest ``(1 + e) r``
+of a shared curve, an edge of the face. The edge is farther than that from it (``_same_support_audit._apart``) but in departures from
+shared vertices: the edge and the curve leave along a separating direction, strictly monotone, within ``JOINT_BALL``.
+
+Everything is refused that is not certified. Work is charged as in ``_same_support_audit``.
 """
 from __future__ import annotations
 
 from fractions import Fraction
+import itertools
 import math
 
 import numpy as np
@@ -18,14 +47,20 @@ from .plane_nurbs import CURRENT_WORK, PlaneNurbsNotCertified
 from .section_audit import _Curve, JOINT_BALL
 
 _STEPS = 6                              # contractions of one part of a curve, at most
+_ROOM = Fraction(1, 1 << 7)             # the certified boxes should hold so much of the charts around a station
+_END_SIZES = 3, 5, 7, 9, 11, 13         # sizes, 2**-n of a polynomial piece, that are tried there
+_SHORT, _FINE = 3., 1 / 32              # a distance from the curve, and an error of the flat cells, that need no improvement
 _NESTED = 29, 18, 9, 3                  # parts of a segment at its stations, 2**-n of it, from which shorter ones are found
 
 
-def _charge():
-    """One box of the pair at hand, also for what the audit remembers: the cost depends on the pair alone."""
+def _charge(boxes=500):
+    """A proof in a box of the curve, also for what the audit remembers: the cost depends on the pair alone. It takes the time of
+    some hundred of the boxes that are counted elsewhere."""
     work = CURRENT_WORK.get()
-    if work is not None and not work.take():
-        raise PlaneNurbsNotCertified('the work of this pair is used up')
+    if work is not None:
+        work.boxes += boxes - 1
+        if not work.take():
+            raise PlaneNurbsNotCertified('the work of this pair is used up')
 
 
 def is_shared(curve) -> bool:
@@ -172,18 +207,94 @@ class Proof:
     def valid(self):
         """For each segment a box in fractions of the two charts (``None``: open) where every common point of the surfaces is on the curve."""
         if 'valid' not in self._tubes:
-            boxes = []
-            for i in range(self.count):
-                free, box = self.free[i], list(self.regions[i])
-                box[free] = tuple(sorted((self._over(i, i), self._over(i, i + 1))))
-                made = []
-                for (low, high), (a, b), (start, end) in zip(box, self.graphs.knots[i], self.ranges):
-                    low, high = a + low * (b - a), a + high * (b - a)
-                    made.append((None if low <= start else _fraction(low, (start, end)),
-                                 None if high >= end else _fraction(high, (start, end))))
-                boxes.append(tuple(made))
-            self._tubes['valid'] = boxes
-        return self._tubes['valid']
+            from .section_audit import Work, _charging
+            own = Work(1 << 62)
+            with _charging(own):                                        # all of it, whatever is left for the pair at hand
+                self._tubes['valid'] = self._valid(), own
+        boxes, own = self._tubes['valid']
+        _charge(own.boxes // 5)                                         # these proofs are quicker: few steps in boxes that are there
+        return boxes
+
+    def _valid(self):
+        boxes = []
+        for i in range(self.count):
+            free, box = self.free[i], list(self.regions[i])
+            box[free] = tuple(sorted((self._over(i, i), self._over(i, i + 1))))
+            made = []
+            for (low, high), (a, b), (start, end) in zip(box, self.graphs.knots[i], self.ranges):
+                low, high = a + low * (b - a), a + high * (b - a)
+                made.append((None if low <= start else _fraction(low, (start, end)),
+                             None if high >= end else _fraction(high, (start, end))))
+            boxes.append(tuple(made))
+        for j in range(self.count + 1):
+            around = tuple((max(Fraction(0), low - _ROOM), min(Fraction(1), high + _ROOM))
+                           for low, high in self._in_charts(self.stations[j]))
+            if not covered(around, boxes):
+                boxes += self._station_boxes(j)
+        return boxes
+
+    def _in_charts(self, box):
+        return tuple((_fraction(low, bounds), _fraction(high, bounds)) for (low, high), bounds in zip(box, self.ranges))
+
+    def _station_boxes(self, j):
+        """Boxes at a station, for each of the surfaces' polynomial pieces that touch it, with the claim of ``valid``.
+
+        In a box around the station the two pieces meet in one graph. A way along it from there is the curve, where the curve has a
+        segment in that piece: it goes on to an end of the curve, which is not in the box. Every other way leaves a chart, or the piece:
+        a coordinate that is at an edge of the piece there is strictly monotone."""
+        from .nurbs_surface_intersection._certificate import _Pair, certify_prepared
+        from .nurbs_surface_intersection._intervals import Interval
+        from .nurbs_surface_intersection._section_points import cofactors
+        graphs, station = self.graphs, self.stations[j]
+        ends = [self._in_charts(self.stations[end]) for end in (0, self.count) if end != j]
+        lines = (*graphs.first.spans, *graphs.second.spans)
+        beside = {way: (i, tuple(line.index(knots) for line, knots in zip(lines, graphs.knots[i])))
+                  for way, i in ((1, j), (-1, j - 1)) if 0 <= i < self.count}
+        choices = [[k for k, (a, b) in enumerate(line) if a <= low and high <= b] for line, (low, high) in zip(lines, station)]
+        made = []
+        for spans in itertools.product(*choices):
+            knots = [line[k] for line, k in zip(lines, spans)]
+            pair = _Pair.from_pieces(graphs.first.piece(*spans[:2]), graphs.second.piece(*spans[2:]))
+            place = [((low - a) / (b - a), (high - a) / (b - a)) for (low, high), (a, b) in zip(station, knots)]
+            # the graph is the least steep over the coordinate that changes the fastest there
+            speeds = cofactors(pair, tuple(place))
+            free = max(range(4), key=lambda k: abs(float(speeds[k].lo + speeds[k].hi)))
+            if not speeds[free].excludes_zero():
+                continue
+            ways = [1, -1]                                              # of the free coordinate, that are not the curve
+            for way, (i, own) in beside.items():
+                old = speeds[self.free[i]]
+                if spans == own and old.excludes_zero():
+                    ways.remove(way * self.forward[i] * (1 if (old.lo > 0) == (speeds[free].lo > 0) else -1))
+            for power in _END_SIZES:
+                size = Fraction(1, 1 << power)
+                box = [(low - size / 2, high + size / 2) if k == free else (low - size, high + size) for k, (low, high) in enumerate(place)]
+                if any((low < 0 and a > bounds[0] and at[0] > 0) or (high > 1 and b < bounds[1] and at[1] < 1)
+                       for (low, high), at, (a, b), bounds in zip(box, place, knots, self.ranges)):
+                    continue                                            # the box passes a knot line that is not at the station
+                there = self._in_charts([(a + low * (b - a), a + high * (b - a)) for (low, high), (a, b) in zip(box, knots)])
+                if any(all(low <= y and x <= high for (low, high), (x, y) in zip(there, end)) for end in ends):
+                    continue
+                _charge()
+                view = pair.anchored(tuple(box))
+                if not certify_prepared(view, knots, free, [Interval(*box[k]) for k in range(4) if k != free],
+                                        Interval(*box[free])).certified:
+                    continue
+                rates = cofactors(view, tuple(box))
+                if not rates[free].excludes_zero():
+                    continue
+
+                def leaves(way):
+                    # along the graph with the free coordinate rising (1) or falling (-1)
+                    return any(rates[k].excludes_zero() and at[0] == at[1] and at[0] == (
+                        1 if ((rates[k].lo > 0) == (rates[free].lo > 0)) == (way > 0) else 0) for k, at in enumerate(place))
+                if any(at[0] <= 0 <= at[1] or at[0] <= 1 <= at[1] for k, at in enumerate(place) if not rates[k].excludes_zero()):
+                    continue                                            # the curve might come back to an edge of the piece
+                if all(map(leaves, ways)):
+                    made.append(tuple((max(low, x) if max(low, x) > 0 else None, min(high, y) if min(high, y) < 1 else None)
+                                      for (low, high), (x, y) in zip(there, self._in_charts(knots))))
+                    break
+        return made
 
     def charts(self, i, box):
         """The box in fractions of the two charts, clipped to them, as doubles: the curve does not leave them."""
@@ -209,8 +320,6 @@ class Proof:
                 scale = Fraction(b - a) / (Fraction(high) - Fraction(low)) / (knots[free][1] - knots[free][0])
                 values = [scale * x / y * z for x in (rate.lo, rate.hi) for y in (rates[free].lo, rates[free].hi) for z in along]
                 made.append((min(values), max(values)))
-            if free < 0 or not made:
-                raise GeometryError('the direction of the curve is not certified')
             self._tubes[key] = tuple(made)
         return self._tubes[key]
 
@@ -451,13 +560,21 @@ def shared_curve(model, edge_id, memory) -> SharedCurve | None:
 # ------------------------------------------------------------------ two surfaces that share a curve
 
 
-def _parts_at(box, lines):
-    """The box of the four chart coordinates cut at the knot lines through its inside, as fractions."""
-    parts = [[]]
-    for (low, high), own in zip(box, lines):
-        cuts = [Fraction(low), *(line for line in own if low < line < high), Fraction(high)]
-        parts = [part + [cut] for part in parts for cut in zip(cuts, cuts[1:] or cuts)]
-    return parts
+def covered(box, boxes, depth=6) -> bool:
+    """Whether closed boxes (``None``: open) together cover a box, by cutting off what one of them holds up to one coordinate."""
+    near = [own for own in boxes if all((low is None or low <= b) and (high is None or a <= high) for (a, b), (low, high) in zip(box, own))]
+    for own in near:
+        beyond = [(k, side) for k, ((a, b), (low, high)) in enumerate(zip(box, own))
+                  for side in ((0,) if low is not None and a < low else ()) + ((1,) if high is not None and b > high else ())]
+        if not beyond:
+            return True
+        if depth and len(beyond) == 1:
+            (k, side), = beyond
+            a, b = box[k]
+            rest = (own[k][1], b) if side else (a, own[k][0])
+            if rest != (a, b) and covered((*box[:k], rest, *box[k + 1:]), near, depth - 1):
+                return True
+    return False
 
 
 class _Joint:
@@ -470,25 +587,15 @@ class _Joint:
             same = proof is proofs[0] or proof.surfaces[0] == self.surfaces[0]
             for box in proof.valid():
                 self.boxes.append(box if same else box[2:] + box[:2])
-        self.lines = [[_fraction(line, bounds) for line in sorted(set(knots)) if bounds[0] < line < bounds[1]]
-                      for surface in self.surfaces
-                      for knots, bounds in ((surface.knots_u, surface.u_range), (surface.knots_v, surface.v_range))]
-
-    def _inside(self, box):
-        return any(all((low is None or low <= a) and (high is None or b <= high) for (a, b), (low, high) in zip(box, own))
-                   for own in self.boxes)
 
     def holds(self, box) -> bool:
         """Whether every common point of the surfaces in the box, within both charts, is certainly on the shared curves."""
-        if self._inside(box):
-            return True
-        parts = _parts_at(box, self.lines)
-        return len(parts) > 1 and all(map(self._inside, parts))
+        return covered(box, self.boxes)
 
 
 def _common_point(one, two, touched, margin):
-    """How far from two points closer than one tolerance a true common point of the surfaces is, at most, in tolerances; ``None``:
-    not certified. The rule is in the module's text.
+    """How far from two points closer than one tolerance a true common point of the surfaces is, at most, in tolerances, and whether
+    the surfaces are nearly flat on the cells; ``None``: not certified. The rule is in the module's text.
 
     ``one``, ``two``: the columns of ``_Cells.columns`` on the two cells; ``touched``: ``(coordinate, 1 or -1)`` for the ends of
     the cells at an edge of a chart, with the direction inwards; ``margin``: tolerances for each unit of the cells' margin."""
@@ -537,7 +644,7 @@ def _common_point(one, two, touched, margin):
     way = (max(steps) + shift) / gain * (1 + 1e-9)
     if any(float(np.linalg.norm(row)) * way * (1 + 1e-9) >= margin for inverse in inverses for row in inverse):
         return None                                                     # the way might leave the margin of a cell
-    return (1 + error) * way
+    return (1 + error) * way, error <= _FINE
 
 
 def _surfaces_meet(joint, regions, tolerance, cells, work):
@@ -548,7 +655,7 @@ def _surfaces_meet(joint, regions, tolerance, cells, work):
     if not all(sizes):
         return None
     slack = 1e-15 * (float(np.linalg.norm(centre)) + sum(sizes))
-    margin = 2. ** max(-20, math.ceil(math.log2(256 * tolerance / min(sizes))))
+    margin = 2. ** max(-20, math.ceil(math.log2(32 * tolerance / min(sizes))))
     if margin > 2. ** -6:
         return None
     known, worst = ({}, {}), 0.
@@ -574,8 +681,8 @@ def _surfaces_meet(joint, regions, tolerance, cells, work):
             parts = columns(0, wide[0]), columns(1, wide[1])
             if None not in parts:
                 touched = [(k, side) for k, box in enumerate(whole) for side, end in ((1, 0.), (-1, 1.)) if end in box]
-                distance = _common_point(*parts, touched, margin / tolerance)
-                if distance is not None and distance <= JOINT_BALL:
+                distance, fine = _common_point(*parts, touched, margin / tolerance) or (math.inf, True)
+                if distance <= JOINT_BALL and (fine or distance <= _SHORT):     # smaller cells may give a better bound
                     worst = max(worst, distance)
                     continue
         lengths = [size for own, box in zip(cells, (first, second)) for size in own.lengths(box)]
@@ -646,6 +753,8 @@ def faces_clean(model, first, second, tolerance, work) -> bool:
     from .section_audit import _face_chart_box
     if not known_faces(model, first, second):
         return False
+    if work.memory is None:
+        work.memory = {}
     edges = [{item.edge for loop in (face.loop,) + tuple(face.holes) for item in loop} for face in (first, second)]
     curves = _joint_curves(model, second, first.surface, work)
     if not curves or not all(edge in edges[0] for edge, _curve in curves):
@@ -662,6 +771,8 @@ def edge_face_clean(model, edge_id, face, tolerance, work) -> bool:
     from . import _same_support_audit as pieces
     if not known_faces(model, face):
         return False
+    if work.memory is None:
+        work.memory = {}
     curve = curve_of(model, edge_id, work.memory)
     if curve is None:
         return False
