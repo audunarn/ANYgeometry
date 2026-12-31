@@ -531,18 +531,84 @@ def test_a_plate_along_a_pipe_has_two_joints_and_no_more(inside):
     assert len(result.joint_edges) == 2 and len(model.faces) == 14
 
 
-def test_two_rims_beside_the_joint_are_left_alone():
-    """The plates meet along a line, but between two points both rims bow 2e-7 away from it. They are 2e-10 apart there and
-    not on the joint."""
+def plates_with_bowed_rims(angle, rim):
+    """Two plates that meet along a line, except between two points of it, where each has a rim of its own."""
     model, faces = GeometryModel(), []
+    for turned in (0., angle):
+        up = np.array((0., math.cos(turned), math.sin(turned)))
+        p = model.add_points([tuple(np.array((x, 0., 0.)) + y * up) for x, y in ((-3, -1), (-.01, 0), (.01, 0), (3, -1), (3, 2), (-3, 2))])
+        faces.append(model.add_face_from_loop([
+            OrientedEdge(rim(model, p[1], p[2], up) if i == 1 else model.add_line(p[i], p[(i + 1) % 6]), True) for i in range(6)],
+            surface=Plane((0., 0., 0.), (1., 0., 0.), tuple(up))))
+    return model, faces
+
+
+def test_two_rims_beside_the_joint_are_left_alone():
+    """Both rims bow 2e-7 away from the line of the joint. They are 2e-10 apart there, and not on the joint."""
     radius = (.01 ** 2 + 2e-7 ** 2) / (2 * 2e-7)
     half = math.asin(.01 / radius)
-    for angle in (0., 1e-3):
-        up = np.array((0., math.cos(angle), math.sin(angle)))
-        p = model.add_points([tuple(np.array((x, 0., 0.)) + y * up) for x, y in ((-3, -1), (-.01, 0), (.01, 0), (3, -1), (3, 2), (-3, 2))])
-        rim = model.add_curve(p[1], p[2], EllipticArc(tuple((2e-7 - radius) * up), tuple(radius * up), (radius, 0., 0.), -half, 2 * half))
-        faces.append(model.add_face_from_loop([
-            OrientedEdge(rim if i == 1 else model.add_line(p[i], p[(i + 1) % 6]), True) for i in range(6)],
-            surface=Plane((0., 0., 0.), (1., 0., 0.), tuple(up))))
+    model, faces = plates_with_bowed_rims(1e-3, lambda model, a, b, up: model.add_curve(
+        a, b, EllipticArc(tuple((2e-7 - radius) * up), tuple(radius * up), (radius, 0., 0.), -half, 2 * half)))
     result = connect(model, faces)
     assert len(result.joint_edges) == 2 and len(model.faces) == 6
+
+
+def test_a_rim_that_leaves_the_joint_between_two_stations_is_left_alone():
+    """Each rim is 1.006e-9 from the line at its farthest point; at nine even stations it is .995e-9."""
+    model, faces = plates_with_bowed_rims(.55, lambda model, a, b, up: model.add_spline(a, model.add_points(
+        [tuple(np.array((x, 0., 0.)) + y * up) for x, y in ((-.01 / 3, 2.2635e-9), (.01 / 3, 0.))]), b))
+    result = connect(model, faces)
+    assert len(result.joint_edges) == 2 and len(model.faces) == 6
+
+
+def gap_in_a_joint(joint, rims):
+    """Only the edges: two pieces of a joint of the faces 1 and 2, and between them a chain of edges for each of the two."""
+    from anygeometry.batch_intersections import _refuse_loose_joints
+    model, users = GeometryModel(), {}
+    vertices = {}
+
+    def edge(curve, owners):
+        corners = [vertices.setdefault(tuple(np.round(curve.evaluate(t), 8)), None) or vertices.setdefault(
+            tuple(np.round(curve.evaluate(t), 8)), None) or model.add_point(*curve.evaluate(t)) for t in (0., 1.)]
+        for t, corner in zip((0., 1.), corners):
+            vertices[tuple(np.round(curve.evaluate(t), 8))] = corner
+        made = model.add_line(*corners) if type(curve) is LinePath else model.add_curve(*corners, curve)
+        users[made] = set(owners)
+        return made
+
+    joints = [(edge(curve, (1, 2)), (1, 2)) for curve in joint]
+    for owner, chain in enumerate(rims, 1):
+        for curve in chain:
+            edge(curve, (owner,))
+    checks = []
+    try:
+        _refuse_loose_joints(model, joints, users.__getitem__, {1: TOLERANCE, 2: TOLERANCE}, lambda: checks.append(1))
+    except GeometryError:
+        return True, len(checks)
+    return False, len(checks)
+
+
+@pytest.mark.parametrize("pieces", [1, 2, 3, 7])
+@pytest.mark.parametrize("apart, loose", [(5e-10, True), (3e-9, False)])
+def test_a_gap_in_a_curved_joint_is_found_however_it_is_divided(pieces, apart, loose):
+    circle = EllipticArc((0., 0., 0.), (1., 0., 0.), (0., 1., 0.), -.6, 1.2)
+    bowed = EllipticArc((-apart * math.cos(.4) / (1 - math.cos(.4)), 0., 0.), (1. + apart / (1 - math.cos(.4)), 0., 0.), (0., 1., 0.), -.4, .8)
+    cut = [k / pieces for k in range(pieces + 1)]
+    rims = [[curve.subcurve(a, b) for a, b in zip(cut, cut[1:])] for curve in (circle.subcurve(1 / 6, 5 / 6), bowed)]
+    assert gap_in_a_joint([circle.subcurve(0., 1 / 6), circle.subcurve(5 / 6, 1.)], rims)[0] == loose
+
+
+def test_a_long_chain_costs_in_proportion_and_can_be_cancelled(monkeypatch):
+    import anygeometry.material_arrangement as arrangement
+    calls, original = [], arrangement._closest
+    monkeypatch.setattr(arrangement, "_closest", lambda *a: calls.append(1) or original(*a))
+    counts = []
+    for pieces in (32, 64):
+        calls.clear()
+        x = np.linspace(0., 1e-3, pieces + 1)
+        chains = [[LinePath((x[k], side * 2e-10 * (0 < k), 0.), (x[k + 1], side * 2e-10 * (k + 1 < pieces), 0.)) for k in range(pieces)]
+                  for side in (-1, 1)]
+        found, checks = gap_in_a_joint([LinePath((-1., 0., 0.), (0., 0., 0.)), LinePath((1e-3, 0., 0.), (1., 0., 0.))], chains)
+        assert found and checks > len(calls) / 8
+        counts.append(len(calls))
+    assert counts[1] < 2.5 * counts[0]

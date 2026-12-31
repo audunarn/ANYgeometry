@@ -955,10 +955,10 @@ def _refuse_loose_joints(model, joints, planned_faces, tolerances, check):
                     ends.setdefault(pair, {}).setdefault(corner, []).append(ref)
 
     def side(start, own, other, corners, joint):
-        """The edges of one face alone that run on from the joint, and the vertices they reach."""
-        found, reached, todo = {}, set(), [start]
+        """The edges of one face alone that run on from the joint or from each other, and the vertices they reach."""
+        found, reached, todo = {}, set(), [(start, None)]
         while todo:
-            vertex = todo.pop()
+            vertex, last = todo.pop()
             for edge_id in model.topological_edges_using_vertex(vertex):
                 check()
                 faces = planned_faces(edge_id)
@@ -966,28 +966,50 @@ def _refuse_loose_joints(model, joints, planned_faces, tolerances, check):
                     continue
                 edge = model.edges[edge_id]
                 far = edge.end if edge.start == vertex else edge.start
-                if any(_runs_on(item, place(start), place(far)-place(vertex)) for item in joint):
+                if any(_runs_on(item, place(at), place(far)-place(vertex)) for item, at in (
+                        *((item, start) for item in joint), *(((last, vertex),) if last is not None else ()))):
                     found[edge_id] = (vertex, far)
                     if far not in reached:
                         reached.add(far)
                         if far not in corners:
-                            todo.append(far)
+                            todo.append((far, curve(edge_id)))
         return found, reached
 
+    def spread(item, along):
+        """A curve with the part of the gap that it covers, seen in the direction of the gap."""
+        heights = item.evaluate(np.linspace(0., 1., 5)) @ along
+        return item, heights.min()-np.ptp(heights)/8, heights.max()+np.ptp(heights)/8
+
     def near(edge_id, others, tolerance):
-        points = curve(edge_id).evaluate(np.linspace(0., 1., 9))
-        return all(min(np.linalg.norm(other.evaluate(_closest(other, point)[0])-point) for other in others) <= tolerance
-                   for point in points)
+        """Whether an edge stays within the tolerance of the other curves: the largest distance is searched for."""
+        item, along, others = curve(edge_id), others[0], others[1]
+
+        def distance(t):
+            check()
+            point = item.evaluate(float(t))
+            height = float(point @ along)
+            return min((float(np.linalg.norm(other.evaluate(_closest(other, point)[0])-point))
+                        for other, low, high in others if low-tolerance <= height <= high+tolerance), default=math.inf)
+
+        low, high = 0., 1.
+        for _ in range(4):
+            stations = np.linspace(low, high, 9)
+            distances = [distance(t) for t in stations]
+            worst = int(np.argmax(distances))
+            if distances[worst] > tolerance:
+                return False
+            low, high = stations[max(0, worst-1)], stations[min(8, worst+1)]
+        return True
 
     def connects(edges, start, goal):
-        seen, todo = {start}, [start]
+        beside, seen, todo = {}, {start}, [start]
+        for one, two in edges.values():
+            beside.setdefault(one, set()).add(two)
+            beside.setdefault(two, set()).add(one)
         while todo:
-            vertex = todo.pop()
-            for one, two in edges.values():
-                if vertex in (one, two):
-                    for far in {one, two}-seen:
-                        seen.add(far)
-                        todo.append(far)
+            new = beside.get(todo.pop(), set())-seen
+            seen |= new
+            todo.extend(new)
         return goal in seen
 
     for (a, b), corners in ends.items():
@@ -1003,18 +1025,20 @@ def _refuse_loose_joints(model, joints, planned_faces, tolerances, check):
                 beyond = [curve(edge_id) for edge_id in corners[goal]]
                 if not any(_runs_on(item, place(goal), place(start)-place(goal)) for item in beyond):
                     continue
+                along = place(goal)-place(start)
+                along = along/np.linalg.norm(along)
+                sides = [first, second]
                 known = [item for item in (*joint, *beyond) if type(item) in (LinePath, EllipticArc)]
                 if len(known) == len(joint)+len(beyond):    # the curve of the joint goes on through the gap
-                    known = [LinePath(tuple(place(start)), tuple(place(goal))) if type(item) is LinePath else
-                             replace(item, sweep_angle=math.tau) for item in known]
-                    sides = [{edge_id: at for edge_id, at in edges.items() if near(edge_id, known, tolerance)}
-                             for edges in (first, second)]
-                else:
-                    sides = [first, second]
-                one = {edge_id: at for edge_id, at in sides[0].items() if sides[1] and
-                       near(edge_id, [curve(other) for other in sides[1]], tolerance)}
-                two = {edge_id: at for edge_id, at in sides[1].items() if one and
-                       near(edge_id, [curve(other) for other in one], tolerance)}
+                    known = [(LinePath(tuple(place(start)), tuple(place(goal))) if type(item) is LinePath else
+                              replace(item, sweep_angle=math.tau), -math.inf, math.inf) for item in known]
+                    sides = [{edge_id: at for edge_id, at in edges.items() if near(edge_id, (along, known), tolerance)}
+                             for edges in sides]
+                one, two = sides
+                one = {edge_id: at for edge_id, at in one.items()
+                       if near(edge_id, (along, [spread(curve(other), along) for other in two]), tolerance)} if two else {}
+                two = {edge_id: at for edge_id, at in two.items()
+                       if near(edge_id, (along, [spread(curve(other), along) for other in one]), tolerance)} if one else {}
                 if (connects(one, start, goal) and connects(two, start, goal)
                         and not {face for edge_id in one for face in model.faces_using_edge(edge_id)}
                         & {face for edge_id in two for face in model.faces_using_edge(edge_id)}):
