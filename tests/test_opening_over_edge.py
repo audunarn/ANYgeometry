@@ -968,6 +968,132 @@ def test_the_mark_of_a_cut_that_is_no_feature_stays_beside_a_plate_with_a_featur
         assert sum(LOOSE in tags for tags in model.tags.values()) == 2
 
 
+def rectangle_points(a, b):
+    return ((a, -1), (b, -1), (b, 1), (a, 1))
+
+
+def named_boxes(boxes, tail=False):
+    """A sketch with a named rectangle for each (name, x, x, y), all from y=-1, and an open line for another use."""
+    from anygeometry import SketchEntity, SketchWire
+    points, lines, wires = {}, [], []
+    for name, a, b, top in boxes:
+        ids = [name+str(i) for i in range(4)]
+        points.update(zip(ids, ((a, -1), (b, -1), (b, top), (a, top))))
+        sides = [SketchEntity(p+q, "line", (p, q)) for p, q in zip(ids, ids[1:]+ids[:1])]
+        lines += sides
+        wires.append(SketchWire(name, tuple(side.id for side in sides), True))
+    if tail:
+        points["tip"] = (boxes[-1][1], -2)
+        lines.append(SketchEntity("tail", "line", (boxes[-1][0]+"0", "tip")))
+        wires.append(SketchWire("tail", ("tail",), False))
+    return SketchDefinition(points, version=2, entities=tuple(lines), wires=tuple(wires))
+
+
+FLAT = {"plane": {"origin": [0, 0, 0], "normal": [0, 0, 1], "x_axis": [1, 0, 0]}}
+
+
+def named_inputs(sketch, drawing, names):
+    groups = sketch_wire_edge_keys(drawing, names)
+    return {"wire_ids": list(names), "wire_sizes": list(map(len, groups))}, tuple(
+        FeatureOutputRef(sketch.feature_id, key, "edge") for group in groups for key in group)
+
+
+def named_cut(model, target, drawing, names=()):
+    sketch = model.features.append("geometry.sketch.plane", parameters=drawing.to_parameters() | FLAT)
+    parameters, profile = named_inputs(sketch, drawing, names)
+    cut = model.features.append("geometry.sketch.cut", parameters=parameters, inputs={
+        "target": (FeatureOutputRef(target.feature_id, "face", "face"),), "profile": profile})
+    report = model.regenerate_features()
+    assert report.success, report.diagnostic
+    return sketch, cut
+
+
+def spans(model):
+    """Where the marked edge parts are, along x."""
+    return sorted(tuple(sorted(round(float(p[0]), 9) for p in model.sample_edge(ref.id, [0., 1.])))
+                  for ref, tags in model.tags.items() if LOOSE in tags)
+
+
+@pytest.mark.parametrize("tail", [False, True])
+def test_the_mark_goes_along_when_the_sketch_has_a_line_for_another_use(tail):
+    model, *_rest, inside = authored(moved(INSIDE, 3))
+    sketch, _cut = named_cut(model, inside, named_boxes([("A", 2, 4, 1)], tail), ("A",))
+    assert spans(model) == [(2, 4)]
+    model.features.update(sketch.feature_id, parameters=named_boxes([("A", 6, 8, 1)], tail).to_parameters() | FLAT)
+    assert model.regenerate_features().success
+    assert spans(reload(model)) == [(6, 8)]
+
+
+def test_an_outline_that_reaches_over_another_plate_does_not_take_the_mark_there():
+    model, *_rest, inside = authored(INSIDE)
+    other = model.add_plate(model.add_points([(20, 0, 0), (30, 0, 0), (30, 10, 0), (20, 10, 0)]))
+    apply_sketch_cut(model, other, [draw(model, rectangle(24, -1, 26, 1))])
+    sketch, _cut = named_cut(model, inside, named_boxes([("A", 6, 27, 1)]), ("A",))
+    assert spans(model) == [(6, 10), (10, 10), (24, 26)]
+    model.features.update(sketch.feature_id, parameters=named_boxes([("A", 2, 4, 1)]).to_parameters() | FLAT)
+    assert model.regenerate_features().success
+    assert spans(reload(model)) == [(2, 4), (24, 26)]
+
+
+@pytest.mark.parametrize("names", [(), ("A", "B")])
+def test_the_openings_of_a_cut_can_come_in_another_order(names):
+    model, *_rest, inside = authored(moved(INSIDE, 3))
+    fixed = ("B", 7, 7.25, 11)
+    sketch, cut = named_cut(model, inside, named_boxes([("A", 2, 2.25, 11), fixed]), names)
+    record = model.features.get(cut.feature_id)
+    keys = sorted(record.outputs, key=lambda key: min(
+        float(model.vertex_position(model.edges[use.edge].start)[0]) for use in model.faces[record.outputs[key].id].loop))
+    assert len(keys) == 3
+    for key in keys:
+        model.set_face_metadata(record.outputs[key].id, {"plate_code": key})
+    drawing = named_boxes([fixed, ("A", 2.5, 2.75, 11)])
+    parameters, profile = named_inputs(sketch, drawing, names[::-1])
+    model.features.update(sketch.feature_id, parameters=drawing.to_parameters() | FLAT)
+    model.features.update(cut.feature_id, parameters=dict(record.parameters) | parameters, inputs=dict(record.inputs) | {"profile": profile})
+    report = model.regenerate_features()
+    assert report.success, report.diagnostic
+    assert [dict(model.faces[now(model, cut, key)[0]].metadata) for key in keys] == [{"plate_code": key} for key in keys]
+
+
+def test_two_cuts_that_mark_the_same_edge_part_take_only_their_own_mark_away():
+    """The deck and the web on one edge, both with a notch from x=2 to 4."""
+    model, _shared, deck, web, sketch, cut = authored(rectangle_points(2, 4))
+    d = SketchDefinition(dict(zip("0123", ((2, 1), (4, 1), (4, -1), (2, -1)))), tuple("0123"))
+    plane = {"plane": {"origin": [0, 0, 0], "normal": [0, 1, 0], "x_axis": [1, 0, 0]}}
+    below = model.features.append("geometry.sketch.plane", parameters=d.to_parameters() | plane)
+    model.features.append("geometry.sketch.cut", parameters={"wire_sizes": [4]}, inputs={
+        "target": (FeatureOutputRef(web.feature_id, "face", "face"),),
+        "profile": tuple(FeatureOutputRef(below.feature_id, key, "edge") for key in sketch_wire_edge_keys(d)[0])})
+    assert model.regenerate_features().success
+    assert spans(model) == [(2, 4)]
+    for shape, marks in ((rectangle_points(6, 8), [(2, 4), (6, 8)]), (rectangle_points(2, 4), [(2, 4)]), (INSIDE, [(2, 4)]),
+                         (rectangle_points(3, 5), [(2, 3), (3, 4), (4, 5)])):
+        assert redraw(model, sketch, shape).success
+        assert spans(model) == spans(reload(model)) == marks
+
+
+def test_the_mark_of_a_cut_whose_history_is_gone_is_not_the_mark_of_a_new_cut():
+    """A model saved without its history keeps the marks; the cuts of a new history get the numbers of the old ones again."""
+    old, *_rest, gone = authored(rectangle_points(2, 4))
+    model = from_dict(to_dict(old, include_features=False))
+    model.features.capture_baseline(model)
+    features = [model.features.append("geometry.point", parameters={"position": p})
+                for p in ((20, 0, 0), (30, 0, 0), (30, 10, 0), (20, 10, 0), *((40+i, 0, 0) for i in range(gone.feature_id-11)))]
+    ends = [FeatureOutputRef(point.feature_id, "point", "vertex") for point in features[:4]]
+    lines = [model.features.append("geometry.line", inputs={"start": (a,), "end": (b,)}) for a, b in zip(ends, ends[1:]+ends[:1])]
+    plate = model.features.append("geometry.face", inputs={
+        "edges": tuple(FeatureOutputRef(line.feature_id, "edge", "edge") for line in lines)})
+    sketch, cut = named_cut(model, plate, named_boxes([("A", 22, 24, 1)]), ("A",))
+    assert cut.feature_id == gone.feature_id
+    for a in (26, 23, 22):
+        model = reload(model)
+        model.features.update(sketch.feature_id, parameters=named_boxes([("A", a, a+2, 1)]).to_parameters() | FLAT)
+        cut = model.features.get(cut.feature_id)
+        model.features.update(cut.feature_id, parameters={key: cut.parameters[key] for key in ("wire_ids", "wire_sizes")})
+        assert model.regenerate_features().success
+        assert spans(model) == [(2, 4), (a, a+2)]
+
+
 def test_the_area_that_two_pieces_have_in_common():
     from anygeometry._cut_lineage import _area, _common_area, _domain
     from anygeometry.surfaces import Plane

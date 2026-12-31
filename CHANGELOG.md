@@ -7,7 +7,7 @@ All notable user-visible changes to ANYgeometry are documented here.
 - **Changed result (was refused):** `apply_sketch_cut`, and the feature `geometry.sketch.cut`, now take a drawn opening that crosses an edge of a flat plate, or
   of a hole in it, and cut only the part on the plate. The outline has lines and circular arcs. One piece keeps the number of the face; an opening right across gives several
   faces that replace it (outputs `face/0`, `face/1`, ...), with its properties, tags and groups, each loose part of a sheet in a sheet of its own. Edges are split for the plates
-  and members on them; each part in the opening has the tag `cut_opening_edge`. Refused by name: other curves over an edge, an opening
+  and members on them; each part in the opening has the tag `cut_opening_edge`, and one with the number of the cut. Refused by name: other curves over an edge, an opening
   that cuts nothing, covers the whole plate or touches an edge only in a point. An edited sketch can move the opening between inside, over an edge and right across.
   A piece keeps its number as long as it holds the plate of the piece before (or, where nothing is in common, lies beside the same lines of
   the opening); a piece that an edit divides leads to all its parts, and pieces that hold much of several old ones join them. Refused by name: an edit that joins pieces on unlike sheets or

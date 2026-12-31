@@ -267,11 +267,12 @@ def lines_beside(curves, lines, tolerance):
     return found
 
 
-def cut_over_edge(model, face_id, outlines, plane, _require_clear_loops):
+def cut_over_edge(model, face_id, outlines, plane, _require_clear_loops, mark=None):
     """Cut closed outlines that meet an edge of the plate, in the caller's transaction.
 
     The pieces that are left, for each the lines of the outlines beside it (``lines_beside``, by edge), and the plate's own
-    outline beside them (``PlateSides``, by the number of the piece).
+    outline beside them (``PlateSides``, by the number of the piece).  ``mark``: the tag of this cut for the parts of the plate's
+    edges in its openings, beside the common one.
     """
     from ._cut_lineage import PlateSides, outline_part
     from .attachment_remapping import capture_face_attachments, remap_face_attachments
@@ -327,7 +328,7 @@ def cut_over_edge(model, face_id, outlines, plane, _require_clear_loops):
     for edge in publisher.plate:
         if edge in left_beside:
             continue
-        model.tag(EntityRef("edge", edge), LOOSE_EDGE_TAG)
+        model.tag(EntityRef("edge", edge), LOOSE_EDGE_TAG, mark or LOOSE_EDGE_TAG+":direct")
         if not model.faces_using_edge(edge):
             held = [item.id for item in model.attachments.values()
                     if item.target_kind is AttachmentTargetKind.EDGE and item.target_id == edge]

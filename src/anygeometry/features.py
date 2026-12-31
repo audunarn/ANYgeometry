@@ -1343,8 +1343,8 @@ class FeatureHistory:
                     raise ValueError("a feature name cannot be empty")
                 record.name = str(name)
             if parameters is not None:
-                from ._cut_lineage import CUT, PIECES
-                kept = {PIECES: record.parameters[PIECES]} if record.kind == CUT and PIECES in record.parameters else {}
+                from ._cut_lineage import CUT, MARK, PIECES
+                kept = {key: record.parameters[key] for key in (PIECES, MARK) if record.kind == CUT and key in record.parameters}
                 record.parameters = deepcopy(kept | dict(parameters))
             if inputs is not None:
                 from ._cut_lineage import current_inputs
@@ -1957,6 +1957,8 @@ class FeatureHistory:
         # model directly. Public atomic replay always makes its own clone.
         working = geometry if reuse_detached else geometry.clone(include_features=False)
         working.reserve_id_state(geometry.id_state())
+        from ._cut_lineage import take_marks_away
+        take_marks_away(working, self._records[dirty_index:])
         replayed = deepcopy(self._records)
         by_id = {record.feature_id: record for record in replayed}
         previous_outputs = {
@@ -2091,7 +2093,7 @@ class FeatureHistory:
         edge_directions: Dict[EntityRef, bool] = {}
         new_by_id = {record.feature_id: record for record in replayed}
         working_history = working.replacement_history()
-        from ._cut_lineage import cut_lineage, drop_loose_tags, move_owners
+        from ._cut_lineage import cut_lineage, move_owners
         try:
             leads, _, divided = cut_lineage(self._records, new_by_id, geometry, working)
             for (feature_id, key), old_items in previous_outputs.items():
@@ -2230,8 +2232,6 @@ class FeatureHistory:
                 remove_exact(discard_new)
                 remove_exact(retire_old)
                 working.record_replacements_atomic((*discarded_roles.items(),*pending_transitions))
-                if leads:
-                    drop_loose_tags(working, new_by_id, geometry, {record.feature_id: record for record in self._records})
         except GeometryError as error:
             return RegenerationReport(
                 False,
