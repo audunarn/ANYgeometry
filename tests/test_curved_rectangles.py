@@ -232,6 +232,16 @@ def test_a_short_arc_through_three_points_far_away_is_judged_by_where_it_goes(pi
     shell.panel(above=(piece,)); field, = fields(shell.model).fields; assert_rectangle(field, shell) if one else assert_none(field)
 
 
+@pytest.mark.parametrize("place", [HERE, ((3e4, 0., 0.), HERE[1], HERE[2])])
+@pytest.mark.parametrize("up, one", [(1e-10, False), (1e-11, True)])
+def test_a_large_coordinate_across_the_axis_says_nothing_about_heights(up, one, place):
+    """Review: a piece of .25 mm of the lower end leans by 4e-7, or by 4e-8, wherever the axis is."""
+    shell = Shell(place); piece = 2.5e-4 / R; shell.known[round(piece, 12), 0.] = shell.model.add_point(*shell.at(piece, up))
+    shell.known[round(piece, 12), round(up, 12)] = shell.point(piece, 0.)
+    shell.add([(0., 0.), (piece, up), (PITCH, 0.), (PITCH, HIGH), (0., HIGH)]); field, = fields(shell.model).fields
+    assert (field.shape == "curved rectangle") == one
+
+
 @pytest.mark.parametrize("scale", [1e155, 1e-200])
 def test_only_the_ratios_of_the_weights_of_a_spline_count(scale):
     """Review: the squares of these are too large, or too small, for a number."""
@@ -607,6 +617,26 @@ def test_an_arc_is_level_on_the_axis_of_its_own_plate(tilt, one, upper):
     assert [field.shape for field in found] == (["curved rectangle"] if one else ["curved rectangle"] * 2)
     if one:
         assert found[0].axial_length == pytest.approx(HIGH + 2., abs=1e-6) and found[0].arc_width == pytest.approx(R * wide, abs=1e-6)
+
+
+@pytest.mark.parametrize("scale, one", [(1., True), (1.3, False)])
+def test_the_axes_of_plates_are_compared_two_by_two(scale, one):
+    """Review: every two of three axes are .5 micrometres apart, or .65, where .61 is allowed."""
+    model = GeometryModel(); centre = scale * 1e-6 * np.array([(0., 0.), (.5, 0.), (.25, -math.sqrt(3) / 4)]); at = []
+    way = lambda angle: np.array((math.cos(angle), math.sin(angle)))
+    for one_, two in ((0, 1), (1, 2)):              # where two circles meet, near 90 and 150 degrees
+        step = centre[two] - centre[one_]; half = np.linalg.norm(step) / 2; over = np.array((-step[1], step[0])) / (2 * half)
+        point = (centre[one_] + centre[two]) / 2 + math.sqrt(R * R - half * half) * over
+        at.append(point if point @ way(math.radians(90 + 60 * one_)) > 0. else (centre[one_] + centre[two]) - point)
+    seams = [centre[0] + R * way(math.pi / 3), *at, centre[2] + R * way(math.pi)]
+    low, high = ([model.add_point(*map(float, seam), z) for seam in seams] for z in (0., HIGH)); along = [model.add_line(*ends) for ends in zip(low, high)]
+    for k in range(3):
+        begin, end = (math.atan2(*(seams[i] - centre[k])[::-1]) for i in (k, k + 1))
+        arc = lambda z, row: model.add_curve(row[k], row[k + 1], ag.EllipticArc((*map(float, centre[k]), z), (R, 0, 0), (0, R, 0), begin, end - begin))
+        model.add_face([arc(0., low), along[k + 1], arc(HIGH, high), along[k]],
+                       surface=ag.Cylinder((*map(float, centre[k]), -1.), (0, 0, 1), (1, 0, 0), R, 9., begin - .1, math.tau))
+    found = fields(model).fields; shapes = [field.shape for field in found]
+    assert shapes == ["curved rectangle"] if one else "curved" in shapes or len(shapes) > 1
 
 
 @pytest.mark.parametrize("turn, one", [(0., True), (3e-8, True), (4e-8, False)])

@@ -1269,27 +1269,29 @@ def _rolled(loop, cells, plates, surfaces, curves, size):
     height = (min(heights) + max(heights)) / 2
     middle = tuple(a + height * b for a, b in zip(first.origin, along))
     far = [max(map(abs, values)) for values in zip(*ends)]
-    rounding = max(surface._rounding(far) for surface in surfaces) + _ROUNDING * max(far)           # also of the heights
-    if rounding > min(plates[face].tolerance for face, _number in cells):
+    # What rounding can make of a distance from the axis, and of a height: a large coordinate counts only in its own direction.
+    rounding, level = max(surface._rounding(far) for surface in surfaces), _ROUNDING * sum(
+        abs(a) * max(size, abs(at)) for a, size, at in zip(along, far, first.origin))
+    if rounding + level > min(plates[face].tolerance for face, _number in cells):
         return ()                                   # a radius so large, or a place so far away, that the numbers mean nothing
     axes = _frame(along)
     steps = [[_dot(step, axis) for axis in axes] for step in (_step(middle, point) for point in ends)]      # the last is the height
     turn = lambda one, two: math.atan2(one[0] * two[1] - one[1] * two[0], one[0] * two[0] + one[1] * two[1])
-    slack = lambda lean, size: math.copysign(max(0., abs(lean) - rounding / size), lean)       # an angle without what rounding can make
+    slack = lambda lean, can: math.copysign(max(0., abs(lean) - can), lean)         # an angle without what rounding can make
     # Per side whether it is an arc, which way it goes, its angle, its first and last end, and how much each of its lines leans.
     sides = []
     for line, one, two in zip(loop, steps[::2], steps[1::2]):
         across, rise = math.hypot(two[0] - one[0], two[1] - one[1]), two[2] - one[2]
         if len(line.points) == 2 and across <= DIRECTION_TOLERANCE * abs(rise) + rounding:
             arc, way, angle = False, rise > 0, 0.
-            lean = (slack((one[0] * two[1] - one[1] * two[0]) / first.radius / rise, abs(rise)),                   # round the axis, and from it
-                    slack((math.hypot(two[0], two[1]) - math.hypot(one[0], one[1])) / rise, abs(rise)))
+            lean = (slack((one[0] * two[1] - one[1] * two[0]) / first.radius / rise, rounding / abs(rise)),                   # round the axis, and from it
+                    slack((math.hypot(two[0], two[1]) - math.hypot(one[0], one[1])) / rise, rounding / abs(rise)))
         else:
-            angle = _around(line, curves, axes, plates[line.face], rounding)        # also of a curve that looks straight
-            if not angle or abs(rise) > DIRECTION_TOLERANCE * first.radius * abs(angle) + rounding:
+            angle = _around(line, curves, axes, plates[line.face], rounding + level)        # also of a curve that looks straight
+            if not angle or abs(rise) > DIRECTION_TOLERANCE * first.radius * abs(angle) + level:
                 return ()
             arc, way = True, angle > 0
-            lean = slack(rise / first.radius / angle, first.radius * abs(angle)), 0.
+            lean = slack(rise / first.radius / angle, level / first.radius / abs(angle)), 0.
         if sides and sides[-1][:2] == [arc, way]:
             sides[-1][2:] = sides[-1][2] + angle, sides[-1][3], two, sides[-1][5] + [lean]
         else:
@@ -1461,7 +1463,9 @@ def _one_cylinder(cells, plates, surfaces, middle, length, near, rounding):
     for end in (-length / 2, length / 2):           # where the axes pass the two ends of the field
         at = tuple(a + end * b for a, b in zip(middle, first.axis))
         places = np.array([surface._radial(at) for surface in surfaces])
-        if np.linalg.norm(np.ptp(places, axis=0)) > least + DIRECTION_TOLERANCE * first.radius + rounding:
+        apart = least + DIRECTION_TOLERANCE * first.radius + rounding
+        if np.linalg.norm(np.ptp(places, axis=0)) > apart and any(
+                np.linalg.norm(places[index + 1:] - place, axis=1).max(initial=0.) > apart for index, place in enumerate(places)):
             return False
     steps = np.array([point for face, number in cells for loop in plates[face].cells[number] for index, _ahead in loop
                       for point in plates[face].lines[index].points]) - middle
