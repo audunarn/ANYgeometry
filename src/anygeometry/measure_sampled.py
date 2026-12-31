@@ -252,7 +252,7 @@ class _Inside:
         """Also without its display map a face has the side the model shows: that of the display map where it is nearest."""
 
         if self.shown is None or self.shown.faces[self.face_id].parameterization is None:
-            return normal, []
+            return normal, self._folded(at, normal)
         point, whole = _Point(self.points(at[None])[0]), _Whole(self.shown, self.face_id)
         samples = whole.sample()
         nearest = [_Pair(distance, point, np.zeros(1), point.point[0], whole, samples[0][j], samples[1][j])
@@ -273,6 +273,12 @@ class _Inside:
                   & (np.abs(away @ normal) <= _LEVEL * extent + nearest[0].distance))
         sure = sure and bool(np.all(side * self._turned(np.vstack((on, samples[0][beside])), normal) >= -_CLOSE))
         return side * normal, self._sided() if sure else self._unsided()
+
+    def _folded(self, at, normal):
+        """What to say where the face's own map turns over just beside the point ``(u, v)`` its side is read at."""
+
+        beside = np.clip(at + 1e-3 * np.stack(np.meshgrid(_STENCIL, _STENCIL, indexing="ij"), axis=-1).reshape(-1, 2), 0.0, 1.0)
+        return [] if np.all(self._turned(beside, normal) >= -_CLOSE) else self._unsided()
 
     def _turned(self, uv, normal):
         """How far the display map is turned to a direction: 1 along it, -1 against it. Left out where it has no normal."""
@@ -366,6 +372,7 @@ class _InPlane(_Inside):
             raise GeometryError(f"the numbers of face {self.face_id} are too large or too small to compute a normal with")
         try:                    # the model's own numbers where they are right
             true, doubts = self._towards(self._read_normal((0.5, 0.5)), true)
+            doubts = doubts or self._folded(np.asarray((0.5, 0.5)), true)
         except GeometryError:
             doubts = self._unsided()
         # The side is that of the display map at the point.

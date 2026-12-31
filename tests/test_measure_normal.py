@@ -855,6 +855,21 @@ def test_a_map_without_a_normal_at_its_middle_does_not_refuse_the_normal(display
     assert made.accuracy == "approximate" and (made.value[2] > 0. if display else "its side is uncertain" in made.note)
 
 
+def test_a_side_is_uncertain_where_the_map_folds_at_its_middle():
+    """Mirrored jogs with an arc in each: one side up on the left of the middle and the other on its right."""
+
+    model = GeometryModel()
+    low = [(-1.5, -4, 0), (.5, -1, 0), (0, -2, 0), (0, -6, 0), (-.5, -7, 0), (1.5, -4, 0)]
+    ids = model.add_points(low + [(x, -y, z) for x, y, z in reversed(low)])
+    edges = [OrientedEdge(model.add_arc(a, model.add_point(.25, -4 if k == 2 else 4, 0), b) if k in (2, 8) else model.add_line(a, b), True)
+             for k, (a, b) in enumerate(zip(ids, ids[1:] + ids[:1]))]
+    face = model.add_face_from_loop(edges, corners=(0, 5, 6, 11))
+    left, right = model.face_normal_many(face, [(.499, .5), (.501, .5)])
+    assert left[2] > .9 and right[2] < -.9
+    made = measure(model, EntityRef("face", face), quantity="normal")
+    assert made.accuracy == "approximate" and abs(made.value[2]) > .9 and "its side is uncertain" in made.note
+
+
 def test_a_part_of_the_display_map_that_crosses_the_point_upside_down_leaves_the_side_uncertain():
     _model, _face, made = _shown_on_strips((0, 0, .5, .65, .7, 1, 1), [(0, 0), (.45, 0), (1, 0), (1, .055), (0, -.045)])
     assert abs(made.value[2]) == 1. and "its side is uncertain" in made.note
