@@ -18,70 +18,63 @@ def _member_point(model,member_id,parameter):
     raise GeometryError('joint parameter is outside the member axis')
 
 
-def declare_member_contacts(model,contacts,check,*,sheet_target_ids=(), intent=ConnectionIntent.CONNECT, only_touches=None):
+def declare_member_contacts(model,contacts,check,*,sheet_target_ids=(), intent=ConnectionIntent.CONNECT, touching=()):
     """Contacts carry exact parent parameters; topology supplies the station.
 
-    ``only_touches(contact)`` says that a member lies in the plane of the plate and only touches it. Where such members
-    meet two others, those two are attached to each other as they are without them; and of the plates of one sheet, one that
-    is met in another way goes before one that is only touched."""
+    ``touching`` are the contacts of members that lie in the plane of the plate and only touch it, with their stations. The
+    others get their records as without them, one joint for each station that they had by themselves: ``contacts`` can
+    give it as a third item. Then a member that touches a plate gets a record of its own, unless it has one to that
+    plate, or to another of its sheet, there; one junction has them all."""
     from .member_arrangements import MemberRootContact
 
     grouped={}
-    meeting={}
-    touches={}
-    def touched(contact):
-        """Whether it only touches, and the faces that came from its face."""
-        if id(contact) not in touches:
-            only=only_touches is not None and contact.face_id is not None and only_touches(contact)
-            touches[id(contact)]=(only,() if contact.face_id is None else
-                                  {ref.id for ref in model.resolve_ref(EntityRef('face',contact.face_id))})
-        return touches[id(contact)]
-    for contact,vertex in contacts:
-        meeting.setdefault(vertex,[]).append(contact)
-        members,faces,authored_faces,tolerance=grouped.setdefault(vertex,(set(),set(),set(),contact.world_tolerance))
+    for contact,vertex,*own in contacts:
+        members,faces,authored_faces,tolerance=grouped.setdefault(
+            (vertex,*(own or (vertex,))),(set(),set(),set(),contact.world_tolerance))
         members.update(contact.member_parameters)
         if contact.face_id is not None:
             descendants = {ref.id for ref in model.resolve_ref(EntityRef('face',contact.face_id))}
             faces.update(descendants)
             if type(contact) is MemberRootContact:
                 authored_faces.update(descendants)
-    for vertex,(parameters,faces,authored_faces,tolerance) in sorted(grouped.items()):
-        check()
+
+    def through(member,parameter,sheet,face,uv,residual,tolerance):
+        sheet_target=sheet in sheet_target_ids
+        kind=(AttachmentKind.MEMBER_ENDPOINT_ON_SHEET if parameter in (0.,1.)
+              else AttachmentKind.MEMBER_CROSS_SHEET) if sheet_target else AttachmentKind.MEMBER_THROUGH_FACE
+        return model.ensure_attachment(member,kind,
+            AttachmentTargetKind.SHEET if sheet_target else AttachmentTargetKind.FACE,
+            sheet if sheet_target else face,ParameterRange(parameter,parameter),
+            tuple(ParameterRange(float(value),float(value)) for value in uv),
+            sheet_id=sheet,connection_intent=intent,
+            evidence=AttachmentEvidence.EXACT,max_residual=residual,tolerance_used=tolerance,
+            metadata={'face_sequence':[face]},
+            provenance={'contract':'ANYGEOMETRY_ANALYTIC_MEMBER_JOINT_V1'})
+
+    def joint(vertex,parameters,faces,authored_faces,tolerance):
+        """The attachments of one joint: with its members, its sheets, and what each member is attached to; or None."""
         position=model.vertex_position(vertex)
         incident={face for edge in model.edges_using_vertex(vertex) for face in model.faces_using_edge(edge)}
         faces.intersection_update(incident)
         sheets={sheet for face in faces for use in model._face_structural_uses.get(face,())
                 for sheet in (model.face_uses[use].sheet_id,)}
-        order=sorted(faces)
-        mixed=len(order)>1 and bool(sheets) and any(touched(contact)[0] for contact in meeting[vertex])
-        def plates(member):
-            """The plate of each sheet for a member: one that it meets, before one that another member meets."""
-            choice=order
-            if mixed:
-                met=[(faces_,member in {item for item,_ in contact.member_parameters}) for contact in meeting[vertex]
-                     for only,faces_ in (touched(contact),) if not only]
-                choice=sorted(order,key=lambda face: min((not own for faces_,own in met if face in faces_),default=2))
-            selected={}
-            for face in choice:
-                for use in model._face_structural_uses.get(face,()):
-                    selected.setdefault(model.face_uses[use].sheet_id,face)
-            return selected
-        selected={} if mixed else plates(None)
-        only_touched={face for face in faces if all(
-            only for only,faces_ in map(touched,meeting[vertex]) if face in faces_)}
-        attachments=[]
+        selected={}
+        for face in sorted(faces):
+            for use in model._face_structural_uses.get(face,()):
+                selected.setdefault(model.face_uses[use].sheet_id,face)
+        attachments,attached=[],[]
         # A bend in one continuous axis is topology, not a structural joint.
         if len({member for member,_parameter in parameters}) == 1 and not faces:
             values=sorted(parameter for _member,parameter in parameters)
             if (len(values)==1 or max(values)-min(values)<=model.tolerance.parameter
                     or all(min(abs(value),abs(value-1.))<=model.tolerance.parameter for value in values)):
-                continue
+                return None
         endpoint=any(parameter in (0.,1.) for _member,parameter in parameters)
         for member,parameter in sorted(parameters):
             residual=float(np.linalg.norm(_member_point(model,member,parameter)-position))
             if residual>tolerance:
                 raise GeometryError('canonical member contact exceeds its qualified tolerance')
-            targets=sorted((plates(member) if mixed else selected).items())
+            targets=[(sheet,face) for sheet,face in sorted(selected.items())]
             targets.extend((None,face) for face in sorted(faces)
                            if not model._face_structural_uses.get(face))
             for sheet,face in targets:
@@ -92,44 +85,21 @@ def declare_member_contacts(model,contacts,check,*,sheet_target_ids=(), intent=C
                     uv, chart_residual = certified_angular_attachment_station(model, face, position, tolerance)
                     target_residual = max(residual, chart_residual)
                 else:
-                    if face in only_touched:
-                        # The shared vertex is the joint; without parameters there is no record of it.
-                        others=[other for other in order if other!=face and other in only_touched and any(
-                            model.face_uses[use].sheet_id==sheet for use in model._face_structural_uses.get(other,()))]
-                        face,uv=next(((option,uv) for option in (face,*others)
-                                      if (uv:=outline_station(model,option,position,tolerance)) is not None),(face,None))
-                        if uv is None:
-                            sheets.discard(sheet)
-                            continue
-                    else:
-                        uv=model.face_local_uv(face,position)
-                        require_route_station(model,face,position,uv,tolerance,member_id=member)
-                sheet_target=sheet in sheet_target_ids
-                at_endpoint=parameter in (0.,1.)
-                kind=(AttachmentKind.MEMBER_ENDPOINT_ON_SHEET if at_endpoint
-                      else AttachmentKind.MEMBER_CROSS_SHEET) if sheet_target else AttachmentKind.MEMBER_THROUGH_FACE
-                attachments.append(model.ensure_attachment(member,kind,
-                    AttachmentTargetKind.SHEET if sheet_target else AttachmentTargetKind.FACE,
-                    sheet if sheet_target else face,ParameterRange(parameter,parameter),
-                    tuple(ParameterRange(float(value),float(value)) for value in uv),
-                    sheet_id=sheet,connection_intent=intent,
-                    evidence=AttachmentEvidence.EXACT,max_residual=target_residual,tolerance_used=tolerance,
-                    metadata={'face_sequence':[face]},
-                    provenance={'contract':'ANYGEOMETRY_ANALYTIC_MEMBER_JOINT_V1'}))
+                    uv=model.face_local_uv(face,position)
+                    require_route_station(model,face,position,uv,tolerance,member_id=member)
+                attachments.append(through(member,parameter,sheet,face,uv,target_residual,tolerance))
+                attached.append((member,parameter,('sheet',sheet) if sheet is not None else ('face',face)))
         members=tuple(sorted({member for member,_ in parameters}))
-        pair=parameters
-        if len(members)>2 and endpoint:
-            pair={item for contact in meeting[vertex] if not touched(contact)[0] for item in contact.member_parameters}
-        if len({member for member,_ in pair})==2 and any(parameter in (0.,1.) for _member,parameter in pair):
-            source=next((member,parameter) for member,parameter in sorted(pair)
+        if len(members)==2 and endpoint:
+            source=next((member,parameter) for member,parameter in sorted(parameters)
                         if parameter in (0.,1.))
-            target=next((member,parameter) for member,parameter in sorted(pair)
+            target=next((member,parameter) for member,parameter in sorted(parameters)
                         if member!=source[0])
             # A closed source axis contributes distinct parent occurrences 0
             # and 1 at the same station. Retain both in attachment evidence;
             # selecting just the first leaves the second junction use uncovered.
             # Keep the established source member and target selection unchanged.
-            for occurrence in sorted(pair):
+            for occurrence in sorted(parameters):
                 if occurrence[0] != source[0] or occurrence[1] not in (0., 1.):
                     continue
                 attachments.append(model.ensure_attachment(occurrence[0],AttachmentKind.MEMBER_ENDPOINT_ON_MEMBER,
@@ -138,6 +108,33 @@ def declare_member_contacts(model,contacts,check,*,sheet_target_ids=(), intent=C
                     evidence=AttachmentEvidence.EXACT,max_residual=float(np.linalg.norm(
                         _member_point(model,*occurrence)-_member_point(model,*target))),tolerance_used=tolerance,
                     provenance={'contract':'ANYGEOMETRY_ANALYTIC_MEMBER_JOINT_V1'}))
+        return parameters,sheets,attachments,attached
+
+    def touch(vertex,contact,attached):
+        """The attachments of a contact that only touches, for the members without one there."""
+        position=model.vertex_position(vertex)
+        incident={face for edge in model.edges_using_vertex(vertex) for face in model.faces_using_edge(edge)}
+        plates={}
+        for face in sorted({ref.id for ref in model.resolve_ref(EntityRef('face',contact.face_id))}&incident):
+            for sheet in {model.face_uses[use].sheet_id for use in model._face_structural_uses.get(face,())} or {None}:
+                plates.setdefault(('sheet',sheet) if sheet is not None else ('face',face),[]).append(face)
+        for member,parameter in sorted(contact.member_parameters):
+            residual=float(np.linalg.norm(_member_point(model,member,parameter)-position))
+            if residual>contact.world_tolerance:
+                raise GeometryError('canonical member contact exceeds its qualified tolerance')
+            for target,options in sorted(plates.items()):
+                if any(other==member and to==target and abs(value-parameter)<=model.tolerance.parameter
+                       for other,value,to in attached):
+                    continue
+                # The common vertex is the joint; without parameters of the plate there is no record of it.
+                found=next(((face,uv) for face in options if (uv:=outline_station(
+                    model,face,position,contact.world_tolerance,searched)) is not None),None)
+                if found is not None:
+                    attached.append((member,parameter,target))
+                    yield (member,parameter),target,through(member,parameter,target[1] if target[0]=='sheet' else None,
+                                                            *found,residual,contact.world_tolerance)
+
+    def junction(parameters,sheets,attachments):
         uses=tuple(JunctionMemberUse(member,ParameterRange(parameter,parameter)) for member,parameter in sorted(parameters))
         kind=(JunctionKind.MULTI_WAY if len(parameters)+len(sheets)>2 else
               JunctionKind.ENDPOINT if all(parameter in (0.,1.) for _member,parameter in parameters)
@@ -147,6 +144,34 @@ def declare_member_contacts(model,contacts,check,*,sheet_target_ids=(), intent=C
                 uses,sheet_ids=tuple(sorted(sheets)),attachment_ids=tuple(attachments),
                 connection_intent=intent,
                 provenance={'contract':'ANYGEOMETRY_ANALYTIC_MEMBER_JOINT_V1'})
+
+    searched,touched={},{}
+    for contact,vertex in touching:
+        touched.setdefault(vertex,[]).append(contact)
+    stations={}
+    for (vertex,own),group in sorted(grouped.items(),key=lambda item: item[0]):
+        stations.setdefault(vertex,[]).append(group)
+    for vertex in sorted({*stations,*touched}):
+        members,sheets,attachments,attached={},set(),[],[]
+        for group in stations.get(vertex,()):
+            check()
+            found=joint(vertex,*group)
+            if found is None:
+                continue
+            if vertex not in touched:
+                junction(*found[:3])
+                continue
+            members.update(dict.fromkeys(found[0]));sheets|=found[1];attachments+=found[2];attached+=found[3]
+        for contact in touched.get(vertex,()):
+            check()
+            for (member,parameter),(kind,target),attachment in touch(vertex,contact,attached):
+                if not any(other==member and abs(value-parameter)<=model.tolerance.parameter for other,value in members):
+                    members[member,parameter]=None
+                attachments.append(attachment)
+                if kind=='sheet':
+                    sheets.add(target)
+        if vertex in touched:
+            junction(members,sheets,attachments)
 
 
 def declare_member_boundaries(model,selected_members,check,*,intent=ConnectionIntent.CONNECT):

@@ -88,12 +88,14 @@ def require_route_station(model, face_id, point, stored_uv, tolerance, *, member
 
 
 
-def outline_station(model, face_id, point, tolerance):
+def outline_station(model, face_id, point, tolerance, searched):
     """The face parameters of a point on the outline of a flat face, or None where the face has none for it.
 
     The joint is the vertex that member and outline share; the record needs parameters as well. A stored ``Plane`` that
     does not reach the place, and a face without four sides and a plane, have none. ``face_local_uv`` finds them by
-    iteration on a face without a plane, and beside a notch can end at another place: looked for in the whole chart then."""
+    iteration on a face without a plane, and beside a notch can end at another place: looked for in the whole chart then;
+    ``searched`` keeps the points of the charts for the next one."""
+    model._require_ordinary_trims(model.faces[face_id], "a point on the outline of the face")
     point = np.asarray(point, dtype=float)
 
     def off(uv):
@@ -109,8 +111,10 @@ def outline_station(model, face_id, point, tolerance):
         return None
     for count in (9, 33):
         places = np.linspace(0.0, 1.0, count)
-        grid = np.stack(np.meshgrid(places, places, indexing="ij"), axis=-1).reshape(-1, 2)
-        far = np.linalg.norm(model.evaluate_face_many(face_id, grid) - point, axis=1).reshape(count, count)
+        if (face_id, count) not in searched:
+            grid = np.stack(np.meshgrid(places, places, indexing="ij"), axis=-1).reshape(-1, 2)
+            searched[face_id, count] = np.asarray(model.evaluate_face_many(face_id, grid))
+        far = np.linalg.norm(searched[face_id, count] - point, axis=1).reshape(count, count)
         around = np.pad(far, 1, constant_values=np.inf)
         lowest = np.min([around[1 + a:count + 1 + a, 1 + b:count + 1 + b] for a in (-1, 0, 1) for b in (-1, 0, 1)], axis=0)
         dips = sorted(map(tuple, np.argwhere(far <= lowest)), key=lambda place: far[place])

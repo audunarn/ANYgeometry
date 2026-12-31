@@ -325,6 +325,47 @@ def test_in_a_sheet_each_member_keeps_the_plate_that_it_meets(turned):
     assert found == set(zip(members[::-1] if turned else members, (deck, wall)))
 
 
+def fold(joined, axis=((0, 0, 0), (10, 0, 0))):
+    """A deck in z = 0 and a wall in y = 0 along the x axis, with or without a common side; ``axis`` is of the wall's plane."""
+    model = GeometryModel()
+    a, b = model.add_points([(0, 0, 0), (10, 0, 0)])
+    common, faces = model.add_line(a, b), []
+    for corners, surface in (([(10, 10, 0), (0, 10, 0)], Plane((0, 0, 0), (10, 0, 0), (0, 10, 0))),
+                             ([(10, 0, 10), (0, 0, 10)], Plane(axis[0], axis[1], (0, 0, 10)))):
+        if faces and not joined:
+            a, b = model.add_points([(0, 0, 0), (10, 0, 0)])
+            common = model.add_line(a, b)
+        ring = [b, *model.add_points(corners), a]
+        faces.append(model.add_face([common, *(model.add_line(p, q) for p, q in zip(ring, ring[1:]))], surface=surface))
+    return model, faces
+
+
+def only_to_faces(model, ends):
+    members = [model.add_member([model.add_line(*model.add_points([(0, 0, 0), end]))]) for end in ends]
+    policy = replace(POLICY, face_connections=False, member_connections=False)
+    apply_intersections(model, plan_intersections(model, operands(model), policy=policy), policy=policy)
+    return members
+
+
+@pytest.mark.parametrize("axis", [((0, 0, 0), (10, 0, 0)), ((1, 0, 0), (1, 0, 0))])
+def test_members_on_a_fold_in_one_sheet_keep_their_records(axis):
+    """Both are attached to the deck, as they were; the stored axes of the wall need not reach the place."""
+    model, (deck, wall) = fold(True, axis)
+    model.add_sheet([deck, wall], orientations=[1, -1])
+    members = only_to_faces(model, [(0, 0, -5), (0, -5, 0)])
+    assert {(item.source_id, item.target_id) for item in model.attachments.values()
+            if item.kind.value == "member_through_face"} == {(member, deck) for member in members}
+
+
+def test_members_attached_to_each_other_stay_so_where_plates_get_a_common_point():
+    model, faces = fold(False)
+    members = only_to_faces(model, [(0, 0, -5), (5, 0, -5), (0, -5, 0)])
+    pairs = {(item.source_id, item.target_id) for item in model.attachments.values() if item.target_kind.value == "member"}
+    assert pairs == {(members[0], members[1])}
+    assert {(item.source_id, item.target_id) for item in model.attachments.values() if item.target_kind.value == "face"} == {
+        (member, face) for member in members for face in faces}
+
+
 def test_the_station_on_an_opening_of_a_notched_plate_names_the_place():
     ring = [(0, 0, 0), (10, 0, 0), (10, 10, 0), (7, 10, 0), (7, 6, 0), (3, 6, 0), (3, 10, 0), (0, 10, 0)]
     model, (deck,), (member,), _place = build([ring], [[(7.15, 8, 0), (8, 8, 0)]], stored=False,

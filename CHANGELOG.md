@@ -9,17 +9,15 @@ All notable user-visible changes to ANYgeometry are documented here.
   the plate at the same place was attached. "Exactly" is the model's own length tolerance (1e-9 m unless the model sets another): an end farther off
   stays where it is, and no end is moved farther than that. Such an end gets the attachment that a member at an angle gets there, one for a sheet and
   one for every plate without a sheet when all is connected in one go, and a junction; the side gets a vertex there, and an end with a point of its
-  own on a corner and the corner become one point. The survey lists the same contacts. **Changed results** also at such a place: a joint of three or
-  more members can now include the member in the plane; a member that runs over the plate to the same point, with an end point of its own, gets an
-  attachment at that point as well, as it does beside a column; a member at an angle and one in the plane, each with an end point of its own there,
-  are attached to each other as well; connecting pair by pair can attach a member that runs over one plate up to a shared side to the plate on the
-  other side too, as plates without a stored plane had it. A few models that ended in the error `no vertex N` are now answered. **Same as before:** a
-  member that runs over the plate, or over one joined to it, up to that place; in a folded sheet, a member that meets another plate of the sheet at an
-  angle there; curved members and curved plates; a member whose edge goes on past a corner that it only touches; plans with the experimental source
-  stations. **Without a record:** where the plate has no face parameters for the place (the stored axes do not reach it, as in a tapered plate from
-  `add_plate` or a SAT plate with unit axes; or a triangle drawn from its lines), `apply_intersections` gives member and side their common vertex,
-  which joins them in a mesh, but no attachment and no junction with the plate. A member at an angle there is refused, as before; `apply_imprint`
-  answers as before.
+  own on a corner and the corner become one point. The survey lists the same contacts. The records of the other members there stay as they were; one
+  junction has them all. **Changed results** also at such a place: members with end points of their own there get a common point; connecting pair by
+  pair can attach a member that runs over one plate up to a shared side to the plate on the other side too, as plates without a stored plane had it. A
+  few models that ended in the error `no vertex N` are now answered. **Same as before:** a member that runs over the plate, or over one joined to it,
+  up to that place; in a folded sheet, a member that meets another plate of the sheet at an angle there; curved members and curved plates; a member
+  whose edge goes on past a corner that it only touches; plans with the experimental source stations. **Without a record:** where the plate has no
+  face parameters for the place (the stored axes do not reach it, as in a tapered plate from `add_plate` or a SAT plate with unit axes; or a triangle
+  drawn from its lines), `apply_intersections` gives member and side their common vertex, which joins them in a mesh, but no attachment and no
+  junction with the plate. A member at an angle there is refused, as before, and `apply_imprint` still refuses the triangle.
 - **Fixed (wrong answer, missed joint):** short joints along an arc. A plate that dips a little past the end of a cylinder or cone wall, or whose
   side pokes a little through it, touches it along a short arc, and a member or a seam can end close to another cut. `apply_intersections` could
   leave wall and plate without a common edge there, or the wall loose from its neighbour on the rim, without a message (seen from 0.1 to 142 mm on

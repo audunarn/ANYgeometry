@@ -898,7 +898,7 @@ MODULE_OTHERS = names("""
     attachment_remapping.capture_face_attachments attachment_remapping.remap_face_attachments
     attachment_stations.certified_angular_attachment_station
     attachment_stations.certified_tangent_attachment_station attachment_stations.has_qualified_vertex_attachment
-    attachment_stations.require_route_station audit.run_audit automation.planning.apply_plan
+    attachment_stations.outline_station attachment_stations.require_route_station audit.run_audit automation.planning.apply_plan
     automation.planning.execute_query automation.planning.plan_commands automation.selection.select_entities
     boundary_contacts.bilinear_boundary boundary_contacts.plane_boundary_contacts
     bounded_cut_cells.complete_tips bounded_cut_cells.extract_plate_cells bounded_cut_cells.split_edge_at_vertex
@@ -939,7 +939,7 @@ MODULE_OTHERS = names("""
     local_sweep_plane_contact.validate_sweep_plane_window loft.build_loft loft.loft_profile_options
     loft.loft_profiles_from_sketch loft_circles.build_circle_loft loft_circles.circle_options
     loft_circles.circle_profile material_pair.recovered_extrusion member_arrangements.plan_member_arrangements
-    member_joints.declare_member_boundaries member_joints.declare_member_contacts
+    member_arrangements.touching_contacts member_joints.declare_member_boundaries member_joints.declare_member_contacts
     nurbs_curve_faces.curve_trimmed_face_contains nurbs_intersection_faces.require_not_curve_trimmed
     nurbs_intersection_faces.loop_area nurbs_intersection_faces.qualify_closed_loop
     nurbs_intersection_faces.rectangle_loop nurbs_pair_imprint.candidate_pair
