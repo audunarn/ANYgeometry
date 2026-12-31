@@ -611,6 +611,32 @@ def test_a_notched_plate_with_its_sides_stored_as_a_coons_chart():
     assert np.linalg.norm(model.face_point(deck, *(span.start for span in item.target_parameters)) - (7, 8, 0)) <= 1e-9
 
 
+def test_no_member_near_a_side_is_ruled_out_early():
+    """Random straight members in the plane of random plates, many with an end on a side or a few tolerances off it."""
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.member_arrangements import touching_ends, with_an_end_near_a_side
+    random, touched, laid = np.random.default_rng(5), 0, []
+    for seed in range(12):
+        place, model = turn(seed), GeometryModel()
+        corners = [(8 * math.cos(t), 6 * math.sin(t)) for t in np.sort(random.uniform(0, math.tau, 5))]
+        face = model.add_face(model.add_polyline(model.add_points([place((*p, 0)) for p in corners]), close=True))
+        domain = model._material_domain(face)
+        for number in range(60):
+            k, share = random.integers(5), random.choice([0, 1, random.uniform()])
+            on = (1 - share) * np.array(corners[k]) + share * np.array(corners[(k + 1) % 5])
+            off = random.normal(size=2)
+            start = on + off / np.linalg.norm(off) * random.choice([0, 1e-12, 5e-10, 3e-9, 1e-6, 1])
+            end = start + random.normal(size=2) * 5
+            ends = [tuple(map(float, place((*p, 0)))) for p in ((start, end) if number % 2 else (end, start))]
+            laid.append((number, LinePath(*ends), face + 100 * seed, domain, (), 1e-9))
+    near = {id(item) for item in with_an_end_near_a_side(laid)}
+    for item in laid:
+        found = touching_ends(item[1], item[3], (), 1e-9)
+        touched += len(found)
+        assert id(item) in near or not found
+    assert touched > 200 and len(near) < .8 * len(laid)
+
+
 def test_a_bent_member_on_an_inclined_plate_has_one_contact():
     """Its two edges give the parameter of the bend with another last digit."""
     model, (deck,), _members, _place = build([[(0, 1, 3), (10, 1, 13), (10, 11, 23), (0, 11, 13)]],

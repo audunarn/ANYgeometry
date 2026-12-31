@@ -474,13 +474,13 @@ def _member_contacts(model, axes, domains, corners, outlines, boxes, lengths, be
     from .curved_intersections import edge_clear_of_face
     from .material_arrangement import ArrangementPath, ArrangementPoint
     from .member_arrangements import (MemberPointContact, _axis_face_step, _member_parameters, contact_parameters,
-                                      member_runs, touching_contacts, touching_ends)
+                                      member_runs, touching_contacts, touching_ends, with_an_end_near_a_side)
     from .nurbs import NurbsSurface
     from .survey_crossings import ROUNDING, boxes_apart, leaves_its_side, pair_margin, warped_plate_hits
     from .tolerance import TolerancePolicy
 
     length, contacts, near_contacts = model.tolerance.effective_length, [], []
-    touching, on_outline = [], []
+    laid, on_outline = [], []
     boxes = {**boxes, **{face: box for face, box in elsewhere.items() if face in corners}}
     order = [*domains, *corners]
     lows, highs = (np.array([boxes[face][side] for face in order]).reshape(-1, 3) for side in (0, 1))
@@ -518,7 +518,7 @@ def _member_contacts(model, axes, domains, corners, outlines, boxes, lengths, be
             return _axis_face_step(curve, domain, tolerance, check, None)
         hits, parts = step() if session is None else session.axis_face(curve, domain, tolerance, check, step)
         if hits is None:
-            touching.extend([(edge, curve, face, end, tolerance) for end in touching_ends(curve, domain, parts, tolerance)])
+            laid.append((edge, curve, face, domain, parts, tolerance))
             traces[face].extend([ArrangementPath(part, edge, (face,), False, owners) for part in parts])
             return
         found = [MemberPointContact(face, position, _member_parameters(model, edge, at, owners), (edge,), tolerance)
@@ -555,6 +555,13 @@ def _member_contacts(model, axes, domains, corners, outlines, boxes, lengths, be
             except _REFUSALS as error:
                 for member in owners:
                     refuse(error, ("member", member), ("face", face))
+    touching = []
+    for edge, curve, face, domain, parts, tolerance in with_an_end_near_a_side(laid):
+        try:
+            touching += [(edge, curve, face, end, tolerance) for end in touching_ends(curve, domain, parts, tolerance)]
+        except _REFUSALS as error:
+            for member in axes[edge][0]:
+                refuse(error, ("member", member), ("face", face))
     runs = member_runs(on_outline, traces) if touching else {}
     done = contact_parameters(contacts, {}) if touching else {}
     for item in touching:

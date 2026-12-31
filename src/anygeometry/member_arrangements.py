@@ -584,6 +584,35 @@ def touching_ends(curve, domain, parts, tolerance):
                  and not any(point_parameters(part, curve.evaluate(end), tolerance=tolerance) for part in parts))
 
 
+def with_an_end_near_a_side(laid):
+    """The pairs ``(edge, curve, face, domain, parts, tolerance)`` of ``laid`` that can have :func:`touching_ends`.
+
+    For most members in the plane of a plate every side is clearly off both ends; one array per face finds that at once."""
+    kept, faces = [], {}
+    for number, item in enumerate(laid):
+        faces.setdefault(item[2], []).append(number)
+    for numbers in faces.values():
+        sides = [path.curve for loop in laid[numbers[0]][3].boundaries for path in loop]
+        # Not a number for a side that is no line, or has no length: that one counts as near.
+        lines = np.array([(*side.start, *side.end) if type(side) is LinePath else (np.nan,)*6 for side in sides], dtype=float).reshape(-1, 2, 3)
+        ways, room = lines[:, 1]-lines[:, 0], max(1, 100_000//max(1, len(sides)))
+        sizes, scales = (ways**2).sum(axis=1), np.abs(lines).sum(axis=(1, 2))
+        for low in range(0, len(numbers), room):
+            some = [number for number in numbers[low:low+room] if type(laid[number][1]) in (LinePath, BezierPath)]
+            if not some:
+                continue
+            curves = [laid[number][1] for number in some]
+            ends = np.array([(curve.start, curve.end) if type(curve) is LinePath else (curve.controls[0], curve.controls[-1])
+                             for curve in curves], dtype=float)[:, :, None]
+            reach = 4.*np.array([laid[number][5] for number in some])[:, None, None]+1e-12*(scales+np.abs(ends).sum(axis=3))
+            with np.errstate(all="ignore"):
+                off = ends-lines[:, 0]
+                off -= np.clip((off*ways).sum(axis=3)/sizes, 0., 1.)[..., None]*ways
+                clear = (off**2).sum(axis=3) > reach**2
+            kept += [number for number, all_clear in zip(some, clear.all(axis=(1, 2))) if not all_clear]
+    return [laid[number] for number in sorted(kept)]
+
+
 def member_runs(on_outline, traces):
     """The (face, curve, its box) of each member's stretches on faces: ``on_outline`` are the (face, curve, member ids) of
     axes that are an edge of a face; the others are in ``traces``. No box for a curve that is not straight."""
@@ -757,7 +786,7 @@ def plan_member_arrangements(model, selected, domains, traces, points, check, *,
     from .curved_intersections import edge_clear_of_face
 
     contacts = []
-    touching, on_outline = [], []         # see touching_contacts
+    laid, on_outline = [], []         # see touching_contacts
     shared_endpoint_contacts = {}
     paired_endpoint_index = None
     visit_orders = {}
@@ -801,8 +830,7 @@ def plan_member_arrangements(model, selected, domains, traces, points, check, *,
                     curve, domain, tolerance, check, arc_vertices))
             if hits is None:
                 parts = _clip(domain, curve, tolerance, check) if parts is None else parts
-                touching.extend((edge_id, curve, face_id, end, tolerance)
-                                for end in touching_ends(curve, domain, parts, tolerance))
+                laid.append((edge_id, curve, face_id, domain, parts, tolerance))
                 for part in parts:
                     traces[face_id].append(ArrangementPath(part, edge_id, (face_id,), False, members))
                     for t in (0.,1.):
@@ -849,6 +877,8 @@ def plan_member_arrangements(model, selected, domains, traces, points, check, *,
                         shared_endpoint_contacts[key] = len(contacts),len(points[face_id])
                     contacts.append(contact)
                     points[face_id].append(point)
+    touching = [(edge_id, curve, face_id, end, tolerance) for edge_id, curve, face_id, domain, parts, tolerance in with_an_end_near_a_side(laid)
+                for end in touching_ends(curve, domain, parts, tolerance)]
     if touching:
         done = contact_parameters(contacts, {})
         for contact in touching_contacts(model, touching, member_runs(on_outline, traces), domains, traces, points,
