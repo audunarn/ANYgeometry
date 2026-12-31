@@ -488,3 +488,23 @@ def test_the_slope_of_an_end_is_exact_on_a_thin_tube_too(slope, one):
     radius = .05; curve = ag.EllipticArc((0., 0., 1.), (radius, 0., slope * radius * -math.sin(.09)), (0., radius, slope * radius * math.cos(.09)), 0., .18)
     found = _across([SimpleNamespace(face=0, number=0, points=(tuple(map(float, curve.evaluate(0.))), tuple(map(float, curve.evaluate(1.)))))], True, {0: {0: curve}},
                     ((1., 0., 0.), (0., 1., 0.), (0., 0., 1.)), (0., 0., 0.), radius, 1e-3); assert found == one
+
+
+def raised(curve, degree):
+    """A span of a spline as the same curve of a higher degree."""
+    rows = np.array([(*(w * np.array(place)), w) for place, w in zip(curve.controls, curve.weights)])
+    while len(rows) <= degree:
+        share = (np.arange(len(rows) + 1) / len(rows))[:, None]; rows = share * np.vstack([rows[:1], rows]) + (1 - share) * np.vstack([rows, rows[-1:]])
+    return NurbsCurve(degree, (0.,) * (degree + 1) + (1.,) * (degree + 1), [tuple(map(float, row[:3] / row[3])) for row in rows], tuple(map(float, rows[:, 3])))
+
+
+@pytest.mark.parametrize("degree", [2, 3, 5, 7])
+@pytest.mark.parametrize("radius, half", [(200., .02), (2000., .002), (6., .7)])
+def test_a_large_radius_does_not_make_the_heights_uncertain(radius, half, degree):
+    """Review: 8 m of a cylinder of 200 m, a place of 1e-9 m, and an end that is highest between its corners, with a high degree."""
+    top = .26 * half; ends = [(radius * math.cos(at), radius * math.sin(at), 4. + radius * (math.cos(at - top) - 1.)) for at in (-half, half)]
+    slopes = [(-math.sin(at), math.cos(at), -math.sin(at - top)) for at in (-half, half)]
+    middle = tuple(a + radius * math.tan(half) * b for a, b in zip(ends[0], slopes[0]))
+    curve = raised(NurbsCurve(2, (0.,) * 3 + (1.,) * 3, [ends[0], middle, ends[1]], (1., math.cos(half), 1.)), degree)
+    line = SimpleNamespace(face=0, number=0, points=(ends[0], ends[1])); low, high = _heights(line, {0: {0: curve}}, (0., 0., 1.), (0., 0., 2.), 1e-9)
+    assert high == pytest.approx(2., abs=5e-10) and high >= 2. and low == pytest.approx(ends[0][2] - 2., abs=5e-10)

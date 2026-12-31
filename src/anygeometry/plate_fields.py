@@ -1448,7 +1448,7 @@ def _heights(line, curves, along, middle, tolerance):
             at = (values[:, 2] / values[:, 3]).tolist(); least, most = min(least, at[0], at[-1]), max(most, at[0], at[-1])
             if least - tolerance / 4 <= min(at) and max(at) <= most + tolerance / 4:
                 known += min(at), max(at)
-                doubt = max(doubt, start + wrong * (halved + 1))
+                doubt = max(doubt, start + wrong[1][0] + wrong[1][1] * halved)
             elif halved == 40:
                 return None
             else:
@@ -1512,8 +1512,11 @@ def _across(lines, way, curves, axes, middle, radius, tolerance):
 
 
 def _parts(line, curves, axes, middle):
-    """The control values of each span of a line, as :func:`_in_frame` has them from ``middle``, how wrong rounding can make them, over their
-    weight and for each time that they are halved, and 0. None for a place too far away, or a weight that is not above 0."""
+    """The control values of each span of a line, as :func:`_in_frame` has them from ``middle``, how wrong rounding can make them, and 0.
+
+    That is, over their weight, ``(at first, more for each time that they are halved)`` of what is across the axis and of the heights: only the
+    change to ``axes`` mixes the two. None for a place too far away, or a weight that is not above 0.
+    """
     curve = curves[line.face][line.number]
     if isinstance(curve, (LinePath, LineRange)):    # a chord
         curve = SimpleNamespace(degree=1, controls=(line.points[0], line.points[-1]), weights=None, knots=(0., 0., 1., 1.), domain=(0., 1.))
@@ -1523,7 +1526,9 @@ def _parts(line, curves, axes, middle):
     degree, knots, controls, spans = _in_frame(spline, np.array(axes), middle if spline is curve else np.zeros(3))
     if not controls[:, 3].min() > 0.:
         return None
-    wrong = _ROUNDING * (degree + 1) ** 2 * float(np.linalg.norm(controls[:, :3] / controls[:, 3:], axis=1).max()) + _unsure(curve)
+    places = controls[:, :3] / controls[:, 3:]; sizes = float(np.linalg.norm(places[:, :2], axis=1).max()), float(np.abs(places[:, 2]).max())
+    mixed = _ROUNDING * math.hypot(*sizes) + _unsure(curve)
+    wrong = tuple((mixed + _ROUNDING * (degree + 1) ** 2 * size, _ROUNDING * (degree + 1) * size) for size in sizes)
     return [(_part(controls, knots, degree, *span, exact=True), wrong, 0) for span in spans]
 
 
@@ -1548,13 +1553,13 @@ def _apart(lower, upper, curves, axes, middle, place, radius, loose):
 
     def box(values, wrong, halved):
         """``(size, least and greatest angle, least and greatest height, what it holds)``"""
-        rows, much, found, points = values.tolist(), wrong * (halved + 1), (0., 0., 0., 0.), ()
+        rows, much, found, points = values.tolist(), [first + more * halved for first, more in wrong], (0., 0., 0., 0.), ()
         (x, y, *_first), size = rows[0], math.inf
         if all(row[0] * x + row[1] * y > 0. for row in rows):       # else it is halved, whatever it is
             first = math.atan2(ahead[0] * y - ahead[1] * x, ahead[0] * x + ahead[1] * y)
             turns = [first + math.atan2(x * row[1] - y * row[0], x * row[0] + y * row[1]) for row in rows]
             heights = [row[2] / row[3] for row in rows]
-            found = min(turns) - 2 * much / radius, max(turns) + 2 * much / radius, min(heights) - much, max(heights) + much
+            found = min(turns) - 2 * much[0] / radius, max(turns) + 2 * much[0] / radius, min(heights) - much[1], max(heights) + much[1]
             size = max(radius * (found[1] - found[0]), found[3] - found[2])
             points = [(row[0] / row[3], row[1] / row[3], z) for row, z in zip(rows, heights)]
         return size, *found, (values, wrong, halved), points, much
@@ -1569,7 +1574,8 @@ def _apart(lower, upper, curves, axes, middle, place, radius, loose):
                 return False
             slope += (part[6][-1][2] - part[6][0][2]) / (at[-1] - at[0]) / 2
         # At one angle the two are as far from the axis but for ``loose`` each, which is something in this direction away from there.
-        wide = min(1., one[2] - one[1] + two[2] - two[1]); much = (1. + abs(slope)) * (one[7] + two[7]) + place + 2 * loose * abs(slope) * wide
+        wide = min(1., one[2] - one[1] + two[2] - two[1])
+        much = sum(part[7][1] + abs(slope) * part[7][0] for part in (one, two)) + place + 2 * loose * abs(slope) * wide
         below, above = ([point[2] - slope * t for point, t in zip(part[6], at)] for part, at in zip((one, two), across))
         return max(below) + much < min(above)
 
