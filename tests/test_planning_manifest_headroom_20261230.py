@@ -2,7 +2,7 @@
 
 The normal worker route records the code that the planner and its workers can reach, and the model's reverse incidence
 (``LoadedManifest``). When the record does not fit in its bounds, the route declines: the plan is the same, but it is made
-without worker processes, and only the record of the run says so. The code needs 98,612 of 120,000. The model's incidence
+without worker processes, and only the record of the run says so. The code needs about 98,600 of 120,000. The model's incidence
 has a bound of its own, also 120,000 (2026-12-31). Before, it was counted with the code: 27 for each straight member of
 one axis edge, so that a plate with 46 such members was refused on main e4300703.
 The owner raised the bound from 100,000 to 120,000 on 2026-12-30 (decision 333). This test fails from 108,000 (90 %),
