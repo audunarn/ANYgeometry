@@ -2405,8 +2405,8 @@ class MaterialDomain:
         slant = math.hypot(support.height, support.radius_end-support.radius_start)
         delta_radius = support.radius_end-support.radius_start
 
-        if self._tip_at_end(loop) or self._winds_below_tip(loop):
-            def antiderivative(v):                        # zero at the tip, where the angle jumps
+        if support.radius_end == 0. and support.radius_start > 0.:
+            def antiderivative(v):                        # zero at the tip: the angle jumps there, or runs round it
                 return -.5*support.radius_start*(1.-v)*(1.-v)
         else:
             def antiderivative(v):
@@ -3281,21 +3281,6 @@ class MaterialDomain:
         support = self.support
         return (isinstance(support, Cone) and support.radius_end == 0. and support.radius_start > 0.
                 and any(self.at_apex(path.curve.evaluate(t)) for path in loop for t in (0., 1.)))
-
-    def _winds_below_tip(self, loop):
-        """Whether ``loop`` goes round the axis of a full cone with the tip at its end: the tip is inside it, not on it."""
-        support = self.support
-        if not (isinstance(support, Cone) and support.radius_end == 0. and support.radius_start > 0.
-                and abs(support.sweep_angle) >= math.tau):
-            return False
-
-        def turning(curve, parameters):
-            offset, direction = curve.evaluate(parameters)-support.origin, curve.derivative(parameters)
-            x, y = offset @ support.radial_direction, offset @ support.circumferential_direction
-            dx, dy = direction @ support.radial_direction, direction @ support.circumferential_direction
-            return (x*dy-y*dx)/(x*x+y*y)
-
-        return abs(_integrate_loop(loop, lambda curve: 0., turning, .1)) > math.pi
 
     def _seam_area(self, loop, ends, lifted, base=0.):
         """What ``area_loop`` must add for a loop across the seam of its chart: 0. when no joint changes chart copy.

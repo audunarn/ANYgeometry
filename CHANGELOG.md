@@ -7,10 +7,10 @@ All notable user-visible changes to ANYgeometry are documented here.
 - **Fixed (wrong result):** a flat plate through a cone that ends in a point could lose cone tips without a message, when the cone is stored from its
   rim to its point, as `generators.cone(2, 0, 2)` makes it. With four panels and a deck at half height 15.55 of 17.77 m2 were left; with 3, 6, 12 or
   16 panels the cut was refused. The angle jumps at the point, and the area of a piece left that jump out. Such cones are now cut like those stored from
-  the point.
+  the point. Cuts less than about 1 cm below the point may be refused. The section with a plate is calculated from the point, which can change the
+  last digits of a cut that was right before.
 - **Fixed (wrong result):** a plate whose plane passes within four tolerances (4e-9 m) of the point of a cone stored from its rim to its point could
-  leave the cone uncut without a message. Its two cuts are now looked for, or the plate is refused. A cut found so close to the point that it ends on no
-  edge is refused. For cones stored from the point nothing changes, and there such a cut can still be missed.
+  leave the cone uncut without a message. Its two cuts are now looked for, or the plate is refused. For cones stored from the point nothing changes, and there such a cut can still be missed.
 - **Fixed (wrong result):** the area of one face round a whole cone, bounded by its rim alone and stored from its rim to its point, was 0
   (`MaterialDomain.original_world_area`).
 - **Fixed (error):** a flat plate against a cylinder, where the distance to the curve could not be bounded next to a fold, ended in a

@@ -16,6 +16,7 @@ import pytest
 
 from anygeometry import ConnectionIntent, GeometryModel, IntersectionBatchPolicy, apply_intersections, plan_intersections
 from anygeometry.arrangement_geometry import LinePath
+from anygeometry.curves import EllipticArc
 from anygeometry.entities import OrientedEdge
 from anygeometry.errors import GeometryError
 from anygeometry.generators import cone
@@ -201,7 +202,7 @@ def test_a_plate_beside_the_point_is_never_missed(panels, seed, off):
         return
     pieces = _pieces(model)
     assert len(pieces) == panels+2
-    assert sum(area for area, _ in pieces) == pytest.approx(whole, abs=1e-7)
+    assert sum(area for area, _ in pieces) == whole
 
 
 def test_a_plate_beside_the_point_cuts_both_panels():
@@ -213,14 +214,56 @@ def test_a_plate_beside_the_point_cuts_both_panels():
     assert len(_pieces(model)) == 7 and model.validate_topology() == ()
 
 
+def _shared_cuts(model, normal, point):
+    """``(cone faces, other faces)`` of every edge of the cone that lies in the plate's plane."""
+    result = []
+    for edge in model.edges:
+        cones = [type(model.faces[face].surface) is Cone for face in model.faces_using_edge(edge)]
+        if any(cones) and np.abs((np.asarray(model.sample_edge(edge, np.array((0., .5, 1.))))-point) @ normal).max() < 1e-9:
+            result.append((sum(cones), len(cones)-sum(cones)))
+    return result
+
+
+@pytest.mark.parametrize("below", (.1, 1e-2, 1e-3, 1e-4, 1e-6))
+def test_a_deck_close_under_the_point_shares_its_edges(below):
+    """Review 2: 1e-4 m under the point the deck and the cone had an edge each in the same place, without a message."""
+    model = _cone(RIM, 4)
+    _deck(model, HEIGHT-below)
+    _connect(model)
+    assert len(_pieces(model)) == 8
+    assert _shared_cuts(model, np.array((0., 0., 1.)), TIP-(0., 0., below)) == [(2, 2)]*4
+
+
 @pytest.mark.parametrize("panels", (4, 5))
-@pytest.mark.parametrize("depth", (2e-9, 3.9e-9, 6e-9))
-def test_a_plate_that_takes_off_the_very_point_is_refused(panels, depth):
-    """The cut was found 1e-8 m off and ended on no edge: some panels stayed whole, others got a ruling, without a message."""
+@pytest.mark.parametrize("depth", (2e-9, 3.9e-9, 6e-9, 1e-7, 1e-4, 1e-2))
+def test_a_sloping_plate_under_the_point_cuts_every_panel_or_is_refused(panels, depth):
+    """Nanometres under the point the cut was found 1e-8 m off and ended on no edge: some panels stayed whole."""
+    normal = np.array((.05169537, .01268564, .99858233))
+    normal /= np.linalg.norm(normal)
     model = _cone(RIM, panels)
-    _across(model, (.05169537, .01268564, .99858233), -depth)
-    with pytest.raises(GeometryError, match="passes close to the apex"):
+    _across(model, normal, -depth)
+    try:
         _connect(model)
+    except GeometryError:
+        assert depth < 1e-2
+        return
+    assert len(_pieces(model)) == 2*panels and _shared_cuts(model, normal, TIP-depth*normal) == [(2, 2)]*panels
+
+
+def test_the_area_of_a_thin_ring_and_cap_round_the_point():
+    """Review 2: a thin sloping ellipse that just encloses the axis; the ring round it and the cap in it."""
+    thin = 2e-7
+    lean, middle = 1+thin, 1/(2+thin)
+    long, short = lean*middle, math.sqrt(thin/(2+thin))
+    def loop(center, u_vector, v_vector, first):
+        return tuple(ArrangementPath(EllipticArc(center, u_vector, v_vector, first+k*math.pi/2, math.pi/2)) for k in range(4))
+    rim = loop((0., 0., 0.), (2., 0., 0.), (0., 2., 0.), 0.)
+    inner = loop((middle, 0., 2-(middle+thin)/lean), (long, 0., -long/lean), (0., short, 0.), math.pi/4)
+    support = Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2., 0., 2., 0., math.tau)
+    cap = math.pi*math.sqrt(2)*long*short
+    assert MaterialDomain(1, support, (inner,)).original_world_area(1e-11) == pytest.approx(cap, abs=1e-12)
+    assert MaterialDomain(1, support, (rim, inner)).original_world_area(1e-11) == pytest.approx(
+        4*math.pi*math.sqrt(2)-cap, abs=1e-10)
 
 
 def test_a_full_turn_face_round_the_point_has_its_area():
