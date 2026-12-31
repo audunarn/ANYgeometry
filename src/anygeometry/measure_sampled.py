@@ -32,6 +32,8 @@ from .curves import Arc, LineRange, Spline, Straight
 from .errors import GeometryError
 from .exact_curves import EllipticArc
 from .measure_exact import NotExact, _shape_points, flat_shape
+from .nurbs import NurbsCurve
+from .rational_conic_span import RationalConicSpan
 from .surfaces import Cone, CoonsSurface, Cylinder, Plane, RuledSurface
 
 _GRID = 24          # samples each way over a face
@@ -47,7 +49,7 @@ _TRIM_SAMPLES = 33  # per curved edge, of the coarser of two polygons,
 _FLAT_SAMPLES = 65  # and in the plane of a flat face
 _FLAT = 1e-6        # of a face's size: edges as near a plane as this can be sampled in it
 _CLOSE = 1e-5       # the model's own normal is kept where it is as near as this to the surface's
-_DEFINED = (Straight, LineRange, Arc, Spline, EllipticArc)       # curves that are what they evaluate to
+_DEFINED = (Straight, LineRange, Arc, Spline, EllipticArc, RationalConicSpan, NurbsCurve)      # curves that are what they evaluate to
 _TRUE = 1e-6        # of an entity's size: how near its own surfaces a sample must be
 
 
@@ -412,12 +414,24 @@ def _parts(geometry, reference):
     return _face_parts(geometry, reference.id)
 
 
+def _apart(a, b, scale):
+    """The distances from each of ``a`` to each of ``b``, also where their squares would be too large or too small."""
+
+    away = a[:, None, :] - b[None, :, :]
+    return np.linalg.norm(away, axis=2) if scale == 1.0 else np.linalg.norm(away / scale, axis=2) * scale
+
+
+def _scale(a, b):
+    size = max(float(np.max(np.abs(a))), float(np.max(np.abs(b))))
+    return 1.0 if 1e-140 < size < 1e140 or not 0.0 < size < np.inf else 2.0 ** (np.frexp(size)[1] - 1)
+
+
 def _nearest(a, b):
     """``(distance, index in a, index in b)``."""
 
-    best = (np.inf, 0, 0)
+    best, scale = (np.inf, 0, 0), _scale(a, b)
     for start in range(0, len(a), 256):
-        away = np.linalg.norm(a[start:start + 256, None, :] - b[None, :, :], axis=2)
+        away = _apart(a[start:start + 256], b, scale)
         k = int(np.argmin(away))
         i, j = divmod(k, len(b))
         if away[i, j] < best[0]:
@@ -429,8 +443,9 @@ def _starts(at_a, a, step_a, at_b, b, step_b):
     """``(distance, i, j)`` of the nearest samples, and of others that are not beside them."""
 
     rows, columns = (np.full(len(a), np.inf), np.zeros(len(a), int)), (np.full(len(b), np.inf), np.zeros(len(b), int))
+    scale = _scale(a, b)
     for start in range(0, len(a), 256):
-        away = np.linalg.norm(a[start:start + 256, None, :] - b[None, :, :], axis=2)
+        away = _apart(a[start:start + 256], b, scale)
         j = np.argmin(away, axis=1)
         rows[0][start:start + 256], rows[1][start:start + 256] = away[np.arange(len(away)), j], j
         i = np.argmin(away, axis=0)

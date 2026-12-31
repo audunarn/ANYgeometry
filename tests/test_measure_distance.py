@@ -768,6 +768,28 @@ def test_the_note_claims_no_more_than_is_known_of_the_two_points():
     assert measure(model, bow, quantity="length").accuracy is None         # not stated, which is not "exact"
 
 
+def test_a_nurbs_edge_is_what_it_evaluates_to():
+    model = GeometryModel()
+    a, b, p = model.add_points(((0, 0, 0), (1, 0, 0), (.5, 1, 0)))
+    edge = model.add_curve(a, b, NurbsCurve(1, (0, 0, 1, 1), ((0, 0, 0), (1, 0, 0))))
+    made = measure(model, (EntityRef("vertex", p), EntityRef("edge", edge)))
+    assert made.value == 1. and made.note.endswith("both are on the entities, the real distance can be smaller")
+
+
+@pytest.mark.parametrize("far", [1e155, 1e160, 1e300])
+def test_a_sampled_distance_whose_square_overflows(far):
+    """Refused, although the number can be written. An edge or a plate cannot be that long, a vertex can be that far."""
+
+    model = GeometryModel()
+    ids = model.add_points(((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, .1), (.5, -.2, 0)))
+    line, bow, arc = model.add_line(*ids[:2]), model.add_spline(ids[0], [ids[4]], ids[1]), model.add_arc(ids[0], ids[4], ids[1])
+    plate = model.add_face([line] + [model.add_line(a, b) for a, b in ((ids[1], ids[2]), (ids[2], ids[3]), (ids[3], ids[0]))])
+    vertex = EntityRef("vertex", model.add_point(.3 * far, .4 * far, 0))
+    for reference in (*(EntityRef("edge", edge) for edge in (line, bow, arc)), EntityRef("face", plate)):
+        made = measure(model, (reference, vertex))
+        assert made.accuracy == "approximate" and made.value == pytest.approx(.5 * far, rel=1e-12)
+
+
 def test_an_intersection_curve_is_not_exact():
     """Finding 2: a raw curve point over 100 m off its own surfaces was taken as proof of a distance of 0.
 

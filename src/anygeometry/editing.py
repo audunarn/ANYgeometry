@@ -1271,8 +1271,10 @@ def measure(
       :attr:`Measurement.note` says why it is approximate and which of the two.
 
     The witnesses of a distance are the two nearest points, and the witness of
-    a normal is the point of the face it is taken at. The normal is ``du x dv``
-    at the ``(u, v)`` middle or, where that is off the face, at another point.
+    a normal is the point of the face it is taken at. The normal is that
+    of the stored surface, on the side of ``du x dv``, at the ``(u, v)`` middle
+    or, where that is off the face, at another point. Where a display map does
+    not follow the stored surface it is approximate, or refused.
     For all other quantities the accuracy is ``None``, which means "not
     stated". It does not mean exact.
     """

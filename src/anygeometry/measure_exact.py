@@ -408,8 +408,14 @@ class RoundRegion(_Region):
         self.radial = np.asarray(support.radial_direction, dtype=float)
         self.around = np.asarray(support.circumferential_direction, dtype=float)
         frame = np.stack((self.axis, self.radial, self.around))
-        if not float(np.max(np.abs(frame @ frame.T - np.eye(3)))) <= 64.0 * _EPS:
+        skew = float(np.max(np.abs(frame @ frame.T - np.eye(3))))
+        reach = float(np.max(np.abs(self.origin))) + self.r0 + abs(self.rise) + abs(self.height)
+        if not (skew <= 64.0 * _EPS and skew * reach <= 0.5 * e):
             raise NotExact("its stored directions are not square to each other")
+        # Read in a square frame: far along the axis from the origin a skew of some eps is an error beside the axis.
+        self.radial = self.radial - float(_dot(self.radial, self.axis)) / float(_dot(self.axis, self.axis)) * self.axis
+        self.radial = self.radial / np.linalg.norm(self.radial)
+        self.around = math.copysign(1.0, float(_dot(np.cross(self.axis, self.radial), self.around))) * np.cross(self.axis, self.radial)
         # Towards the growing radius: the way a ray leaves every face (it cannot run into an apex).
         self.up = math.copysign(1.0, self.rise * self.height) if self.rise else 1.0
         self.rings, self.sides = [], []
@@ -733,12 +739,37 @@ def _between_rings(region):
     return [point for _width, point in found[:24]]
 
 
+def _follows(geometry, face_id, region, tol) -> bool:
+    """Whether a plane, cylinder or cone for display is the stored surface: 25 points and normals, one side."""
+
+    steps = np.linspace(0.0, 1.0, 5)
+    uv = np.stack(np.meshgrid(steps, steps, indexing="ij"), axis=-1).reshape(-1, 2)
+    points = np.asarray(geometry.evaluate_face_many(face_id, uv), dtype=float)
+    normals = np.asarray(geometry.face_normal_many(face_id, uv), dtype=float)
+    side = 0.0
+    for point, shown in zip(points, normals):
+        if not region.foot(point)[1] <= 0.125 * tol:
+            return False
+        if isinstance(region, FlatRegion):
+            true = region.normal
+        elif region.read(point)[0] > max(region.margin, region.blur / _DIRECTION):
+            true = region.outward(point)
+        else:
+            continue                # at the apex
+        side = side or math.copysign(1.0, float(shown @ true))
+        if not float(np.linalg.norm(side * shown - true)) <= _DIRECTION:
+            return False
+    return side != 0.0
+
+
 def exact_normal(geometry, face_id):
     """``(unit normal, point proved to be inside the face)``, or :class:`NotExact`.
 
     For a face without a stored surface or on a plane, cylinder or cone, not for
-    one with a ruled, Coons or NURBS map that is as good as flat. The sign is that of ``du x dv`` at the face's ``(u, v)`` middle, and so is
-    the value where the middle is on the face. The direction is right to 1e-6.
+    one with a ruled, Coons or NURBS map that is as good as flat, nor for one whose
+    display map is not its stored surface. The sign is that of ``du x dv`` at the
+    face's ``(u, v)`` middle, and so is the value where the middle is on the face.
+    The direction is right to 1e-6.
     """
 
     tol, pad = tolerance(geometry, (geometry.entity_ref("face", face_id),))
@@ -752,6 +783,8 @@ def exact_normal(geometry, face_id):
     display = geometry.faces[face_id].parameterization
     if display is not None and not isinstance(display, (Plane, Cylinder, Cone)):
         raise NotExact(f"face {face_id} has a display map with a normal that can vary")
+    if display is not None and not _follows(geometry, face_id, region, tol):
+        raise NotExact(f"the display map of face {face_id} does not follow its surface")
     middle = np.asarray(geometry.face_point(face_id, 0.5, 0.5), dtype=float)
     foot, height = region.foot(middle)
 
