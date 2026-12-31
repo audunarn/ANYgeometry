@@ -15,6 +15,7 @@ from anygeometry.arrangement_geometry import LinePath, freeze_edge, point_parame
 from anygeometry.entities import EntityRef, OrientedEdge
 from anygeometry.errors import GeometryError
 from anygeometry.exact_curves import EllipticArc
+from anygeometry.generators import cylinder
 from anygeometry.joint_edges import query_joint_edge
 from anygeometry.material_arrangement import (ArrangementCell, ArrangementPath, MaterialArrangement, MaterialDomain,
                                               arrange_material)
@@ -489,8 +490,9 @@ CUTTER = ((0., .5, -.6), (0., 1.5, -.6), (0., 1.5, .6), (0., .5, .6))
 @pytest.mark.parametrize("options", [
     {"last": CUTTER}, {"first": CUTTER}, {"last": tuple((1e-5, y, z) for _, y, z in CUTTER)},
     {"last": tuple((0., max(y, 1.), z) for _, y, z in CUTTER)}, {"last": tuple((0., min(y, 1.), z) for _, y, z in CUTTER)},
+    {"last": tuple((x, 1. - 9e-10 + 1e-4 * x, z) for x, z in ((-.2, -.6), (.2, -.6), (.2, .6), (-.2, .6)))},
     {"member": ((0., .5, 0.), (0., 1.5, 0.))}, {"member": ((0., 1., -.5), (0., 1., .5))}, {"member": ((0., .5, -.01), (0., 1.5, .01))}],
-    ids=["cutter", "cutter first", "beside the middle", "from the rim", "to the rim", "member", "member along the plate", "slanted member"])
+    ids=["cutter", "cutter first", "beside the middle", "from the rim", "to the rim", "along the joint", "member", "member along the plate", "slanted member"])
 @pytest.mark.parametrize("inside", [2e-10, 9e-10])
 def test_a_divided_gap_in_a_joint_is_never_left_open(inside, options):
     """A third plate or a member divides the rim, the seam or both between the ends of the joint, some of them only when
@@ -509,3 +511,38 @@ def test_a_divided_gap_in_a_joint_is_never_left_open(inside, options):
             ends = (freeze_edge(model, edge).evaluate(np.array((0., 1.))) - origin) @ turn
             if np.linalg.norm(ends[1] - ends[0]) < 1e-4 and np.abs(ends - (0., 1., 0.)).max() < 1e-4:
                 assert len(model.faces_using_edge(edge)) != 1
+
+
+@pytest.mark.parametrize("inside", [1e-11, 9e-10, 1.5e-9])
+def test_a_plate_along_a_pipe_has_two_joints_and_no_more(inside):
+    """The joints are two straight lines side by side, 9 to 110 micrometre apart. The end of the pipe between them is near
+    the plate, but it does not continue a joint: it is not taken, and not refused."""
+    turn, origin = frame(1)
+
+    def place(x, y, z):
+        return tuple(map(float, origin + turn @ np.array((x, y, z))))
+
+    model = GeometryModel()
+    model.insert_model(cylinder(1., 1., origin=place(0., 0., 0.), axis=tuple(map(float, turn[:, 2])),
+                                radial_direction=tuple(map(float, turn @ np.array((math.cos(.6), math.sin(.6), 0.)))),
+                                circumferential_segments=3))
+    model.add_plate(model.add_points([place(x, 1. - inside, z) for x, z in ((-3, -1), (3, -1), (3, 2), (-3, 2))]))
+    result = connect(model, sorted(model.faces))
+    assert len(result.joint_edges) == 2 and len(model.faces) == 14
+
+
+def test_two_rims_beside_the_joint_are_left_alone():
+    """The plates meet along a line, but between two points both rims bow 2e-7 away from it. They are 2e-10 apart there and
+    not on the joint."""
+    model, faces = GeometryModel(), []
+    radius = (.01 ** 2 + 2e-7 ** 2) / (2 * 2e-7)
+    half = math.asin(.01 / radius)
+    for angle in (0., 1e-3):
+        up = np.array((0., math.cos(angle), math.sin(angle)))
+        p = model.add_points([tuple(np.array((x, 0., 0.)) + y * up) for x, y in ((-3, -1), (-.01, 0), (.01, 0), (3, -1), (3, 2), (-3, 2))])
+        rim = model.add_curve(p[1], p[2], EllipticArc(tuple((2e-7 - radius) * up), tuple(radius * up), (radius, 0., 0.), -half, 2 * half))
+        faces.append(model.add_face_from_loop([
+            OrientedEdge(rim if i == 1 else model.add_line(p[i], p[(i + 1) % 6]), True) for i in range(6)],
+            surface=Plane((0., 0., 0.), (1., 0., 0.), tuple(up))))
+    result = connect(model, faces)
+    assert len(result.joint_edges) == 2 and len(model.faces) == 6

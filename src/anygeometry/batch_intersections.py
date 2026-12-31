@@ -919,58 +919,105 @@ def _takes_place_of(first, second, tolerance):
         np.linalg.norm(one[:2]-ends, axis=1).max() for ends in (two[:2], two[1::-1])) <= tolerance)
 
 
-def _refuse_loose_joints(model, joints, planned_faces, curves, tolerances, check):
-    """Refuse where the joint of two faces stops at one vertex and goes on from another, and in between each face has
-    edges of its own that stay within the tolerance of each other: the faces are loose there.
+def _runs_on(curve, corner, toward):
+    """Whether a curve that ends at ``corner`` goes on there, about, in the direction ``toward``."""
+    end, before = curve.evaluate(np.asarray((0., .01) if np.linalg.norm(curve.evaluate(0.)-corner)
+                                            <= np.linalg.norm(curve.evaluate(1.)-corner) else (1., .99)))
+    return bool((end-before) @ toward > .9*np.linalg.norm(end-before)*np.linalg.norm(toward))
 
-    Both sides are followed from one end of the joint to the next, however each of them is divided. A face that uses
-    an edge of either side has a thin cell between them; that is not loose. Edges that are only near are no joint."""
+
+def _refuse_loose_joints(model, joints, planned_faces, tolerances, check):
+    """Refuse where the joint of two faces stops at one vertex and goes on from another in the same direction, and in
+    between, on the curve of the joint, each face has edges of its own that stay within the tolerance of those of the
+    other: the faces are loose there.
+
+    Each side is one set of edges, so it does not matter how it is divided. A face that uses edges of both sides has a
+    thin cell between them; that is not loose. Edges that are only near each other, as the ends of two faces between
+    two joints side by side, are no joint."""
     from .material_arrangement import _closest
+
+    def curve(edge_id):
+        try:
+            return freeze_edge(model, edge_id)
+        except DegenerateArcError:
+            edge = model.edges[edge_id]
+            return LinePath(tuple(model.vertex_position(edge.start)), tuple(model.vertex_position(edge.end)))
+
+    def place(vertex):
+        return np.asarray(model.vertex_position(vertex))
+
     ends = {}
     for edge_id, owners in joints:
         for ref in ((edge_id,) if edge_id in model.edges else
                     (item.id for item in model.resolve_ref(EntityRef("edge", edge_id)))):
             for pair in ((a, b) for a in owners for b in owners if a < b and a in tolerances and b in tolerances):
-                ends.setdefault(pair, set()).update((model.edges[ref].start, model.edges[ref].end))
+                for corner in (model.edges[ref].start, model.edges[ref].end):
+                    ends.setdefault(pair, {}).setdefault(corner, []).append(ref)
 
-    def curve(edge_id):
-        if edge_id not in curves:
-            curves[edge_id] = freeze_edge(model, edge_id)
-        return curves[edge_id]
-
-    def onward(vertex, own, other, last=None):
-        for edge_id in model.topological_edges_using_vertex(vertex):
-            faces = planned_faces(edge_id)
-            if edge_id != last and own in faces and other not in faces:
+    def side(start, own, other, corners, joint):
+        """The edges of one face alone that run on from the joint, and the vertices they reach."""
+        found, reached, todo = {}, set(), [start]
+        while todo:
+            vertex = todo.pop()
+            for edge_id in model.topological_edges_using_vertex(vertex):
+                check()
+                faces = planned_faces(edge_id)
+                if edge_id in found or own not in faces or other in faces:
+                    continue
                 edge = model.edges[edge_id]
-                yield edge_id, edge.end if edge.start == vertex else edge.start
+                far = edge.end if edge.start == vertex else edge.start
+                if any(_runs_on(item, place(start), place(far)-place(vertex)) for item in joint):
+                    found[edge_id] = (vertex, far)
+                    if far not in reached:
+                        reached.add(far)
+                        if far not in corners:
+                            todo.append(far)
+        return found, reached
 
-    def lies_on(edge_id, corner, other, tolerance):
-        points = (np.asarray(model.vertex_position(corner)), *curve(edge_id).evaluate(np.asarray((.5, .25, .75))))
-        return all(np.linalg.norm(other.evaluate(_closest(other, point)[0])-point) <= tolerance for point in points)
+    def near(edge_id, others, tolerance):
+        points = curve(edge_id).evaluate(np.linspace(0., 1., 9))
+        return all(min(np.linalg.norm(other.evaluate(_closest(other, point)[0])-point) for other in others) <= tolerance
+                   for point in points)
+
+    def connects(edges, start, goal):
+        seen, todo = {start}, [start]
+        while todo:
+            vertex = todo.pop()
+            for one, two in edges.values():
+                if vertex in (one, two):
+                    for far in {one, two}-seen:
+                        seen.add(far)
+                        todo.append(far)
+        return goal in seen
 
     for (a, b), corners in ends.items():
         tolerance = min(tolerances[a], tolerances[b])
         for start in sorted(corners):
-            todo, seen = [(*one, *two) for one in onward(start, a, b) for two in onward(start, b, a)], set()
-            while todo:
+            joint = [curve(edge_id) for edge_id in corners[start]]
+            first, there = side(start, a, b, corners, joint)
+            if not first or there.isdisjoint(corners):
+                continue
+            second, too = side(start, b, a, corners, joint)
+            for goal in sorted((there & too & corners.keys())-{start}):
                 check()
-                state = todo.pop()
-                if state in seen:
+                beyond = [curve(edge_id) for edge_id in corners[goal]]
+                if not any(_runs_on(item, place(goal), place(start)-place(goal)) for item in beyond):
                     continue
-                seen.add(state)
-                first, one, second, two = state
-                if set(model.faces_using_edge(first)) & set(model.faces_using_edge(second)):
-                    continue
-                ahead = lies_on(first, one, curve(second), tolerance)
-                if not ahead and not lies_on(second, two, curve(first), tolerance):
-                    continue
-                if one != two:                      # the side whose edge ends on the other one goes on
-                    todo.extend([(*x, second, two) for x in onward(one, a, b, first)] if ahead else
-                                [(first, one, *y) for y in onward(two, b, a, second)])
-                elif one not in corners:
-                    todo.extend((*x, *y) for x in onward(one, a, b, first) for y in onward(two, b, a, second))
-                elif one != start:
+                known = [item for item in (*joint, *beyond) if type(item) in (LinePath, EllipticArc)]
+                if len(known) == len(joint)+len(beyond):    # the curve of the joint goes on through the gap
+                    known = [LinePath(tuple(place(start)), tuple(place(goal))) if type(item) is LinePath else
+                             replace(item, sweep_angle=math.tau) for item in known]
+                    sides = [{edge_id: at for edge_id, at in edges.items() if near(edge_id, known, tolerance)}
+                             for edges in (first, second)]
+                else:
+                    sides = [first, second]
+                one = {edge_id: at for edge_id, at in sides[0].items() if sides[1] and
+                       near(edge_id, [curve(other) for other in sides[1]], tolerance)}
+                two = {edge_id: at for edge_id, at in sides[1].items() if one and
+                       near(edge_id, [curve(other) for other in one], tolerance)}
+                if (connects(one, start, goal) and connects(two, start, goal)
+                        and not {face for edge_id in one for face in model.faces_using_edge(edge_id)}
+                        & {face for edge_id in two for face in model.faces_using_edge(edge_id)}):
                     raise GeometryError("a joint did not become one edge of both of its faces")
 
 
@@ -5163,12 +5210,14 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
             if seam and not candidates:
                 # The rim of another face can pass a joint closer than the tolerance: the joint of the two faces stops
                 # at the rim and goes on behind it, and the seam between lies on the rim. It is that edge, or the faces
-                # would be loose there. No other edge that happens to be near is taken.
+                # would be loose there. No other edge that happens to be near is taken, and no seam across two joints.
                 candidates = [edge_id for edge_id in incident if _takes_place_of(curve,edge_curves[edge_id],tolerance)]
                 if candidates:
+                    here,there = (np.asarray(model.vertex_position(v)) for v in (start,end))
                     joined = set.intersection(*({owner for other in arrangement.paths for t in (0.,1.) if other.owners
-                        and np.linalg.norm(other.curve.evaluate(t)-model.vertex_position(corner)) <= tolerance
-                        for owner in other.owners} for corner in (start,end)))-{face_id}
+                        and np.linalg.norm(other.curve.evaluate(t)-corner) <= tolerance
+                        and _runs_on(other.curve,corner,goal-corner) for owner in other.owners}
+                        for corner,goal in ((here,there),(there,here))))-{face_id}
                     candidates = [edge_id for edge_id in candidates if joined & planned_faces(edge_id)
                                   and face_id not in planned_faces(edge_id)]
                 seam = not candidates
@@ -5504,7 +5553,7 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
                     model.tolerance.effective_length(model.edge_length(edge_id)))
         # Whatever the cause, and after every merge of vertices and edges.
         _refuse_loose_joints(model, ((edge_id, owners) for edge_id, (owners, _) in joint_faces.items()),
-                             planned_faces, edge_curves, tolerances_by_face, check)
+                             planned_faces, tolerances_by_face, check)
         if certified_cells:
             # T-b/D8 E2a (S10): every vertex of the batch is mapped now (later arrangements, member and
             # face contacts can merge vertices of earlier faces); the persisted cells of every
