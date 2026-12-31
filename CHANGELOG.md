@@ -4,6 +4,9 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Fixed (error):** a flat plate against a cylinder, where the distance to the curve could not be bounded next to a fold, ended in a
+  `TypeError` (`multiple values for argument 'reason'`). It is now the refusal that was meant, `unproved_evaluation`, with
+  `cause: fold_distance_unproved` in its details.
 - **Changed limit, same results:** the planner's record of its own code and of the model's incidence may hold up to 120,000 objects, and as many
   references between them, instead of 100,000 of each. When it needs more, a plan that was asked to use worker processes is made without them. Measured with a plate and straight
   members of one axis edge: up to 785 members fit, before up to 45. Owner decision 333, 2026-12-30.

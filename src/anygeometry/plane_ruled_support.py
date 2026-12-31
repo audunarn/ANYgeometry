@@ -329,7 +329,7 @@ def curve_error_bound(plan, support, curve, cylinder, *, with_ends=True, z_pad=1
         # E, in-plane gradient lower bound on the shifted tube, Hessian norm 2), not a first-order Q / |grad Q|.
         fold_error = fold_distance_bound(plan, support, cylinder, fold_anchors, (lo, hi))
         if not math.isfinite(fold_error):
-            return math.inf, {"reason": "fold_distance_unproved", "mode": mode}
+            return math.inf, {"cause": "fold_distance_unproved", "mode": mode}
     end_error = 0.0
     if with_ends:
         # Chart-end events are exact roots rounded to the nearest double: |dt| <= delta (4 eps, stated). The world
