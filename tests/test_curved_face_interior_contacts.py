@@ -102,9 +102,13 @@ def test_a_crossing_inside_a_curved_shell_is_refused_by_name(other, turned):
     makes = [lambda model: patch(model, shell()), CROSSING[other]]
     first, second = sorted(make(model) for make in (makes[::-1] if turned else makes))
     far_beam(model)
-    with pytest.raises(GeometryError, match=INTERIOR + " together with other operands") as refused:
-        plan_intersections(model, operands(model), policy=POLICY)
-    assert f"face:{first}" in str(refused.value) and f"face:{second}" in str(refused.value)
+    if other == "deck":
+        # its cut closes in the bulge: it is made since the closed cuts (test_closed_rings_20261231.py); the survey is as before
+        assert [len(item.cells) for item in plan_intersections(model, operands(model), policy=POLICY).arrangements] == [2, 2]
+    else:
+        with pytest.raises(GeometryError, match=INTERIOR + " together with other operands") as refused:
+            plan_intersections(model, operands(model), policy=POLICY)
+        assert f"face:{first}" in str(refused.value) and f"face:{second}" in str(refused.value)
     survey, flat = survey_intersections(model, operands(model), policy=POLICY), other in ("upright plate", "deck")
     # the lines with a flat plate are shown, for display only; the other pairs are refused
     assert [item.operands for item in (survey.approximate if flat else survey.refused)] == [(("face", first), ("face", second))]

@@ -215,7 +215,8 @@ round one loop counts from the first loop to the last, so a plate on the other l
 side has no other border. A cone that is stored only as far as a second radius counts from one end of the stored cone to
 the other and on to the place of its apex, because such a trim can close there; so a deck above a cone band with one rim is
 refused, with a second rim it is not. A pipe with two rims, or with a seam, lies inside its edges. Planning with
-members, or with other faces than one flat plate and one NURBS face, does not cut such a face in its interior. Two NURBS
+members, or with other faces than one flat plate and one NURBS face, does not cut such a face in its interior, except for
+*closed cuts*, see below. Two NURBS
 faces alone are an exception: they have a route of their own, without the proof below, which cut a crossing in the bulge
 correctly in the pairs tried. Where another
 face or a member is near the whole face, but not near its edges, the planner therefore has to prove that they are apart;
@@ -224,6 +225,27 @@ and one predicate where the policy limits them. At a face with a single rim that
 well. Members at a NURBS face are decided from the box of the whole face, without that proof. Faces that share edges on
 one NURBS surface are proved to need no line between them on that surface, not in space, so a narrow strip between two
 of them is no obstacle.
+
+**Closed cuts.** `plan_intersections` with the intent `CONNECT` cuts a NURBS face by flat plates in a call with any other
+faces and members when every such cut is a closed line inside both faces that comes to no edge of either: a deck through a
+dome, with beams, bulkheads and further decks. The dome keeps its own edges, undivided; the cut becomes common edges of the
+four pieces beside it. It is asked only after the planner has refused the call, so whatever it plans without closed cuts stays
+as it is. The call is still refused
+
+- when the cut comes nearer than the tolerance to an edge, an opening or another cut, or the plate ends inside the curved
+  face: the reason stands in brackets after the refusal;
+- when a member, or another face, comes near the cut or meets the NURBS face away from its edges: a pillar through the dome,
+  a bulkhead across the ring;
+- when the NURBS face shares an edge with another face of the call (a wall under the dome). Leave that wall out of the call:
+  it keeps its edge;
+- when a plate with a closed cut has a curved edge, or is also cut along a curve, as by a pipe through the same deck;
+- when a piece of the cut turns a whole quarter within one patch: its length does not converge. The same model is refused with the two
+  faces alone.
+
+It is not used with `plan_imprint`, `plan_volume_cut`, the planning mode `topology_certified`, the seam policy `ring_split`, inside a
+planning epoch, or with the experimental planners. Such a plan can be applied only as it was given out, to the model it was made
+for, and not inside an open transaction. As with the two faces alone, a second place where the plate comes within the tolerance of
+the bulge without cutting it is not named when another cut of the same pair is certain.
 
 `survey_intersections` names every such pair. A NURBS shell with a flat plate is in `approximate`, with the lines that
 were found, or in `refused`, as described above. A NURBS shell with any other face is in `refused` when the boxes meet,

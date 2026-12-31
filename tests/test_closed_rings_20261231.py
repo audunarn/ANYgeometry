@@ -7,7 +7,8 @@ import math
 import numpy as np
 import pytest
 
-from anygeometry import ConnectionIntent, GeometryModel, IntersectionBatchPolicy, apply_intersections, plan_intersections
+from anygeometry import (AttachmentEvidence, AttachmentKind, AttachmentTargetKind, ConnectionIntent, GeometryModel, ParameterRange,
+                         plan_intersections)
 from anygeometry.entities import EntityRef
 from anygeometry.errors import GeometryError
 from anygeometry.joint_edges import query_joint_edge
@@ -228,3 +229,74 @@ def test_an_uneven_dome_in_any_position():
         assert model.validate_topology() == ()
         found.append(sorted(area(model, face) for face in model.faces))
     assert found[0] == pytest.approx(found[1], rel=1e-9)
+
+
+# ------------------------------------------------------------------------------------------------ what the faces carry
+
+def test_what_the_faces_carry_goes_to_their_pieces():
+    """Sheets, metadata, tags and groups go to every piece; a pillar's foot on the deck stays on the piece it stands on."""
+    model = GeometryModel()
+    faces = dict(dome=dome(model), deck=deck(model))
+    far_beam(model)
+    chart = model.faces[faces["deck"]].surface
+    for spot in ((2., 2., .6), (4.8, 4.8, .6)):                                  # inside the ring, and beside it
+        u, v = (spot[0] + 1.) / 6., (spot[1] + 1.) / 6.
+        assert np.linalg.norm(np.asarray(chart.evaluate(u, v)) - spot) < 1e-12
+        model.ensure_attachment(
+            None, AttachmentKind.VERTEX_ON_FACE, AttachmentTargetKind.FACE, faces["deck"], ParameterRange(0., 0.),
+            (ParameterRange(u, u), ParameterRange(v, v)), source_kind="vertex", source_id=model.add_point(*spot),
+            connection_intent=ConnectionIntent.CONNECT, evidence=AttachmentEvidence.EXACT, max_residual=0., tolerance_used=1e-8)
+    before = {item.source_id: item for item in model.attachments.values() if item.target_id == faces["deck"]}
+    assert len(before) == 2
+    for name, face in faces.items():
+        model.set_face_metadata(face, {"thickness": .012, "name": name})
+        model.tag(EntityRef("face", face), name)
+        model.add_to_group("all", [EntityRef("face", face)])
+        model.add_sheet((face,), name=name)
+    cut(model)
+    children = {name: [item.id for item in model.resolve_ref(EntityRef("face", face))] for name, face in faces.items()}
+    for name, items in children.items():
+        assert len(items) == 2
+        for item in items:
+            assert model.faces[item].metadata.to_dict() == {"thickness": .012, "name": name}
+            assert model.tags_for(EntityRef("face", item)) == (name,)
+    assert sorted(item.id for item in model.group("all")) == sorted(children["dome"] + children["deck"])
+    after = {item.source_id: item for item in model.attachments.values() if item.target_id in children["deck"]}
+    assert set(after) == set(before)
+    disc = next(item for item in children["deck"] if is_ring(model, model.faces[item].loop))
+    where = {round(float(model.vertex_position(source)[0]), 6): item for source, item in after.items()}
+    assert where[2.].target_id == disc and where[4.8].target_id != disc
+    for source, item in after.items():
+        spot = model.faces[item.target_id].surface.evaluate(*(part.start for part in item.target_parameters))
+        assert np.linalg.norm(np.asarray(spot) - model.vertex_position(source)) < 1e-9
+    assert model.validate_topology() == () and not model._validate_structural()
+
+
+def test_an_even_dome_turned_about_two_axes_stays_refused_and_quickly():
+    """Main refuses it alone too, after a long search; the design accepts that. It is said while planning, not after the work."""
+    model = GeometryModel()
+    turn = TURN, np.array([20., 3., -5.])
+    patch(model, shell(turn=turn))
+    place = [tuple(map(float, TURN @ np.asarray(point) + turn[1])) for point in flat(.6)]
+    plate(model, *place)
+    beam(model, place[0], tuple(np.asarray(place[0]) + (0., 0., -3.)))
+    before = to_dict(model)
+    with pytest.raises(GeometryError):
+        plan_intersections(model, operands(model), policy=POLICY)
+    assert to_dict(model) == before
+
+
+def test_a_cut_model_can_be_planned_again():
+    """The pieces are joined at the cut, so a second call finds nothing to cut, or says why it does not answer."""
+    model = GeometryModel()
+    dome(model), deck(model), far_beam(model)
+    cut(model)
+    before = to_dict(model)
+    try:
+        plan = plan_intersections(model, operands(model), policy=POLICY)
+    except GeometryError:
+        assert to_dict(model) == before
+    else:
+        faces = len(model.faces)
+        apply_intersections(model, plan, policy=POLICY)
+        assert len(model.faces) == faces and model.validate_topology() == ()

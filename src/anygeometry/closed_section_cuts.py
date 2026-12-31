@@ -14,10 +14,15 @@ refuse. It asks its own question from the beginning, and main's refusal is no ev
 How the questions are decided:
 
 *Clear* (:func:`_clear`). Both curves are held by outward boxes, which are halved until each pair is farther apart than the
-limit. In metres the limit is the larger of the effective length and the effective surface residual of the two whole faces.
-In the chart in which "inside" is asked (the plane of the plate, the chart of the NURBS face) the curves only have to be
-disjoint. A plate's edge may lie off its plane by the model's tolerance, so it is taken both where it is stored and where it
-is when moved square onto the plane.
+limit: in metres, the larger of the effective length and the effective surface residual of the two whole faces. A plate's
+edge may lie off its plane by the model's tolerance, so it is taken both where it is stored and where it is when moved
+square onto the plane.
+
+The curves must also be disjoint in the chart in which "inside" is asked. That follows, so it is not looked at again:
+two curves on a NURBS surface with a common chart point have a common point in metres. And a ring is nearer to the plate's
+plane than a quarter of the limit (asked in :class:`Ring`), an edge moved onto the plane is on it, and another ring of the
+plate is as near: two such points with the same place in the plane would be less than the limit apart. Only the straight
+pieces that close a loop on the NURBS face have no place in metres; they are looked at in the chart.
 
 *Inside, and which way round* (:func:`_turns`). A piece of a closed curve in a convex box that does not hold the point can be
 moved to the straight line between two points of that box without passing the point. With one common point for each two
@@ -35,6 +40,7 @@ import math
 from collections import Counter
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
+from types import SimpleNamespace
 from weakref import ref
 
 import numpy as np
@@ -54,6 +60,8 @@ from .surfaces import Plane
 
 #: Pairs of boxes looked at for one question of two curves; then the question counts as not decided.
 PAIR_LIMIT = 200_000
+#: Halvings of boxes for one such question. A gap of 1 mm beside a cut of some metres needs some hundred.
+SPLIT_LIMIT = 4000
 #: Boxes of one curve for one winding number, and the grid on which a point inside a ring is looked for.
 TURN_LIMIT = 20_000
 GRID = 7
@@ -123,10 +131,26 @@ def _segment_box(first, last):
 def _world_box(curve):
     """Outward boxes in metres of an edge on a NURBS surface or of a section curve."""
     from ._canonical_plate_joint import _certified_world_bounds, _fine_world_bounds
+    normal = ()
+    if type(curve) is PlaneNurbsCurve:                      # |m . x - d| <= reach for every point of the curve
+        m, d, _square, _limit, reach = curve._plane_slab()
+        normal, offset, reach = tuple(map(float, m)), float(d), float(reach) * (1 + 1e-15)
+        steep = max(map(abs, normal))
 
     def box(lo, hi):
         low, high = (_certified_world_bounds if hi - lo > 2.0 ** -8 else _fine_world_bounds)(curve, lo, hi)
-        return tuple(map(float, low)), tuple(map(float, high))
+        low, high = list(map(float, low)), list(map(float, high))
+        for k, slope in enumerate(normal):
+            if abs(slope) < .1 * steep:
+                continue
+            rows = [sorted((factor * a, factor * b)) for j, (factor, a, b) in enumerate(zip(normal, low, high)) if j != k]
+            slack = reach + 32 * _EPS * (abs(offset) + sum(max(abs(a), abs(b)) for a, b in rows) + abs(slope) * max(
+                abs(low[k]), abs(high[k])))
+            ends = sorted(((offset - sum(b for _, b in rows) - slack) / slope, (offset - sum(a for a, _ in rows) + slack) / slope))
+            tight = max(low[k], ends[0]), min(high[k], ends[1])
+            if tight[0] <= tight[1]:
+                low[k], high[k] = tight
+        return tuple(low), tuple(high)
     return box
 
 
@@ -151,6 +175,7 @@ def _gap2(first, second):
 def _clear(first, second, limit, check):
     """Whether two sets of pieces are proved farther apart than ``limit``; at 0 it is enough that they do not meet."""
     pending, left, bound = [(one, two) for one in first for two in second], PAIR_LIMIT, limit * limit * (1 + 1e-14)
+    halvings = SPLIT_LIMIT
     while pending:
         check()
         left -= 1
@@ -158,6 +183,9 @@ def _clear(first, second, limit, check):
         if _gap2(one, two) > bound:
             continue
         if left < 0:
+            return False
+        halvings -= (one if one.size >= two.size else two)._halves is None
+        if halvings < 0:
             return False
         try:
             if one.size >= two.size:
@@ -290,12 +318,11 @@ def _closing(loop):
 class _Boundary:
     """The loops of a face, or of a piece of one, for the questions about a ring.
 
-    ``loops``: one list of items per loop, in the chart where "inside" is asked; ``chart``: their pieces with the closing
-    pieces; ``world``: sets of pieces in metres, each of which a ring has to be clear of."""
+    ``loops``: one list of items per loop, in the chart where "inside" is asked; ``world``: sets of pieces in metres, and
+    ``closing``: pieces in the chart, all of which a ring has to be clear of."""
 
-    def __init__(self, loops, world):
-        self.loops, self.world = loops, world
-        self.chart = [[*(piece for item in loop for piece in item.pieces), *_closing(loop)] for loop in loops]
+    def __init__(self, loops, world, closing=()):
+        self.loops, self.world, self.closing = loops, world, closing
 
 
 def _plate_boundary(frame, loops):
@@ -312,6 +339,7 @@ def _plate_boundary(frame, loops):
         for (_, last), (first, _) in zip(loop, loop[1:] + loop[:1]):
             if tuple(last) != tuple(first):
                 stored.append(_Piece(_segment_box(last, first), 0., 1.))
+                moved.append(_Piece(_segment_box(*(frame.world(*frame.uv(point)) for point in (last, first))), 0., 1.))
     return _Boundary(items, (stored, moved))
 
 
@@ -335,7 +363,7 @@ def _shell_boundary(model, face, surface):
             items.append(item)
             world.append(_Piece(_world_box(curve), 0., 1.))
         loops.append(items)
-    return _Boundary(loops, (world,))
+    return _Boundary(loops, (world,), [piece for loop in loops for piece in _closing(loop)])
 
 
 def _holds(boundary, ring, side, check):
@@ -366,9 +394,22 @@ def _holds(boundary, ring, side, check):
 
 
 def _clear_of(boundary, ring, side, limit, check):
-    """Rows 2, 3 and 5: the ring is farther than ``limit`` from every edge, and disjoint from it in the chart."""
-    return (all(_clear(ring.world, pieces, limit, check) for pieces in boundary.world)
-            and all(_clear(ring.items[side].pieces, loop, 0., check) for loop in boundary.chart))
+    """Rows 2, 3 and 5: the ring is farther than ``limit`` from every edge, and so disjoint from it in the chart."""
+    return all(_clear(ring.world, pieces, limit, check) for pieces in boundary.world) and _clear(
+        ring.items[side].pieces, boundary.closing, 0., check)
+
+
+def _rings_clear(first, second, check):
+    """Row 4. The planes of two plates can say it at once: parallel, and farther apart than the limit."""
+    limit = max(first.limit, second.limit)
+    (m, d, square, _limit, reach), (n, e, _square, _limit2, reach2) = first.curve._plane_slab(), second.curve._plane_slab()
+    if all(m[i] * n[j] == m[j] * n[i] for i, j in ((0, 1), (1, 2), (2, 0))):
+        k = next(k for k in range(3) if m[k])
+        scale = n[k] / m[k]                                 # the second plane: m . x = e / scale
+        gap = abs(d - e / scale) - reach - abs(reach2 / scale)
+        if gap > 0 and gap * gap > Fraction(limit) ** 2 * square:
+            return True
+    return _clear(first.world, second.world, limit, check)
 
 
 # ------------------------------------------------------------------------------------------------ rings
@@ -381,7 +422,10 @@ class Ring:
 
     def __init__(self, plate, shell, curve, frame, limit, check):
         self.plate, self.shell, self.curve, self.limit = plate, shell, curve, limit
-        breaks = (0., *curve.breakpoints(), 1.)
+        breaks = tuple(sorted({0., *map(float, curve.breakpoints()), 1.}))
+        _m, _d, square, _limit, slab = curve._plane_slab()
+        if slab * slab * 16 > Fraction(limit) ** 2 * square:
+            raise _Undecided("the calculation of a closed cut is not finer than the tolerance")
         world, chart = _world_box(curve), _Chart(curve.surface)
         self.world = [_Piece(world, lo, hi) for lo, hi in zip(breaks, breaks[1:])]
         self.items = (_Item(_projected(frame, world), breaks, None),
@@ -399,6 +443,11 @@ class Ring:
             raise _Undecided("a closed cut is too small for the tolerances of its faces")
         self.cuts = (*kept, 1.)
         self.pieces = tuple(curve.subcurve(lo, hi) for lo, hi in zip(self.cuts, self.cuts[1:]))
+        # Not a proof: the length of such a piece does not converge, so the joint would be refused later, after the work.
+        for piece in self.pieces:
+            first, middle, last = np.linalg.norm(piece.derivative(np.array([0., .5, 1.])), axis=-1)
+            if not max(first, last) < 1e6 * middle:
+                raise _Definite("a piece of a closed cut turns a whole quarter, and its length does not converge")
         self.sense = tuple(self._sense(side, check) for side in (PLATE, SHELL))
         self._require_height(frame, limit, check)
 
@@ -420,6 +469,15 @@ class Ring:
         for turns, _point in self._inside_points(side, check):
             return turns
         raise _Undecided(DIRECTION)
+
+    def require_area(self, frame, check):
+        """The model's own check asks for the certified area of the ring in the plane, in up to eight halvings of its pieces.
+        It is asked here, in up to five, so that a cut for which it fails is refused before the work and not after."""
+        from .plane_section_plate import loop_area
+        count, ends = len(self.pieces), [piece.evaluate(0.) for piece in self.pieces]
+        loop_area(SimpleNamespace(
+            edges={k: SimpleNamespace(curve=piece, start=k, end=(k + 1) % count) for k, piece in enumerate(self.pieces)},
+            vertex_position=ends.__getitem__), [OrientedEdge(k, True) for k in range(count)], frame, check, levels=5)
 
     def _require_height(self, frame, limit, check):
         """The part of the surface inside the ring leaves the plate's plane by more than the limit somewhere."""
@@ -678,6 +736,7 @@ def find_rings(model, handles, question):
                         raise _Definite(NEAR_PLATE_EDGE)
                     held = [_holds(face, ring, side, check) for side, face in ((PLATE, on_plate), (SHELL, on_shell))]
                     if None not in held:
+                        ring.require_area(frames[plate], check)
                         inside.append(ring)
                         senses.update({plate: held[PLATE][0], shell: held[SHELL][0]})
             if inside:
@@ -689,9 +748,7 @@ def find_rings(model, handles, question):
         return None
     for number, first in enumerate(rings):                  # row 4
         for second in rings[number + 1:]:
-            common = [side for side, one, two in ((PLATE, first.plate, second.plate), (SHELL, first.shell, second.shell)) if one == two]
-            if common and not (_clear(first.world, second.world, max(first.limit, second.limit), check) and all(
-                    _clear(first.items[side].pieces, second.items[side].pieces, 0., check) for side in common)):
+            if (first.plate == second.plate or first.shell == second.shell) and not _rings_clear(first, second, check):
                 raise _Definite(NEAR_RING)
     for shell in sorted({ring.shell for ring in rings}):
         if any(edges_of(other) & edges_of(shell) for other in faces if other != shell):
@@ -1029,8 +1086,10 @@ def plan_after_refusal(model, handles, policy, note, refusal, plan_rest):
         try:
             cuts = find_rings(model, handles, question)
         except GeometryError as reason:
-            if not note.open or note.spent():
+            if not note.open:
                 raise
+            if note.spent():
+                raise GeometryError(f"{reason}; without closed cuts: {refusal}") from reason
             if type(reason) is not _Definite:
                 return None
             raise GeometryError(f"{refusal} ({reason})") from refusal
@@ -1042,7 +1101,7 @@ def plan_after_refusal(model, handles, policy, note, refusal, plan_rest):
         try:
             return cuts.issue(plan_rest(cuts))
         except GeometryError as reason:
-            if not note.open or note.spent():
+            if not note.open:
                 raise
             raise GeometryError(f"{reason}; without closed cuts: {refusal}") from reason
 

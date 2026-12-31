@@ -4,6 +4,14 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **New: a deck that goes through a dome is cut in any call.** `plan_intersections` with the intent `CONNECT` now also cuts a NURBS
+  face by flat plates when beams, bulkheads or further decks are in the same call, if every such cut closes inside both faces and
+  comes to no edge. The dome keeps its edges undivided and the cut becomes common edges of the pieces. Before, only the two faces
+  alone were cut. **Changed result:** such calls give a plan instead of the refusal `a crossing in the interior of a curved face is not
+  supported together with other operands` or `analytic cylinder intersection needs two Cylinders`; the same for a dome and a deck alone
+  that were refused for another reason. A call that was planned before is planned the same. A call that is still refused can have a reason
+  added to its message. Still refused: a dome that shares an edge with another face of the call, a member or face across the cut, a plate with
+  curved edges. See "Closed cuts" in `docs/general_intersections.md`.
 - **Fixed (wrong answer, missed joint):** short joints along an arc. A plate that dips a little past the end of a cylinder or cone wall, or whose
   side pokes a little through it, touches it along a short arc, and a member or a seam can end close to another cut. `apply_intersections` could
   leave wall and plate without a common edge there, or the wall loose from its neighbour on the rim, without a message (seen from 0.1 to 142 mm on
