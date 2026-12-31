@@ -383,7 +383,7 @@ def test_a_chord_leans_everywhere_and_not_only_from_end_to_end(ratio, one):
 def test_the_way_round_is_that_on_the_cylinder(off, one):
     """Review: an ellipse .08 mm outside the cylinder that rises by 100 m for a metre round it, or a little less; a place is 1 mm."""
     radius = R + 8e-5; size = 100 * R * (1 + off) + (.012 if off >= 0. else 0.); line = ag.EllipticArc((0., 0., 15.), (radius, 0., 0.), (0., radius, size), -.015, .03)
-    found = _across([SimpleNamespace(face=0, number=0, points=(tuple(line.evaluate(0.)), tuple(line.evaluate(1.))))], {0: {0: line}},
+    found = _across([SimpleNamespace(face=0, number=0, points=(tuple(line.evaluate(0.)), tuple(line.evaluate(1.))))], True, {0: {0: line}},
                     ((1., 0., 0.), (0., 1., 0.), (0., 0., 1.)), (0., 0., 0.), R, 1e-4, 1e-3); assert found == one
 
 
@@ -411,7 +411,7 @@ def test_a_short_arc_with_a_small_radius_of_its_own_can_be_steep():
     """3 mm that are .8 micrometres off the cylinder, as a circle of 1 m that is tilted: 240 m up for a metre round."""
     for rise, one in ((240., False), (90., True)):
         line = ag.EllipticArc((5., 0., 0.), (1., 0., 0.), (0., 1., rise), -.0015, .003); ends = tuple(tuple(map(float, line.evaluate(at))) for at in (0., 1.))
-        found = _across([SimpleNamespace(face=0, number=0, points=ends)], {0: {0: line}}, ((1., 0., 0.), (0., 1., 0.), (0., 0., 1.)), (0., 0., 0.), R, 1e-6, 1e-8)
+        found = _across([SimpleNamespace(face=0, number=0, points=ends)], True, {0: {0: line}}, ((1., 0., 0.), (0., 1., 0.), (0., 0., 1.)), (0., 0., 0.), R, 1e-6, 1e-8)
         assert found == one
 
 
@@ -426,7 +426,7 @@ def test_which_way_the_pieces_of_an_end_are_stored_says_nothing(stored, backs):
 
 def leaning(curve, tolerance=1e-3, loose=1e-3):
     ends = tuple(tuple(map(float, curve.evaluate(at))) for at in (0., 1.))
-    return _across([SimpleNamespace(face=0, number=0, points=ends)], {0: {0: curve}}, ((1., 0., 0.), (0., 1., 0.), (0., 0., 1.)), (0., 0., 0.), R, loose, tolerance)
+    return _across([SimpleNamespace(face=0, number=0, points=ends)], True, {0: {0: curve}}, ((1., 0., 0.), (0., 1., 0.), (0., 0., 1.)), (0., 0., 0.), R, loose, tolerance)
 
 
 def test_what_an_ellipse_moves_away_from_the_axis_is_not_its_way_round():
@@ -440,3 +440,19 @@ def test_all_that_a_steep_part_rises_and_falls_counts():
     places = [(*map(float, one + k / 7 * (two - one)), rise) for k, rise in enumerate(rises)]
     curve = NurbsCurve(7, (0.,) * 8 + (1.,) * 8, places, (1., 24., 1., 48., 48., 1., 24., 1.)); z = curve.evaluate(np.linspace(0., 1., 100001))[:, 2]
     assert np.abs(np.diff(z)).sum() > 1e-3 > np.ptp(z) and not leaning(curve)
+
+
+@pytest.mark.parametrize("knot", [False, True])
+def test_the_control_points_do_not_say_which_way_an_end_goes(knot):
+    """Review: two of them, of hardly any weight, are on the other side of the axis; the end goes back by .3 mm in the last 20 mm that it falls."""
+    full, last = .02, .01995; one, two = (np.array((R * math.cos(at), R * math.sin(at), z)) for at, z in ((full, 4.), (last, 3.98)))
+    places = [(R * math.cos(at), R * math.sin(at), 4.) for at in (0., full / 6, -math.tau / 3, math.tau / 3, 5 * full / 6, full)]; weights = [1., 1., 1e-5, 1e-5, 1., 1.]
+    knots = [0.] * 6 + [1.] * 5 + [2.] * 6
+    if knot:                                                # the same curve with its first span in two halves
+        rows = np.array([(*(w * np.array(place)), w) for place, w in zip(places, weights)]); low, high = [rows[0]], [rows[-1]]
+        while len(rows) > 1:
+            rows = (rows[:-1] + rows[1:]) / 2; low.append(rows[0]); high.append(rows[-1])
+        found = [*low, *high[::-1][1:]]; places, weights = [tuple(row[:3] / row[3]) for row in found], [float(row[3]) for row in found]; knots = [0.] * 6 + [.5] * 5 + knots[6:]
+    places += [tuple(one + k / 5 * (two - one)) for k in range(1, 6)]; weights += [1.] * 5
+    curve = NurbsCurve(5, tuple(knots), [tuple(map(float, place)) for place in places], tuple(weights))
+    field = with_upper([(curve, (0., 4.), (last, 3.98))], 0., last, residual=1e-3); assert_no_strip(field)

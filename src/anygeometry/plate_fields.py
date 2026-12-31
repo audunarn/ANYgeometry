@@ -1365,9 +1365,10 @@ def _rolled(loop, cells, plates, surfaces, curves, size, square=True):
         up = next(i for i, side in enumerate(sides) if side[:2] == [False, True])
         # So far a line can be from the first cylinder: on its own, and that of another plate with its radius and its axis (_one_cylinder).
         loose = size if len(surfaces) == 1 else 3 * size + DIRECTION_TOLERANCE * first.radius
-        for lines in (sides[up - 1][6], sides[(up + 1) % 4][6]):                # the lower end, and the upper one
+        for _arc, way, *_more, lines in (sides[up - 1], sides[(up + 1) % 4]):               # the lower end, and the upper one
             found = [_heights(line, curves, along, middle, plates[line.face].tolerance) for line in lines]
-            if not all(found) or not _across(lines, curves, axes, middle, first.radius, loose, min(plates[line.face].tolerance for line in lines)):
+            if not all(found) or not _across(
+                    lines, way, curves, axes, middle, first.radius, loose, min(plates[line.face].tolerance for line in lines)):
                 return ()                           # not certain, or a part of an end is as good as along the axis
             reach += (min(low for low, _high in found), max(high for _low, high in found)),
         if reach[1][0] - reach[0][1] <= size and not _apart(
@@ -1465,11 +1466,11 @@ def _unsure(curve):
     return _ROUNDING * size * (1. + abs(curve.start_angle) + abs(curve.sweep_angle))
 
 
-def _across(lines, curves, axes, middle, radius, loose, tolerance):
+def _across(lines, way, curves, axes, middle, radius, loose, tolerance):
     """Whether an end leans from the axis everywhere: it goes round by ``_STEEP`` of its rise, but for parts that rise by a tolerance together.
 
     A part does so when the control values of the one less ``_STEEP`` of the other are not below 0. Else it is halved. The way round is that
-    on the cylinder, for a line that is up to ``loose`` from it.
+    on the cylinder, for a line that is up to ``loose`` from it. ``way`` is whether the lines go to larger angles, as the outline has them.
     """
     def gentle(curve):
         """Whether an ellipse is about a circle round the axis, as seen along it, and rises for its angle by less than half of what it may."""
@@ -1483,10 +1484,11 @@ def _across(lines, curves, axes, middle, radius, loose, tolerance):
     for line in lines:
         if not (isinstance(curves[line.face][line.number], EllipticArc) and gentle(curves[line.face][line.number])):
             parts = [values for values, _wrong, _halved in _parts(line, curves, axes, middle)]
-            back = sum(math.atan2(a[0] * b[1] - a[1] * b[0], a[0] * b[0] + a[1] * b[1])
-                       for values in parts for part in (values.tolist(),) for a, b in zip(part, part[1:])) < 0.
-            left += [values[::-1] for values in parts] if back else parts               # each curve is stored in one direction or the other
-    way = radius / (radius + loose) ** 2            # the product of a place and its step is the angle times the square of its distance
+            start, ends = [_dot(_step(middle, line.points[0]), axis) for axis in axes], [
+                (value[:3] / value[3]).tolist() for value in (parts[0][0], parts[-1][-1])]
+            turned = math.dist(start, ends[0]) > math.dist(start, ends[1])              # it is stored from its other end
+            left += parts if turned != way else [values[::-1] for values in parts]
+    scale = radius / (radius + loose) ** 2          # the product of a place and its step is the angle times the square of its distance
 
     def steep(values):
         """How far a part rises and falls in all, or 0. when it leans: no more than its control values do."""
@@ -1494,7 +1496,7 @@ def _across(lines, curves, axes, middle, radius, loose, tolerance):
         base = rows[0][2] / rows[0][3]; heights = [row[2] / row[3] - base for row in rows]
         for a, b, share in _product(len(rows) - 1, len(rows) - 2):
             p, q, r = rows[a], rows[b], rows[b + 1]
-            turns[a + b] += share * way * (p[0] * (r[1] - q[1]) - p[1] * (r[0] - q[0]))
+            turns[a + b] += share * scale * (p[0] * (r[1] - q[1]) - p[1] * (r[0] - q[0]))
             rises[a + b] += share * _STEEP * p[3] * (r[3] * (heights[b + 1] - heights[a]) - q[3] * (heights[b] - heights[a]))
         return 0. if all(abs(rise) <= turn for turn, rise in zip(turns, rises)) else sum(abs(b - a) for a, b in zip(heights, heights[1:]))
 
