@@ -280,6 +280,39 @@ def test_a_second_crossing_in_a_face_is_not_clean(faces):
         assert answer in (True, None)
 
 
+@pytest.mark.parametrize('swap', [False, True])
+def test_a_curve_that_only_one_of_the_faces_has_as_an_edge_is_no_joint(swap):
+    """The strip of the sheet between y = 1/4 and 3/4 and the tunnel before 1/4 share the first edge; the second is the strip's."""
+    second = tunnel()
+    shapes = sorted((at_crossing(SHEET, second, k) for k in (0, 1)), key=lambda c: ends(SHEET, c)[0][1])
+    model, runs = GeometryModel(), []
+
+    def strip():
+        on = Shared(SHEET, model)
+        places = [ends(SHEET, shape) for shape in shapes]
+        runs[:] = [on.curve(shape.for_support(SHEET), *place) if k >= len(runs) else (
+            runs[k], model.edges[runs[k]].start == on.vertex(place[0])) for k, (shape, place) in enumerate(zip(shapes, places))]
+        (a, b), (d, c) = places
+        return on.face([runs[0], *on.chain(b, c), back(runs[1]), *on.chain(d, a)])
+
+    def floor():
+        on = Shared(second, model)
+        p, q = ends(second, shapes[0])
+        if runs:
+            run = runs[0][0], model.edges[runs[0][0]].start == on.vertex(p)
+        else:
+            run = on.curve(shapes[0].for_support(second), p, q)
+            runs.append(run[0])
+        return on.face([back(run), *on.chain(p, (0., 0.), (1., 0.), q)])
+    faces = [make() for make in ((floor, strip) if swap else (strip, floor))]
+    model.add_sheet((faces[0],))
+    model.add_sheet((faces[1],))
+    works = Work(), Work()
+    assert [shell_faces(model, *pair, TOL, work) for pair, work in zip((faces, faces[::-1]), works)] == [True, True]
+    assert (works[0].boxes, works[0].subdivisions) == (works[1].boxes, works[1].subdivisions)
+    assert_clean(model)
+
+
 def test_only_one_of_two_common_curves_shared_is_not_clean():
     second = tunnel()
     shapes = [at_crossing(SHEET, second, k) for k in (0, 1)]
@@ -357,7 +390,47 @@ def test_two_segments_from_one_vertex_whose_other_ends_are_close_are_decided_as_
     assert work.boxes == 260
 
 
+def test_segments_on_two_surfaces_whose_vertices_round_towards_each_other_are_decided_as_before():
+    from anygeometry.nurbs import CurveOnSurface, NurbsCurve
+    model, edges = GeometryModel(), []
+    for surface, at, away, by in (SHEET, .5, .1, .25e-9), (SHEET2, .5+1.25e-9, .9, -.25e-9):
+        line = CurveOnSurface(surface, NurbsCurve(1, (0., 0., 1., 1.), ((at, .5), (away, .5))))
+        x, y = (np.asarray(line.evaluate(t), dtype=float) for t in (0., 1.))
+        edges.append(model.add_curve(model.add_point(*(x+(by, 0., 0.))), model.add_point(*y), line))
+    gap = model.edges[edges[1]].curve.evaluate(0.)-model.edges[edges[0]].curve.evaluate(0.)
+    assert 1.2e-9 < np.linalg.norm(gap) < 1.3e-9
+    work = Work()
+    assert edge_edge(model, *edges, TOL, work) is True and work.boxes == 4
+
+
 # ------------------------------------------------------------------------------------------------- work, order and memory
+def test_nothing_is_remembered_of_a_budget_that_ran_out():
+    from anygeometry.plane_nurbs import PlaneNurbsNotCertified
+    model, made, _joint = sheet_and_wall(faces='ac')
+    memory = {}
+    small, full = Work(1), Work()
+    small.memory = full.memory = memory
+    with intersection_curve_operation():
+        with pytest.raises(PlaneNurbsNotCertified):
+            shared.face_bounds(model, model.faces[made['a']], small)
+        assert shared.face_bounds(model, model.faces[made['a']], full) is not None
+
+
+def test_the_work_of_an_edge_and_a_face_does_not_depend_on_where_the_loop_starts():
+    second, counts = tunnel(), set()
+    shapes = sorted((at_crossing(SHEET, second, k) for k in (0, 1)), key=lambda c: ends(SHEET, c)[0][1])
+    on = Shared(SHEET)
+    (a, b), (d, c) = places = [ends(SHEET, shape) for shape in shapes]
+    first, last = (on.curve(shape.for_support(SHEET), *place) for shape, place in zip(shapes, places))
+    loop = [first, *on.chain(b, c), back(last), *on.chain(d, a)]
+    edge = Builder(second, on.model).chain((.3, .25), (.7, .25))[0][0]
+    for start in 0, 2:
+        work = Work()
+        assert edge_face(on.model, edge, on.face(loop[start:]+loop[:start]), TOL, work) is None
+        counts.add((work.boxes, work.subdivisions))
+    assert len(counts) == 1
+
+
 def test_two_curves_with_opposite_owners_cost_the_same_in_any_order():
     """Between y = 1/4 and 3/4, a strip of the sheet and the tunnel's floor share both curves; the order of remembering is free."""
     second = tunnel()
@@ -397,8 +470,11 @@ def test_the_verdict_and_the_work_do_not_depend_on_what_was_remembered():
     assert all(counts)
 
 
-def test_the_parallel_audit_gives_the_same_report():
+def test_the_parallel_audit_gives_the_same_report(monkeypatch):
+    """Also when the workers meet the curve in different pairs: blocks of 5 pairs."""
+    from anygeometry import audit_parallel
     from anygeometry.audit_parallel import strict_audit_parallel
+    monkeypatch.setattr(audit_parallel, '_BLOCK', 5)
     model, _made, _joint = sheet_and_wall(faces='ac')
     serial = strict_audit(model)
     parallel = strict_audit_parallel(model, workers=2, min_candidates=1)
@@ -430,7 +506,7 @@ def polynomial(points):
 @pytest.mark.parametrize('seed', range(8))
 def test_points_closer_than_the_tolerance_are_within_the_certified_distance_of_the_curve(seed):
     """z = f(x, y) and y = g(x, z). Where they cross at an angle a, points of the one that are 1 tolerance from the other are
-    up to 1 / sin(a) tolerances from the curve: that is measured with own formulas at 400 points of the curve."""
+    up to 1 / sin(a) tolerances from the curve, but for the bend of the surfaces, 1e-6 here: that is measured with own formulas at 400 points of the curve."""
     random = np.random.default_rng(seed)
     lean = random.uniform(-.8, .8)
     f = [[(i/2, j/2, .3*random.normal()) for j in range(3)] for i in range(3)]

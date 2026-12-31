@@ -476,10 +476,11 @@ def face_bounds(model, face, work):
     from .section_audit import _charging, _face_chart_box
     known = work.memory.setdefault('face bounds', {})
     if face.id not in known:
-        known[face.id] = None
+        box = None
         if known_faces(model, face):
             with _charging(work):
-                known[face.id] = patch_box(face.surface, _face_chart_box(model, face), face.surface.exact_net())
+                box = patch_box(face.surface, _face_chart_box(model, face), face.surface.exact_net())
+        known[face.id] = box                                            # not when the work ran out
     return known[face.id]
 
 
@@ -526,13 +527,8 @@ def curve_of(model, edge_id, memory):
 
 
 def ends_coincide(first, second, tolerance) -> bool:
-    """Whether two edges, one of them shared or both on NURBS surfaces of their own, have different vertices at one place: refused at
-    once, as the boxes at such an end are slow and never decide. Two edges that are not shared curves may be so close within the
-    departure from a vertex that they have in common: that is left to the pair's own rule."""
-    if not (isinstance(first, SharedCurve) or isinstance(second, SharedCurve)) and (
-            getattr(first, 'surface', None) is None or getattr(second, 'surface', None) is None
-            or {first.start, first.end} & {second.start, second.end}):
-        return False
+    """Whether two edges have different vertices at one place: refused at once, as the boxes at such an end are slow and hardly ever
+    decide. Only for pairs that were never decided before: with a shared curve, or of segments on two surfaces."""
     from .section_audit import _definitely_close
     return any(p != q and _definitely_close(first.model.vertices[p].position, second.model.vertices[q].position, tolerance)
                for p in (first.start, first.end) for q in (second.start, second.end))
@@ -709,12 +705,13 @@ def _surfaces_meet(joint, regions, tolerance, cells, work):
     return worst
 
 
-def _joint_curves(model, face, surface, work):
-    """The shared curves between a face's surface and another one among the face's edges, when they are the whole of their owners."""
+def _joint_curves(model, face, surface, work, edges=None):
+    """The shared curves between a face's surface and another one among the face's edges, or among those of them that are in ``edges``,
+    when they are the whole of their owners. In the order of the edges' numbers, wherever the loop starts."""
     found, spans = [], {}
     for loop in (face.loop,) + tuple(face.holes):
         for item in loop:
-            curve = shared_curve(model, item.edge, work.memory)
+            curve = None if edges is not None and item.edge not in edges else shared_curve(model, item.edge, work.memory)
             if curve is None:
                 continue
             mine = curve.support(face.surface)
@@ -729,8 +726,8 @@ def _joint_curves(model, face, surface, work):
                 return []
             reach = max(reach, high)
         if reach < curve.proof.count:
-            return []                                                   # a part of the curve is no edge of the face
-    return found
+            return []                                                   # a part of the curve is no such edge
+    return sorted(found, key=lambda item: item[0])
 
 
 def _near_the_joint(curves, face, box, tolerance, work):
@@ -739,7 +736,7 @@ def _near_the_joint(curves, face, box, tolerance, work):
     from ._same_support_audit import _cells, widened
     from .section_audit import _face_chart_box
     proofs = []
-    for _edge, curve in sorted(curves, key=lambda item: item[0]):       # not in the order in which they were remembered
+    for _edge, curve in curves:                                         # not in the order in which they were remembered
         if curve.proof not in proofs:
             proofs.append(curve.proof)
     order = [made for _key, made in work.memory['proofs']]
@@ -758,15 +755,16 @@ def _near_the_joint(curves, face, box, tolerance, work):
 
 
 def faces_clean(model, first, second, tolerance, work) -> bool:
-    """Two faces on two surfaces: points closer than the tolerance are within ``JOINT_BALL`` tolerances of a shared curve."""
+    """Two faces on two surfaces: points closer than the tolerance are within ``JOINT_BALL`` tolerances of a shared curve. Curves that
+    are edges of one of the faces only are no joint: there the surfaces must be apart as anywhere else."""
     from .section_audit import _face_chart_box
     if not known_faces(model, first, second):
         return False
     if work.memory is None:
         work.memory = {}
     edges = [{item.edge for loop in (face.loop,) + tuple(face.holes) for item in loop} for face in (first, second)]
-    curves = _joint_curves(model, second, first.surface, work)
-    if not curves or not all(edge in edges[0] for edge, _curve in curves):
+    curves = _joint_curves(model, second, first.surface, work, edges[0] & edges[1])
+    if not curves:
         return False
     return _near_the_joint(curves, second, _face_chart_box(model, first), tolerance, work) is not None
 

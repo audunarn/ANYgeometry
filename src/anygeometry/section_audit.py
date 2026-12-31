@@ -716,9 +716,10 @@ def edge_edge(model, first_id: int, second_id: int, tolerance: float, work: Work
     """Edge pairs with a section edge or a straight chart segment (two chart segments on one support
     stay with A3b's exact chart certificate: ``None`` here means "not this route")."""
     work = work or Work()
-    from ._shared_curve_audit import curve_of, ends_coincide
+    from ._shared_curve_audit import SharedCurve, curve_of, ends_coincide
     first, second = curve_of(model, first_id, work.memory), curve_of(model, second_id, work.memory)
-    if first is None or second is None or ends_coincide(first, second, tolerance):
+    if first is None or second is None or (
+            isinstance(first, SharedCurve) or isinstance(second, SharedCurve)) and ends_coincide(first, second, tolerance):
         return None
     shared = sorted({first.start, first.end} & {second.start, second.end})
     try:

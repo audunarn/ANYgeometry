@@ -2047,12 +2047,15 @@ class _StrictAuditState:
                 return _PairClassification(True)
             if first.curve.support != second.curve.support:
                 # edges on two surfaces, whose common vertex need not be the exact end of both
+                from ._shared_curve_audit import curve_of, ends_coincide
                 from .section_audit import edge_edge
                 work = self._section_work()
-                verdict = edge_edge(self.model, first.id, second.id, pair_length_tolerance, work, self.tolerance.angular)
-                self._record_section_work(work)
-                if verdict is True:
-                    return _PairClassification(True)
+                curves = [curve_of(self.model, edge.id, work.memory) for edge in (first, second)]
+                if None not in curves and not ends_coincide(*curves, pair_length_tolerance):
+                    verdict = edge_edge(self.model, first.id, second.id, pair_length_tolerance, work, self.tolerance.angular)
+                    self._record_section_work(work)
+                    if verdict is True:
+                        return _PairClassification(True)
             # No fallback: the general bounded-curve route can miss crossings (its Newton
             # steps may leave their box; review A3b round 2), so fail closed.
             return self.unclassified(first_key, second_key, "curve_on_nurbs_pair_not_certified")
