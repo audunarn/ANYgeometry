@@ -649,9 +649,12 @@ def test_a_joint_on_a_wrong_piece_is_refused(monkeypatch):
     monkeypatch.setattr(cuts._Application, "locate", lambda self, model, face, children, *rest: (
         real(self, model, face, children, *rest) if len(children) == 1 else
         [next(child for child in children if child not in real(self, model, face, children, *rest))]))
-    model, _joint = _beside_a_bulkhead_that_a_merge_moves()
-    model.set_face_parameterization(2, Plane((-1., -1., .6), (6., 0., 0.), (0., 6., 0.)))            # which every piece takes over
-    fasten(model, 2, .9, .9)
+    model = GeometryModel()
+    dome(model)
+    floor = deck(model)
+    model.set_face_parameterization(floor, Plane((-1., -1., .6), (6., 0., 0.), (0., 6., 0.)))
+    plate(model, (-.5, -2., -1.), (-.4, 6., -1.), (-.4, 6., 3.), (-.5, -2., 3.))                    # slanted: no piece is a rectangle of its own
+    fasten(model, floor, .9, .9)
     before = to_dict(model)
     plan = plan_intersections(model, operands(model), policy=POLICY)
     with pytest.raises(GeometryError, match="that holds an attachment is not certified"):
