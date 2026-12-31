@@ -9,7 +9,7 @@ import pytest
 import anygeometry as ag
 from anygeometry import survey_intersections
 from anygeometry.nurbs import NurbsCurve
-from anygeometry.plate_fields import _STRIP, _as_spline, _heights, plate_fields
+from anygeometry.plate_fields import _STRIP, _across, _apart, _as_spline, _heights, plate_fields
 from anygeometry.rational_conic_span import RationalConicSpan
 from test_curved_rectangles import FAR, HERE, HIGH, KINDS, PITCH, R, Shell, assert_none, assert_rectangle, numbers, spline
 from test_intersection_survey import POLICY, operands
@@ -350,3 +350,63 @@ def test_parallel_ends_may_be_near_each_other(gap, stored):
     """Review: 9 mm between two parallel cuts at 45 degrees, 3 m wide, were not shown."""
     shell = Shell(); field = strip(shell, [(0., .5, 0., 1., SIN)], [(0., .5, gap, 1., SIN)], stored=stored)
     top = 6 * math.sin(.5); assert_strip(field, shell, (gap, gap), ((0., top), (gap, top + gap)), .5)
+
+
+def with_upper(curves, low, high, bottom=0., size=1e-3, residual=None):
+    """A panel with a level lower end and these curves, ``(curve, from, to)`` with the angles and heights of their ends, as its upper one."""
+    tolerance = replace(placed(size).tolerance, **({} if residual is None else dict(surface_residual=residual))); shell = Shell(model=ag.GeometryModel(tolerance=tolerance))
+    for curve, one, two in curves:
+        ends = shell.point(*one), shell.point(*two); shell.edges[frozenset(ends)] = shell.model.add_line(*ends) if curve is None else shell.model.add_curve(*ends, curve)
+    shell.add([(low, bottom), (high, bottom), curves[-1][2], *(one for _curve, one, _two in curves[::-1])]); field, = fields(shell.model).fields; return field
+
+
+@pytest.mark.parametrize("rise, one", [(4e-4, True), (7.5e-4, False)])
+def test_the_steep_parts_of_an_end_count_together(rise, one):
+    """Review: a place is 1 mm; each of the two curves of an end has a part that is steep and rises by less, but not both together."""
+    def curve(start, height):
+        shell, stops = Shell(), [start, start + .125, start + .1250002, start + .25]; heights = [height, height, height + rise, height + .1]; bent(shell, stops, heights)
+        return next(iter(shell.model.edges.values())).curve, (stops[0], heights[0]), (stops[-1], heights[-1])
+    field = with_upper([curve(0., 4.), curve(.25, 4.1)], 0., .5); assert field.shape == (_STRIP if one else "curved")
+
+
+@pytest.mark.parametrize("ratio, one", [(1.0000005, False), (1.001, True)])
+def test_a_chord_leans_everywhere_and_not_only_from_end_to_end(ratio, one):
+    """Review: at the ends of a chord its angle changes less than in the middle."""
+    turn = .001; up = 2 * R * turn / .01 / ratio
+    field = with_upper([(None, (-turn, 4.), (turn, 4. + up))], -turn, turn, residual=1e-5); assert field.shape == (_STRIP if one else "curved")
+
+
+@pytest.mark.parametrize("off, one", [(0., False), (1e-6, False), (-.001, True)])
+def test_the_way_round_is_that_on_the_cylinder(off, one):
+    """Review: an ellipse .08 mm outside the cylinder that rises by 100 m for a metre round it, or a little less; a place is 1 mm."""
+    radius = R + 8e-5; size = 100 * R * (1 + off) + (.012 if off >= 0. else 0.); line = ag.EllipticArc((0., 0., 15.), (radius, 0., 0.), (0., radius, size), -.015, .03)
+    found = _across([SimpleNamespace(face=0, number=0, points=(tuple(line.evaluate(0.)), tuple(line.evaluate(1.))))], {0: {0: line}},
+                    ((1., 0., 0.), (0., 1., 0.), (0., 0., 1.)), (0., 0., 0.), R, 1e-4, 1e-3); assert found == one
+
+
+@pytest.mark.parametrize("gap, one", [(78e-9, False), (1e-6, True)])
+def test_ends_on_plates_with_axes_that_part_are_compared_at_one_angle(gap, one):
+    """Review: the upper end is on a cylinder with its axis .5 micrometres beside the other one, and so nearer to the axis at an angle."""
+    aside = 5e-7 * np.array((-math.sin(.8), math.cos(.8))); given = {0: {}}; lines = [[], []]; heights = [], []
+    for which, stops in enumerate([[-.2, 0., .8, 1.08]] * 2):
+        for low, high in zip(stops, stops[1:]):
+            slope = 6. if not which or low == 0. else -24. if low < 0. else 84.; base = 0. if not which else gap
+            c = aside if which else np.zeros(2); bend = R * (math.sin(.8) if low == .8 else 0.) + c[1]
+            level = base + (0. if not which or low == 0. else (6 * math.sin(.8) + c[1] - slope / 6 * bend) if low == .8 else c[1] - slope / 6 * bend)
+            curve = ag.EllipticArc((*c, level + (slope / 6 * c[1] if which else 0.)), (R, 0., 0.), (0., R, slope), low, high - low); number = len(given[0]); given[0][number] = curve
+            lines[which].append(SimpleNamespace(face=0, number=number, points=tuple(tuple(map(float, curve.evaluate(at))) for at in (0., 1.))))
+    axes = (1., 0., 0.), (0., 1., 0.), (0., 0., 1.); one_ = lines[0][0].points[0]; lower = [True, True, 1.28, one_, None, [], lines[0]]; upper = [True, False, -1.28, None, None, [], lines[1]]
+    assert _apart(lower, upper, given, axes, (0., 0., 0.), 1e-8, R, 3e-8 + 1e-7 * R) == one
+
+
+def test_a_gap_of_a_millimetre_between_long_smooth_ends_is_shown():
+    """Review: almost all round, with cuts that rise by 30 m."""
+    shell = Shell(); field = strip(shell, [(-3.05, 3.05, 0., 5., SIN)], [(-3.05, 3.05, 1e-3, 5., SIN)]); assert field.shape == _STRIP
+
+
+def test_a_short_arc_with_a_small_radius_of_its_own_can_be_steep():
+    """3 mm that are .8 micrometres off the cylinder, as a circle of 1 m that is tilted: 240 m up for a metre round."""
+    for rise, one in ((240., False), (90., True)):
+        line = ag.EllipticArc((5., 0., 0.), (1., 0., 0.), (0., 1., rise), -.0015, .003); ends = tuple(tuple(map(float, line.evaluate(at))) for at in (0., 1.))
+        found = _across([SimpleNamespace(face=0, number=0, points=ends)], {0: {0: line}}, ((1., 0., 0.), (0., 1., 0.), (0., 0., 1.)), (0., 0., 0.), R, 1e-6, 1e-8)
+        assert found == one
