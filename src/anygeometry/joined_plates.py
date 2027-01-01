@@ -11,7 +11,7 @@ do not cover is refused with :class:`JoinRefused` and a fixed ``code``; nothing 
 """
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field, fields
 from fractions import Fraction
 import hashlib
@@ -90,7 +90,7 @@ class JoinBox:
 @dataclass(frozen=True, slots=True)
 class JoinedPlate:
     """A plate of the body. ``moved``: no corner of its outlines was moved farther than this (m), all steps together: onto its plane, to
-    equal coordinates and levels, and by leaving out corners in straight sides."""
+    equal coordinates and levels, by leaving out corners in straight sides, and by making corners of the body one."""
 
     name: str
     keys: tuple[str, ...]
@@ -763,14 +763,14 @@ class _Joint:
             for half_space in (*line, *(h for h in far if h is not None)):
                 self._kind(plate, half_space, "edge")
             attached = [i for i in range(count) if far[i] is not None]
+            ends = {}
+            for i in attached:
+                if (far[i], receiver[i]) not in ends:
+                    same = [j for j in attached if (far[j], receiver[j]) == (far[i], receiver[i])]
+                    ends[far[i], receiver[i]] = self._past(receiver[i], [(sides[j], line[j]) for j in same], face)
             for part in face.parts:
                 body = self.space.common(self.block, [*thick, *self._part_sides(face, part)])
                 if body is not None:
-                    ends = []
-                    for i in attached:
-                        end = far[i], receiver[i], None if self._before(receiver[i], sides[i], face, part) else line[i]
-                        if end not in ends:
-                            ends.append(end)
                     out += self._ended(plate, body, ends)
             for i in attached:
                 a, b = sides[i]
@@ -793,23 +793,39 @@ class _Joint:
         """A part of a plate, as convex bodies, without what lies under the plates that it ends on.
 
         A thick slanted plate can reach through such a plate also before its middle plane does. There it ends on the far side, like
-        the strips. Beside that plate nothing is taken away. ``ends`` are the far side, the plate, and, for a part that also goes past that plate
-        beside it, the line of the welded side: only what is before that line ends there."""
+        the strips. Nothing is taken away beside that plate, or where the middle plane goes on through it. ``ends`` has for each
+        far side and plate the half space before the middle plane, and what :meth:`_past` gives."""
         bodies = [body]
-        for far, receiver, line in ends:
+        for (far, receiver), (through, before) in ends.items():
             whole, bodies = bodies, []
             for body in whole:
-                inner = body if line is None else self.space.cut(body, line)
-                left = None if inner is None else self._not_under(inner, far, receiver)
-                if left is None:
+                ending, kept, edges = [body], [], []
+                for start, end in through:
+                    pieces, ending = ending, []
+                    for piece in pieces:
+                        ending += [self.space.cut(piece, (plane, -side)) for plane, side in (start, end)]
+                        kept.append(self.space.common(piece, (start, end)))
+                    ending = [piece for piece in ending if piece is not None]
+                    edges += [(plane, -side) for plane, side in (start, end)]
+                if through:                                           # between these stretches: only what is before the middle plane ends
+                    pieces, ending = ending, []
+                    for piece in pieces:
+                        line = next((line for line, ends_of in before if self.space.common(piece, ends_of) is not None), before[0][0])
+                        ending.append(self.space.cut(piece, line))
+                        kept.append(self.space.cut(piece, (line[0], -line[1])))
+                        edges.append(line)
+                left = [(piece, self._not_under(piece, far, receiver)) for piece in ending if piece is not None]
+                if all(rest is None for _piece, rest in left):
                     bodies.append(body)
                     continue
-                past = None if line is None else self.space.cut(body, (line[0], -line[1]))
-                bodies += left if past is None else [*left, past]
+                for piece, rest in left:
+                    bodies += [piece] if rest is None else rest
+                bodies += [piece for piece in kept if piece is not None]
+                # New outer faces: along the sides of that plate, and where the part that ends meets the part that goes on.
                 for face in receiver.faces:
-                    for a, b in zip(face.points, [*face.points[1:], face.points[0]]):
-                        plane, side = self._beside(face.outward(a, b), a)
-                        self._kind(plate, (plane, -side), "edge")
+                    edges += [self._beside(face.outward(a, b), a) for a, b in zip(face.points, [*face.points[1:], face.points[0]])]
+                for plane, side in edges:
+                    self._kind(plate, (plane, -side), "edge")
         return bodies
 
     def _not_under(self, body, far, receiver):
@@ -831,15 +847,39 @@ class _Joint:
         near = self.space.cut(body, far)
         return rest if near is None else [near, *rest]
 
-    def _before(self, receiver, side, face, part):
-        """Whether a convex part lies on the near side of the middle plane of the plate that one of its corners ends on."""
-        turn = 1 if dot(face.outward(*side), receiver.normal) > 0 else -1
-        limit = Fraction(self.rules.on_plane)
-        for i in part:
-            over = turn * (dot(receiver.normal, face.points[i]) - receiver.level)
-            if over > 0 and over * over > limit * limit * receiver.square:
-                return False
-        return True
+    def _past(self, receiver, ending, face):
+        """The stretches along the middle plane of a plate where an outline goes on behind it, beside its sides ``ending`` on that plate,
+        each as two half spaces; and for each of these sides the half space before it and the two that hold it between its ends. ``ending``
+        has the sides with their half spaces. All planes are those of the sides and the ends of the strips, so nothing is left between them."""
+        turn = 1 if dot(face.outward(*ending[0][0]), receiver.normal) > 0 else -1
+        along, limit = cross(receiver.normal, face.normal), Fraction(self.rules.on_plane) ** 2 * receiver.square
+        found = []
+        for part in face.parts:
+            points = [face.points[i] for i in part]
+            over = [turn * (dot(receiver.normal, p) - receiver.level) for p in points]
+            over = [Fraction(0) if value * value <= limit else value for value in over]
+            if max(over) <= 0:
+                continue
+            at = [p for p, value in zip(points, over) if value == 0]
+            for p, q, one, two in zip(points, [*points[1:], points[0]], over, [*over[1:], over[0]]):
+                if one * two < 0:
+                    at.append(tuple(a + one / (one - two) * (b - a) for a, b in zip(p, q)))
+            places = [dot(along, p) for p in at]
+            if at and min(places) < max(places):
+                found.append([(min(places), min(at, key=lambda p: dot(along, p))), (max(places), max(at, key=lambda p: dot(along, p)))])
+        through = []
+        for start, end in sorted(found, key=lambda pair: (pair[0][0], pair[1][0])):
+            if through and start[0] <= through[-1][1][0]:
+                through[-1][1] = max(through[-1][1], end, key=lambda place: place[0])
+            else:
+                through.append([start, end])
+
+        def square(corner, way):
+            side = next((side for side, _line in ending if corner in side), ending[0][0])
+            return self._square_end(side, corner, way if dot(_minus(side[1], side[0]), along) > 0 else -way)
+
+        return ([(square(a, -1), square(b, 1)) for (_start, a), (_end, b) in through],
+                [(line, (self._square_end(side, side[0], -1), self._square_end(side, side[1], 1))) for side, line in ending])
 
     def _ends_of_strip(self, face, i, way, receiver, far, line, sides):
         """What bounds, at one end, the strip that takes side ``i`` on to the far side of its receiving plate.
@@ -1038,18 +1078,30 @@ class _Joint:
     # the answer
     def _without_slivers(self, order, place):
         """Corners closer than the rule for equal coordinates become one. Plates that are flush but turned to no axis have ends
-        that differ by rounding; this takes out the strips, far narrower than the rule, that are left between them."""
-        near, one, kept = self.rules.same_coordinate, {}, []
-        for v in order:
-            here, one[v] = place[v], v
-            for w in reversed(kept):                                  # in order of their first coordinate
-                if here[0] - place[w][0] > near:
+        that differ by rounding; this takes out the strips, far narrower than the rule, that are left between them. ``slack`` is
+        the most that a corner of a plate was moved by it. As for coordinates, all corners of a group must be that close to each other."""
+        space = self.space
+        near, one, groups = self.rules.same_coordinate, {v: v for v in order}, {v: [v] for v in order}
+        for i, v in enumerate(order):
+            for w in order[i + 1:]:                                   # in order of their first coordinate
+                if place[w][0] - place[v][0] > near:
                     break
-                if math.dist(here, place[w]) <= near:
-                    one[v] = w
-                    break
-            if one[v] == v:
-                kept.append(v)
+                if math.dist(place[v], place[w]) <= near and one[v] != one[w]:
+                    first, second = sorted((one[v], one[w]), key=lambda u: (place[u], space.points[u]))
+                    for u in groups[second]:
+                        one[u] = first
+                    groups[first] += groups.pop(second)
+        for group in groups.values():
+            if any(math.dist(place[v], place[w]) > near for i, v in enumerate(group) for w in group[i + 1:]):
+                _refuse("UNDECIDED", f"{len(group)} corners of the body at {place[group[0]]} are each within 1e-10 m of the next one "
+                        "but not all of them of each other: one corner or several?")
+        kept = [v for v in order if one[v] == v]
+        self.slack = defaultdict(float)
+        for plate, loops in [*((s[1], s[4]) for s in self.surfaces), *((c.name, b.values()) for c, b in self.cells)]:
+            for v in {v for loop in loops for v in loop if one[v] != v}:
+                # The places are rounded: one unit more for each of the two.
+                off = math.dist(place[v], place[one[v]]) + 4 * math.ulp(max(map(abs, place[v])))
+                self.slack[plate] = max(self.slack[plate], off)
         if len(kept) == len(order):
             return self.surfaces, [(plate, list(body.values())) for plate, body in self.cells], order
         surfaces = []
@@ -1069,6 +1121,18 @@ class _Joint:
         left = {v for *_rest, loops in surfaces for loop in loops for v in loop}
         left |= {v for _plate, loops in cells for loop in loops for v in loop}
         return surfaces, cells, [v for v in kept if v in left]
+
+    def _volume_bounds(self, surfaces, points):
+        """Bounds that hold for the body before and after corners were made one: a closed surface whose corners move by
+        ``off`` encloses at most ``off`` times its area more or less, and that area grows by less than what is added here."""
+        low, high = float_bounds(self.volume)
+        off = max(self.slack.values(), default=0.0)
+        if off:
+            loops = [points[list(loop)] for s in surfaces for loop in s.loops]
+            around = sum(float(np.linalg.norm(loop - np.roll(loop, 1, axis=0), axis=1).sum()) for loop in loops)
+            wide = 1.01 * off * (sum(s.area[1] for s in surfaces) + 4 * off * around + 16 * off * off * sum(map(len, loops)))
+            low, high = math.nextafter(low - wide, -math.inf), math.nextafter(high + wide, math.inf)
+        return low, high
 
     def result(self, box):
         space, nearest = self.space, self.numbers.nearest
@@ -1101,7 +1165,8 @@ class _Joint:
         cells = sorted((PlateCell(plate.name, tuple(sorted(ring(loop) for loop in loops)))
                         for plate, loops in cells), key=lambda c: (c.plate, c.faces))
         plates = tuple(JoinedPlate(p.name, tuple(f.key for f in p.faces), p.group, float(p.thickness), unit(p.normal),
-                                   max(f.moved for f in p.faces)) for p in self.plates)
+                                   # A little more than the sum, so that its rounding cannot make it less than the real move.
+                                   (max(f.moved for f in p.faces) + self.slack[p.name]) * (1 + 4e-15)) for p in self.plates)
         edges = tuple(PlateEdge(key, kind, receiver, *(tuple(float(c) + 0.0 for c in p) for p in ends))
                       for key, kind, receiver, *ends in sorted(self.edges, key=lambda e: (e[0], e[3], e[4])))
         receives = tuple(sorted((name, other) for name, got in self.receives.items() for other in got))
@@ -1111,7 +1176,7 @@ class _Joint:
                  [[s.plate, s.kind, s.side, [_exactly(points[list(loop)].tolist()) for loop in s.loops]] for s in surfaces],
                  [[e.key, e.kind, e.receiver, _exactly([e.start, e.end])] for e in edges], receives, self.parts]
         signature = hashlib.sha256(json.dumps(facts, separators=(",", ":"), ensure_ascii=True).encode()).hexdigest()
-        return JoinedPlates(box, self.rules, plates, points, tuple(cells), tuple(surfaces), float_bounds(self.volume),
+        return JoinedPlates(box, self.rules, plates, points, tuple(cells), tuple(surfaces), self._volume_bounds(surfaces, points),
                             edges, receives, self.parts, signature)
 
 

@@ -606,6 +606,82 @@ def test_a_slanted_web_with_a_shoulder_that_goes_down_beside_the_flange():
         assert body.receives == (("f", "w"),) and by_name(body)["f", "bottom", None] == pytest.approx(0.015, rel=1e-12)
 
 
+@pytest.mark.parametrize("side", [1, -1])
+def test_a_slanted_web_that_ends_on_a_flange_and_goes_on_through_it_beside_that(side):
+    # Review round 7: refused. Left of the step nothing is under the flange; right of it the web goes on with its whole thickness.
+    web = plate(*((x, z, side * z) for x, z in [(-0.06, 0), (0, 0), (0, -0.01), (0.06, -0.01), (0.06, 0.04), (-0.06, 0.04)]), thickness=0.032, key="w")
+    body = join_plates([across("f", -0.075, 0.075, 0.008), web], WIDE)
+    check_closed(body)
+    assert holds(body.volume, 0.0004534867529817257)                   # the reviewer's integration over cross-sections
+    assert body.parts == 1 and body.receives == (("f", "w"),)
+
+
+def by_columns(outline, flange, tf, tw, angle, columns=1500, across_it=121):
+    """Volume of a web (corners: along the weld, up the web) and a flange, calculated without the package: lines through the web along its height
+    for columns along the weld and across the thickness. Sides that start at a weld must be upright or go down."""
+    sine, cosine = math.sin(angle), math.cos(angle)
+    steps = list(zip(outline, outline[1:] + outline[:1]))
+    welds = [(p[0], q[0]) for p, q in steps if p[1] == q[1] == 0]
+    places = sorted({p[0] for p in outline} | set(flange))
+    off = ((np.arange(across_it) + 0.5) / across_it - 0.5) * tw
+    above, below = (tf / 2 - off * cosine) / sine, (-tf / 2 - off * cosine) / sine      # where a line leaves the flange
+    total = 0.0
+    for a, b in zip(places, places[1:]):
+        count = max(4, int(columns * (b - a) / (places[-1] - places[0])))
+        for x in a + (np.arange(count) + 0.5) * (b - a) / count:
+            ends = sorted(p[1] + (x - p[0]) * (q[1] - p[1]) / (q[0] - p[0]) for p, q in steps if (p[0] > x) != (q[0] > x))
+            over, welded = flange[0] < x < flange[1], any(p < x < q for p, q in welds)
+            length = np.zeros(across_it)
+            goes_on = any(low < -1e-9 for low in ends[::2])
+            for low, high in zip(ends[::2], ends[1::2]):
+                low = np.minimum(low, below) if welded and abs(low) < 1e-9 else np.full(across_it, low)
+                if not over:
+                    length += high - low
+                    continue
+                length += np.maximum(0, high - np.maximum(low, above))
+                if goes_on:
+                    length += np.maximum(0, np.minimum(high, below) - low)
+            total += length.mean() * tw * (b - a) / count
+    return total + (flange[1] - flange[0]) * 0.3 * tf
+
+
+@pytest.mark.parametrize("degrees, outline, flange, tf, tw", [
+    (60, [(-0.06, 0), (0, 0), (0, 0.02), (0.05, 0.02), (0.05, 0.1), (-0.06, 0.1)], (-0.06, 0), 0.0082, 0.0344),
+    (60, [(-0.06, 0), (0, 0), (0, 0.004), (0.05, 0.004), (0.05, 0.1), (-0.06, 0.1)], (-0.07, 0.06), 0.0082, 0.0344),
+    (90, [(-0.06, 0), (0, 0), (0, -0.03), (0.05, -0.03), (0.05, 0.1), (-0.06, 0.1)], (-0.07, 0.06), 0.012, 0.008),
+    (30, [(-0.06, -0.0045), (-0.0347, -0.0045), (-0.0347, 0), (-0.0012, 0), (-0.0012, 0.1), (-0.06, 0.1)], (-0.0347, 0.0116), 0.0162, 0.0389),
+    (120, [(-0.06, 0), (-0.0251, 0), (-0.0251, -0.0355), (-0.0025, -0.0355), (-0.0025, 0.0159), (0.0265, 0.0159), (0.0265, 0), (0.0569, 0),
+           (0.0569, 0.1), (-0.06, 0.1)], (-0.06, 0.0673), 0.012, 0.0315),
+    (120, [(-0.06, 0), (-0.038, 0), (-0.0355, -0.017), (-0.013, -0.017), (-0.013, 0.1), (-0.06, 0.1)], (-0.0837, -0.015), 0.0057, 0.0354)])
+def test_notches_shoulders_and_parts_that_go_through_against_a_separate_calculation(degrees, outline, flange, tf, tw):
+    angle = math.radians(degrees)
+    wanted = by_columns(outline, flange, tf, tw, angle)
+    base = plate((flange[0], -0.15, 0), (flange[1], -0.15, 0), (flange[1], 0.15, 0), (flange[0], 0.15, 0), thickness=tf, key="f")
+    web = ThickPlate("w", "w", [(x, u * math.cos(angle), u * math.sin(angle)) for x, u in outline], tw)
+    for given in ([base, web], half_turned([base, web])):
+        body = join_plates(given, JoinBox((0, 0, 0), (0.3,) * 3))
+        check_closed(body)
+        assert sum(body.volume) / 2 == pytest.approx(wanted, rel=2e-4)
+
+
+def test_bounds_hold_also_when_corners_of_the_body_become_one():
+    # Review round 7: two corners 4e-11 m apart became one, and the bounds were those from before.
+    off = 2.0**-35
+    flat = plate((-0.25, -0.25, 0), (0.5 - off, -0.25, 0), (-0.25, 0.5 - off, 0), thickness=0.015625, key="a")
+    body = join_plates([flat], JoinBox((0, 0, 0), (0.125,) * 3))
+    before, after = Fraction(1, 1024) - Fraction(off) ** 2 / 128, Fraction(1, 1024) - Fraction(off) / 512
+    assert body.volume[0] <= after < before <= body.volume[1] and body.volume[1] - body.volume[0] < 2e-8 * body.volume[0]
+    assert off * math.sqrt(2) <= body.plates[0].moved < 2 * off
+
+
+def test_moved_is_never_less_than_the_move():
+    # Review round 7: one unit in the last place less.
+    step = 2.0**-36
+    flat = plate((-0.0625 + 2 * step, -0.0625 + 3 * step, 0), (0.0625, -0.0625, 0), (0.0625, 0.0625, 0), (-0.0625, 0.0625, 0), thickness=0.015625)
+    told = join_plates([flat], WIDE).plates[0].moved
+    assert 13 * Fraction(step) ** 2 <= Fraction(told) ** 2 <= 13 * Fraction(step) ** 2 * Fraction(1 + 1e-12)
+
+
 def flush(*ends):
     """Webs beside each other on a flange that ends at x = 0.05, and where each of them ends."""
     webs = [plate((-0.05, y, 0), (end, y, 0), (end, y, 1), (-0.05, y, 1), thickness=0.008, key=f"web{i}")

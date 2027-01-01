@@ -36,6 +36,7 @@ whose direction has a positive largest component (the first one, if two are equa
 - A side of an outline that lies on the middle plane of another plate (within 1 micrometre), and on that plate (all but 4 micrometres
   of it), is *attached*: the plate goes on to the far side of the other one, in its own plane and between the lines of its neighbouring sides,
   and at an inner corner not past that corner.
+  Under the other plate nothing is left of a thick slanted plate that ends there; where its outline goes on through that plate, it keeps its whole thickness.
   The other plate keeps the shared material. A side that is level with a plate but beside it is free.
   The weld line must be in the box: if the box holds only the thickness beside it, the joint is refused (`AMBIGUOUS_OVERLAP`).
 - One `group` has one thickness.
@@ -44,6 +45,7 @@ whose direction has a positive largest component (the first one, if two are equa
   direction (a global axis, or the line in which two of them meet) up to that much are made exactly parallel to it, and ends level
   up to that much exactly level. `moved` says how far that moved a corner. Without this, rounding would leave strips between flush plates.
   Nothing drifts along a chain: if values are each within 1e-10 m of the next one but not all of each other, the joint is refused (`UNDECIDED`).
+- Corners of the finished body that are 1e-10 m or less apart become one, by the same rule. The bounds of the volume then hold before and after that.
 - `moved` covers every move of a corner, all steps together. The volume and the areas are bounds for the body **after** these moves, not for the
   outlines as they were written.
 - All tolerances are in `JoinRules` and in the signature. Only `box_clearance` can be chosen, and only larger.
