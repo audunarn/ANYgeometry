@@ -34,7 +34,8 @@ whose direction has a positive largest component (the first one, if two are equa
 ## Rules
 
 - A side of an outline that lies on the middle plane of another plate (within 1 micrometre), and on that plate (all but 4 micrometres
-  of it), is *attached*: the plate goes on to the far side of the other one, in its own plane and between the lines of its neighbouring sides.
+  of it), is *attached*: the plate goes on to the far side of the other one, in its own plane and between the lines of its neighbouring sides,
+  and at an inner corner not past that corner.
   The other plate keeps the shared material. A side that is level with a plate but beside it is free.
   The weld line must be in the box: if the box holds only the thickness beside it, the joint is refused (`AMBIGUOUS_OVERLAP`).
 - One `group` has one thickness.
@@ -42,7 +43,10 @@ whose direction has a positive largest component (the first one, if two are equa
 - Coordinates that differ by 1e-10 m or less are taken as equal, and equal to a box side. Plates that are parallel to a common
   direction (a global axis, or the line in which two of them meet) up to that much are made exactly parallel to it, and ends level
   up to that much exactly level. `moved` says how far that moved a corner. Without this, rounding would leave strips between flush plates.
-- The other tolerances are in `JoinRules`. Only `box_clearance` can be chosen, and only larger.
+  Nothing drifts along a chain: if values are each within 1e-10 m of the next one but not all of each other, the joint is refused (`UNDECIDED`).
+- `moved` covers every move of a corner, all steps together. The volume and the areas are bounds for the body **after** these moves, not for the
+  outlines as they were written.
+- All tolerances are in `JoinRules` and in the signature. Only `box_clearance` can be chosen, and only larger.
 
 After these rules, which side of a plane a point is on, and whether two points are one, is decided exactly, also for
 slanted plates (see `anygeometry._exact_bodies`). Areas and volumes are bounds, a few units in the last place apart.
@@ -59,4 +63,4 @@ slanted plates (see `anygeometry._exact_bodies`). Areas and volumes are bounds, 
 | `PARTIAL_JUNCTION`, `SHORT_JUNCTION_EDGE`, `SHALLOW_JUNCTION`, `AMBIGUOUS_JUNCTION` | part of a side is not on the other plate; 10 micrometres of it or less are in the box; an angle below 14.48 degrees; several plates to end on |
 | `AMBIGUOUS_OVERLAP`, `OVERLAPPING_PLATE_PIECES`, `JUNCTION_CYCLE` | plates share material but neither ends on the other; a plate overlaps itself; plates end on each other |
 | `UNSUPPORTED_JOINT` | plates in one plane: not yet |
-| `UNION_TOO_COMPLEX`, `UNION_INCONSISTENT`, `UNDECIDED` | more than 2000 convex parts; a check of the finished body failed; not decided |
+| `UNION_TOO_COMPLEX`, `UNION_INCONSISTENT`, `UNDECIDED` | more than 2000 convex parts; a check of the finished body failed; places that are neither equal nor clearly apart |

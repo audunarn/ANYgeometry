@@ -12,7 +12,7 @@ do not cover is refused with :class:`JoinRefused` and a fixed ``code``; nothing 
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from fractions import Fraction
 import hashlib
 import json
@@ -89,8 +89,8 @@ class JoinBox:
 
 @dataclass(frozen=True, slots=True)
 class JoinedPlate:
-    """A plate of the body. ``moved`` is the most that a corner of its outlines was moved onto its plane and to equal
-    coordinates."""
+    """A plate of the body. ``moved``: no corner of its outlines was moved farther than this (m), all steps together: onto its plane, to
+    equal coordinates and levels, and by leaving out corners in straight sides."""
 
     name: str
     keys: tuple[str, ...]
@@ -135,7 +135,8 @@ class PlateEdge:
 @dataclass(frozen=True, slots=True)
 class JoinedPlates:
     """The body. ``points`` are the corners (rounded once to the nearest floats) that cells and surfaces refer to.
-    ``volume`` and the areas are a lower and an upper bound. ``receives`` are pairs (plate that goes through, plate that ends on
+    ``volume`` and the areas are a lower and an upper bound for this body, that is after the moves that ``plates`` give as ``moved``,
+    and not for the outlines as they were written. ``receives`` are pairs (plate that goes through, plate that ends on
     it), also through a chain of plates. ``signature`` does not depend on the order of the plates or how outlines are written."""
 
     box: JoinBox
@@ -229,7 +230,8 @@ class _Outline:
         if len(array) < 3:
             _refuse("DEGENERATE_FACE", f"plate {self.key} has fewer than three corners", key=self.key)
         self.points = [tuple(Fraction(float(v)) if abs(v) > 1e-30 else Fraction(0) for v in row) for row in array]
-        self.moved = 0.0
+        tiny = np.where(np.abs(array) > 1e-30, 0.0, array)
+        self.moved = float(np.abs(tiny).sum(axis=1).max())            # not less than the length that a corner was moved
 
 
 def _outlines(plates, rules):
@@ -244,7 +246,8 @@ def _outlines(plates, rules):
             _refuse("DUPLICATE_KEY", f"two plates are named {one.key}", key=one.key)
     thickness = {}
     for outline in outlines:
-        outline.points, outline.moved = _without_straight_corners(outline.points, Fraction(rules.straight))
+        outline.points, off = _without_straight_corners(outline.points, Fraction(rules.straight))
+        outline.moved += off
         if thickness.setdefault(outline.group, outline.thickness) != outline.thickness:
             _refuse("SECTION_INVALID", f"group {outline.group} has plates of different thickness", key=outline.key)
     return outlines
@@ -283,20 +286,31 @@ def _without_straight_corners(points, near):
     return [points[i] for i in sorted(offs)], math.sqrt(float(most))
 
 
+def _groups(values, near):
+    """Rising values in groups whose neighbours are at most ``near`` apart. A group as a whole must not be wider: a value may not drift
+    along a chain, and no end of such a chain is the right one."""
+    groups = []
+    for value in values:
+        if groups and value - groups[-1][-1] <= near:
+            groups[-1].append(value)
+        else:
+            groups.append([value])
+    for group in groups:
+        if group[-1] - group[0] > near:
+            _refuse("UNDECIDED", f"{len(group)} places between {float(group[0])!r} and {float(group[-1])!r} are each within "
+                    "1e-10 m of the next one but not all of them of each other: equal or not?")
+    return groups
+
+
 def _equal_coordinates(outlines, sides, rules):
     """Coordinates that differ by rounding only become equal, and equal to a box side; gives the most each plate was moved."""
     near = Fraction(rules.same_coordinate)
     taken = []
     for axis in range(3):
-        values, group = {}, None
-        for value in sorted({p[axis] for outline in outlines for p in outline.points}):
-            side = min(sides[axis], key=lambda s: abs(s - value))
-            if abs(side - value) <= near:
-                values[value] = side
-                continue
-            if group is None or value - group > near:
-                group = value
-            values[value] = group
+        values = {}
+        for group in _groups(sorted({p[axis] for outline in outlines for p in outline.points} | set(sides[axis])), near):
+            level = next((value for value in group if value in sides[axis]), group[0])
+            values.update(dict.fromkeys(group, level))
         taken.append(values)
     moved = {}
     for outline in outlines:
@@ -395,11 +409,10 @@ def _common_directions(faces, near):
                 levels = dot(direction, a), dot(direction, b)
                 if (levels[1] - levels[0]) ** 2 <= near * near * size:
                     ends += [(levels[0], face, (i - 1) % len(face.points)), (levels[1], face, i)]
-        level = None
-        for value, face, i in sorted(ends, key=lambda end: end[0]):
-            if level is None or (value - level) ** 2 > near * near * size:
-                level = value
-            face.levels.setdefault(i, {})[direction] = level
+        length = Fraction(math.sqrt(size))                            # of the direction; the levels are in metres times this
+        level = {value: group[0] * length for group in _groups(sorted({end[0] / length for end in ends}), near) for value in group}
+        for value, face, i in ends:
+            face.levels.setdefault(i, {})[direction] = level[value / length]
         directions.append(direction)
 
     for face in faces:
@@ -753,7 +766,11 @@ class _Joint:
             for part in face.parts:
                 body = self.space.common(self.block, [*thick, *self._part_sides(face, part)])
                 if body is not None:
-                    ends = {far[i]: receiver[i] for i in attached if self._before(receiver[i], sides[i], face, part)}
+                    ends = []
+                    for i in attached:
+                        end = far[i], receiver[i], None if self._before(receiver[i], sides[i], face, part) else line[i]
+                        if end not in ends:
+                            ends.append(end)
                     out += self._ended(plate, body, ends)
             for i in attached:
                 a, b = sides[i]
@@ -776,28 +793,43 @@ class _Joint:
         """A part of a plate, as convex bodies, without what lies under the plates that it ends on.
 
         A thick slanted plate can reach through such a plate also before its middle plane does. There it ends on the far side, like
-        the strips. Beside that plate nothing is taken away. ``ends`` gives the plate for each far side."""
+        the strips. Beside that plate nothing is taken away. ``ends`` are the far side, the plate, and, for a part that also goes past that plate
+        beside it, the line of the welded side: only what is before that line ends there."""
         bodies = [body]
-        for far, receiver in ends.items():
-            beyond, bodies, whole = (far[0], -far[1]), [], bodies
+        for far, receiver, line in ends:
+            whole, bodies = bodies, []
             for body in whole:
-                under = self.space.cut(body, beyond)
-                if under is None:
+                inner = body if line is None else self.space.cut(body, line)
+                left = None if inner is None else self._not_under(inner, far, receiver)
+                if left is None:
                     bodies.append(body)
                     continue
-                near, rest = self.space.cut(body, far), [under]
+                past = None if line is None else self.space.cut(body, (line[0], -line[1]))
+                bodies += left if past is None else [*left, past]
                 for face in receiver.faces:
-                    for part in face.parts:
-                        over = self.space.common(self.block, [*self._part_sides(face, part), beyond])
-                        if over is not None:
-                            rest = [piece for one in rest for piece in self.space.without(one, over)]
-                bodies += [one for one in (near, *rest) if one is not None]
-                if rest:
-                    for face in receiver.faces:
-                        for a, b in zip(face.points, [*face.points[1:], face.points[0]]):
-                            plane, side = self._beside(face.outward(a, b), a)
-                            self._kind(plate, (plane, -side), "edge")
+                    for a, b in zip(face.points, [*face.points[1:], face.points[0]]):
+                        plane, side = self._beside(face.outward(a, b), a)
+                        self._kind(plate, (plane, -side), "edge")
         return bodies
+
+    def _not_under(self, body, far, receiver):
+        """What is left of a body without the part under a plate, past its far side; None if nothing is there."""
+        beyond = far[0], -far[1]
+        under = self.space.cut(body, beyond)
+        if under is None:
+            return None
+        rest, found = [under], False
+        for face in receiver.faces:
+            for part in face.parts:
+                over = self.space.common(self.block, [*self._part_sides(face, part), beyond])
+                if over is None:
+                    continue
+                found = found or self.space.common(under, over.keys()) is not None
+                rest = [piece for one in rest for piece in self.space.without(one, over)]
+        if not found:
+            return None
+        near = self.space.cut(body, far)
+        return rest if near is None else [near, *rest]
 
     def _before(self, receiver, side, face, part):
         """Whether a convex part lies on the near side of the middle plane of the plate that one of its corners ends on."""
@@ -823,7 +855,20 @@ class _Joint:
                     along = tuple(-v for v in along)
                 ends.append(self._beside(along, sides[i][0 if way < 0 else 1]))
             last = j
-        return [*ends, self._side_of_strip(face, last, sides[last][0 if way < 0 else 1], way, far, line, sides)]
+        corner, j = sides[last][0 if way < 0 else 1], (last + way) % len(sides)
+        if far[j] is None and self._turn_of(face, last, way, sides) < 0:   # an inner corner: not past it, beside the receiving plate
+            ends.append(self._square_end(sides[last], corner, way))
+        return [*ends, self._side_of_strip(face, last, corner, way, far, line, sides)]
+
+    def _turn_of(self, face, i, way, sides):
+        """Positive if the outline has an outer corner between side ``i`` and the next one, negative if an inner one."""
+        j = (i + way) % len(sides)
+        one, two = (sides[j], sides[i]) if way < 0 else (sides[i], sides[j])
+        return dot(cross(_minus(one[1], one[0]), _minus(two[1], two[0])), face.normal)
+
+    def _square_end(self, side, corner, way):
+        """The half space that ends at a corner of a side, square to the side."""
+        return self._beside(tuple(way * v for v in _minus(side[1], side[0])), corner)
 
     def _on(self, plate, points):
         """Whether points lie on the middle plane of a plate."""
@@ -834,11 +879,9 @@ class _Joint:
         """What the next side, or the end of side ``i``, bounds at one end."""
         count = len(sides)
         j = (i + way) % count
-        one, two = (sides[j], sides[i]) if way < 0 else (sides[i], sides[j])
-        turn = dot(cross(_minus(one[1], one[0]), _minus(two[1], two[0])), face.normal)
-        if turn == 0:                                                 # straight on: square to the side
-            along = _minus(sides[i][1], sides[i][0])
-            return self._beside(tuple(way * v for v in along), corner)
+        turn = self._turn_of(face, i, way, sides)
+        if turn == 0:                                                 # straight on
+            return self._square_end(sides[i], corner, way)
         if turn < 0:                                                  # an inner corner: up to the next side, or its strip
             return (line[j][0], -line[j][1]) if far[j] is None or j > i else (far[j][0], -far[j][1])
         if far[j] is not None and j > i:                              # both sides go on: this strip takes the corner
@@ -1063,7 +1106,7 @@ class _Joint:
                       for key, kind, receiver, *ends in sorted(self.edges, key=lambda e: (e[0], e[3], e[4])))
         receives = tuple(sorted((name, other) for name, got in self.receives.items() for other in got))
         box = JoinBox(*(tuple(float(v) + 0.0 for v in part) for part in (box.center, box.half_sizes)))
-        facts = [SIGNATURE_VERSION, _exactly([box.center, box.half_sizes, self.rules.box_clearance]),
+        facts = [SIGNATURE_VERSION, _exactly([box.center, box.half_sizes, *(getattr(self.rules, rule.name) for rule in fields(self.rules))]),
                  [[p.name, p.keys, p.group, _exactly(p.thickness)] for p in plates],
                  [[s.plate, s.kind, s.side, [_exactly(points[list(loop)].tolist()) for loop in s.loops]] for s in surfaces],
                  [[e.key, e.kind, e.receiver, _exactly([e.start, e.end])] for e in edges], receives, self.parts]

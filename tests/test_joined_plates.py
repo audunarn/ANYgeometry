@@ -559,6 +559,120 @@ def test_a_slanted_web_with_shoulders_beside_the_flange():
         assert sum(body.volume) / 2 == pytest.approx(0.0625 * 0.25 * 0.008 + 0.0625 * (foot + shoulder), rel=2e-4)
 
 
+def half_turned(plates):
+    return [ThickPlate(p.key, p.group, np.array(p.outline) * [-1, -1, 1], p.thickness) for p in plates]
+
+
+def slanted(points, thickness):
+    """A web at 45 degrees from corners (along the weld, height)."""
+    return plate(*((x, z, z) for x, z in points), thickness=thickness, key="w")
+
+
+def across(key, start, end, thickness, z=0.0):
+    return plate((start, -0.1, z), (end, -0.1, z), (end, 0.1, z), (start, 0.1, z), thickness=thickness, key=key)
+
+
+WIDE = JoinBox((0, 0, 0), (0.25,) * 3)
+
+
+def test_a_slanted_web_on_two_flanges_with_their_far_sides_in_one_plane():
+    # Review round 6: only one of the two was taken into account.
+    plates = [across("l", -0.08, -0.01, 0.01), across("r", 0.01, 0.08, 0.02, 0.005),
+              slanted([(-0.06, 0), (-0.02, 0), (-0.02, 0.032), (0.02, 0.032), (0.02, 0.005), (0.06, 0.005), (0.06, 0.08), (-0.06, 0.08)], 0.04)]
+    # Above a flange with its top at z = h, a strip of web of width b holds b * t * sqrt(2) * (height - h).
+    web = 0.04 * 0.04 * math.sqrt(2) * ((0.08 - 0.005) + (0.08 - 0.015) + (0.08 - 0.032))
+    for given in (plates, half_turned(plates)):
+        body = join_plates(given, WIDE)
+        check_closed(body)
+        assert holds(body.volume, 0.07 * 0.2 * (0.01 + 0.02) + web)
+        names = by_name(body)
+        assert names["l", "bottom", None] == pytest.approx(0.014, rel=1e-12) == names["r", "bottom", None]
+
+
+def test_a_slanted_web_with_a_shoulder_that_goes_down_beside_the_flange():
+    # Review round 6: refused. Under the flange nothing is left; beside it the web ends on its own outline and not on the far side.
+    plates = [across("f", -0.075, 0, 0.008),
+              slanted([(-0.06, 0), (0, 0), (0.04, -0.01), (0.075, -0.01), (0.075, 0.016), (-0.06, 0.022)], 0.032)]
+
+    def top(x):
+        return 0.022 - 0.006 * (x + 0.06) / 0.135
+
+    above = 0.06 * (top(-0.03) - 0.004)
+    beside = 0.075 * top(0.0375) + 0.04 * 0.005 + 0.035 * 0.01
+    for given in (plates, half_turned(plates)):
+        body = join_plates(given, WIDE)
+        check_closed(body)
+        assert holds(body.volume, 0.075 * 0.2 * 0.008 + 0.032 * math.sqrt(2) * (above + beside))
+        assert body.receives == (("f", "w"),) and by_name(body)["f", "bottom", None] == pytest.approx(0.015, rel=1e-12)
+
+
+def flush(*ends):
+    """Webs beside each other on a flange that ends at x = 0.05, and where each of them ends."""
+    webs = [plate((-0.05, y, 0), (end, y, 0), (end, y, 1), (-0.05, y, 1), thickness=0.008, key=f"web{i}")
+            for i, (end, y) in enumerate(zip(ends, (0.0, 0.03, -0.03)))]
+    return [plate((-0.05, -0.05, 0), (0.05, -0.05, 0), (0.05, 0.05, 0), (-0.05, 0.05, 0), thickness=0.01, key="flange"), *webs]
+
+
+def test_coordinates_just_below_and_just_above_the_limit():
+    plain = join_plates(flush(0.05), CUBE)
+    for way in (-1, 1):
+        below, above = (join_plates(flush(0.05 + way * off), CUBE) for off in (0.99e-10, 1.01e-10))
+        assert [(s.plate, s.kind, s.side, s.loops) for s in below.surfaces] == [(s.plate, s.kind, s.side, s.loops) for s in plain.surfaces]
+        # One of the two was moved, and by no more than it says: the volume is that of the body after the move.
+        most = max(p.moved for p in below.plates)
+        assert 0.98e-10 < most <= 1e-10
+        assert abs(sum(below.volume) - sum(plain.volume)) / 2 <= most * (0.1 * 0.01 + 0.008 * 0.095) + 1e-18
+        # Above it nothing is moved, and the small step is there.
+        assert max(p.moved for p in above.plates) == 0 and len(above.surfaces) != len(plain.surfaces)
+        assert sum(above.volume) / 2 - sum(plain.volume) / 2 == pytest.approx(way * 1.01e-10 * 0.008 * (0.1 if way > 0 else 0.095), rel=0.06)
+
+
+@pytest.mark.parametrize("seed", [None, 0, 1, 2])
+def test_no_coordinate_drifts_along_a_chain(seed):
+    turn = np.eye(3) if seed is None else turned(np.random.default_rng(seed).uniform(0, 6, 3))
+
+    def joint(*ends):
+        return moved(flush(*ends), lambda p: p @ turn.T)
+
+    assert refused(joint(0.05 + 0.8e-10, 0.05 + 1.6e-10)) == "UNDECIDED"
+    assert refused(joint(0.05 - 0.8e-10, 0.05 + 0.8e-10)) == "UNDECIDED"
+    body = join_plates(joint(0.05 + 0.4e-10, 0.05 + 0.8e-10), CUBE)
+    assert 0.7e-10 < max(p.moved for p in body.plates) < 2e-10
+
+
+def test_a_box_side_is_part_of_such_a_chain():
+    web = ThickPlate("web", "w", rect((-1, 0, 0), (1, 0, 0), (1, 0, H + 0.8e-10), (-1, 0, H + 1.6e-10)), 0.008)
+    assert refused([t_joint()[0], web]) == "UNDECIDED"
+
+
+def test_a_turned_joint_ten_kilometres_away():
+    random = np.random.default_rng(10)
+    for _ in range(4):
+        turn, shift = turned(random.uniform(0, 6, 3)), random.uniform(-1, 1, 3)
+        shift *= 1e4 / np.linalg.norm(shift)
+        body = join_plates(moved(t_joint(size=0.05), lambda p: p @ turn.T + shift), JoinBox(tuple(shift), (H, H, H)))
+        assert len(body.surfaces) == 12 and 0 < max(p.moved for p in body.plates) < 1e-11
+        # Coordinates have steps of 2e-12 m there.
+        assert sum(body.volume) / 2 == pytest.approx(0.1 * 0.1 * 0.01 + 0.1 * 0.008 * 0.045, rel=1e-10)
+        assert (body.volume[1] - body.volume[0]) <= 1e-12 * body.volume[0]
+
+
+def test_every_move_is_told():
+    web = ThickPlate("web", "w", rect((-1, 0, 1e-31), (1, 0, 0), (1, 0, 1), (-1, 0, 1)), 0.008)
+    body = join_plates([t_joint()[0], web], CUBE)
+    flange, web = (p.moved for p in body.plates)
+    assert flange == 0 and 0.99e-31 < web < 1.01e-31
+
+
+def test_the_signature_holds_all_rules():
+    plain = join_plates(t_joint(), CUBE)
+    for name in ("same_coordinate", "straight", "on_plane", "box_clearance"):
+        rules = JoinRules()
+        object.__setattr__(rules, name, getattr(rules, name) * 1.5)
+        other = join_plates(t_joint(), CUBE, rules=rules)
+        assert other.signature != plain.signature and len(other.surfaces) == len(plain.surfaces)
+
+
 def test_one_group_has_one_thickness():
     flange, web = t_joint()
     assert refused([flange, ThickPlate("web", "f", web.outline, web.thickness)]) == "SECTION_INVALID"
