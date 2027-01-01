@@ -8,7 +8,7 @@ All notable user-visible changes to ANYgeometry are documented here.
   starts two seams across the whole plate. With the policy a beam whose end is, as a stored point, also the end of a section
   line on the plate starts none: the stiffeners of a stiffened column on its base plate, whose seams only cut slivers there. The
   two are matched by their common stored point, never by their distance, and no coordinate is moved. The layout is used only if every contact and every corner
-  of the plate keeps a vertex within the tolerance; otherwise the plate gets the seams it had. The default and `"ring_split"` are
+  of the plate keeps a vertex within the tolerance; otherwise the plate gets the seams it had (an edge shared with a plate that has fewer seams has fewer parts). The default and `"ring_split"` are
   unchanged. Limits, as with `"ring_split"`: no closed cuts of domes (`closed_section_cuts`) under the policy, and baseline seams under a
   predicate or pair budget. Planned on the serial route, also when a parallel switch is set.
 - **Fixed (refusal):** the attachment of a beam end to the corner or side of a plate in the plane of the beam (see the missed joint below) refused a few models that were answered before it. One

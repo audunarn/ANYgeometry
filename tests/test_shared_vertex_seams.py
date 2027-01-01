@@ -375,3 +375,49 @@ def test_a_beam_that_passes_the_vertex_inside_its_length_keeps_its_seams():
     contact = next(contact for contact in plan.contacts if contact.face_id == plate)
     assert contact.position == tuple(model.vertex_position(foot)) and contact.member_parameters[0][1] > 0.
     assert seams(on(plan, plate)) > 0
+
+
+def test_r4_1_a_vertex_at_the_very_limit_does_not_count():
+    """The application divides the shared edges once more, which moves an evaluated end by rounding: here from the limit past it."""
+    model, plate, operands = column(webs=4, turn=.3)
+    lines = [model.member_edge_uses[model.members[item].edge_use_ids[0]].edge_id for kind, item in operands if kind == "member"]
+    foot = model.edges[lines[1]].start
+    x, y, _ = map(float, model.vertex_position(foot))
+    bow = EllipticArc((x - 1e-9 + .125, y, 0.), (-.125, 0., 0.), (0., 0., 1.), 0., .5)
+    members = [item for item in operands if item[0] == "member"]
+    operands = [item for item in operands if item != members[1]]
+    operands.append(("member", model.add_member([model.add_curve(foot, model.add_point(*bow.evaluate(1.)), bow)])))
+    c, s = math.cos(.42), math.sin(.42)
+    operands.append(("member", model.add_member([model.add_line(model.add_point(5 * c, 5 * s, 3.), model.add_point(7 * c, 7 * s, 3.))])))
+    try:
+        plan = plan_intersections(model, operands, policy=SHARED)
+    except GeometryError:
+        return                                      # as the baseline does
+    places = [contact.position for contact in plan.contacts if contact.face_id == plate]
+    used = {index for cell in on(plan, plate).cells for loop in (cell.outer, *cell.holes) for index, _ in loop}
+    ends = [tuple(map(float, on(plan, plate).paths[index].curve.evaluate(t))) for index in used for t in (0., 1.)]
+    for place in places:
+        near = [end for end in ends if math.dist(place, end) < 1e-7]
+        assert near and all(sum((Fraction(a) - Fraction(b)) ** 2 for a, b in zip(place, end)) <= Fraction(1e-9) ** 2 for end in near)
+
+
+def test_r4_3_a_poll_that_removes_the_plate_is_refused_as_a_changed_model():
+    model, plate, foot, operands = two_walls(.2)
+    beam = model.add_member([model.add_line(foot, model.add_point(2., 2., 2.))])
+    from anygeometry import shared_vertex_seams as module
+    real, left = module._ended_at, [1]
+
+    def ended(traces, edges, tolerance, check):
+        def remove():
+            if left:
+                left.pop()
+                model.remove_face(plate)
+            return check()
+        return real(traces, edges, tolerance, remove)
+    module._ended_at = ended
+    try:
+        with pytest.raises(GeometryError):
+            plan_intersections(model, [*operands, ("member", beam)], policy=SHARED)
+    finally:
+        module._ended_at = real
+    assert not left

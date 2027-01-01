@@ -6,7 +6,9 @@ same source vertex, and the seams only cut slivers. The two are computed on diff
 so they are matched by that vertex (:func:`trace_vertices`) and never by their distance; no coordinate is moved.
 
 :func:`attempt` lays the face out without those seams and keeps the result only if every contact and every corner of the
-face still has a vertex within the tolerance (:func:`keeps_every_vertex`). Otherwise the face gets the baseline seams.
+face still has a vertex within the tolerance (:func:`keeps_every_vertex`). Otherwise the face gets the baseline seams. (An
+edge that it shares with a neighbour is divided where either of them needs it, so it can have fewer parts than in a
+baseline plan, when the neighbour has fewer seams.)
 Opt-in: nothing here is loaded for another policy.
 """
 import numpy as np
@@ -28,51 +30,66 @@ def trace_vertices(model, domain, traces, points, contacts, tolerance, check):
     A contact at the same place with a vertex of its own does not count; where both are of the same members, neither does."""
     chosen = ()
     if isinstance(domain.support, Plane) and traces:
-        places = []                                 # of each contact: its point, and the vertices it is stored at
-        for contact in contacts:
-            if type(contact) is MemberPointContact and contact.face_id == domain.face_id:
-                members = tuple(sorted({member for member, _ in contact.member_parameters}))
-                places.append(((_floats(contact.position), members), {
-                    vertex for item in contact.edge_ids
-                    for station, vertex in ((0., model.edges[item].start), (1., model.edges[item].end))
-                    if _member_parameters(model, item, station, members) == contact.member_parameters}))
-        found = _ended_at(model, domain.face_id, traces, set().union(*(ends for _, ends in places)), tolerance, check)
+        try:                                        # everything that is read from the model, before the first poll
+            corners, places = _corners(model, domain.face_id), _places(model, domain.face_id, contacts)
+            edges = _edges(model, domain.face_id, traces, set().union(*(ends for _, ends in places)))
+        except LookupError:                         # a callback has removed something since the planning began
+            raise GeometryError("geometry changed during intersection planning") from None
+        found = _ended_at(traces, edges, tolerance, check)
         good = {key for key, ends in places if ends & found} - {key for key, ends in places if not ends & found}
         chosen = tuple(index for index, point in enumerate(points)
                        if (_floats(point.position), tuple(point.member_ids)) in good)
     if not chosen:
         return "shared_vertex", {}
-    face = model.faces[domain.face_id]
-    corners = tuple(_floats(model.vertex_position(vertex)) for vertex in dict.fromkeys(
-        vertex for loop in (face.loop, *face.holes) for use in loop
-        for vertex in (model.edges[use.edge].start, model.edges[use.edge].end)))
     # The stored corners are no part of the domain, so the name of the step has them too.
     return f"shared_vertex:{chosen}:{corners}", {"trace_vertices": chosen, "corners": corners}
 
 
-def _ended_at(model, face_id, traces, wanted, tolerance, check):
-    """The vertices of ``wanted`` in which a trace ends by its other face's own edges."""
-    edges = {}                                      # of a face: its edges with an end that is wanted
+def _corners(model, face_id):
+    face = model.faces[face_id]
+    return tuple(_floats(model.vertex_position(vertex)) for vertex in dict.fromkeys(
+        vertex for loop in (face.loop, *face.holes) for use in loop
+        for vertex in (model.edges[use.edge].start, model.edges[use.edge].end)))
+
+
+def _places(model, face_id, contacts):
+    """Of each contact on the face: the key of its point, and the vertices it is stored at."""
+    places = []
+    for contact in contacts:
+        if type(contact) is MemberPointContact and contact.face_id == face_id:
+            members = tuple(sorted({member for member, _ in contact.member_parameters}))
+            places.append(((_floats(contact.position), members), {
+                vertex for item in contact.edge_ids
+                for station, vertex in ((0., model.edges[item].start), (1., model.edges[item].end))
+                if _member_parameters(model, item, station, members) == contact.member_parameters}))
+    return places
+
+
+def _edges(model, face_id, traces, wanted):
+    """Of each other face of the traces: its edges with an end in ``wanted``, each with the ends that are wanted or None."""
+    edges = {}
+    for owner in dict.fromkeys(owner for trace in traces for owner in trace.owners if owner != face_id):
+        face = model.faces[owner]
+        edges[owner] = [
+            (freeze_edge(model, item), tuple(end if end in wanted else None for end in ends)) for item in dict.fromkeys(
+                use.edge for loop in (face.loop, *face.holes) for use in loop)
+            for ends in ((model.edges[item].start, model.edges[item].end),) if not wanted.isdisjoint(ends)]
+    return edges
+
+
+def _ended_at(traces, edges, tolerance, check):
+    """The wanted vertices in which a trace ends by its other face's own edges."""
     found = set()
     for trace in traces:
         for owner in trace.owners:
-            if owner == face_id or owner not in model.faces:
-                continue
-            if owner not in edges:
-                face = model.faces[owner]
-                edges[owner] = [
-                    (freeze_edge(model, item), ends) for item in dict.fromkeys(
-                        use.edge for loop in (face.loop, *face.holes) for use in loop)
-                    for ends in ((model.edges[item].start, model.edges[item].end),) if not wanted.isdisjoint(ends)]
-            for curve, ends in edges[owner]:
+            for curve, ends in edges.get(owner, ()):
                 check()
                 try:
                     hits = curve_junctions(trace.curve, curve, tolerance=tolerance)
                 except GeometryError:
                     continue                        # not decided: the contact keeps its seams
-                found.update(ends[int(there)] for here, there in hits
-                             if here in (0, 1) and there in (0, 1) and ends[int(there)] in wanted)
-    return found
+                found.update(ends[int(there)] for here, there in hits if here in (0, 1) and there in (0, 1))
+    return found - {None}
 
 
 def attempt(arrange, domain, points, chosen, corners, tolerance, cancellation_check):
@@ -111,7 +128,8 @@ def keeps_every_vertex(domain, arrangement, wanted, ends, tolerance, cancellatio
     """Whether every place ``wanted`` and every corner of the face has a vertex of the cells within ``tolerance``.
 
     A vertex counts with its resolved position and with the evaluated end of every cell edge that meets there, because
-    the application reads the evaluated ends: all of them must be within the tolerance (exact distances)."""
+    the application reads the evaluated ends: all of them must be within the tolerance (exact distances). The limit is a
+    hundredth below it: an edge shared with another face is divided once more afterwards, which moves its ends by rounding."""
     if ends is None or len(ends[0]) != len(arrangement.paths) or any(
             first is not second for first, second in zip(ends[0], arrangement.paths)):
         return False                                # the layout was changed after its vertices were resolved
@@ -120,7 +138,7 @@ def keeps_every_vertex(domain, arrangement, wanted, ends, tolerance, cancellatio
         curve = arrangement.paths[index].curve
         for vertex, station in zip(ends[1][index], (0., 1.)):
             places.setdefault(vertex, {_floats(ends[2][vertex])}).add(_floats(curve.evaluate(station)))
-    size, limit = 2 * tolerance, exact_vector((tolerance,))[0] ** 2
+    size, limit = 2 * tolerance, exact_vector((.99 * tolerance,))[0] ** 2
 
     def cell(place):
         return tuple(float(np.floor(value / size)) for value in place)
