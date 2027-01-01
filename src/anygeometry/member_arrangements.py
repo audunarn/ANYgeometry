@@ -404,9 +404,9 @@ def _crosses_no_edge(curve, far, end, domain, tolerance):
     tolerance before the end, within which two stations are one, it is proved to cross no edge."""
     edges, point = [path.curve for loop in domain.boundaries for path in loop], np.asarray(curve.evaluate(end))
     long = math.dist(curve.evaluate(far), point)
-    todo, last = [], long
-    # the chords are evaluated at rounded parameters: the check is taken that much closer to the end than it must be
+    # the chords are evaluated at rounded parameters, which can cut them short: they are taken that much beyond both ends
     lost = 8 * math.ulp(max(map(abs, (*curve.start, *curve.end))) + math.dist(curve.start, curve.end))
+    todo, last = [], long + lost
     for stop, reach in ((4 * tolerance, tolerance), (max(tolerance - lost, 0.), 0.)):
         if last > stop:
             ends = (tuple(curve.evaluate(end + (far - end) * (length / long))) for length in (last, stop))

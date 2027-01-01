@@ -1061,13 +1061,14 @@ def test_the_note_of_edits_can_be_asked_after_its_end():
     assert edited()
 
 
-def test_rounding_of_the_checked_stretch_does_not_hide_a_crossing():
-    # the rim is crossed 2e-14 beyond the tolerance before the end: less than the checked chord loses when its
-    # ends are rounded on a member 840 long
+@pytest.mark.parametrize("far, below", [(420.0, 1.00002e-9 / math.sqrt(1.25)), (240.0, 1.45854e-9)])
+def test_rounding_of_the_checked_stretch_does_not_hide_a_crossing(far, below):
+    # the rim is crossed beyond the tolerance by less than the checked chord loses when its ends are rounded: at the
+    # end nearest the member's end, and at the end nearest the far contact
     y = -2.0 ** -62
-    line = LinePath((-420.0, y, -840.0), (4e-10, y, 8e-10))
+    line = LinePath((-far, y, -2 * far), (4e-10, y, 8e-10))
     support = _column((0.0, -0.25, -0.5), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0), radius=0.25, height=1.0)
-    model, member = _patched(line, support, below=1.00002e-9 / math.sqrt(1.25), above=0.2)
+    model, member = _patched(line, support, below=below, above=0.2)
     error, found = _plan_and_survey(model, member)
     assert isinstance(error, R4MemberSupportRefusal)
     assert not found.contacts
