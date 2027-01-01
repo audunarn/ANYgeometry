@@ -859,3 +859,28 @@ def test_a_cut_model_can_be_planned_again():
         faces = len(model.faces)
         apply_intersections(model, plan, policy=POLICY)
         assert len(model.faces) == faces and model.validate_topology() == ()
+
+
+@pytest.mark.parametrize("ends", [((7., 2., .6), (5., 2., .6)), ((7., 7., .6), (5., 5., .6)), ((-.5, -.5, .6), (-.2, -.5, .6))],
+                         ids=["side", "corner", "side of an opening"])
+def test_a_beam_in_the_plane_of_the_deck_that_ends_on_its_side_is_attached_as_without_the_dome(ends):
+    """Main 4e0342eb attaches such a beam (owner decision 339): beside a dome to the piece that has the side."""
+    found = []
+    for makes in ((), (dome,)):
+        model = GeometryModel()
+        floor = deck(model)
+        opening(model, floor, (-.8, -.8, .6), (-.2, -.8, .6), (-.2, -.2, .6), (-.8, -.2, .6))
+        for make in makes:
+            make(model)
+        member = beam(model, *ends)
+        cut(model)
+        item, = (row for row in model.attachments.values() if row.member_id == member)
+        assert item.target_kind is AttachmentTargetKind.FACE
+        children = {piece.id for piece in model.resolve_ref(EntityRef("face", floor))}
+        assert item.target_id in children and len(children) == 1 + len(makes)
+        assert not is_ring(model, model.faces[item.target_id].loop)
+        spot = model.face_point(item.target_id, *(part.start for part in item.target_parameters))
+        assert np.linalg.norm(np.subtract(spot, ends[1])) < 1e-9
+        assert model.validate_topology() == () and not model._validate_structural()
+        found.append((item.kind, item.member_range, item.evidence))
+    assert found[0] == found[1]
