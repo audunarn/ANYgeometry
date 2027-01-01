@@ -24,7 +24,8 @@ def trace_vertices(model, domain, traces, points, contacts, tolerance, check):
     """``(name, options)``: the name of this face's seams for a store, and the keywords for ``arrange_material``.
 
     A contact counts when it is stored at an end vertex of its own member edge and a trace of the face ends in that
-    vertex: the trace has its end station at the end station of an edge of its other face, and that end is the vertex."""
+    vertex: the trace has its end station at the end station of an edge of its other face, and that end is the vertex.
+    A contact of other members at the same place, with a vertex of its own, does not count."""
     chosen = ()
     if isinstance(domain.support, Plane) and traces:
         wanted = {}
@@ -33,11 +34,21 @@ def trace_vertices(model, domain, traces, points, contacts, tolerance, check):
                 for edge_id in contact.edge_ids:
                     edge = model.edges[edge_id]
                     for vertex in (edge.start, edge.end):
-                        if tuple(map(float, model.vertex_position(vertex))) == tuple(contact.position):
-                            wanted[vertex] = tuple(contact.position)
-        found = {wanted[vertex] for vertex in _ended_at(model, domain.face_id, traces, wanted, tolerance, check)}
-        chosen = tuple(index for index, point in enumerate(points) if tuple(point.position) in found)
-    return "shared_vertex:" + ",".join(map(str, chosen)), {"trace_vertices": chosen} if chosen else {}
+                        if _floats(model.vertex_position(vertex)) == _floats(contact.position):
+                            wanted.setdefault(vertex, set()).add((_floats(contact.position), tuple(sorted(
+                                {member for member, _ in contact.member_parameters}))))
+        found = set().union(*(wanted[vertex] for vertex in _ended_at(
+            model, domain.face_id, traces, wanted, tolerance, check)))
+        chosen = tuple(index for index, point in enumerate(points)
+                       if (_floats(point.position), tuple(point.member_ids)) in found)
+    if not chosen:
+        return "shared_vertex", {}
+    face = model.faces[domain.face_id]
+    corners = tuple(_floats(model.vertex_position(vertex)) for vertex in dict.fromkeys(
+        vertex for loop in (face.loop, *face.holes) for use in loop
+        for vertex in (model.edges[use.edge].start, model.edges[use.edge].end)))
+    # The stored corners are no part of the domain, so the name of the step has them too.
+    return f"shared_vertex:{chosen}:{corners}", {"trace_vertices": chosen, "corners": corners}
 
 
 def _ended_at(model, face_id, traces, wanted, tolerance, check):
@@ -65,8 +76,10 @@ def _ended_at(model, face_id, traces, wanted, tolerance, check):
     return found
 
 
-def attempt(arrange, domain, points, chosen, tolerance, cancellation_check):
-    """The arrangement without the seams of the points ``chosen``, or None where it is refused or loses a vertex."""
+def attempt(arrange, domain, points, chosen, corners, tolerance, cancellation_check):
+    """The arrangement without the seams of the points ``chosen``, or None where it is refused or loses a vertex.
+
+    ``corners``: the stored corners of the face; a curve can end beside them."""
     from .runtime_diagnostics import _increment
     raised = []
 
@@ -87,15 +100,16 @@ def attempt(arrange, domain, points, chosen, tolerance, cancellation_check):
             raise GeometryError("intersection arrangement cancelled") from None
         _increment("shared_vertex_refused")
         return None
-    if not keeps_every_vertex(domain, arrangement, points, record.get("ends"), tolerance, cancellation_check):
+    if not keeps_every_vertex(domain, arrangement, [*(_floats(point.position) for point in points), *corners],
+                              record.get("ends"), tolerance, cancellation_check):
         _increment("shared_vertex_vertex_lost")
         return None
     _increment("shared_vertex_accepted")
     return arrangement
 
 
-def keeps_every_vertex(domain, arrangement, points, ends, tolerance, cancellation_check):
-    """Whether every point and every corner of the face has a vertex of the cells within ``tolerance``.
+def keeps_every_vertex(domain, arrangement, wanted, ends, tolerance, cancellation_check):
+    """Whether every place ``wanted`` and every corner of the face has a vertex of the cells within ``tolerance``.
 
     A vertex counts with its resolved position and with the evaluated end of every cell edge that meets there, because
     the application reads the evaluated ends: all of them must be within the tolerance (exact distances)."""
@@ -114,7 +128,7 @@ def keeps_every_vertex(domain, arrangement, points, ends, tolerance, cancellatio
     grid = {}
     for vertex, group in places.items():
         grid.setdefault(cell(ends[2][vertex]), []).append([exact_vector(place) for place in group])
-    targets = dict.fromkeys([_floats(point.position) for point in points] + [
+    targets = dict.fromkeys([*wanted] + [
         _floats(path.curve.evaluate(station)) for loop in domain.boundaries for path in loop for station in (0., 1.)])
     for target in targets:
         if cancellation_check is not None and cancellation_check():

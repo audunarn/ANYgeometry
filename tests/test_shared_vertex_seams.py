@@ -29,7 +29,7 @@ def _no_environment(monkeypatch):
         monkeypatch.delenv(name)
 
 
-def column(webs=12, turn=0.3, loose=()):
+def column(webs=4, turn=0.3, loose=()):
     """A plate and a column of ``webs`` strips on it with a member on every joint; ``loose``: places of posts that stand
     on the plate alone. The model is turned by ``turn``, so that the two calculations of a joint differ by rounding."""
     def at(p):
@@ -74,7 +74,7 @@ def farthest(domain_corners, arrangement, points):
 
 @pytest.mark.parametrize("turn", (0., 0.3, 2 * math.pi / 3))
 def test_a_stiffened_column_cuts_its_plate_only_along_the_section(turn):
-    model, plate, operands = column(turn=turn)
+    model, plate, operands = column(12, turn)
     before = plan_intersections(model, operands, policy=IntersectionBatchPolicy())
     plan = plan_intersections(model, operands, policy=SHARED)
     assert seams(on(before, plate)) > 0                         # baseline: two seams at every stiffener
@@ -270,3 +270,52 @@ def test_without_chosen_points_nothing_is_tried():
     with collect_runtime_diagnostics() as counters:
         ma.arrange_material(face(), [line((-10, 0), (10, 0))], tolerance=1e-9, points=[ArrangementPoint((2., 3., 0.))])
     assert not any(key.startswith("shared_vertex") for key in counters)
+
+
+# ------------------------------------------------------------------------------------- found in the review of the first version
+
+def with_a_second_plate():
+    """A column, and beside it a plate with a post that stands on it alone."""
+    model, plate, operands = column(turn=0.)
+    corners = [model.add_point(x, y, 0.) for x, y in ((30., -2.), (34., -2.), (34., 2.), (30., 2.))]
+    other = model.add_face([model.add_line(corners[k], corners[(k + 1) % 4]) for k in range(4)],
+                           surface=Plane((30., -2., 0.), (4., 0., 0.), (0., 4., 0.)))
+    post = model.add_member([model.add_line(model.add_point(32., 0., 0.), model.add_point(32., 0., 3.))])
+    return model, (plate, other), [*operands, ("face", other), ("member", post)]
+
+
+@pytest.mark.parametrize("backwards", (False, True))
+def test_steps_shared_beforehand_are_those_of_the_plan(backwards):
+    from anygeometry import share_intersection_steps
+    model, plates, operands = with_a_second_plate()
+    fresh, store = plan_intersections(model, operands, policy=SHARED), IntersectionReuse()
+    for stage in ("crossings", "arrangements"):
+        share_intersection_steps(model, operands, policy=SHARED, reuse=store, stage=stage,
+                                 share=lambda costs: list(costs)[::-1] if backwards else list(costs))
+    plan = plan_intersections(model, operands, policy=SHARED, reuse=store)
+    assert plan.content_checksum == fresh.content_checksum and store.report.arrangement.calculated == 0
+    assert seams(on(plan, plates[0])) == 0 < seams(on(plan, plates[1]))
+
+
+def test_another_beam_at_the_same_place_keeps_its_own_seams():
+    """Its end is a vertex of its own, so it is not the end of the section by identity."""
+    model, plate, operands = column(turn=0.)
+    own = model.add_member([model.add_line(model.add_point(6., 0., 0.), model.add_point(7., 0., 3.))])
+    assert seams(on(plan_intersections(model, operands, policy=SHARED), plate)) == 0
+    assert seams(on(plan_intersections(model, [*operands, ("member", own)], policy=SHARED), plate)) > 0
+
+
+def test_a_stored_corner_beside_its_curves_is_checked_where_it_is_stored():
+    model, plate, operands = column(turn=0.)
+    operands.remove(("face", plate))
+    places = [(10. + 5e-9, 0., 0.), (0., 10., 0.), (-10., 0., 0.), (0., -10., 0.)]
+    points = [model.add_point(*place) for place in places]
+    edges = []
+    for k in range(4):
+        a, b = (np.round(np.array(places[j % 4])) for j in (k, k + 1))
+        c = .3 * (a + b)
+        edges.append(model.add_curve(points[k], points[(k + 1) % 4], EllipticArc(tuple(c), tuple(a - c), tuple(b - c), 0., math.pi / 2)))
+    plate = model.add_face(edges, corners=(0, 1, 2, 3), surface=Plane((-10., -10., 0.), (20., 0., 0.), (0., 20., 0.)))
+    operands.append(("face", plate))
+    plans = [plan_intersections(model, operands, policy=policy) for policy in (IntersectionBatchPolicy(), SHARED)]
+    assert pickle.dumps(on(plans[0], plate)) == pickle.dumps(on(plans[1], plate)) and seams(on(plans[1], plate)) > 0

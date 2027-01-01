@@ -5175,7 +5175,7 @@ _PREDICATE_LEDGER = ContextVar("arrangement_predicate_ledger", default=None)
 
 def arrange_material(domain, traces, *, tolerance, cancellation_check=None,
                      max_predicates=None, area_tolerance=None, points=(), seam_policy=None, trace_seams=False,
-                     trace_vertices=()):
+                     trace_vertices=(), corners=()):
     """Return complete cells, preserving explicit predicate-budget semantics.
 
     ``seam_policy`` (RING-SPLIT, opt-in): ``None``/``"baseline"`` keeps main's decomposition seams;
@@ -5186,6 +5186,7 @@ def arrange_material(domain, traces, *, tolerance, cancellation_check=None,
     ``trace_vertices`` is set by plans with the seam policy ``"shared_vertex"`` only: the indices of the ``points``
     that are the end of a trace by their common source vertex (see ``shared_vertex_seams``). On a plane they
     start no seam where the result keeps every vertex; baseline seams only, and none of it under a budget.
+    ``corners`` are then further places that need a vertex: the stored corners of the face.
     """
     if not any(seam_policy is value or (type(seam_policy) is str and seam_policy == value)
                for value in ARRANGEMENT_SEAM_POLICIES):
@@ -5196,7 +5197,7 @@ def arrange_material(domain, traces, *, tolerance, cancellation_check=None,
     if trace_vertices:
         if "seam_policy" in options:
             raise GeometryError("arrangement trace_vertices need baseline seams")
-        options["trace_vertices"] = frozenset(trace_vertices)
+        options.update(trace_vertices=frozenset(trace_vertices), corners=tuple(corners))
     traces = tuple(traces)
 
     def run():
@@ -5649,7 +5650,7 @@ def _steep_trace_seam(cone, seam, point, paths, tolerance):
 
 def _arrange_material(domain, traces, *, tolerance, cancellation_check=None,
                       max_predicates=None, area_tolerance=None, points=(), seam_policy=None, trace_seams=False,
-                      trace_vertices=()):
+                      trace_vertices=(), corners=()):
     """Return the complete arrangement, or raise without returning partial cells.
 
     ``max_predicates`` is an explicit optional resource budget; default planning
@@ -5679,7 +5680,7 @@ def _arrange_material(domain, traces, *, tolerance, cancellation_check=None,
         options["points"] = points = tuple(points)
         arrangement = import_module(".shared_vertex_seams", __package__).attempt(
             lambda **changes: _scoped_arrangement(domain, traces, **{**options, **changes}),
-            domain, points, trace_vertices, tolerance, cancellation_check)
+            domain, points, trace_vertices, corners, tolerance, cancellation_check)
         if arrangement is not None:
             return arrangement
     record = {}

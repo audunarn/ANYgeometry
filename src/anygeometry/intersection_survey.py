@@ -411,16 +411,14 @@ def _survey(model, faces, members, policy, seam_policy, session, edited):
     options = {} if seam_policy in ("baseline", "shared_vertex") else {"seam_policy": seam_policy}
 
     def arranged(face, domain, tolerance, area_tolerance):
-        step_policy = seam_policy
+        step_policy, shared = seam_policy, {}
         if seam_policy == "shared_vertex":
             from .shared_vertex_seams import trace_vertices
             step_policy, shared = trace_vertices(model, domain, traces[face], points[face], contacts, tolerance, check)
-            options.clear()
-            options.update(shared)
 
         def step():
             return arrange_material(domain, traces[face], tolerance=tolerance, area_tolerance=area_tolerance,
-                                    points=points[face], cancellation_check=lambda: (check() or False), **options,
+                                    points=points[face], cancellation_check=lambda: (check() or False), **options, **shared,
                                     **plan_trace_seams(domain))
         return step() if session is None else session.arrangement(
             domain, traces[face], points[face], tolerance, area_tolerance, step_policy, check, step)

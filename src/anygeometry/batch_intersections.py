@@ -4571,21 +4571,20 @@ def _prepare_intersections(model, operands, *, policy, route,
                     except BaseException:
                         stopped.append(True)
                         raise
-                def face_step():
+                def face_step(shared={}):
                     return arrange_material(domain, traces[face_id], tolerance=face_tolerance,
                                             area_tolerance=area_tolerance, points=points[face_id],
                                             cancellation_check=lambda: (polled() or False), **seam_options,
-                                            **plan_trace_seams(domain))
+                                            **shared, **plan_trace_seams(domain))
                 def laid_out():
-                    step_policy = _seam_policy
+                    step_policy, step = _seam_policy, face_step
                     if shared_vertices is not None:
                         step_policy, shared = shared_vertices(model, domain, traces[face_id], points[face_id], contacts,
                                                               face_tolerance, polled)
-                        seam_options.clear()
-                        seam_options.update(shared)
-                    return face_step() if _reuse is None else _reuse.arrangement(
+                        step = lambda: face_step(shared)
+                    return step() if _reuse is None else _reuse.arrangement(
                         domain, traces[face_id], points[face_id], face_tolerance, area_tolerance, step_policy, polled,
-                        face_step)
+                        step)
                 try:
                     arrangement = laid_out()
                 except r3_source_stations.StationRefusal:
