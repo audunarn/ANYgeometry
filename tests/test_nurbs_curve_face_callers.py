@@ -900,7 +900,7 @@ MODULE_OTHERS = names("""
     attachment_remapping.capture_face_attachments attachment_remapping.remap_face_attachments
     attachment_stations.certified_angular_attachment_station
     attachment_stations.certified_tangent_attachment_station attachment_stations.has_qualified_vertex_attachment
-    attachment_stations.require_route_station audit.run_audit automation.planning.apply_plan
+    attachment_stations.outline_station attachment_stations.require_route_station audit.run_audit automation.planning.apply_plan
     automation.planning.execute_query automation.planning.plan_commands automation.selection.select_entities
     boundary_contacts.bilinear_boundary boundary_contacts.plane_boundary_contacts
     bounded_cut_cells.complete_tips bounded_cut_cells.extract_plate_cells bounded_cut_cells.split_edge_at_vertex
@@ -941,6 +941,7 @@ MODULE_OTHERS = names("""
     local_sweep_plane_contact.validate_sweep_plane_window loft.build_loft loft.loft_profile_options
     loft.loft_profiles_from_sketch loft_circles.build_circle_loft loft_circles.circle_options
     loft_circles.circle_profile material_pair.recovered_extrusion member_arrangements.plan_member_arrangements
+    member_arrangements.touching_contacts
     measure_exact.exact_curve measure_exact.exact_region measure_exact.tolerance
     member_joints.declare_member_boundaries member_joints.declare_member_contacts
     nurbs_curve_faces.curve_trimmed_face_contains nurbs_intersection_faces.require_not_curve_trimmed
@@ -949,7 +950,7 @@ MODULE_OTHERS = names("""
     nurbs_plane_arrangement.fragment_nurbs_plane nurbs_section_faces.chart_loop_area
     nurbs_sweep_chart.authored_query_uv
     nurbs_sweep_chart.chart_model nurbs_sweep_chart.install_sweep_chart plan_adoption.adopt_intersection_plan
-    plate_fields.plate_fields
+    flat_plates.flat_plate plate_fields.plate_fields
     plane_section_plate.certify_trace_embedding plane_section_plate.fragment_plate plane_section_plate.loop_area
     plane_section_plate.plate_loops plane_section_plate.trace_cycles plane_section_plate.trace_in_plate
     plane_source_reference.planar_spline_controls
