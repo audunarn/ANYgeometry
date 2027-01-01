@@ -19,8 +19,9 @@ identity (mode, r_max, certificate version, tolerance, both checksums) in a
 exact applications write neither.
 
 Seam policy (RING-SPLIT RS-0; opt-in, default baseline). ``IntersectionBatchPolicy.seam_policy`` is
-``None`` (the default sentinel), ``"baseline"`` or ``"ring_split"``; a separate axis, independent of
-``planning_mode`` (all four combinations are valid). With the sentinel ``ANYGEOMETRY_SEAM_POLICY``
+``None`` (the default sentinel), ``"baseline"``, ``"ring_split"`` or ``"shared_vertex"`` (a member's contact that
+is the end of a trace by their common source vertex starts no seam; see ``shared_vertex_seams``; planned
+on the serial route); a separate axis, independent of ``planning_mode`` (all combinations are valid). With the sentinel ``ANYGEOMETRY_SEAM_POLICY``
 may select the policy (an invalid value raises ``GeometryError``); budgets and non-default planning
 context variables force ``"baseline"``. The policy is resolved once per planning call and reaches only
 the main arrangement loop's exact planar seams (``arrange_material(..., seam_policy=...)``). Plan
@@ -76,10 +77,11 @@ from .definition_binding import definition_checksum
 
 PLANNING_MODES = ("exact", "topology_certified")
 PLANNING_MODE_ENVIRONMENT = "ANYGEOMETRY_PLANNING_MODE"
-SEAM_POLICIES = ("baseline", "ring_split")
+SEAM_POLICIES = ("baseline", "ring_split", "shared_vertex")
 SEAM_POLICY_ENVIRONMENT = "ANYGEOMETRY_SEAM_POLICY"
 #: The supported version of each seam policy's algorithm (route identity; RS-0).
-SEAM_POLICY_VERSIONS = {"baseline": "seam-baseline-1", "ring_split": "seam-ring-split-1"}
+SEAM_POLICY_VERSIONS = {"baseline": "seam-baseline-1", "ring_split": "seam-ring-split-1",
+                        "shared_vertex": "seam-shared-vertex-1"}
 
 
 def _check_seam_policy_value(value):
@@ -4050,8 +4052,10 @@ def _plan_by_route(model, operands, handles, policy, effective, mode, seam, reus
     if native is not None and any(kind not in ('plane','cylinder') for _,kind,_ in native):
         raise GeometryError('epoch planning native support binding is unavailable')
     junction_policy = _junction_bounds_policy(False) if effective.max_predicates is not None else nullcontext()
-    parallel = os.environ.get('ANYGEOMETRY_EXPERIMENTAL_PARALLEL_PLANNING') == '1'
-    if reuse is not None and (parallel or _thread_switch_set()):
+    # The shared-vertex seams are decided on the model, which a stage of a parallel route does not have.
+    serial = seam == "shared_vertex"
+    parallel = not serial and os.environ.get('ANYGEOMETRY_EXPERIMENTAL_PARALLEL_PLANNING') == '1'
+    if reuse is not None and (parallel or not serial and _thread_switch_set()):
         reuse._decline("a parallel planning route")     # they transport their own stages; the store stays as it is
         reuse = None
     with root_isolation_memo(), _timed_phase('intersection_planning'), junction_policy:
@@ -4065,7 +4069,7 @@ def _plan_by_route(model, operands, handles, policy, effective, mode, seam, reus
                 policy=effective,mode=mode,eligible=native is None,
                 serial_replay=lambda poll:_plan_intersections(model,operands,policy=policy,_planning_mode=mode,_seam_policy=seam,_replay_poll=poll),
                 preparation=preparation)
-        elif _thread_switch_set():
+        elif not serial and _thread_switch_set():
             # Opt-in in-process thread dispatch of the pair and face stages (prototype). The route decides
             # everything inside its one boundary: planning stays on the serial call (stages None) whenever
             # the call is not eligible; a threaded attempt that ends with a plain geometry refusal is
@@ -4531,7 +4535,11 @@ def _prepare_intersections(model, operands, *, policy, route,
             cone_interior_contacts = extract_cone_interior_contacts(model,domains,traces,points,check)
     arrangements = []
     # RS-0 (Codex RS R1 P3): the default call is unchanged; the keyword only for a non-baseline policy
-    seam_options = {} if _seam_policy == "baseline" else {"seam_policy": _seam_policy}
+    seam_options = {} if _seam_policy in ("baseline", "shared_vertex") else {"seam_policy": _seam_policy}
+    shared_vertices = None
+    if _seam_policy == "shared_vertex":
+        from importlib import import_module
+        shared_vertices = import_module('.shared_vertex_seams', __package__).trace_vertices
     stage_faces=[]
     if getattr(_stages,'in_process',False):
         # Thread route: pair traces, member inputs and points of every face are of audited exact types.
@@ -4569,8 +4577,14 @@ def _prepare_intersections(model, operands, *, policy, route,
                                             cancellation_check=lambda: (polled() or False), **seam_options,
                                             **plan_trace_seams(domain))
                 def laid_out():
+                    step_policy = _seam_policy
+                    if shared_vertices is not None:
+                        step_policy, shared = shared_vertices(model, domain, traces[face_id], points[face_id], contacts,
+                                                              face_tolerance, polled)
+                        seam_options.clear()
+                        seam_options.update(shared)
                     return face_step() if _reuse is None else _reuse.arrangement(
-                        domain, traces[face_id], points[face_id], face_tolerance, area_tolerance, _seam_policy, polled,
+                        domain, traces[face_id], points[face_id], face_tolerance, area_tolerance, step_policy, polled,
                         face_step)
                 try:
                     arrangement = laid_out()
