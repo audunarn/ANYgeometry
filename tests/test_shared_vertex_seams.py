@@ -421,3 +421,9 @@ def test_r4_3_a_poll_that_removes_the_plate_is_refused_as_a_changed_model():
     finally:
         module._ended_at = real
     assert not left
+
+
+def test_r5_a_large_face_with_a_tiny_tolerance_keeps_room_for_rounding():
+    """100 m from the origin a rounding is 1.4e-14: what is 9.6e-13 off now can be more than 1e-12 off after a cell is split."""
+    compare(face(100.), [line((-100, 0), (90, 0)), line((90, 0), (100, 0))], [(90., 9.6e-13)], 1e-12, (0,), "vertex_lost")
+    compare(face(100.), [line((-100, 0), (90, 0)), line((90, 0), (100, 0))], [(90., 5e-13)], 1e-12, (0,), "accepted")

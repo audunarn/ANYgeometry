@@ -129,7 +129,8 @@ def keeps_every_vertex(domain, arrangement, wanted, ends, tolerance, cancellatio
 
     A vertex counts with its resolved position and with the evaluated end of every cell edge that meets there, because
     the application reads the evaluated ends: all of them must be within the tolerance (exact distances). The limit is a
-    hundredth below it: an edge shared with another face is divided once more afterwards, which moves its ends by rounding."""
+    hundredth and a few roundings of the largest coordinate below it: an edge shared with another face and a cell of two
+    edges are divided once more afterwards, which moves the evaluated ends by rounding."""
     if ends is None or len(ends[0]) != len(arrangement.paths) or any(
             first is not second for first, second in zip(ends[0], arrangement.paths)):
         return False                                # the layout was changed after its vertices were resolved
@@ -138,7 +139,11 @@ def keeps_every_vertex(domain, arrangement, wanted, ends, tolerance, cancellatio
         curve = arrangement.paths[index].curve
         for vertex, station in zip(ends[1][index], (0., 1.)):
             places.setdefault(vertex, {_floats(ends[2][vertex])}).add(_floats(curve.evaluate(station)))
-    size, limit = 2 * tolerance, exact_vector((.99 * tolerance,))[0] ** 2
+    largest = max((abs(value) for group in places.values() for place in group for value in place), default=0.)
+    size, reach = 2 * tolerance, .99 * tolerance - 8 * float(np.spacing(largest))
+    if not reach > 0.:
+        return False
+    limit = exact_vector((reach,))[0] ** 2
 
     def cell(place):
         return tuple(float(np.floor(value / size)) for value in place)
