@@ -844,7 +844,10 @@ def execute_query(model: GeometryModel, request: Mapping[str, object]) -> Mappin
             if measurement.kind == "normal"
             else model.units
         )
-        return {"protocol_version": PROTOCOL_VERSION, "request_id": request["request_id"], "model_id": str(model.model_id), "revision": model.revision, "kind": measurement.kind, "value": measurement.value, "unit": unit, "witnesses": [list(item) for item in measurement.witnesses]}
+        answer = {"protocol_version": PROTOCOL_VERSION, "request_id": request["request_id"], "model_id": str(model.model_id), "revision": model.revision, "kind": measurement.kind, "value": measurement.value, "unit": unit, "witnesses": [list(item) for item in measurement.witnesses]}
+        if measurement.accuracy is not None:        # a distance and a normal say how good they are
+            answer.update(accuracy=measurement.accuracy, note=measurement.note)
+        return answer
     if operation == "intersection":
         if set(arguments) != {"first", "second"}:
             raise _error("MALFORMED_REQUEST", "intersection requires first and second")

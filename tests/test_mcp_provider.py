@@ -11,8 +11,11 @@ from anygeometry import EntityRef, GeometryModel, read_geometry, write_geometry
 from anygeometry.automation import describe_capabilities
 from anygeometry.automation.planning import _OPERATIONS, _OPTIONAL, _PORTS, _REQUIRED
 from anygeometry.editing import measure
-from anygeometry.mcp_provider import provider
+from anygeometry.mcp_provider import ProviderError, provider
 from anygeometry.operations import punch_hole
+from anygeometry.surfaces import Cylinder
+
+from test_measure_distance import Q, _quarter_shell
 
 TARGET = "anygeometry.mcp_provider:provider"
 
@@ -235,18 +238,62 @@ def opened(session, tmp_path, model, name="model.json"):
     return session.call("open", {"path": name, "discard_changes": True})
 
 
-def test_distance_to_a_face_is_refused_because_samples_ignore_the_trim(session, tmp_path):
+def test_a_distance_and_a_normal_say_how_good_they_are(session, tmp_path):
+    model = GeometryModel()
+    a, b, c, d = model.add_points(((0, 0, 0), (4, 0, 0), (1, -1, 0), (1, 1, 0)))
+    model.add_line(a, b), model.add_line(c, d)
+    model.add_spline(*model.add_points(((0, 5, 0),)), model.add_points(((2, 7, 0),)), *model.add_points(((4, 5, 0),)))
+    model.add_plate(model.add_points(((0, 0, 9), (2, 0, 9), (2, 2, 9), (0, 2, 9))))
+    opened(session, tmp_path, model)
+
+    def ask(quantity, *handles):
+        return session.call("query", {"operation": "measure", "quantity": quantity,
+                                      "handles": [{"kind": kind, "id": number} for kind, number in handles]})
+
+    crossing = ask("distance", ("edge", 1), ("edge", 2))
+    assert (crossing["accuracy"], crossing["note"]) == ("exact", "") and crossing["value"] == pytest.approx(0, abs=1e-9)
+    spline = ask("distance", ("edge", 1), ("edge", 3))
+    assert spline["accuracy"] == "approximate" and spline["method"].startswith("approximate: ")
+    assert "Spline" in spline["method"] and spline["method"].endswith("the real distance can be smaller")
+    normal = ask("normal", ("face", 1))
+    assert normal["accuracy"] == "exact" and normal["witnesses"] == [[1, 1, 9]]
+    assert not {"accuracy", "note"} & set(ask("length", ("edge", 1)))
+    with pytest.raises(ProviderError, match="circular arc") as caught:
+        ask("radius", ("edge", 1))
+    assert caught.value.code == "UNSUPPORTED"
+
+
+def test_the_distance_to_a_face_respects_its_hole(session, tmp_path):
     model = GeometryModel()
     model.add_plate(model.add_points(((0, 0, 0), (2, 0, 0), (2, 2, 0), (0, 2, 0))))
     punch_hole(model, 1, (1, 1, 0), 0.5)
-    model.add_point(1, 1, 0)
+    corners = model.add_points(((0, 0, 5), (4, 0, 5), (4, 3, 6), (0, 3, 5)))
+    warped = model.add_face([model.add_line(a, b) for a, b in zip(corners, corners[1:] + corners[:1])])
+    centre = {"kind": "vertex", "id": model.add_point(1, 1, 0)}
     opened(session, tmp_path, model)
-    centre = {"kind": "vertex", "id": max(model.vertices)}
-    arguments = {"operation": "measure", "quantity": "distance",
-                 "handles": [{"kind": "face", "id": 1}, centre]}
-    assert refusal(session, "query", arguments) == "UNSUPPORTED"
-    assert refusal(session, "query", {**arguments, "handles": arguments["handles"][::-1]}) == "UNSUPPORTED"
-    assert "face" in session.call("reference", {"names": ["measure"]})["queries"]["measure"].split("distance")[1]
+
+    def ask(*handles):
+        return session.call("query", {"operation": "measure", "quantity": "distance", "handles": list(handles)})
+
+    for handles in (({"kind": "face", "id": 1}, centre), (centre, {"kind": "face", "id": 1})):
+        made = ask(*handles)
+        assert made["accuracy"] == "exact" and made["value"] == pytest.approx(0.5)
+        assert made["method"].startswith("exact: ")
+    made = ask(centre, {"kind": "face", "id": warped})
+    assert made["accuracy"] == "approximate" and made["method"] == "approximate: " + made["note"]
+    assert made["note"].endswith("the real distance can be smaller or larger")
+
+
+def test_a_distance_the_kernel_cannot_give_honestly_is_refused_by_name(session, tmp_path):
+    model = GeometryModel()
+    tube = _quarter_shell(model, 0., 100.)      # with a display map that leaves its surface
+    model.set_face_parameterization(tube.id, Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1.4, 100, 0, Q))
+    edge = model.add_line(*model.add_points(((.84, 1.12, 49), (.84, 1.12, 51))))
+    opened(session, tmp_path, model)
+    with pytest.raises(ProviderError, match=f"cannot measure the distance between edge {edge} and face {tube.id}") as caught:
+        session.call("query", {"operation": "measure", "quantity": "distance",
+                               "handles": [{"kind": "face", "id": tube.id}, {"kind": "edge", "id": edge}]})
+    assert caught.value.code == "UNSUPPORTED"
 
 
 def test_a_truncated_selection_is_refused_and_paging_says_more(session, tmp_path):
