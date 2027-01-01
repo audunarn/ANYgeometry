@@ -14,6 +14,8 @@ itself: callers keep strict immersion, skeleton, node-precision, transport and c
 back to the general interval proof whenever a precondition is not proven here.
 """
 from fractions import Fraction as Q
+from math import gcd, isqrt, lcm
+from operator import mul
 
 from .errors import GeometryError
 
@@ -280,8 +282,83 @@ def quad_residual_bound(support, uv, xyz, orientation=None, method=None):
     return _quad_residual_from_table(table, boxes, xyz, orientation, method)
 
 
-def _quad_residual_from_table(table, boxes, xyz, orientation=None, method=None):
-    """Existing whole-Q4 algebra with an independently established exact table."""
+def _norm_upper_of(vectors, whole):
+    """``_largest`` for vectors of whole numbers over the common denominator ``whole``: the same exact value."""
+    best, square = None, whole*whole
+    for a, b, c in vectors:
+        total = abs(a)+abs(b)+abs(c)
+        root = isqrt(-(-((a*a+b*b+c*c) << 128)//square))+1
+        value = (total, whole) if total << 64 <= root*whole else (root, 1 << 64)
+        if best is None or value[0]*best[1] > best[0]*value[1]:
+            best = value
+    return Q(*best)
+
+
+def _in_lowest_terms(table, boxes, xyz):
+    """Whether these are the coefficients, exact chart corners and world corners of one quad, all of them ordinary
+    fractions: whole parts without a common factor and a positive denominator."""
+    if not (len(table) == 3 and len(boxes) == len(xyz) == 4 and all(len(p) == 3 for p in xyz)
+            and all(len(box) == 2 and all(len(pair) == 2 for pair in box) for box in boxes)):
+        return False
+    numbers = [x for c in table for row in c for x in row]
+    numbers += [x for box in boxes for pair in box for x in pair]
+    numbers += [x for p in xyz for x in p]
+    if not all(type(x) is Q for x in numbers):
+        return False
+    parts = [(x.numerator, x.denominator) for x in numbers]
+    return (all(type(n) is int and type(d) is int and d > 0 and gcd(n, d) == 1 for n, d in parts)
+            and all(lo == hi for box in boxes for lo, hi in box))
+
+
+def _quad_residual_in_integers(table, boxes, xyz):
+    """The bound of ``_quad_residual_from_table`` for one quad ``_in_lowest_terms``, over one common denominator.
+
+    Same nine grid values, same Bernstein controls and hierarchical parts; every number is a whole number over
+    ``whole`` (the controls over ``4*whole``), so nothing is reduced on the way and nothing is rounded."""
+    corners = [[c[0] for c in box] for box in boxes]
+    chart = lcm(*(x.denominator for p in corners for x in p))
+    scale = lcm(*(x.denominator for c in table for row in c for x in row))
+    space = lcm(*(x.denominator for p in xyz for x in p))
+    unit = 4*chart                                          # the chart values of the grid are whole over it
+    whole = lcm(scale*unit*unit, 4*space)
+    k = whole//(scale*unit*unit)
+    terms = [[c[i][j].numerator*(scale//c[i][j].denominator)*k*unit**(2-i-j)
+              for i, j in ((0, 0), (1, 0), (0, 1), (2, 0), (1, 1), (0, 2))] for c in table]
+    k = whole//(4*space)
+    targets = [[x.numerator*(space//x.denominator)*k for x in p] for p in xyz]
+    us, vs = ([p[i].numerator*(chart//p[i].denominator) for p in corners] for i in (0, 1))
+    grid = []
+    for i in range(3):
+        row = []
+        for j in range(3):
+            w = (2-i)*(2-j), i*(2-j), i*j, (2-i)*j         # four times the corner weights
+            u, v = sum(map(mul, w, us)), sum(map(mul, w, vs))
+            uu, uv, vv = u*u, u*v, v*v
+            row.append([c[0]+c[1]*u+c[2]*v+c[3]*uu+c[4]*uv+c[5]*vv-sum(map(mul, w, t))
+                        for c, t in zip(terms, zip(*targets))])
+        grid.append(row)
+
+    def bernstein(f0, fh, f1):                              # twice the controls
+        return [2*a for a in f0], [4*m-a-b for a, m, b in zip(f0, fh, f1)], [2*b for b in f1]
+
+    def edge(mid, first, last):
+        return [4*m-2*a-2*b for m, a, b in zip(mid, first, last)]
+
+    along = [bernstein(*row) for row in grid]
+    controls = [c for j in range(3) for c in bernstein(*(along[i][j] for i in range(3)))]
+    ends = grid[0][0], grid[2][0], grid[0][2], grid[2][2]
+    a = edge(grid[1][0], ends[0], ends[1]), edge(grid[1][2], ends[2], ends[3])
+    b = edge(grid[0][1], ends[0], ends[2]), edge(grid[2][1], ends[1], ends[3])
+    c = [16*m-4*sum(e)-2*sum(f) for m, e, f in zip(grid[1][1], zip(*ends), zip(*a, *b))]
+    return min(_norm_upper_of(controls, 4*whole), _norm_upper_of(ends, whole) + _norm_upper_of(a, whole)/4
+               + _norm_upper_of(b, whole)/4 + _norm_upper_of([c], whole)/16)
+
+
+def _quad_residual_from_table(table, boxes, xyz, orientation=None, method=None, integers=False):
+    """Existing whole-Q4 algebra with an independently established exact table.
+
+    ``integers`` allows the same value in whole numbers; only a caller that has found this module's functions and the
+    ones they use unchanged may ask for it."""
     xyz = tuple(tuple(Q(x) for x in p) for p in xyz)
     if orientation is not None:
         for k in range(4):
@@ -295,6 +372,8 @@ def _quad_residual_from_table(table, boxes, xyz, orientation=None, method=None):
             return None
         from ._cubic_cell_bounds import residual_bound
         return residual_bound(table, boxes, xyz, True)
+    if integers and method is None and _in_lowest_terms(table, boxes, xyz):
+        return _quad_residual_in_integers(table, boxes, xyz)
     nodes = (Q(0), Q(1, 2), Q(1))
 
     def target(xi, eta):

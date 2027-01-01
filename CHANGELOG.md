@@ -4,6 +4,10 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Faster, same results:** the proofs behind a mesh on a NURBS face. The bound of a quad on a face of degree 1 or 2 is calculated once for its
+  four parts again (since 2026-10-28 it was calculated four times), and in whole numbers. The guard of the boundary sampling's anchor
+  looks first whether anything it reads has changed at all, and reads it all only then. The enclosure of a box no longer checks an unchanged control net again.
+  Same nodes, elements, receipts, refusals and charged work.
 - **Added:** `plate_fields` has the shape `curved rectangle`: a field on one cylinder with two straight sides along the axis and two arcs
   across it, also where an arc is divided in pieces or the field goes over several plates. Such a field has `axial_length`, `arc_width` (radius times
   angle), `angle` and `axis`. `length` and `width` stay empty on curved fields. **Changed result:** these fields had the shape `curved`. A program
