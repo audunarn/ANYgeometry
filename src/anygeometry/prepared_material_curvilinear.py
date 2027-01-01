@@ -13,6 +13,7 @@ import math
 
 import numpy as np
 
+from ._anchor_watch import look_for as _look_for
 from ._class_metadata import class_entries
 from .errors import GeometryError
 from .identity import EntityHandle
@@ -1369,25 +1370,38 @@ def _sampling_guarded_work(work):
     return checked
 
 
-def _new_sampling_arithmetic():
+def _new_sampling_arithmetic(look=None):
     # Rows are closed over and only the opaque owner producer can populate its
     # namespace. Generic caller scratch cannot seed this producer's keys.
     rows, sources = {}, {}
     expected = _sampling_arithmetic_context()
+    # A look at everything the anchor context reads, which may only find that nothing at all has changed since a
+    # reading that passed; after any change, and with anything unusual in place, the context itself decides.
+    unchanged = None if look is None else look()
     expected_anchor = _sampling_anchor_context()
+    looks = 8
+    if unchanged is not None and not unchanged():
+        unchanged = None
     anchor_used = False
     closed = False
     def guard(*,anchor=False,final=False):
-        nonlocal anchor_used
+        nonlocal anchor_used,unchanged,looks
         if type(anchor) is not bool or type(final) is not bool:
             raise GeometryError('boundary sampling arithmetic guard selection changed')
         if closed:
             raise GeometryError('boundary sampling operation arithmetic context changed')
+        fresh = None
         if anchor or (final and anchor_used):
-            if _sampling_anchor_context() != expected_anchor:
-                raise GeometryError('boundary sampling anchor calculator context changed')
+            if unchanged is None or not unchanged():
+                looks -= looks > 0                      # where it changes at every step, it is only read
+                unchanged = None                        # a new look is kept only after a guard that passed
+                fresh = look() if looks and look is not None else None
+                if _sampling_anchor_context() != expected_anchor:
+                    raise GeometryError('boundary sampling anchor calculator context changed')
         if _sampling_arithmetic_context() != expected:
             raise GeometryError('boundary sampling operation arithmetic context changed')
+        if fresh is not None and fresh():
+            unchanged = fresh
         if anchor:
             anchor_used = True
     def access(namespace,model,epoch,key,error,builder):
@@ -1427,8 +1441,9 @@ def _new_sampling_arithmetic():
         rows[cache_key] = value
         return value
     def cleanup():
-        nonlocal closed
+        nonlocal closed,unchanged
         closed = True
+        unchanged = None
         rows.clear();sources.clear()
     def close():
         if not closed:
@@ -1750,6 +1765,7 @@ def _sampling_anchor_context():
             tuple(pin(f) for f in own),properties)
 
 
+_new_sampling_arithmetic.__defaults__ = (_look_for(_sampling_anchor_context),)
 _sampling_anchor_choice = _sampling_arithmetic_producer(_sampling_anchor_arithmetic,anchor_choice=True)
 
 
