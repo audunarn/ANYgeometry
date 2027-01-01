@@ -13,6 +13,7 @@ import pytest
 
 from anygeometry import GeometryError, GeometryModel, IntersectionBatchPolicy, IntersectionReuse, plan_intersections, survey_intersections
 from anygeometry.arrangement_geometry import LinePath
+from anygeometry.entities import OrientedEdge
 from anygeometry.exact_curves import EllipticArc
 from anygeometry.member_arrangements import MemberPointContact, _support_roots, _legacy_cylinder_roots
 from anygeometry.r4_legacy_member_support import R4MemberSupportRefusal
@@ -63,6 +64,38 @@ def _column(centre, axis, radial, radius=RADIUS, height=28.870057685088806):
 def _arm():
     line, support = LinePath(*ARM), _column(*COLUMN)
     return (*_patched(line, support), line, support)
+
+
+
+def _arm_at_the_hub():
+    """The top line of one arm of the public tripod example, ending on the top of the next arm's tube: the tube's plate
+    has a corner there, and the exact contact is the end itself. The numbers are as stored."""
+    model = GeometryModel()
+    hub = model.add_point(0.0, 0.0, 20.0)
+    corner = model.add_point(-18.985281374238568, -32.88347193617228, 20.0)
+    low = model.add_point(-16.22072287858742, -34.0951161612083, 19.196152422706632)
+    foot = model.add_point(1.7320508075688772, -2.9999999999999996, 19.196152422706632)
+    first = model.add_curve(corner, low, EllipticArc(
+        (-17.742640687119284, -30.731155130529377, 14.0), (-1.242640687119285, -2.152316805642902, 6.0),
+        (5.196152422706632, -2.9999999999999996, 0.0), 0.0, 0.5235987755982988))
+    side = model.add_line(low, foot)
+    second = model.add_curve(hub, foot, EllipticArc(
+        (0.0, 0.0, 14.0), (0.0, 0.0, 6.0), (3.464101615137755, -6.0, 0.0), 0.0, 0.5235987755982988))
+    top = model.add_line(corner, hub)
+    tube = Cylinder(origin=(-21.24264068711928, -36.793332957020446, 14.0),
+                    axis=(0.49999999999999994, 0.8660254037844387, 0.0), radial_direction=(0.0, 0.0, 1.0),
+                    radius=6.0, height=49.48528137423857, start_angle=-0.2617993877991494, sweep_angle=2 * math.pi)
+    model.add_face_from_loop((OrientedEdge(first, True), OrientedEdge(side, True), OrientedEdge(second, False),
+                              OrientedEdge(top, False)), surface=tube)
+    start = model.add_point(-18.985281374238568, 32.88347193617228, 20.0)
+    member = model.add_member([model.add_line(start, hub)])
+    return model, member
+
+
+def test_an_arm_that_ends_on_the_corner_of_the_next_arms_plate_is_planned():
+    model, member = _arm_at_the_hub()
+    plan = _plan(model, member)
+    assert plan.contacts
 
 
 def _plan(model, *members, **options):
