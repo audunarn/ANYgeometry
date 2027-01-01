@@ -13,7 +13,7 @@ from anygeometry.branch_curves import BezierQuadricCurve, BezierRuledSupport
 from anygeometry.extrusions import EllipseDirectrix
 from anygeometry.nurbs import NurbsCurve
 from anygeometry.rational_conic_span import RationalConicSpan
-from anygeometry.plate_fields import DIRECTION_TOLERANCE, FieldLine, PlateDivision, PlateField, _around, _spline_around, plate_fields
+from anygeometry.plate_fields import _STRIP, DIRECTION_TOLERANCE, FieldLine, PlateDivision, PlateField, _around, _spline_around, plate_fields
 from test_intersection_survey import POLICY, beam, operands, plate
 from test_plate_fields import codes, fields, placed
 
@@ -107,6 +107,14 @@ def assert_rectangle(field, shell, angle=PITCH, height=HIGH, near=1e-9):
 
 def assert_none(field):
     assert field.shape == "curved" and field.curved and numbers(field) == (None,) * 4 and field.length is None is field.width
+
+
+def assert_strip(field, shell, sides, upper, near=1e-9):
+    """No rectangle, but certain in all but its upper end: from ``upper[0]`` to ``upper[1]`` above the lower one."""
+    assert field.shape == _STRIP and field.axial_length is None and sorted(field.side_lengths) == pytest.approx(sorted(sides), abs=near)
+    assert field.angle == pytest.approx(PITCH, abs=near) and field.arc_width == field.radius * field.angle
+    ends = field.ends if field.ends[0][1] - field.ends[0][0] < field.ends[1][1] - field.ends[1][0] else [(-b, -a) for a, b in field.ends[::-1]]
+    assert [at - ends[0][0] for end in ends for at in end] == pytest.approx([0., 0., *upper], abs=near + 2e-8)
 
 
 def as_planned(same, model):
@@ -231,7 +239,8 @@ def test_a_short_arc_through_three_points_far_away_is_judged_by_where_it_goes(pi
     """Rounding moves its centre and radius by much more than itself."""
     shell = Shell(FAR); ends = shell.point(0., HIGH), shell.point(piece, HIGH); middle = shell.model.add_point(*shell.at(piece / 2, HIGH + off))
     shell.edges[frozenset(ends)] = edge = shell.model.add_arc(ends[0], middle, ends[1]); assert abs(shell.model.arc_frame(edge).radius - R) > 1e-8
-    shell.panel(above=(piece,)); field, = fields(shell.model).fields; assert_rectangle(field, shell) if one else assert_none(field)
+    shell.panel(above=(piece,)); field, = fields(shell.model).fields
+    assert_rectangle(field, shell) if one else assert_strip(field, shell, (HIGH, HIGH), (HIGH, HIGH + off))
 
 
 @pytest.mark.parametrize("place", [HERE, ((3e4, 0., 0.), HERE[1], HERE[2])])
@@ -293,7 +302,7 @@ def test_the_lean_of_an_arc_is_about_the_axis_of_the_cylinder():
     a, b, c, d = (model.add_point(*map(float, curve.evaluate(at))) for curve, at in ((low, 0.), (low, 1.), (high, 1.), (high, 0.)))
     model.add_face([model.add_curve(a, b, low), model.add_line(b, c), model.add_curve(d, c, high), model.add_line(d, a)],
                    surface=ag.Cylinder((0., 0., -5.), (0., 0., 1.), (1., 0., 0.), radius, 9., -.1, math.tau))
-    field, = fields(model).fields; assert_none(field)
+    field, = fields(model).fields; assert field.shape == _STRIP and field.axial_length is None
 
 
 def test_a_step_away_from_the_axis_turns_by_nothing(monkeypatch):
@@ -610,7 +619,10 @@ def test_a_slanted_end_is_no_arc_across_the_axis(tilt, one):
     """As at the mitre of a leg. ``tilt`` in radians, beside DIRECTION_TOLERANCE."""
     assert DIRECTION_TOLERANCE == 1e-7
     shell = Shell(); shell.add([(0., 0.), (PITCH, 0.), (PITCH, HIGH + tilt * R * PITCH), (0., HIGH)]); field, = fields(shell.model).fields
-    (assert_none if not one else lambda field: assert_rectangle(field, shell, near=1e-7))(field)
+    if one:
+        assert_rectangle(field, shell, near=1e-7)
+    else:
+        rise = tilt * R * PITCH; assert_strip(field, shell, (HIGH, HIGH + rise), (HIGH, HIGH + rise))
 
 
 @pytest.mark.parametrize("arc, ruling, one", [(9e-8, 0., True), (0., 9e-8, True), (4e-8, 4e-8, True), (6e-8, 6e-8, False), (6e-8, -6e-8, True)])
@@ -621,7 +633,7 @@ def test_a_corner_is_a_right_angle_between_its_two_lines(arc, ruling, one):
     for a, b in ((1, 2), (3, 0)):
         ends = shell.point(*corner[a]), shell.point(*corner[b]); shell.edges[frozenset(ends)] = shell.model.add_line(*ends)
     shell.add(corner); field, = fields(shell.model).fields
-    assert field.shape == ("curved rectangle" if one else "curved")
+    assert field.shape == ("curved rectangle" if one else _STRIP)
 
 
 @pytest.mark.parametrize("out, one", [(3e-7, True), (-3e-7, True), (5e-7, False)])
@@ -657,7 +669,8 @@ def bowed(shell, rise):
 
 
 def test_an_end_that_bows_between_level_corners_is_no_arc_across_the_axis():
-    assert_none(bowed(Shell(), 1e-3)); assert_none(bowed(Shell(), 1e-6))
+    for rise in (1e-3, 1e-6):
+        shell = Shell(); assert_strip(bowed(shell, rise), shell, (HIGH, HIGH), (HIGH, HIGH + rise))
 
 
 @pytest.mark.parametrize("corners", [

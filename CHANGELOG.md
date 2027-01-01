@@ -4,6 +4,26 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Faster, same results:** the general proof of a mesh cell on a NURBS face with straight sides. Floating-point numbers with a proven error radius
+  decide for many boxes at once whether the exact bound is within the permitted error. Boxes too close to tell, the largest accepted bound and the
+  bound of a refusal are calculated exactly as before. Same bounds, receipts, refusals, order and charged work.
+- **Faster, same results:** the proofs behind a mesh on a NURBS face. The bound of a quad on a face of degree 1 or 2 is calculated once for its
+  four parts again (since 2026-10-28 it was calculated four times), and in whole numbers. The guard of the boundary sampling's anchor
+  looks first whether anything it reads has changed at all, and reads it all only then. The enclosure of a box no longer checks an unchanged control net again.
+  Same nodes, elements, receipts, refusals and charged work.
+- **Fixed (wrong result, refusal):** a flat plate through a cone that ends in a point was refused, or could lose cone tips without a message, when the
+  cone is stored from its rim to its point, as `generators.cone(2, 0, 2)` makes it. With four panels and a deck at half height 15.55 of 17.77 m2 were
+  left; with 3, 6, 12 or 16 panels the cut was refused. The angle jumps at the point, and the area of a piece left that jump out. Such cones are now cut like those stored from
+  the point. Cuts less than about 1 cm below the point may be refused. The section with a plate is calculated from the point, which can change the
+  last digits of a cut that was right before.
+- **Fixed (wrong result):** a plate whose plane passes within four tolerances (4e-9 m) of the point of a cone stored from its rim to its point could
+  leave the cone uncut without a message. Its two cuts are now looked for, or the plate is refused. For cones stored from the point nothing changes, and there such a cut can still be missed.
+- **Fixed (wrong result):** the area of one face round a whole cone, bounded by its rim alone and stored from its rim to its point, was 0
+  (`MaterialDomain.original_world_area`).
+- **Added:** `plate_fields` has the shape `curved strip`: a field on one cylinder with two straight sides along the axis and ends that are cut in
+  any other way, such as a panel at a mitre. It has `arc_width`, `angle` and `axis`, and the new `side_lengths` and `ends`: the least and the greatest
+  position of each end along the axis, which hold the whole end. **Changed result:** these fields had the shape `curved`. A program that compares with that
+  word must accept both new names, or ask for `field.curved`. All other fields are unchanged.
 - **Changed result (was refused):** `apply_sketch_cut`, and the feature `geometry.sketch.cut`, now take a drawn opening that crosses an edge of a flat plate, or
   of a hole in it, and cut only the part on the plate. The outline has lines and circular arcs. One piece keeps the number of the face; an opening right across gives several
   faces that replace it (outputs `face/0`, `face/1`, ...), with its properties, tags and groups, each loose part of a sheet in a sheet of its own. Edges are split for the plates
@@ -24,7 +44,7 @@ All notable user-visible changes to ANYgeometry are documented here.
 - **Added:** `plate_fields` has the shape `curved rectangle`: a field on one cylinder with two straight sides along the axis and two arcs
   across it, also where an arc is divided in pieces or the field goes over several plates. Such a field has `axial_length`, `arc_width` (radius times
   angle), `angle` and `axis`. `length` and `width` stay empty on curved fields. **Changed result:** these fields had the shape `curved`. A program
-  that compares with that word must accept both, or ask for `field.curved`. Cones, slanted ends, openings, bands round the axis and fields
+  that compares with that word must accept both, or ask for `field.curved`. Cones, openings, bands round the axis and fields
   with a doubt stay `curved`. Flat fields are unchanged.
 - **Fixed (wrong coordinates):** the end of an intersection curve on a cylinder or an extruded wall that lies where the curve turns back
   (a fold) and on the base curve of the first surface: the circle or profile its lengths are measured from. There the point was calculated as
