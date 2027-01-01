@@ -23,10 +23,73 @@ All notable user-visible changes to ANYgeometry are documented here.
   face parameters for the place (the stored axes do not reach it, as in a tapered plate from `add_plate` or a SAT plate with unit axes; or a triangle
   drawn from its lines), `apply_intersections` gives member and side their common vertex, which joins them in a mesh, but no attachment and no
   junction with the plate. A member at an angle there is refused, as before, and `apply_imprint` still refuses the triangle.
+- **Fixed (refusal):** an opening over the edge of a plate was refused (`unsupported curve type EllipticArc`) when the model had, anywhere, an edge of one of ten
+  types of curves: lines from cuts through cylinders, cones, NURBS and extruded walls, ellipses, and ranges of lines and cylinder curves. For the same reason a feature that copies such an
+  edge stopped with an error. Both now take every type of curve that a file can hold, and a change of such an edge without a feature is found, if the file holds what was changed (to nine decimals). Stored checksums keep their value.
+- **Changed result, and marked:** `measure` says how good a distance and a face's normal are, in the new fields `Measurement.accuracy`
+  (`"exact"` or `"approximate"`) and `Measurement.note` (why it is only approximate). For all other quantities `accuracy` is
+  `None`, which means "not stated", not "exact".
+  - *Exact*, to `max(length tolerance, 1e-12 * largest coordinate)`: the distance between vertices, straight and circular edges, and flat
+    faces bounded by those, holes included; and the normal of such a face without a display map: on a stored plane whatever its
+    edges, and without a stored surface only where each of its four sides is one straight edge. The distance was the smallest distance between 65 samples per edge or a 17 x 17 grid of a face's `(u, v)` square, which ignored trims and
+    holes: two crossing lines measured 0.03, a point on a 4 x 3 m plate on a stored `Plane` with unit axes 1.118 instead of 0.
+  - *Approximate*: everything else (splines, NURBS and intersection curves; cylinder, cone, warped, ruled, extruded and NURBS faces; arcs that are nearly equally close along a length). The nearest samples are now refined, and a face is sampled
+    inside its trim as far as the trim is sampled. The real distance can be smaller and, against a face or an intersection curve, also
+    larger; the note says which. From a vertex to a cylinder or cone face bounded by circles about its axis and straight generators the
+    distance is calculated on the surface itself, not from samples, but it is not claimed to be exact; so is the normal of such a face, and
+    that of a flat face with a display map on the same plane, or without a stored surface and with several edges or an arc on a side.
+  - A face without a stored surface is measured where its own edges put it, whatever display map it has: a flat face shown on a map 2e-7 off
+    it measured that map. Where the points on a stored surface were taken from its display map, the note says so.
+  - A normal has the point it is taken at as its witness (none before). It is taken at the `(u, v)` middle as before where that is on the face, and
+    otherwise at another point of the face. On cylinders and cones the calculated normal differs from the old one by up to about 3e-6, the error of the
+    difference it was read by. It is the normal of the stored surface; where a display map differs from that, it is marked approximate or
+    refused. Where such a map does not tell which side of the face is up, the note says that the side is uncertain.
+- **New:** the MCP server answers the distance to a face, with the mark and its reason in words. It refused it while the number ignored the trim.
+- **New refusals:** `measure` raises `GeometryError` for a distance too large for a number, and for the distance to or the normal of a face
+  whose trim cannot be sampled (such as a tube closed by rings without a seam against an edge) or whose display map cannot be shown to
+  follow its stored surface; also for the distance to an intersection curve that evaluates off the two surfaces it is the cut of. Two
+  vertices so far apart that the square of their distance overflows measured `inf` and now measure their distance.
+- **Faster, same results:** the general proof of a mesh cell on a NURBS face with straight sides. Floating-point numbers with a proven error radius
+  decide for many boxes at once whether the exact bound is within the permitted error. Boxes too close to tell, the largest accepted bound and the
+  bound of a refusal are calculated exactly as before. Same bounds, receipts, refusals, order and charged work.
+- **Faster, same results:** the proofs behind a mesh on a NURBS face. The bound of a quad on a face of degree 1 or 2 is calculated once for its
+  four parts again (since 2026-10-28 it was calculated four times), and in whole numbers. The guard of the boundary sampling's anchor
+  looks first whether anything it reads has changed at all, and reads it all only then. The enclosure of a box no longer checks an unchanged control net again.
+  Same nodes, elements, receipts, refusals and charged work.
+- **Fixed (wrong result, refusal):** a flat plate through a cone that ends in a point was refused, or could lose cone tips without a message, when the
+  cone is stored from its rim to its point, as `generators.cone(2, 0, 2)` makes it. With four panels and a deck at half height 15.55 of 17.77 m2 were
+  left; with 3, 6, 12 or 16 panels the cut was refused. The angle jumps at the point, and the area of a piece left that jump out. Such cones are now cut like those stored from
+  the point. Cuts less than about 1 cm below the point may be refused. The section with a plate is calculated from the point, which can change the
+  last digits of a cut that was right before.
+- **Fixed (wrong result):** a plate whose plane passes within four tolerances (4e-9 m) of the point of a cone stored from its rim to its point could
+  leave the cone uncut without a message. Its two cuts are now looked for, or the plate is refused. For cones stored from the point nothing changes, and there such a cut can still be missed.
+- **Fixed (wrong result):** the area of one face round a whole cone, bounded by its rim alone and stored from its rim to its point, was 0
+  (`MaterialDomain.original_world_area`).
+- **Added:** `plate_fields` has the shape `curved strip`: a field on one cylinder with two straight sides along the axis and ends that are cut in
+  any other way, such as a panel at a mitre. It has `arc_width`, `angle` and `axis`, and the new `side_lengths` and `ends`: the least and the greatest
+  position of each end along the axis, which hold the whole end. **Changed result:** these fields had the shape `curved`. A program that compares with that
+  word must accept both new names, or ask for `field.curved`. All other fields are unchanged.
+- **Changed result (was refused):** `apply_sketch_cut`, and the feature `geometry.sketch.cut`, now take a drawn opening that crosses an edge of a flat plate, or
+  of a hole in it, and cut only the part on the plate. The outline has lines and circular arcs. One piece keeps the number of the face; an opening right across gives several
+  faces that replace it (outputs `face/0`, `face/1`, ...), with its properties, tags and groups, each loose part of a sheet in a sheet of its own. Edges are split for the plates
+  and members on them; each part in the opening has the tag `cut_opening_edge`, and one with the number of the cut. Refused by name: other curves over an edge, an opening
+  that cuts nothing, covers the whole plate or touches an edge only in a point. An edited sketch can move the opening between inside, over an edge and right across.
+  A piece keeps its number as long as it holds the plate of the piece before (or, where nothing is in common, lies beside the same lines of
+  the opening); a piece that an edit divides leads to all its parts, and pieces that hold much of several old ones join them. Refused by name: an edit that joins pieces on unlike sheets or
+  with unlike metadata, and one after which it is not certain what a tag, group or member on a part of an edge belongs to (`it is not certain what tag 'x' is on after the edit`).
+  Such a part is followed where its edge, or side of the opening, was one part, has the same parts in openings of the same cuts, or where the part has not moved;
+  what is on all parts stays on all. An edit that makes the plate again from its first state is refused when it would lose something that was given or added later. A cut over an edge cannot get another plate.
+  A model with a cut over an edge stores a checksum of what each feature has made (`shapes`, in the first of these cuts); an edit is refused when something that it makes again was changed without a feature since (a moved point, a hole, a divided edge), which the replay would undo.
+  Copies, mirrors and patterns of the plate, and what later features make of them, are made again with it; an edit is refused when a later feature is made from a part that is gone.
+  What is on a wall that is made from the parts of a divided edge stays on its part, or the edit is refused. A cut that has divided the plate stores in its parameters (`pieces`) what each piece lies beside.
+  An opening inside the plate gives the same model as before, byte for byte. A slot in some directions, whose smooth corner was taken for a crossing, is no longer refused.
+- **Changed result (now refused):** `trim_face` refuses a hole that reaches over the outline of a flat plate by more than the length tolerance (`hole 0 is not
+  strictly inside face 1: ...`), for lines and circular arcs. Circles over an edge could be accepted before, when no sampled point of them lay outside the plate.
+  `punch_hole` has the same check; it accepted holes up to 10 mm over a slanted edge. Other faces and curves keep the check of sampled points.
 - **Added:** `plate_fields` has the shape `curved rectangle`: a field on one cylinder with two straight sides along the axis and two arcs
   across it, also where an arc is divided in pieces or the field goes over several plates. Such a field has `axial_length`, `arc_width` (radius times
   angle), `angle` and `axis`. `length` and `width` stay empty on curved fields. **Changed result:** these fields had the shape `curved`. A program
-  that compares with that word must accept both, or ask for `field.curved`. Cones, slanted ends, openings, bands round the axis and fields
+  that compares with that word must accept both, or ask for `field.curved`. Cones, openings, bands round the axis and fields
   with a doubt stay `curved`. Flat fields are unchanged.
 - **Fixed (wrong coordinates):** the end of an intersection curve on a cylinder or an extruded wall that lies where the curve turns back
   (a fold) and on the base curve of the first surface: the circle or profile its lengths are measured from. There the point was calculated as

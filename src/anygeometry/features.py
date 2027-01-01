@@ -22,7 +22,7 @@ from typing import Any, Callable, Dict, Iterable, Mapping, Protocol, Sequence, T
 import numpy as np
 
 from .curves import Arc, Spline, Straight
-from .nurbs import NurbsCurve, NurbsSurface, CurveOnSurface, nurbs_record
+from .nurbs import NurbsSurface, nurbs_record
 from .entities import Edge, EntityKind, EntityRef, Face, Vertex
 from .errors import GeometryError
 from .extrusions import BezierDirectrix
@@ -282,6 +282,12 @@ def _closure_vertex(vertex: Vertex) -> dict[str, object]:
     return {"id": vertex.id, "position": vertex.position.tolist()}
 
 
+def _stored_curve(curve: object) -> dict[str, object]:
+    """The definition of a curve that names no points, of any type that the geometry document can hold, as it is there."""
+    from .serialization import curve_record
+    return curve_record(curve)
+
+
 def _closure_edge(edge: Edge) -> dict[str, object]:
     if isinstance(edge.curve, Straight):
         curve: dict[str, object] = {"type": "straight"}
@@ -292,10 +298,8 @@ def _closure_edge(edge: Edge) -> dict[str, object]:
             "type": "spline",
             "control_vertices": list(edge.curve.control_vertices),
         }
-    elif isinstance(edge.curve, (NurbsCurve, CurveOnSurface)):
-        curve = nurbs_record(edge.curve)
-    else:  # pragma: no cover - closed public union
-        raise GeometryError(f"unsupported curve type {type(edge.curve).__name__}")
+    else:
+        curve = _stored_curve(edge.curve)
     return {
         "id": edge.id,
         "start": edge.start,
@@ -352,10 +356,8 @@ def _exact_entity_payload(
                     for item in edge.curve.control_vertices
                 ],
             }
-        elif isinstance(edge.curve, (NurbsCurve, CurveOnSurface)):
-            curve = nurbs_record(edge.curve)
-        else:  # pragma: no cover - closed public union
-            raise GeometryError(f"unsupported curve type {type(edge.curve).__name__}")
+        else:
+            curve = _stored_curve(edge.curve)
         payload = {
             "kind": "edge",
             "start": _exact_entity_payload(
@@ -520,19 +522,19 @@ def _discard_equivalent_unpublished_owners(working,original,discarded,roles,*,
             working.remove_part(part.id)
 
 
-def _transfer_regenerated_structural_owners(working,original,retired,roles,directions):
+def _transfer_regenerated_structural_owners(working,original,retired,roles,directions,moved=()):
     """Keep structural identity across unambiguous changed output roles.
 
     Generator replay creates unpublished structural duplicates. Exact closure
     roles identify those duplicates independently of coordinates; the retained
-    owners then acquire the changed geometry. Normal attachment/removal guards
+    owners then acquire the changed geometry; ``moved`` references have it already. Normal attachment/removal guards
     continue to refuse any relation lacking a qualified parameter remap.
     """
     from dataclasses import replace
     from .structural import Orientation
     retired=set(retired)
     reverse={}
-    for old in retired:
+    for old in retired.difference(moved):
         selected=roles.get(old,())
         if len(selected)==1 and selected[0].kind==old.kind:
             made=selected[0]
@@ -1079,6 +1081,7 @@ class FeatureHistory:
             raise GeometryError("next feature ID must be a positive integer")
         self._next_id = int(next_id)
         self._owner: GeometryModel | None = None
+        self._was: list[FeatureRecord] | None = None                # what has made the model, if that is not ``_records``; not saved
         self.validate()
 
     def _bind_owner(self, owner: "GeometryModel") -> None:
@@ -1162,6 +1165,7 @@ class FeatureHistory:
             "baseline": self._baseline,
             "records": self._records,
             "next_id": self._next_id,
+            **({} if self._was is None else {"was": self._was}),
         }
 
     def restore(self, snapshot: Mapping[str, Any]) -> None:
@@ -1172,6 +1176,7 @@ class FeatureHistory:
     def _restore_unchecked(self, snapshot: Mapping[str, Any]) -> None:
         self._baseline = deepcopy(snapshot.get("baseline"))
         self._records = deepcopy(list(snapshot.get("records", ())))
+        self._was = deepcopy(snapshot.get("was"))
         raw_next = snapshot.get("next_id", 1)
         if isinstance(raw_next, bool) or not isinstance(raw_next, Integral):
             raise GeometryError("next feature ID must be a positive integer")
@@ -1211,7 +1216,11 @@ class FeatureHistory:
         from .serialization import to_dict
 
         baseline = to_dict(geometry, include_features=False)
-        self._apply_mutation(lambda: setattr(self, "_baseline", deepcopy(baseline)))
+
+        def apply() -> None:
+            self._baseline, self._was = deepcopy(baseline), None
+
+        self._apply_mutation(apply)
 
     def _capture_baseline_unchecked(
         self, geometry: "GeometryModel", *, force: bool = False
@@ -1223,6 +1232,7 @@ class FeatureHistory:
         from .serialization import to_dict
 
         self._baseline = to_dict(geometry, include_features=False)
+        self._was = None
 
     def append(
         self,
@@ -1245,15 +1255,16 @@ class FeatureHistory:
                 parameters["ownership_policy"] = OverlapOwnershipPolicy(parameters["ownership_policy"]).value
             except (ValueError, TypeError) as error:
                 raise GeometryError("unknown overlap ownership policy") from error
+        from ._cut_lineage import current_inputs
         record = FeatureRecord(
             feature_id=self._next_id,
             kind=str(kind),
             name=name or str(kind),
             parameters={} if parameters is None else dict(parameters),
-            inputs={
+            inputs=current_inputs(self._records, {
                 str(port): tuple(items)
                 for port, items in ({} if inputs is None else inputs).items()
-            },
+            }),
             suppressed=bool(suppressed),
             kind_version=kind_version,
             dependencies=tuple(dependencies),
@@ -1269,6 +1280,14 @@ class FeatureHistory:
         """Return a detached feature record safe for inspection."""
 
         return deepcopy(self._get_record(feature_id))
+
+    def _state_before(self) -> list | None:
+        """Before an edit: keep the features that have made the model; and what a cut keeps of that in a saved file."""
+        from ._cut_lineage import edited, state_of
+        made = [record for record in self._records if record.outputs]
+        if self._was is None and made and not any(map(edited, made)):   # (edited: before the file was saved)
+            self._was = deepcopy(made)
+        return state_of(self._records)
 
     def _get_record(self, feature_id: int) -> FeatureRecord:
         for record in self._records:
@@ -1293,9 +1312,13 @@ class FeatureHistory:
         )
 
         def apply() -> None:
+            from ._cut_lineage import remember_deleted, remember_state
+            state = self._state_before()
+            remember_deleted(self._records, removed)
             self._records[:] = [
                 item for item in self._records if item.feature_id not in removed
             ]
+            remember_state(self._records, state)
             if self._records:
                 marker = self._records[min(earliest, len(self._records) - 1)]
                 marker.state = FeatureStatus.PENDING.value
@@ -1311,7 +1334,10 @@ class FeatureHistory:
             return
 
         def apply() -> None:
+            from ._cut_lineage import remember_state
+            state = self._state_before()
             record.suppressed = made
+            remember_state(self._records, state)
             record.state = FeatureStatus.PENDING.value
             record.diagnostic = None
 
@@ -1341,15 +1367,20 @@ class FeatureHistory:
                 if not str(name).strip():
                     raise ValueError("a feature name cannot be empty")
                 record.name = str(name)
+            from ._cut_lineage import BEFORE, CUT, DELETED, MADE_OF, MARK, PIECES, SHAPES, current_inputs, remember_outline, remember_state
+            was, state = self._was, self._state_before()
+            made_of = remember_outline(record)
             if parameters is not None:
-                record.parameters = deepcopy(dict(parameters))
+                kept = {key: record.parameters[key] for key in (PIECES, MARK, MADE_OF, SHAPES, BEFORE, DELETED) if record.kind == CUT and key in record.parameters}
+                record.parameters = deepcopy(kept | dict(parameters))
             if inputs is not None:
-                record.inputs = {
+                record.inputs = current_inputs(self._records, {
                     str(port): tuple(references)
                     for port, references in inputs.items()
-                }
+                })
             if dependencies is not None:
                 record.dependencies = tuple(int(item) for item in dependencies)
+            remember_outline(record, made_of)
             after = (
                 record.name,
                 record.parameters,
@@ -1357,8 +1388,11 @@ class FeatureHistory:
                 record.dependencies,
             )
             if not _values_equal(before, after):
+                remember_state(self._records, state)
                 record.state = FeatureStatus.PENDING.value
                 record.diagnostic = None
+            else:
+                self._was = was
 
         self._apply_mutation(apply)
         return deepcopy(record)
@@ -1542,8 +1576,11 @@ class FeatureHistory:
             return
 
         def apply() -> None:
+            from ._cut_lineage import remember_state
+            state = self._state_before()
             self._records.pop(old)
             self._records.insert(target, record)
+            remember_state(self._records, state)
             record.state = FeatureStatus.PENDING.value
             record.diagnostic = None
 
@@ -1738,6 +1775,11 @@ class FeatureHistory:
         if record.suppressed or record.state not in ("ok", "active", "frozen"):
             return ()
         materialized = record.outputs.get(reference.output_key)
+        if materialized is None and reference.kind == "face":
+            from ._cut_lineage import renamed_pieces
+
+            return tuple(dict.fromkeys(
+                item for piece in renamed_pieces(record, reference.output_key) for item in geometry.resolve_ref(piece)))
         if materialized is None or materialized.kind != reference.kind:
             return ()
         return geometry.resolve_ref(materialized)
@@ -1862,7 +1904,7 @@ class FeatureHistory:
         return kind in _INCREMENTAL_ADDITIVE_FEATURES or kind.startswith("generator.")
 
     def _incremental_start(
-        self, dirty_index: int, registry: FeatureRegistry
+        self, dirty_index: int, registry: FeatureRegistry, geometry: "GeometryModel"
     ) -> tuple[int, bool] | None:
         """Return a safe replay start and whether the suffix needs fresh closure."""
 
@@ -1871,6 +1913,7 @@ class FeatureHistory:
         positions = {
             record.feature_id: index for index, record in enumerate(self._records)
         }
+        from ._cut_lineage import crosses
         while True:
             earlier = start
             for record in self._records[start:]:
@@ -1901,6 +1944,20 @@ class FeatureHistory:
                             # A materialized modifier with a raw topology input
                             # has no exact pre-feature checkpoint to replay.
                             return None
+                if crosses((record,), geometry):
+                    # It divided the plate's edges as well: they are made again too.
+                    # The plate can have been through other cuts since.
+                    ways = list(record.inputs["target"])
+                    while ways:
+                        reference = ways.pop()
+                        if not isinstance(reference, FeatureOutputRef):
+                            return None
+                        source = self._records[positions[reference.feature_id]]
+                        earlier = min(earlier, positions[reference.feature_id])
+                        if reference.kind == "face":
+                            ways.extend(item for port, references in source.inputs.items() for item in references
+                                        if item.kind == "face" or item.kind == "edge" and
+                                        not (source.kind == "geometry.sketch.cut" and port == "profile"))
             if earlier == start:
                 return start, force_new
             start = earlier
@@ -1934,12 +1991,23 @@ class FeatureHistory:
         involved.
         """
 
+        from ._cut_lineage import ByHand, made_by
+        try:
+            by_hand = ByHand(self._records, geometry, self._baseline, registry,
+                             {record.feature_id for record in self._records[dirty_index:]}, was=self._was)
+        except GeometryError as error:
+            return RegenerationReport(False, (), diagnostic=str(error))
         # Only the explicit disposable-stage entry point may consume this
         # model directly. Public atomic replay always makes its own clone.
         working = geometry if reuse_detached else geometry.clone(include_features=False)
         working.reserve_id_state(geometry.id_state())
+        from ._cut_lineage import crosses, follow_copies, forget_deleted, know_openings_again, take_marks_away
+        take_marks_away(working, self._records[dirty_index:])
         replayed = deepcopy(self._records)
+        know_openings_again(replayed)
+        deleted = forget_deleted(replayed)
         by_id = {record.feature_id: record for record in replayed}
+        crossing = crosses(self._records, geometry)
         previous_outputs = {
             (record.feature_id, key): geometry.resolve_ref(reference)
             for record in self._records
@@ -1972,6 +2040,8 @@ class FeatureHistory:
                 continue
 
             resolved: Dict[str, tuple[EntityRef, ...]] = {}
+            if crossing:
+                record.inputs = follow_copies(record, by_id, self._records, geometry, working)
             blocked = next(
                 (
                     f"dependency {dependency} is not active"
@@ -2072,14 +2142,36 @@ class FeatureHistory:
         edge_directions: Dict[EntityRef, bool] = {}
         new_by_id = {record.feature_id: record for record in replayed}
         working_history = working.replacement_history()
+        from ._cut_lineage import copied_as, cut_lineage, move_owners, is_copy, move_ties, redivided, refuse_lost, refuse_uncertain, refuse_vanished, staying
         try:
+            by_hand.after(working, new_by_id)
+            leads, _, lines, points = cut_lineage(self._records, new_by_id, geometry, working)
+            refuse_uncertain(geometry, leads, lines)
+            edge_directions.update((old, True) for line in lines for old in line.turned() if old in leads)
+            divided = redivided(self._records, new_by_id, geometry, working, leads)
+            stay = staying(new_by_id, working, False) if divided else ()
             for (feature_id, key), old_items in previous_outputs.items():
+                if feature_id in divided:
+                    now = new_by_id[feature_id].outputs.get(key)
+                    if now is None or working.resolve_ref(now) != old_items:
+                        transition_by_old.update((old, ()) for old in old_items if old not in leads and old not in stay)
+                    continue
                 new_binding = new_by_id[feature_id].outputs.get(key)
+                if new_binding is None and leads:
+                    new_binding = copied_as(key, new_by_id[feature_id].outputs, transition_by_old | leads)
                 descendants = (
                     () if new_binding is None else working.resolve_ref(new_binding)
                 )
                 if len(old_items) == len(descendants):
                     for old, new in zip(old_items, descendants):
+                        if old in leads:
+                            continue
+                        if leads and is_copy(new_by_id[feature_id]):    # its names tell what is what
+                            if old != new:
+                                transition_by_old[old] = (new,)
+                                if edge_directions.get(EntityRef("edge", int(key.rsplit("/", 1)[-1])) if old.kind == "edge" else None):
+                                    edge_directions[old] = True
+                            continue
                         exact_replacement = working_history.get(old)
                         if exact_replacement == (new,):
                             transition_by_old[old] = exact_replacement
@@ -2095,6 +2187,8 @@ class FeatureHistory:
                         )
                 else:
                     for old in old_items:
+                        if old in leads:
+                            continue
                         same_kind = tuple(
                             item for item in descendants if item.kind == old.kind
                         )
@@ -2106,6 +2200,12 @@ class FeatureHistory:
                 tuple(results),
                 diagnostic=f"cannot preserve feature lineage: {error}",
             )
+        transition_by_old.update(leads)
+        retired = {ref for ref in leads if ref.kind == "edge" and ref.id in geometry.edges}
+        retire_old.update(retired)
+        ends = {vertex for ref in retired for vertex in (geometry.edges[ref.id].start, geometry.edges[ref.id].end)}
+        retire_old.update(ref for ref in leads if ref.kind == "vertex" and ref.id in ends and not any(
+            EntityRef("edge", edge) not in retire_old for edge in working.edges_using_vertex(ref.id)))
         transitions = tuple(transition_by_old.items())
 
         kept = _entity_closure_refs(
@@ -2196,11 +2296,17 @@ class FeatureHistory:
             with working.transaction():
                 _discard_equivalent_unpublished_owners(
                     working,geometry,discard_new,discarded_roles)
+                if leads:
+                    move_owners(geometry, working, leads, lines)
+                    move_ties(geometry, working, transition_by_old, retire_old)
                 _transfer_regenerated_structural_owners(
-                    working,geometry,retire_old,transition_by_old,edge_directions)
+                    working,geometry,retire_old,transition_by_old,edge_directions,leads)
                 remove_exact(discard_new)
                 remove_exact(retire_old)
                 working.record_replacements_atomic((*discarded_roles.items(),*pending_transitions))
+                if leads:
+                    refuse_lost(geometry, working, self._records, lines, points)
+                    refuse_vanished(geometry, working, self._records, new_by_id)
         except GeometryError as error:
             return RegenerationReport(
                 False,
@@ -2214,17 +2320,19 @@ class FeatureHistory:
                 if record.state == FeatureStatus.OK.value and record.outputs
                 else None
             )
+        by_hand.keep(replayed, working)
         if reuse_detached:
             # Topology is already installed in the disposable stage and was
             # qualified after execution. restore still copies and validates
             # all history fields; no borrowed mutable history escapes.
-            self.restore({"baseline":self._baseline,"records":replayed,"next_id":self._next_id})
+            self.restore({"baseline":self._baseline,"records":replayed,"next_id":self._next_id,"was":made_by(self._was,replayed,working)})
         else:
             staged = FeatureHistory(
                 baseline=self._baseline,
                 records=replayed,
                 next_id=self._next_id,
             )
+            staged._was = made_by(self._was, replayed, working)
             from .r4_trim_membership import deciding_document
             with deciding_document():           # publishing a replay, not a load
                 geometry.restore_design(
@@ -2304,10 +2412,16 @@ class FeatureHistory:
         # Every replay path below runs executors on (a clone of) this model or publishes into it.
         from .r4_trim_membership import require_supported_model
         require_supported_model(geometry)
+        from ._cut_lineage import crosses, refuse_another_plate
+        if crosses(self._records, geometry):
+            try:
+                refuse_another_plate(self._records, geometry)
+            except GeometryError as error:
+                return RegenerationReport(False, (), diagnostic=str(error))
         incremental = (
             None
             if force_full_replay
-            else self._incremental_start(dirty_index, registry)
+            else self._incremental_start(dirty_index, registry, geometry)
         )
         if incremental is not None:
             start, force_new = incremental
@@ -2359,7 +2473,7 @@ class FeatureHistory:
             modifiers=[r for r in self._records if r.outputs and not r.suppressed and not self._incremental_additive(r.kind)]
             if modifiers and all(r.kind=='geometry.sketch.cut' for r in modifiers):
                 raw=[(name,ref) for r in modifiers for name,refs in r.inputs.items() for ref in refs if not isinstance(ref,FeatureOutputRef)]
-                if raw and all(name=='target' and ref.kind=='face' and ref.id in baseline_faces for name,ref in raw):
+                if (raw or crosses(self._records, geometry)) and all(name=='target' and ref.kind=='face' and ref.id in baseline_faces for name,ref in raw):
                     force_full_replay=True
                     dirty_index=0
         if dirty_index > 0 and not force_full_replay:
@@ -2382,6 +2496,11 @@ class FeatureHistory:
             )
         from .serialization import from_dict, to_dict
 
+        from ._cut_lineage import ByHand
+        try:
+            by_hand = ByHand(self._records, geometry, self._baseline, registry, was=self._was)
+        except GeometryError as error:
+            return RegenerationReport(False, (), diagnostic=str(error))
         baseline = (
             to_dict(geometry, include_features=False)
             if self._baseline is None
@@ -2399,6 +2518,9 @@ class FeatureHistory:
             working = from_dict(deepcopy(baseline))
         working.reserve_id_state(geometry.id_state())
         replayed = deepcopy(self._records)
+        from ._cut_lineage import crosses, follow_copies, forget_deleted, know_openings_again
+        know_openings_again(replayed)
+        deleted = forget_deleted(replayed)
         def retain_prism_identity(record):
             # Retain IDs only after this feature's dependencies and inputs are
             # known to be active. Preloading blocked features would publish
@@ -2424,6 +2546,7 @@ class FeatureHistory:
                 working._solid_regions[region_id] = region.rebound(working.model_id)
                 working._rebuild_incidence()
         by_id = {record.feature_id: record for record in replayed}
+        crossing = crosses(self._records, geometry)
         results: list[FeatureResult] = []
 
         for record in replayed:
@@ -2434,6 +2557,8 @@ class FeatureHistory:
                 results.append(FeatureResult(record.feature_id, record.state))
                 continue
             resolved: Dict[str, tuple[EntityRef, ...]] = {}
+            if crossing:
+                record.inputs = follow_copies(record, by_id, self._records, geometry, working)
             blocked = next(
                 (
                     f"dependency {dependency} is not active"
@@ -2514,14 +2639,40 @@ class FeatureHistory:
         # to the same old terminal entity.  Iterate in history order and let
         # the latest producer own that transition; otherwise an upstream
         # aggregate output could conflict with the child's more precise slot.
+        from ._cut_lineage import copied_as, cut_lineage, is_copy, redivided, refuse_not_as_it_was, staying
+        only_cuts = all(
+            record.kind == "geometry.sketch.cut" or self._incremental_additive(record.kind) or registry.replay_mode(record.kind) == "additive"
+            for record in (*self._records, *replayed))
         try:
+            by_hand.after(working, new_by_id)
+            leads, superseded, *_ = cut_lineage(
+                self._records, new_by_id, geometry, working,
+                [EntityRef(kind, int(item["id"])) for kind, name in (("edge", "edges"), ("face", "faces"))
+                 for item in baseline.get(name, ())], only_cuts)
+            divided = redivided(self._records, new_by_id, geometry, working, leads)
+            stay = staying(new_by_id, working, True) if divided else ()
             for (feature_id, key), old_items in previous_outputs.items():
+                if feature_id in divided:
+                    now = new_by_id[feature_id].outputs.get(key)
+                    if now is None or working.resolve_ref(now) != old_items:
+                        transition_by_old.update((old, ()) for old in old_items if old not in leads and old not in stay)
+                    continue
                 new_binding = new_by_id[feature_id].outputs.get(key)
+                if new_binding is None and leads:
+                    new_binding = copied_as(key, new_by_id[feature_id].outputs, transition_by_old | leads)
                 descendants = (
                     () if new_binding is None else working.resolve_ref(new_binding)
                 )
                 if len(old_items) == len(descendants):
                     for old, new in zip(old_items, descendants):
+                        if old in leads:
+                            continue
+                        if leads and is_copy(new_by_id[feature_id]):    # its names tell what is what
+                            if old != new:
+                                transition_by_old[old] = (new,)
+                                if edge_directions.get(EntityRef("edge", int(key.rsplit("/", 1)[-1])) if old.kind == "edge" else None):
+                                    edge_directions[old] = True
+                            continue
                         exact_replacement = working_history.get(old)
                         if exact_replacement == (new,):
                             transition_by_old[old] = exact_replacement
@@ -2537,6 +2688,8 @@ class FeatureHistory:
                         )
                 else:
                     for old in old_items:
+                        if old in leads:
+                            continue
                         same_kind = tuple(
                             item for item in descendants if item.kind == old.kind
                         )
@@ -2548,11 +2701,13 @@ class FeatureHistory:
                 tuple(results),
                 diagnostic=f"cannot preserve feature lineage: {error}",
             )
+        transition_by_old.update(leads)
         transitions = list(transition_by_old.items())
 
-        historical = list(previous_history.items())
+        historical = [item for item in previous_history.items() if item[0] not in superseded]
         try:
             working.record_replacements_atomic((*historical, *transitions))
+            refuse_not_as_it_was(geometry, working, self._records, new_by_id, deleted)
         except GeometryError as error:
             return RegenerationReport(
                 False,
@@ -2566,11 +2721,13 @@ class FeatureHistory:
                 if record.state == "ok" and record.outputs
                 else None
             )
+        by_hand.keep(replayed, working)
         staged = FeatureHistory(
             baseline=baseline,
             records=replayed,
             next_id=self._next_id,
         )
+        staged._was = None if replayed else made_by(self._was, (), working)
         from .r4_trim_membership import deciding_document
         with deciding_document():           # publishing a replay, not a load
             geometry.restore_design(
@@ -2759,7 +2916,7 @@ def builtin_feature_registry() -> FeatureRegistry:
         return materialize_sketch_on_plane(geometry, plane, definition)
 
     def sketch_cut(geometry,feature,inputs):
-        from .sketch_cut import apply_sketch_cut
+        from ._cut_lineage import cut_as_before
         target=_one(inputs,'target','face')
         profile=inputs.get('profile',())
         sizes=tuple(int(n) for n in feature.parameters.get('wire_sizes',()))
@@ -2768,7 +2925,7 @@ def builtin_feature_registry() -> FeatureRegistry:
         groups=[]; offset=0
         for n in sizes:
             groups.append(tuple(r.id for r in profile[offset:offset+n])); offset+=n
-        return apply_sketch_cut(geometry,target.id,groups)
+        return cut_as_before(geometry,target.id,groups,feature)
 
     def fragment_overlaps(geometry, feature, inputs):
         from .overlaps import OverlapOwnershipPolicy, fragment_coplanar_overlaps
