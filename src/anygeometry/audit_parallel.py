@@ -17,6 +17,7 @@ from .model_transport import capture_model_transfer, _issue_classification_recei
 from .strict_audit import _StrictAuditState
 
 _spawn_environment_lock = threading.Lock()
+_BLOCK = 256                                        # candidate pairs that stay together in one worker
 
 
 class _BatchCollector(AuditCollector):
@@ -38,7 +39,8 @@ def _classify_batch(connection, transfer, receipt, context, policy, qualificatio
         collector = _BatchCollector(context.model_id, context.revision, scope=context.scope, policy=policy)
         collector.record_candidates(len(pairs))
         state = _StrictAuditState(model, context, collector, qualification=qualification)
-        state.classify_spatial_pairs(pairs)
+        with state._curve_proofs():
+            state.classify_spatial_pairs(pairs)
         # finish() may synthesize aggregate incomplete/unverified issues. Only
         # merge original pair issues; the parent synthesizes aggregates once.
         try:
@@ -143,8 +145,8 @@ class _ParallelState(_StrictAuditState):
         batches = [[] for _ in range(workers)]
         # Blocks preserve useful local caches while distributing pair kinds
         # and expensive face classifications evenly across all children.
-        for start in range(0, count, 256):
-            batches[(start // 256) % workers].extend(pairs[start:start + 256])
+        for start in range(0, count, _BLOCK):
+            batches[(start // _BLOCK) % workers].extend(pairs[start:start + _BLOCK])
         processes, readers = [], []
         context = mp.get_context('spawn')
         reports, threadpools = {}, {}
