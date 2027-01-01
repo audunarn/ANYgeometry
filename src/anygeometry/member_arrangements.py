@@ -660,10 +660,11 @@ def member_runs(on_outline, traces):
 
 
 def contact_parameters(contacts, done):
-    """Adds the member parameters of contacts to ``done``, by face and member."""
+    """Adds the member parameters of contacts to ``done``, by face and member; by member also with face and tolerance."""
     for contact in contacts:
         for member, value in contact.member_parameters:
             done.setdefault((contact.face_id, member), []).append(value)
+            done.setdefault(member, []).append((contact.face_id, value, contact.world_tolerance))
     return done
 
 
@@ -672,7 +673,8 @@ def touching_contacts(model, touching, runs, domains, traces, points, selected, 
     second edge of a member that meets the first there.
 
     None for a member that runs up to that place on this face, or on one that is joined to it there: that run connects
-    it. ``runs`` are the :func:`member_runs`, ``done`` the (face, member) and parameters that have their contact. The tolerance is not more than the model's own length: a member end is not moved farther than that.
+    it. ``runs`` are the :func:`member_runs`, ``done`` the :func:`contact_parameters` so far. The tolerance is not more than the model's own length: a member end is not moved farther than that.
+    Member and face can take the point of a corner of the face. None where that corner is off another face that the end is on.
     The opt-in source stations have no rule for such a place: none there."""
     if source_stations_enabled():
         return
@@ -692,9 +694,22 @@ def touching_contacts(model, touching, runs, domains, traces, points, selected, 
                            for point in points[face]) for face in (first, second))
                 or any(not a.isdisjoint(b) for a, b in zip(*(outline(face, place, tolerance) for face in (first, second)))))
 
-    for edge_id, curve, face_id, end, tolerance in touching:
+    def taken_off(parameters, face_id, place, tolerance, wide):
+        """Whether a corner of the face there, the later place of the end, is not proved to be on each other face that it is on."""
+        # A corner at the rounding of the end moves nothing: nearly all of them.
+        corners = [corner for corner in (model.vertex_position(vertex) for vertex in outline(face_id, place, tolerance)[1])
+                   if np.linalg.norm(corner-place) > tolerance*1e-3]
+        others = set() if not corners else {
+            (face, limit) for member, value in parameters for face, other, limit in done.get(member, ())
+            if face not in (None, face_id) and abs(value-other) <= model.tolerance.parameter}
+        if corners:
+            others |= {(owner, wide) for member, _value in parameters for owner, run, _box in runs.get(member, ())
+                       if owner != face_id and point_parameters(run, place, tolerance=tolerance)}
+        return any(face not in domains or not on_face(domains[face], corner, limit) for face, limit in others for corner in corners)
+
+    for edge_id, curve, face_id, end, wide in touching:
         check()
-        tolerance, place = min(tolerance, model.tolerance.length), curve.evaluate(end)
+        tolerance, place = min(wide, model.tolerance.length), curve.evaluate(end)
         if not touching_ends(curve, domains[face_id], (), tolerance).count(end):
             continue
         parameters = tuple((member, value) for member, value in _member_parameters(model, edge_id, end, selected)
@@ -703,7 +718,7 @@ def touching_contacts(model, touching, runs, domains, traces, points, selected, 
                                        and point_parameters(run, place, tolerance=tolerance)
                                        and joined(owner, face_id, place, tolerance)
                                        for owner, run, box in runs.get(member, ())))
-        if parameters:
+        if parameters and not taken_off(parameters, face_id, place, tolerance, wide):
             contact = MemberPointContact(face_id, tuple(place), parameters, (edge_id,), tolerance)
             contact_parameters((contact,), done)
             yield contact

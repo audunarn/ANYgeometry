@@ -5663,7 +5663,16 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
                 member_contacts.append((contact,vertex(np.asarray(contact.position), sources)))
         if not touching:
             own_stations=[merged(station) for _contact, station in member_contacts]
-        # A later contact at the same place can merge the vertex of an earlier one.
+        # A later contact at the same place can merge the vertex of an earlier one. Each step is within the tolerance; together
+        # they can take a member off the face of the earlier contact.
+        for contact, station in member_contacts:
+            if station not in model.vertices and type(supports.get(contact.face_id)) in (Plane, Cylinder, Cone):
+                point = model.vertex_position(merged(station))
+                if not segment_on_support(supports[contact.face_id], point, point,
+                                          contact.world_tolerance*1.001+8*math.ulp(float(np.abs(point).max()))):
+                    raise GeometryError(
+                        f"members {', '.join(str(member) for member, _value in contact.member_parameters)}: the common point with the "
+                        f"other items there is off face:{contact.face_id} by more than the tolerance")
         member_contacts=[(contact, merged(station)) for contact, station in member_contacts]
         _canonicalize_member_edges(model, edge_curves, plan.axes, joint_ids, check)
         # A later physical trace can coincide with a previously artificial
