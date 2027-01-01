@@ -64,7 +64,7 @@ from .material_arrangement import (ArrangementPath, ArrangementPoint, Arrangemen
                                    MaterialArrangement, arrange_material, on_face, plan_trace_seams, segment_on_support,
                                    _beside, _chord_bound, _clear_of, _clip, _clip_intervals, _closest, _foot,
                                    _inside_edges, _nearest_on)
-from .member_arrangements import (MemberAxisArrangement, MemberPointContact,
+from .member_arrangements import (MemberAxisArrangement, MemberEndContact, MemberPointContact, require_attached_end, require_clear_ends,
                                   plan_member_arrangements)
 from .predicates import IntersectionDimension, IntersectionKind, qualified_plane_plane
 from .serialization import _decision_document as to_dict, _serialized_model_state, _qualified_model_state
@@ -606,7 +606,8 @@ _CARRIER_FIELDS = {
         "model_id": _of_type(UUID), "revision": _is_revision, "source_checksum": _is_checksum,
         "operands": _tuple_of_type(EntityHandle), "policy": _of_type(IntersectionBatchPolicy),
         "arrangements": _tuple_of_type(MaterialArrangement), "axes": _tuple_of_type(MemberAxisArrangement),
-        "contacts": _tuple_of_type(MemberPointContact), "face_contacts": _tuple_of_type(FacePointContact)},
+        "contacts": lambda value: _is_tuple_of(value, lambda item: type(item) in (MemberPointContact, MemberEndContact)),
+        "face_contacts": _tuple_of_type(FacePointContact)},
     TopologyCertifiedChangeSet: {
         "revision_before": _is_revision, "revision_after": _is_revision,
         "added": _ENTITY_KEYS, "removed": _ENTITY_KEYS, "modified": _ENTITY_KEYS,
@@ -3996,14 +3997,18 @@ def plan_intersections(model, operands, *, policy, reuse=None, _parallel_control
     if (_closed_cuts and _parallel_control is None and not _thread_switch_set() and not _r4_routes_active()
             and not r3_source_stations.enabled() and os.environ.get('ANYGEOMETRY_EXPERIMENTAL_PARALLEL_PLANNING') != '1'):
         note = call_note(model, operands, handles, effective, mode, seam)
-    try:
-        return _plan_by_route(model, operands, handles, policy, effective, mode, seam, reuse, _parallel_control, note,
-                              preparation)
-    except GeometryError as refusal:
-        plan = None if note is None or not note.open else _closed_cut_plan(model, note, refusal, reuse)
-        if plan is None:
-            raise
-        return plan
+    # With closed cuts the plan may take a second attempt: no edit may begin from the first one on (see ``unedited``).
+    with nullcontext() if note is None else model._noting_edits() as edited:
+        try:
+            return _plan_by_route(model, operands, handles, policy, effective, mode, seam, reuse, _parallel_control, note,
+                                  preparation)
+        except GeometryError as refusal:
+            plan = None if note is None or not note.open else _closed_cut_plan(model, note, refusal, reuse)
+            if plan is None:
+                raise
+            if any(type(contact) is MemberEndContact for contact in plan.contacts) and edited():
+                raise GeometryError("geometry changed during intersection planning")
+            return plan
 
 
 def _closed_cut_plan(model, note, refusal, reuse):
@@ -4102,9 +4107,10 @@ def _plan_intersections(model, operands, *, policy, _planning_mode="exact", _cer
         route.started()
     elif _planning_mode != "exact":
         raise GeometryError(f"intersection planning mode {_planning_mode!r} is not supported")
-    return _prepare_intersections(model, operands, policy=policy, route=route,
-                                  _seam_policy=_seam_policy, _stages=_stages, _replay_poll=_replay_poll,
-                                  _reuse=_reuse, _note=_note, _rings=_rings)
+    with model._noting_edits() as edited:
+        return _prepare_intersections(model, operands, policy=policy, route=route,
+                                      _seam_policy=_seam_policy, _stages=_stages, _replay_poll=_replay_poll,
+                                      _edited=edited, _reuse=_reuse, _note=_note, _rings=_rings)
 
 
 def _plan_exact_intersections(model, operands, *, policy, _seam_policy, _stages):
@@ -4120,7 +4126,7 @@ def _r4_routes_active():
 
 
 def _prepare_intersections(model, operands, *, policy, route,
-                           _seam_policy, _stages, _replay_poll, _reuse=None, _note=None, _rings=None):
+                           _seam_policy, _stages, _replay_poll, _edited, _reuse=None, _note=None, _rings=None):
     # ``_rings``: the closed cuts of NURBS faces that ``closed_section_cuts`` has proved; their pairs are passed over here.
     from .intersections import _normalize_operand
 
@@ -4129,7 +4135,7 @@ def _prepare_intersections(model, operands, *, policy, route,
         policy = replace(policy, planning_mode=None)
     if policy.intent not in (ConnectionIntent.CONNECT, ConnectionIntent.IMPRINT, ConnectionIntent.REUSE_EXISTING):
         raise GeometryError("intersection preparation requires CONNECT, IMPRINT or REUSE_EXISTING intent")
-    revision, checksum = model.revision, to_dict(model)["checksum"]["value"]
+    revision, checksum, units = model.revision, to_dict(model)["checksum"]["value"], model.units
     handles = tuple(sorted(set(_normalize_operand(model, item) for item in operands)))
     faces, members = set(), set()
     for handle in handles:
@@ -4185,7 +4191,18 @@ def _prepare_intersections(model, operands, *, policy, route,
     # Decision 102: with an R4 context on, the planned faces as read here; a poll whose callback edits one of them
     # (committed, or inside an open transaction, where the revision does not move) ends the plan.
     r4_faces = {face_id: model.faces[face_id] for face_id in faces} if _r4_routes_active() else None
+    has_stand_in = False
+    def unedited(stand_in=False):
+        # A member's end that stands for a contact is decided on the model itself, so no edit may begin during the
+        # request, also none that is rolled back. Every other plan keeps the source check at the end.
+        nonlocal has_stand_in
+        has_stand_in = has_stand_in or stand_in
+        if has_stand_in and _edited():
+            raise GeometryError("geometry changed during intersection planning")
     def check_cancellation():
+        poll()
+        unedited()
+    def poll():
         if _stages is not None:
             # Host-only polling wraps caller errors so they cannot become a
             # qualification refusal/serial replay. The policy itself is retained.
@@ -4498,7 +4515,8 @@ def _prepare_intersections(model, operands, *, policy, route,
         check_pair=check_pair, domain_bounds=domain_bounds, paired_endpoint_roots=paired_endpoint_roots,
         # As for the face pairs: explicit ceilings keep the one-by-one traversal and its refusal point.
         skipped=account_skipped if policy.max_predicates is None and policy.max_candidate_pairs is None else None,
-        reuse=_reuse, clear=None if _rings is None else lambda edge, face: _rings.beam_apart(edge, face, check))
+        reuse=_reuse, units=units, unedited=unedited,
+        clear=None if _rings is None else lambda edge, face: _rings.beam_apart(edge, face, check))
     interior_contacts = cone_interior_contacts = ()
     if cap_events_enabled:
         for face_id in domains:
@@ -4615,6 +4633,12 @@ def _prepare_intersections(model, operands, *, policy, route,
     axes=_synchronize_member_events(arrangements,axes,check)
     if _rings is not None:
         arrangements = _rings.insert(model, arrangements, ring_tolerances, check)
+    # after the closed cuts, whose paths count between a contact and its end too
+    require_clear_ends(axes,contacts,[(item.face_id,item.paths,item.world_tolerance) for item in arrangements],model.tolerance.length)
+    for contact in contacts:
+        if type(contact) is MemberEndContact:
+            require_attached_end(contact,next((item for item in arrangements if item.face_id == contact.face_id),None))
+    unedited()
     plan_type, options = IntersectionPlan, {}
     if coincident_contacts and any(traces[face] or points[face]
                                    for contact in coincident_contacts for face in contact.face_ids):

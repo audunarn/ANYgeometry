@@ -42,9 +42,31 @@ All notable user-visible changes to ANYgeometry are documented here.
   face parameters for the place (the stored axes do not reach it, as in a tapered plate from `add_plate` or a SAT plate with unit axes; or a triangle
   drawn from its lines), `apply_intersections` gives member and side their common vertex, which joins them in a mesh, but no attachment and no
   junction with the plate. A member at an angle there is refused, as before, and `apply_imprint` still refuses the triangle.
-- **Fixed (refusal):** an opening over the edge of a plate was refused (`unsupported curve type EllipticArc`) when the model had, anywhere, an edge of one of ten
-  types of curves: lines from cuts through cylinders, cones, NURBS and extruded walls, ellipses, and ranges of lines and cylinder curves. For the same reason a feature that copies such an
-  edge stopped with an error. Both now take every type of curve that a file can hold, and a change of such an edge without a feature is found, if the file holds what was changed (to nine decimals). Stored checksums keep their value.
+- **Decided now (was refused):** a straight member that ends where it only touches a cylinder, when its stored line has the exact contact a
+  little before the end (0.3 micrometres for an arm of the tripod). A beam's end may stand for a contact up to `2*sqrt(2*R*tolerance)`
+  away when the whole stretch between them lies on the surface within the tolerance, so no stub is left. The distance is never more than
+  0.1 mm. The formula is the length of a touch inside the tolerance of the model: 0.03 mm for a radius of 0.1 m and 1e-9 m, 0.09 mm for
+  1 m; from 1.25 m on, and with a larger tolerance, the 0.1 mm decides. It is converted to the units of the model (m, mm, cm, in or ft; in
+  other units the member is refused as before). Only where the exact proof refuses, where the line, also continued past its end, is nowhere
+  deeper in the cylinder than the tolerance, and where all its contacts are that close to the end. **Added:** such a contact in
+  `IntersectionPlan.contacts` is a `member_arrangements.MemberEndContact`, and `stands_for_distance` is the distance in metres; it is 0 for
+  every other contact. Plans made before are the same, with the same checksums.
+  **Still refused:** a station of another face, edge or member between the two; an edge of the face itself that the member crosses more
+  than the tolerance before its end, or that it runs beside, closer than the tolerance, on the way from the contact to its end; and such a
+  contact at a node between two edges of a member. A station counts wherever applying the plan
+  would divide the edge of the member: also where the edge is the side of a plate that something else divides, and where a station is within
+  the tolerance of the face but not of the beam. The survey leaves the end out in the same
+  cases, also for a hit at a warped plate, which is approximate. Where the member ends on an edge of the face and the exact contact is past
+  that edge, coordinates of about 700 m or more can be too coarse for the proof, and it is refused. Also refused: an end that is on the
+  face within the tolerance of the pair, but not within that of the face, which is less for a face smaller than the member is long (applying
+  the plan would leave the member loose there); and, with an end that stands for a contact, any edit of the model by a callback while
+  the plan or the survey is made, also one that is rolled back (`GeometryError`).
+  **Known limit:** a beam that leaves a corner or an edge of a plate at about 15 or 30 degrees, with its contact only a few nanometres
+  before the end (4.7 and 9.1 nm in the cases found), is refused as before: the allowance for rounding covers the rest of the way.
+  **Not saved for reuse:** `encode_intersection_plan` refuses a plan with such a contact, so the plan is made again the next time.
+- **Corrected:** the stations of a straight member that touches a cylinder at its end are now its exact contacts where the calculated ones
+  could not be proved. A calculated station farther than the tolerance from every exact contact is not moved there: the member is refused,
+  unless its end stands for the contact by the rule above.
 - **Changed result, and marked:** `measure` says how good a distance and a face's normal are, in the new fields `Measurement.accuracy`
   (`"exact"` or `"approximate"`) and `Measurement.note` (why it is only approximate). For all other quantities `accuracy` is
   `None`, which means "not stated", not "exact".
@@ -68,6 +90,9 @@ All notable user-visible changes to ANYgeometry are documented here.
   whose trim cannot be sampled (such as a tube closed by rings without a seam against an edge) or whose display map cannot be shown to
   follow its stored surface; also for the distance to an intersection curve that evaluates off the two surfaces it is the cut of. Two
   vertices so far apart that the square of their distance overflows measured `inf` and now measure their distance.
+- **Fixed (refusal):** an opening over the edge of a plate was refused (`unsupported curve type EllipticArc`) when the model had, anywhere, an edge of one of ten
+  types of curves: lines from cuts through cylinders, cones, NURBS and extruded walls, ellipses, and ranges of lines and cylinder curves. For the same reason a feature that copies such an
+  edge stopped with an error. Both now take every type of curve that a file can hold, and a change of such an edge without a feature is found, if the file holds what was changed (to nine decimals). Stored checksums keep their value.
 - **Faster, same results:** the general proof of a mesh cell on a NURBS face with straight sides. Floating-point numbers with a proven error radius
   decide for many boxes at once whether the exact bound is within the permitted error. Boxes too close to tell, the largest accepted bound and the
   bound of a refusal are calculated exactly as before. Same bounds, receipts, refusals, order and charged work.

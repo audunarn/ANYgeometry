@@ -68,7 +68,8 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import copy
 from fractions import Fraction
-from math import comb, isfinite
+from itertools import combinations
+from math import comb, inf, isfinite, nextafter, sqrt
 
 from . import exact_predicates as _predicates
 from .analytic_roots import isolate_real_roots
@@ -1245,6 +1246,244 @@ def certify_cylinder_support(curve, support, tolerance, published, check, *, cer
     with solve_contexts():
         return _proved(lambda guarded: _certify_cylinder(curve, support, tolerance, published, guarded),
                        _contexts_off_check(outside_solve(check)))
+
+
+def certified_cylinder_stations(curve, support, tolerance, published, check, *, certify_roots=True,
+                                replace=False, takes_up=None):
+    """``certify_cylinder_support``; a straight member's refused stations may be replaced by exact ones.
+
+    Main's float finder is inaccurate where the line touches the support (a double root: two stations
+    for one contact).  The replacement is the exact roots rounded to binary64.  Each refused station lies
+    within the tolerance of one of them or of an end on the support, and each replacement is an exact
+    contact of the member or lies within the tolerance of a refused station: no contact is moved farther
+    than the tolerance, and only exact contacts of the member are added.  It is
+    returned only when the unchanged proof accepts it; else the refusal stands.
+    ``replace`` is the caller's reading, taken before the float finder ran, that both R4 contexts were off:
+    only there does the caller itself take up an end that lies on the face.  A station that only an end
+    stands for is dropped only if ``takes_up(station, end)`` says the caller loses no contact by it.
+    """
+    raised = []
+
+    def polled():
+        try:
+            check()
+        except BaseException as error:
+            raised.append(error)
+            raise
+
+    try:
+        return certify_cylinder_support(curve, support, tolerance, published, polled,
+                                        certify_roots=certify_roots)
+    except R4MemberSupportRefusal:
+        # a caller's cancellation is never taken for a refusal of the proof, whatever its class
+        stations = None
+        if not raised and replace and _r4_contexts_off():
+            stations = _line_replacement(curve, support, tolerance, published, polled, takes_up)
+        if raised or stations is None:
+            raise
+        return stations
+
+
+def _line_replacement(curve, support, tolerance, published, check, takes_up):
+    """The proved replacement of ``published`` for a straight member, or ``None``."""
+    from .arrangement_geometry import LinePath
+
+    if type(curve) is not LinePath or published is None:
+        return None
+    failed = []
+
+    def polled():
+        try:
+            check()
+        except BaseException as error:
+            failed.append(error)
+            raise
+
+    try:
+        with solve_contexts():
+            found = _proved(lambda guarded: _same_contacts(curve, support, tolerance, published, guarded),
+                            _contexts_off_check(outside_solve(polled)))
+        stations = None
+        if found is not None:
+            stations, ends_only = found
+            for station, ends in ends_only:
+                if takes_up is None or not any(takes_up(station, end) for end in ends):
+                    return None
+        if stations is not None:
+            certify_cylinder_support(curve, support, tolerance, stations, polled)
+    except R4MemberSupportRefusal:
+        if failed:
+            raise
+        return None
+    return stations
+
+
+def _same_contacts(curve, support, tolerance, published, check):
+    """The exact contacts of the line, rounded, if they tidy ``published`` within the tolerance.
+
+    Every ``published`` station lies within the tolerance of a contact of the member, or of an end on the
+    support that has no contact of the member on it (none at all, or one just past it), and every
+    replacement station is a contact of the member or lies within the tolerance of a ``published`` one.  A contact within 32 eps of an
+    end is that end.  ``None`` also when one contact would be two points: two different replacement
+    stations, or a station and an end, with the whole line between them in the band.  All decided exactly.
+    """
+    check()
+    origin, axis, norm, radius = _radial_data(support)
+    lower, upper = _band(support, tolerance)
+    radial = tuple(_radial_point(point, origin, axis, norm) for point in (curve.start, curve.end))
+    coefficients = _power_coefficients(radial, radius)
+    stations, on_member, exact_ones = set(), set(), set()
+    for root in _polynomial_roots(coefficients, check):
+        if root.hi < -END_WINDOW or root.lo > 1+END_WINDOW:
+            continue
+        if root.hi <= END_WINDOW:
+            station = 0.0
+        elif root.lo >= 1-END_WINDOW:
+            station = 1.0
+        else:
+            station = float((root.lo+root.hi)/2)
+        stations.add(station)
+        if 0 <= root.lo and root.hi <= 1:  # fail closed: a contact past an end is no point of the member
+            on_member.add(station)
+            # a contact rounded onto an end it is not exactly at is not added unless the finder had it
+            if station not in (0.0, 1.0) or root.lo == root.hi == station:
+                exact_ones.add(station)
+
+    def within(first, last):
+        # a quadratic is in the band over the interval iff it is at both ends and at an interior vertex
+        parameters = [first, last]
+        if coefficients[2]:
+            vertex = -coefficients[1]/(2*coefficients[2])
+            if min(first, last) < vertex < max(first, last):
+                parameters.append(vertex)
+        return not any(_outside(_value(coefficients, parameter), lower, upper) for parameter in parameters)
+
+    roots = {Fraction(station) for station in on_member}
+    ends = {Fraction(end) for end in (0, 1) if within(Fraction(end), Fraction(end))}
+    length = sum((b-a)**2 for a, b in zip(exact_vector(curve.start), exact_vector(curve.end), strict=True))
+    near = _scalar(tolerance)**2
+    def close(first, second):
+        return (first-second)**2*length <= near
+
+    refused = [_scalar(station) for station in published]
+    for station in stations:
+        check()
+        if station not in exact_ones and not any(close(Fraction(station), exact) for exact in refused):
+            return None
+    ends_only = []
+    for station, exact in zip(published, refused, strict=True):
+        check()
+        if any(close(exact, root) for root in roots):
+            continue
+        taken = tuple(float(end) for end in ends if close(exact, end))
+        if not taken:
+            return None
+        ends_only.append((float(station), taken))
+    # one contact must be one point, or a stub of the member (or a double point) is left between the two
+    for first, second in combinations(roots | ends, 2):
+        check()
+        if within(first, second):
+            return None
+    return tuple(sorted(stations)), tuple(ends_only)
+
+
+#: The farthest that the end of a member may be from a contact it stands for, in metres: 0.1 mm.
+END_REACH = Fraction(1, 10**4)
+
+
+def metres_per_unit(units):
+    """A unit of the automation protocol in metres, exact; ``None`` for any other, in which no end stands for a contact.
+
+    No table of the module: the planning ledger admits no store there."""
+    return {"m": Fraction(1), "mm": Fraction(1, 1000), "cm": Fraction(1, 100), "in": Fraction(254, 10000),
+            "ft": Fraction(3048, 10000)}.get(units)
+
+
+def distance_in_metres(distance, units):
+    """A distance in the units of the model in metres, rounded up."""
+    exact = Fraction(distance)*metres_per_unit(units)
+    metres = float(exact)
+    return metres if Fraction(metres) >= exact else nextafter(metres, inf)
+
+
+def end_for_contacts(curve, support, tolerance, published, check, *, units="m"):
+    """``(end, stations, distances)`` when an end of a straight member stands for all its contacts; else ``None``.
+
+    For a line whose stations the proof refused, replacement included: a beam that ends where it touches the
+    cylinder, and whose stored line has its exact contact a little short of that end.  Publishing the contact
+    would leave a stub.  All of the following is decided in exact numbers from the stored data:
+
+    * the line, also continued past its ends, is nowhere deeper in the cylinder than the tolerance: it touches the
+      wall.  A line that goes through it is never taken here, however close to the end it does so;
+    * exactly one end lies in the tolerance band of the support (the band of the ``None`` certificate);
+    * every exact contact and every station of ``published`` lies in the band and at most
+      ``2*sqrt(2*R*tolerance)`` of the member's length from that end, and never more than 0.1 mm (``END_REACH``,
+      with the ``units`` of the model).  The first is the length of a touch inside the tolerance: the chord of a
+      circle of radius ``R`` at that depth.  It grows with the root of a tolerance that a user sets, and the second
+      stops it.  A contact farther away, so also one in mid-span, refuses the whole member.
+
+    The squared distance to the axis is convex along the line, so the whole line from each of them to the end is in
+    the band.  An undecided distance counts as the larger one.  ``stations`` are the exact contacts, rounded, and
+    ``distances`` how far each of them is from the end, in the units of the model and rounded up; the farthest is first
+    in both.  Only with both R4 contexts off.
+    """
+    from .arrangement_geometry import LinePath
+
+    metres = metres_per_unit(units)
+    if type(curve) is not LinePath or published is None or metres is None or not _r4_contexts_off():
+        return None
+    failed = []
+
+    def polled():
+        try:
+            check()
+        except BaseException as error:
+            failed.append(error)
+            raise
+
+    try:
+        with solve_contexts():
+            return _proved(lambda guarded: _end_for_contacts(curve, support, tolerance, published, END_REACH/metres, guarded),
+                           _contexts_off_check(outside_solve(polled)))
+    except R4MemberSupportRefusal:
+        if failed:
+            raise
+        return None
+
+
+def _end_for_contacts(curve, support, tolerance, published, reach, check):
+    check()
+    origin, axis, norm, radius = _radial_data(support)
+    lower, upper = _band(support, tolerance)
+    radial = tuple(_radial_point(point, origin, axis, norm) for point in (curve.start, curve.end))
+    coefficients = _power_coefficients(radial, radius)
+    constant, slope, bend = coefficients
+    if lower is None or not bend or constant-slope*slope/(4*bend) < lower:
+        return None
+    ends = [end for end in (0, 1) if not _outside(_value(coefficients, Fraction(end)), lower, upper)]
+    if len(ends) != 1:
+        return None
+    end, = ends
+    contacts = [root for root in _polynomial_roots(coefficients, check)
+                if root.lo >= 0 and root.hi <= 1]  # a root past an end is no contact of the member
+    if not contacts:
+        return None
+    length = sum((b-a)**2 for a, b in zip(exact_vector(curve.start), exact_vector(curve.end), strict=True))
+    limit = min(8*radius*_scalar(tolerance), reach**2)                    # (2*sqrt(2*R*tolerance))**2, or the cap
+    marks = [mark for root in contacts for mark in (root.lo, root.hi)]
+    for mark in (*marks, *map(_scalar, published)):
+        check()
+        if (mark-end)**2*length > limit or _outside(_value(coefficients, mark), lower, upper):
+            return None
+    distances = []
+    for root in contacts:
+        square = max((mark-end)**2 for mark in (root.lo, root.hi))*length
+        distance = sqrt(square)
+        while Fraction(distance)**2 < square:
+            distance = nextafter(distance, inf)
+        distances.append((distance, min(1.0, max(0.0, float((root.lo+root.hi)/2)))))
+    distances.sort(key=lambda item: -item[0])
+    return end, tuple(station for _, station in distances), tuple(distance for distance, _ in distances)
 
 
 #: Owner decision 111 (both R4 contexts off): the caller's cancellation callback is polled once per this many

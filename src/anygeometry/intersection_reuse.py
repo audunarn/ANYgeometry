@@ -1027,8 +1027,9 @@ class _Session:
             return _pack((curves, points), inputs())
         return self._step("face_pair", key, check, unpack, attempt, pack)
 
-    def axis_face(self, curve, domain, tolerance, check, calculate):
+    def axis_face(self, curve, domain, tolerance, check, calculate, *, units="m"):
         """``calculate()`` -> (contacts, None) or (None, clipped parts), both tuples, for one axis and one face.
+        ``units`` are those of the model: how far an end can stand for a contact depends on them.
 
         Packets: ``H`` with the four numbers of each contact, ``L`` with the six of each straight part, else ``G``."""
         digest, encoder = self._domain(domain)
@@ -1036,7 +1037,7 @@ class _Session:
         key = None
         if digest is not None and axis is not None:
             try:
-                key = self._key("axis_face", curve=axis, domain=digest, tolerance=_number(tolerance))
+                key = self._key("axis_face", curve=axis, domain=digest, tolerance=_number(tolerance), units=units.encode("utf-8", "surrogatepass"))
             except _Unaudited:
                 pass
 

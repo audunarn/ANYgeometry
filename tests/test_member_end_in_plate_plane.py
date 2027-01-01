@@ -755,6 +755,35 @@ def test_a_stiffener_in_pieces_is_not_compared_with_itself_all_over(monkeypatch)
     assert not [item for item in plan.contacts if item.face_id is not None]
     assert len(calls) < 60 * count
 
+@pytest.mark.parametrize("at", [("start",), ("end",), ("start", "end")])
+def test_a_plate_corner_at_a_beam_that_only_touches_a_column(at):
+    """The arm of the tripod: its end stands for its contact with the column. A plate that its line only touches with a
+    corner, at the other end or at that one, is attached too, in the plan and in the survey."""
+    from anygeometry import survey_intersections
+    from anygeometry.member_arrangements import MemberEndContact
+    from test_member_end_stands_for_contact import _arm
+
+    model, member, line, _support = _arm()
+    column, = model.faces
+    way = np.subtract(line.end, line.start) / np.linalg.norm(np.subtract(line.end, line.start))
+    side = np.cross(way, (1.0, 0.0, 0.0)) / np.linalg.norm(np.cross(way, (1.0, 0.0, 0.0)))
+    plates = {}
+    for name in at:
+        corner, out = np.asarray(getattr(line, name)), -way if name == "start" else way
+        plates[model.add_plate([model.add_point(*(corner + place)) for place in (
+            0.0 * out, out + side / 2, out + 2 * side, side)])] = 0.0 if name == "start" else 1.0
+    policy = IntersectionBatchPolicy(member_face_connections=True, member_connections=False)
+    operands = [*(model.handle("face", face) for face in model.faces), model.handle("member", member)]
+    plan, survey = (ask(model, operands, policy=policy) for ask in (plan_intersections, survey_intersections))
+    expected = {(column, 1.0, True), *((plate, value, False) for plate, value in plates.items())}
+    for contacts in (plan.contacts, survey.contacts):
+        assert len(contacts) == len(expected)
+        assert {(item.face_id, item.member_parameters[0][1], type(item) is MemberEndContact) for item in contacts} == expected
+    apply_intersections(model, plan, policy=policy)
+    assert sum(item.member_id == member for item in model.attachments.values()) == len(expected)
+    assert len(model.members[member].edge_use_ids) == 1
+
+
 def beside_a_column(other, *, off, gap, first=True):
     """A beam square to an upright column of radius 1 m, its end ``off`` metres outside it, and a plate corner or the end
     of another beam ``gap`` metres farther out. Returns the model, the column, the beam and the other item."""
