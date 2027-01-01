@@ -18,6 +18,8 @@ from anygeometry.member_arrangements import MemberPointContact, _support_roots, 
 from anygeometry.r4_legacy_member_support import R4MemberSupportRefusal
 from anygeometry.surfaces import Cylinder
 from anygeometry.tolerance import TolerancePolicy
+from _planning_numpy_profile_contract import numpy_profile_test
+from _planning_platform_contract import windows_owned_test
 from test_member_tangent_beam_end import RADIUS, TOLERANCE, _case, _quadratic, _reference_roots
 
 # With the tolerance of a model, 1e-9 m, the cap of 0.1 mm comes first here; with this one the touch itself is shorter.
@@ -359,6 +361,24 @@ def test_an_edge_crossed_more_than_the_tolerance_before_the_end_refuses(before):
     model, member = _patched(line, support, below=before * math.sqrt(0.5))
     error, found = _plan_and_survey(model, member)
     assert isinstance(error, R4MemberSupportRefusal)
+    assert not found.contacts and [item.operands for item in found.refused] == [(("member", member), ("face", *model.faces))]
+
+
+@pytest.mark.parametrize("rim, stands", [(2.0 ** -32, False), (2.0 ** -32 + 1e-10, False), (2.0 ** -32 - 5e-10, False),
+                                         (-3.0, True)])
+def test_an_edge_crossed_at_a_small_angle_before_the_end_refuses(rim, stands):
+    # Both exact contacts and the end are on the face within the tolerance, and the line leaves the rim by 1.6 tolerances
+    # only: in the first case it crosses the rim at the second contact, 13.35 micrometres before the end.
+    radius, y = 4 + 2.0 ** -42, 4 - 2.0 ** -42
+    line = LinePath((-30.1, y, -30.1 / 8192), (2.0 ** -16, y, 2.0 ** -29))
+    support = _column((0.0, 0.0, -10.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0), radius=radius, height=20.0)
+    model, member = _patched(line, support, below=line.end[2] - rim)
+    plan, found = _plan_and_survey(model, member)
+    if stands:
+        contact, = plan.contacts
+        assert contact.stands_for_distance > 1.7e-5 and found.contacts == plan.contacts
+        return
+    assert isinstance(plan, R4MemberSupportRefusal)
     assert not found.contacts and [item.operands for item in found.refused] == [(("member", member), ("face", *model.faces))]
 
 
@@ -948,3 +968,94 @@ def test_an_edit_rolled_back_during_a_request_without_such_an_end_changes_nothin
         return [(contact.face_id, contact.position, contact.member_parameters) for contact in result.contacts]
 
     assert run(1) == run(3) == run(0)
+
+
+def test_the_qualified_planner_checks_the_methods_that_note_an_edit():
+    from anygeometry import _planning_manifest as manifest
+
+    edge = ("anygeometry.batch_intersections._plan_intersections", "model", "_noting_edits")
+    assert edge in manifest._ROLE_MODEL_CALLER_EDGES["host"]
+    assert {"_noting_edits", "_noted_edits"} <= manifest.operation_methods(GeometryModel, "host")
+    manifest.verify_operation_registry("host")
+
+
+PARALLEL_PLAN = """
+import json, os, pathlib, sys
+from anygeometry import batch_intersections as batch, _planning_host as host
+from anygeometry.serialization import from_dict, to_dict
+document = json.loads(pathlib.Path(sys.argv[2]).read_text(encoding='utf-8'))
+policy = batch.IntersectionBatchPolicy(member_face_connections=True)
+def applied(plan):
+    model = from_dict(document)
+    batch.apply_intersections(model, plan, policy=policy)
+    return plan.content_checksum, to_dict(model)['checksum']['value']
+def plan(**control):
+    model = from_dict(document)
+    operands = [model.handle(kind, item) for kind, items in (('face', model.faces), ('member', model.members)) for item in items]
+    return batch.plan_intersections(model, operands, policy=policy, **control)
+os.environ['ANYGEOMETRY_EXPERIMENTAL_PARALLEL_PLANNING'] = '0'
+serial = plan()
+expected = applied(serial)
+os.environ['ANYGEOMETRY_EXPERIMENTAL_PARALLEL_PLANNING'] = '1'
+control = host.StageControl(pathlib.Path(sys.argv[1]), expected_ci=expected, observed_ci=applied, workers=2,
+                            reuse_workers=sys.argv[3] == 'session')
+result = plan(_parallel_control=control)
+print(json.dumps([control.mode, control.decline_reason, control.ci_verified, applied(result) == expected,
+                  result.contacts == serial.contacts, [type(item).__name__ for item in result.contacts]]))
+"""
+
+
+@windows_owned_test
+@numpy_profile_test
+@pytest.mark.parametrize("workers", ["per stage", "session"])
+def test_the_parallel_planner_gives_the_serial_plan_for_an_end_that_stands_for_a_contact(tmp_path, workers):
+    """New workers for each stage do run. Those kept for a session decline every line on a cylinder (2027-01-01, as before
+    this rule): their first tasks load more modules. Then the plan is made serially, to the same result."""
+    import json
+    from anygeometry import to_dict
+    from test_planning_special_route_modules import LOAD_ALL, fresh
+
+    (tmp_path / "model.json").write_text(json.dumps(to_dict(_arm()[0])), encoding="utf-8")
+    mode, reason, verified, *same, kinds = fresh(LOAD_ALL + PARALLEL_PLAN, tmp_path / "parallel", tmp_path / "model.json", workers)
+    assert same == [True, True] and kinds == ["MemberEndContact"]
+    assert (mode, reason, verified) == ("parallel", None, True) or (
+        workers == "session" and mode == "serial" and "module closure/binding changed" in reason)
+
+
+@windows_owned_test
+@numpy_profile_test
+def test_the_opt_in_parallel_planner_gives_the_serial_plan_for_an_end_that_stands_for_a_contact(monkeypatch, tmp_path):
+    # its samples are checked after the plan is made, with the poll of the request
+    from anygeometry.runtime_diagnostics import collect_runtime_records
+    from anygeometry.serialization import from_dict, to_dict
+
+    document, plans = to_dict(_arm()[0]), []
+    for parallel in (False, True):
+        model = from_dict(document)
+        if parallel:
+            monkeypatch.setenv("ANYGEOMETRY_PLANNING_SCRATCH_ROOT", str(tmp_path / "planning"))
+            monkeypatch.setenv("ANYGEOMETRY_EXPERIMENTAL_PARALLEL_PLANNING", "1")
+        with collect_runtime_records() as records:
+            plans.append(_plan(model, *model.members))
+    assert [row["disposition"] for row in records["parallel_planning"]] == ["parallel"]
+    assert plans[0].contacts == plans[1].contacts and plans[0].content_checksum == plans[1].content_checksum
+    assert plans[1].contacts[0].stands_for_distance > 0
+
+
+def test_the_note_of_edits_can_be_asked_after_its_end():
+    model, member, _, _ = _arm()
+
+    def undone():
+        with pytest.raises(RuntimeError), model.transaction():
+            model.remove_member(member)
+            raise RuntimeError
+
+    with model._noting_edits() as edited:
+        assert not edited()
+    assert not edited()
+    model.add_point(1.0, 2.0, 3.0)
+    assert edited()
+    with model._noting_edits() as edited:
+        undone()
+        assert edited()
+    assert edited()

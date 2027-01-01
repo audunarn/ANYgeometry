@@ -359,7 +359,8 @@ def _end_hits(curve, domain, tolerance, check, units):
     """The hits of a line whose stations are refused, where one end stands for its contacts; else ``None``.
 
     ``(end, position, distances)`` when the face holds the line from the contacts to the end, and when the line only
-    ends on an edge of the face (:func:`_ends_on_edge`) and the contacts are with its support, past that edge. A face
+    ends on an edge of the face (:func:`_ends_on_edge`) and the contacts are with its support, past that edge; in both
+    cases only where the line is proved to cross no edge on the way (:func:`_crosses_no_edge`). A face
     that is clear of that whole stretch has no hit. ``None`` for a face with another part of it: an edge comes in
     between."""
     from .r4_legacy_member_support import end_for_contacts
@@ -372,8 +373,9 @@ def _end_hits(curve, domain, tolerance, check, units):
     point = tuple(curve.evaluate(end))
     held = [on_face(domain, curve.evaluate(station), tolerance) for station in stations]
     if on_face(domain, point, tolerance):
-        whole = (_stays_on_face(curve, far, end, domain, tolerance) if all(held) else
-                 not any(held) and _ends_on_edge(curve, far, end, domain, tolerance))
+        whole = ((_stays_on_face(curve, far, end, domain, tolerance) if all(held) else
+                  not any(held) and _ends_on_edge(curve, end, domain, tolerance))
+                 and _crosses_no_edge(curve, far, end, domain, tolerance))
         return ((end, point, distances),) if whole else None
     if any(held):
         return None
@@ -383,17 +385,24 @@ def _end_hits(curve, domain, tolerance, check, units):
     return () if clear else None
 
 
-def _ends_on_edge(curve, far, end, domain, tolerance):
-    """Whether a line that ends on a face meets it only there, at an edge; its station ``far`` is off the face.
+def _ends_on_edge(curve, end, domain, tolerance):
+    """Whether the end of a line is within the tolerance of an edge of the face.
 
-    The end is within the tolerance of an edge. From ``far`` to 4 times the tolerance before the end the line is proved to
-    stay farther than the tolerance from every edge, so it is not one that leaves an edge at less than some 15 degrees.
-    From there to the tolerance before the end, within which two stations are one, it is proved to cross no edge. So no
-    part of the face is in between. The arms of the tripod need this: they end on the ring where two columns meet, at a
-    corner of patches that lie beyond it."""
+    With its contacts off the face, and no edge crossed on the way to the end (:func:`_crosses_no_edge`), the line meets
+    the face only there and no part of the face is in between. The arms of the tripod need this: they end on the ring
+    where two columns meet, at a corner of patches that lie beyond it."""
+    point = np.asarray(curve.evaluate(end))
+    return any(np.linalg.norm(_nearest_on(path.curve, point) - point) <= tolerance
+               for loop in domain.boundaries for path in loop)
+
+
+def _crosses_no_edge(curve, far, end, domain, tolerance):
+    """Whether a line is proved to cross no edge of a face from its station ``far`` to its end.
+
+    From ``far`` to 4 times the tolerance before the end it is proved to stay farther than the tolerance from every edge,
+    so it is not one that runs beside an edge, or that leaves one at less than some 15 degrees. From there to the
+    tolerance before the end, within which two stations are one, it is proved to cross no edge."""
     edges, point = [path.curve for loop in domain.boundaries for path in loop], np.asarray(curve.evaluate(end))
-    if not any(np.linalg.norm(_nearest_on(edge, point) - point) <= tolerance for edge in edges):
-        return False
     long = math.dist(curve.evaluate(far), point)
     todo, last = [], long
     for stop, reach in ((4 * tolerance, tolerance), (tolerance, 0.)):

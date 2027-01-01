@@ -14,14 +14,15 @@ All notable user-visible changes to ANYgeometry are documented here.
   `IntersectionPlan.contacts` is a `member_arrangements.MemberEndContact`, and `stands_for_distance` is the distance in metres; it is 0 for
   every other contact. Plans made before are the same, with the same checksums.
   **Still refused:** a station of another face, edge or member between the two; an edge of the face itself that the member crosses more
-  than the tolerance before its end; and such a contact at a node between two edges of a member. A station counts wherever applying the plan
+  than the tolerance before its end, or that it runs beside, closer than the tolerance, on the way from the contact to its end; and such a
+  contact at a node between two edges of a member. A station counts wherever applying the plan
   would divide the edge of the member: also where the edge is the side of a plate that something else divides, and where a station is within
   the tolerance of the face but not of the beam. The survey leaves the end out in the same
   cases, also for a hit at a warped plate, which is approximate. Where the member ends on an edge of the face and the exact contact is past
   that edge, coordinates of about 700 m or more can be too coarse for the proof, and it is refused. Also refused: an end that is on the
   face within the tolerance of the pair, but not within that of the face, which is less for a face smaller than the member is long (applying
-  the plan would leave the member loose there); and, with an end that stands for a contact, any edit of the model by a callback during
-  the request, also one that is rolled back (`GeometryError`).
+  the plan would leave the member loose there); and, with an end that stands for a contact, any edit of the model by a callback while
+  the plan or the survey is made, also one that is rolled back (`GeometryError`).
   **Not saved for reuse:** `encode_intersection_plan` refuses a plan with such a contact, so the plan is made again the next time.
 - **Corrected:** the stations of a straight member that touches a cylinder at its end are now its exact contacts where the calculated ones
   could not be proved. A calculated station farther than the tolerance from every exact contact is not moved there: the member is refused,
