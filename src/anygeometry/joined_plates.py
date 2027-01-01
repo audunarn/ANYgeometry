@@ -20,7 +20,7 @@ import math
 
 import numpy as np
 
-from ._exact_bodies import Bodies, Numbers, cross, dot, float_bounds, primitive
+from ._exact_bodies import Bodies, Numbers, cross, dot, float_bounds, primitive, times
 from .errors import GeometryError
 
 __all__ = ["SIDES", "JoinBox", "JoinRefused", "JoinRules", "JoinedPlate", "JoinedPlates", "PlateCell", "PlateEdge",
@@ -322,6 +322,11 @@ def _equal_coordinates(outlines, sides, rules):
 
 def _minus(a, b):
     return a[0] - b[0], a[1] - b[1], a[2] - b[2]
+
+
+def _squared(interval):
+    """Upper bound of the square of a number of which ``interval`` holds the value, in the same unit."""
+    return times((0, max(map(abs, interval))), (0, max(map(abs, interval))))[1]
 
 
 def _length(vector):
@@ -1096,12 +1101,14 @@ class _Joint:
                 _refuse("UNDECIDED", f"{len(group)} corners of the body at {place[group[0]]} are each within 1e-10 m of the next one "
                         "but not all of them of each other: one corner or several?")
         kept = [v for v in order if one[v] == v]
-        self.slack = defaultdict(float)
+        self.slack, self.met = defaultdict(float), set()              # and the corners that others became
         for plate, loops in [*((s[1], s[4]) for s in self.surfaces), *((c.name, b.values()) for c, b in self.cells)]:
             for v in {v for loop in loops for v in loop if one[v] != v}:
-                # The places are rounded: one unit more for each of the two.
-                off = math.dist(place[v], place[one[v]]) + 4 * math.ulp(max(map(abs, place[v])))
-                self.slack[plate] = max(self.slack[plate], off)
+                # From the exact corners, upward; the places are rounded.
+                steps = [_squared(self.numbers.interval(tuple(a - b for a, b in zip(p, q))))
+                         for p, q in zip(space.points[v], space.points[one[v]])]
+                self.slack[plate] = max(self.slack[plate], math.nextafter(math.sqrt(float_bounds((0, sum(steps)))[1]), math.inf))
+                self.met.add(one[v])
         if len(kept) == len(order):
             return self.surfaces, [(plate, list(body.values())) for plate, body in self.cells], order
         surfaces = []
@@ -1158,6 +1165,12 @@ class _Joint:
         found, surfaces = surfaces, []
         for half_space, plate, kind, side, loops in found:
             area = float_bounds(space.area(half_space, loops))
+            if any(v in self.met for loop in loops for v in loop):
+                # For the surface before and after: with corners moved by ``off`` it changes by less than ``off`` times its outline.
+                off = max(self.slack.values())
+                around = sum(math.dist(place[a], place[b]) for loop in loops for a, b in zip(loop, [*loop[1:], loop[0]]))
+                wide = 1.01 * off * (around + 4 * off * sum(map(len, loops)))
+                area = math.nextafter(area[0] - wide, -math.inf), math.nextafter(area[1] + wide, math.inf)
             loops = [ring(loop) for loop in loops]
             surfaces.append(PlateSurface(plate, kind, side, unit(space.outward(half_space)),
                                          (loops[0], *sorted(loops[1:])), area))

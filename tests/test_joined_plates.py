@@ -674,6 +674,18 @@ def test_bounds_hold_also_when_corners_of_the_body_become_one():
     assert off * math.sqrt(2) <= body.plates[0].moved < 2 * off
 
 
+def test_areas_hold_and_bounds_stay_narrow_when_corners_become_one():
+    # Review round 8.
+    half, off, thick = 2.0**-14, 2.0**-34, 2.0**-6
+    flat = ThickPlate("a", "a", [(-2 * half, -2 * half, 0), (4 * half - off, -2 * half, 0), (-2 * half, 4 * half - off, 0)], thick)
+    body = join_plates([flat], JoinBox((0, 0, 0), (half, half, 0.125)))
+    low, high = next(s.area for s in body.surfaces if s.side == "xp")
+    assert Fraction(low) ** 2 <= Fraction(thick) ** 2 * (4 * Fraction(half) ** 2 + Fraction(off) ** 2) <= Fraction(high) ** 2
+    flat = ThickPlate("a", "a", [(0.8, 0.8, 0), (1.4, 0.8, 0), (0.8, 1.4, 0)], 0.003)
+    body = join_plates([flat], JoinBox((1, 1, 0), (0.1, 0.1, 0.125)))
+    assert holds(body.volume, 0.2 * 0.2 * 0.003) and body.volume[1] - body.volume[0] <= 1e-12 * body.volume[0]
+
+
 def test_moved_is_never_less_than_the_move():
     # Review round 7: one unit in the last place less.
     step = 2.0**-36
