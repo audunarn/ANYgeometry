@@ -27,6 +27,62 @@ All notable user-visible changes to ANYgeometry are documented here.
   whose trim cannot be sampled (such as a tube closed by rings without a seam against an edge) or whose display map cannot be shown to
   follow its stored surface; also for the distance to an intersection curve that evaluates off the two surfaces it is the cut of. Two
   vertices so far apart that the square of their distance overflows measured `inf` and now measure their distance.
+- **Faster, same results:** the general proof of a mesh cell on a NURBS face with straight sides. Floating-point numbers with a proven error radius
+  decide for many boxes at once whether the exact bound is within the permitted error. Boxes too close to tell, the largest accepted bound and the
+  bound of a refusal are calculated exactly as before. Same bounds, receipts, refusals, order and charged work.
+- **Faster, same results:** the proofs behind a mesh on a NURBS face. The bound of a quad on a face of degree 1 or 2 is calculated once for its
+  four parts again (since 2026-10-28 it was calculated four times), and in whole numbers. The guard of the boundary sampling's anchor
+  looks first whether anything it reads has changed at all, and reads it all only then. The enclosure of a box no longer checks an unchanged control net again.
+  Same nodes, elements, receipts, refusals and charged work.
+- **Fixed (wrong result, refusal):** a flat plate through a cone that ends in a point was refused, or could lose cone tips without a message, when the
+  cone is stored from its rim to its point, as `generators.cone(2, 0, 2)` makes it. With four panels and a deck at half height 15.55 of 17.77 m2 were
+  left; with 3, 6, 12 or 16 panels the cut was refused. The angle jumps at the point, and the area of a piece left that jump out. Such cones are now cut like those stored from
+  the point. Cuts less than about 1 cm below the point may be refused. The section with a plate is calculated from the point, which can change the
+  last digits of a cut that was right before.
+- **Fixed (wrong result):** a plate whose plane passes within four tolerances (4e-9 m) of the point of a cone stored from its rim to its point could
+  leave the cone uncut without a message. Its two cuts are now looked for, or the plate is refused. For cones stored from the point nothing changes, and there such a cut can still be missed.
+- **Fixed (wrong result):** the area of one face round a whole cone, bounded by its rim alone and stored from its rim to its point, was 0
+  (`MaterialDomain.original_world_area`).
+- **Added:** `plate_fields` has the shape `curved strip`: a field on one cylinder with two straight sides along the axis and ends that are cut in
+  any other way, such as a panel at a mitre. It has `arc_width`, `angle` and `axis`, and the new `side_lengths` and `ends`: the least and the greatest
+  position of each end along the axis, which hold the whole end. **Changed result:** these fields had the shape `curved`. A program that compares with that
+  word must accept both new names, or ask for `field.curved`. All other fields are unchanged.
+- **Changed result (was refused):** `apply_sketch_cut`, and the feature `geometry.sketch.cut`, now take a drawn opening that crosses an edge of a flat plate, or
+  of a hole in it, and cut only the part on the plate. The outline has lines and circular arcs. One piece keeps the number of the face; an opening right across gives several
+  faces that replace it (outputs `face/0`, `face/1`, ...), with its properties, tags and groups, each loose part of a sheet in a sheet of its own. Edges are split for the plates
+  and members on them; each part in the opening has the tag `cut_opening_edge`, and one with the number of the cut. Refused by name: other curves over an edge, an opening
+  that cuts nothing, covers the whole plate or touches an edge only in a point. An edited sketch can move the opening between inside, over an edge and right across.
+  A piece keeps its number as long as it holds the plate of the piece before (or, where nothing is in common, lies beside the same lines of
+  the opening); a piece that an edit divides leads to all its parts, and pieces that hold much of several old ones join them. Refused by name: an edit that joins pieces on unlike sheets or
+  with unlike metadata, and one after which it is not certain what a tag, group or member on a part of an edge belongs to (`it is not certain what tag 'x' is on after the edit`).
+  Such a part is followed where its edge, or side of the opening, was one part, has the same parts in openings of the same cuts, or where the part has not moved;
+  what is on all parts stays on all. An edit that makes the plate again from its first state is refused when it would lose something that was given or added later. A cut over an edge cannot get another plate.
+  A model with a cut over an edge stores a checksum of what each feature has made (`shapes`, in the first of these cuts); an edit is refused when something that it makes again was changed without a feature since (a moved point, a hole, a divided edge), which the replay would undo.
+  Copies, mirrors and patterns of the plate, and what later features make of them, are made again with it; an edit is refused when a later feature is made from a part that is gone.
+  What is on a wall that is made from the parts of a divided edge stays on its part, or the edit is refused. A cut that has divided the plate stores in its parameters (`pieces`) what each piece lies beside.
+  An opening inside the plate gives the same model as before, byte for byte. A slot in some directions, whose smooth corner was taken for a crossing, is no longer refused.
+- **Changed result (now refused):** `trim_face` refuses a hole that reaches over the outline of a flat plate by more than the length tolerance (`hole 0 is not
+  strictly inside face 1: ...`), for lines and circular arcs. Circles over an edge could be accepted before, when no sampled point of them lay outside the plate.
+  `punch_hole` has the same check; it accepted holes up to 10 mm over a slanted edge. Other faces and curves keep the check of sampled points.
+- **Added:** `plate_fields` has the shape `curved rectangle`: a field on one cylinder with two straight sides along the axis and two arcs
+  across it, also where an arc is divided in pieces or the field goes over several plates. Such a field has `axial_length`, `arc_width` (radius times
+  angle), `angle` and `axis`. `length` and `width` stay empty on curved fields. **Changed result:** these fields had the shape `curved`. A program
+  that compares with that word must accept both, or ask for `field.curved`. Cones, openings, bands round the axis and fields
+  with a doubt stay `curved`. Flat fields are unchanged.
+- **Fixed (wrong coordinates):** the end of an intersection curve on a cylinder or an extruded wall that lies where the curve turns back
+  (a fold) and on the base curve of the first surface: the circle or profile its lengths are measured from. There the point was calculated as
+  the ratio of two rounding errors and could lie anywhere along the first surface; up to 8 km was measured. Met by `charts_support` with the larger
+  cylinder first, and by a turned elliptic or other extruded pipe crossed by a cylinder centred on its profile plane, about one end in thirty of the
+  random pairs tried. **Changed result:** those ends, and the points within 0.001 rad of them, are now on both surfaces to rounding. All other points
+  keep every bit. The exact proofs that repeat this calculation follow it.
+  **Changed result:** `connect` and `imprint` that were refused only because of these points (`computed points of its intersection curve do not lie
+  on both support surfaces`) are now applied: seen for an elliptic wall and a pipe whose axis lies in the plane of the wall's profile. The refusal
+  itself is unchanged.
+  `bounds()` of a curve whose fold lies on or close to that base curve now holds the points of the curve to about 1e-12 of its size; it
+  could miss the end. The same goes for a `QuadricIntersectionCurve` or `BezierQuadricCurve` that `transformed` has carried back from
+  far away: its box missed points by up to 4e-9 at 16,000 km. Boxes of ordinary curves keep every bit.
+  **Not corrected:** a first surface that is a cone, one whose straight lines are nearly parallel to the second surface,
+  and two surfaces that touch, or almost touch (within about 1e-9 of their size), at that point.
 - **Corrected (was a wrong "clean"):** a plate and a NURBS shell that cuts through itself. The strict audit took the section of
   the shell to be free of crossings in space, so it missed a shell that comes back through its own joint and more than the
   allowed 8 tolerances into the plate.
@@ -794,8 +850,9 @@ published; the latest release is 0.4.5. The entries below are on main only.
   `GeometryError` and an unchanged model, a `connect` or `imprint` application whose new
   `QuadricIntersectionCurve` edge computes a point off one of its two supports, or not finite (owner
   decision 220). Next to a fold the evaluator can lose precision: such imprints were applied with
-  edge points up to 134 units away from the pipe. In the sample jobs 8 of 523 applied imprints are
-  now refused. The test is a sample of 16 parameters, clustered at the ends, against
+  edge points up to 134 units away from the pipe. In the sample jobs 8 of 523 applied imprints
+  were refused when this was made (such points at a fold on the base curve of the wall are corrected since, see the "wrong
+  coordinates" entry at the top). The test is a sample of 16 parameters, clustered at the ends, against
   `TolerancePolicy.effective_surface_residual`. Known limits: it does not show that an accepted edge
   is right, since a point displaced along the curve next to a fold can lie on both surfaces; other
   curve classes are not checked; `query_intersection` and `evaluate` are unchanged.
@@ -823,7 +880,7 @@ published; the latest release is 0.4.5. The entries below are on main only.
   0.45 ms per point (median, ordinary joints at 1e-10); pass all parameters of an edge in one
   array call. Details: [Checked evaluation](docs/CHECKED_EVALUATION.md).
 
-- Known limit of `evaluate()` (see the checked evaluation entry above): on some fold charts
+- Known limit of `evaluate()` (see the checked evaluation entry above; corrected since, see the "wrong coordinates" entry at the top): on some fold charts
   of the intersection curves it returns points far off the supports (hundreds of units and more
   in the repository samples). `evaluate_checked` is the opt-in check: it returns only points it
   has shown to be within the given tolerance of both (unbounded) supports, and raises otherwise.

@@ -13,10 +13,12 @@ import numpy as np
 
 from .arrangement_geometry import LinePath, point_parameters
 from .errors import GeometryError
-from .exact_predicates import exact
+from .exact_predicates import exact, exact_dot
 from .identity import EntityHandle
+from .line_ranges import LineRange
 from .material_arrangement import MaterialDomain, arrange_material
 from .member_arrangements import _support_roots
+from .planar_exact import ExactPlane
 from .serialization import _decision_document as to_dict, _serialized_model_state, _qualified_model_state
 from .surfaces import Plane, Cylinder
 from .support_curves import PlaneNurbsCurve
@@ -128,6 +130,13 @@ def _arranged_material_area(domain, tolerance, area_tolerance, cancellation_chec
     return domain.material_world_area(arrangement)
 
 
+def _on_plane(curve, plane, tolerance):
+    """Whether both exact ends of a retained piece of a straight line, and so all of it, lie within the tolerance."""
+    chart = ExactPlane.from_plane(plane)
+    limit2 = exact(tolerance)**2*exact_dot(chart.normal, chart.normal)
+    return all((exact_dot(chart.normal, curve.exact_point(t))-chart.offset())**2 <= limit2 for t in (0, 1))
+
+
 def _qualified_chart(model, face_id, cancellation_check, *, source_tensors=False):
     _check(cancellation_check, "trimmed surface chart qualification")
     from .source_tensor_chart import source_tensor_chart
@@ -145,6 +154,11 @@ def _qualified_chart(model, face_id, cancellation_check, *, source_tensors=False
     else:
         for loop in domain.boundaries:
             for path in loop:
+                if type(path.curve) is LineRange and isinstance(domain.support, Plane):
+                    _check(cancellation_check, "trim support predicate")
+                    if _on_plane(path.curve, domain.support, tolerance):
+                        continue
+                    raise GeometryError(f"face {face_id} trim is not contained in its analytic support")
                 roots = _support_roots(path.curve, domain.support, tolerance,
                     lambda: _check(cancellation_check, "trim support predicate"), certify_roots=False)
                 if roots is not None:
