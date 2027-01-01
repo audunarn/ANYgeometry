@@ -73,7 +73,7 @@ def plans():
 # ----------------------------------------------------------------------------------- the policy field
 
 def test_seam_policy_field_values_state_and_definition():
-    assert bi.SEAM_POLICIES == ("baseline", "ring_split")
+    assert bi.SEAM_POLICIES == ("baseline", "ring_split", "shared_vertex")
     for bad in ("Ring_split", "ring", "", 1, True):
         with pytest.raises(GeometryError, match="seam_policy"):
             IntersectionBatchPolicy(seam_policy=bad)
