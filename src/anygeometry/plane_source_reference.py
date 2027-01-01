@@ -15,12 +15,16 @@ from fractions import Fraction as Q
 from itertools import product
 from types import SimpleNamespace
 
+import numpy as np
+
 from .errors import GeometryError
 from .surfaces import Plane
 from .curves import Straight, LineRange, Spline
 from .support_curves import PlaneNurbsCurve
 from .regular_source_reference import SourceNode, SourceSide, source_node, source_side, parameter_transport_bound
 from .planar_exact import ExactPlane
+from .exact_predicates import exact
+from .line_ranges import own_integers
 from .nurbs_metric import add, mul, derivative_intervals, _trace_derivative_intervals
 from .plane_nurbs import charge_box, charge_split, depth_limit
 from .definition_binding import definition_checksum
@@ -199,14 +203,14 @@ class PlaneReference:
             edge = model.edges[use.edge]
             for vertex in (edge.start, edge.end):
                 kinds_at.setdefault(vertex, set()).add(type(edge.curve))
-        from ._canonical_plate_joint import plate_joint
+        from ._canonical_plate_joint import source_joint
         for use in uses:
             edge = model.edges[use.edge]
             for t, vertex in ((Q(0), edge.start), (Q(1), edge.end)):
                 if PlaneNurbsCurve in kinds_at[vertex] and kinds_at[vertex] & {Straight, LineRange}:
                     section = next(u.edge for u in uses if type(model.edges[u.edge].curve) is PlaneNurbsCurve
                                    and vertex in (model.edges[u.edge].start, model.edges[u.edge].end))
-                    joint = plate_joint(model, vertex, section)
+                    joint = source_joint(model, vertex, section)
                     if joint is None:
                         raise GeometryError('mixed planar boundary true-joint reconstruction is not qualified')
                     self.joints[vertex] = joint
@@ -351,27 +355,96 @@ class PlaneReference:
                 # The native chart-coordinate side must start/end at the SAME true joint the plane node uses,
                 # so its interior map and derivatives are transported from the canonical isolator's chart
                 # enclosure (not merely its endpoint box overridden afterwards). Regenerated, never trusted.
-                from ._canonical_plate_joint import plate_joint
+                from ._canonical_plate_joint import source_joint
                 from .regular_source_reference import _joint_source_node
-                joint = plate_joint(self.model, vertex, edge_id)
+                joint = source_joint(self.model, vertex, edge_id)
                 if joint is not None:
                     node = _joint_source_node(edge.curve, joint)
             original.append(node)
         return PlaneSide(self.frame, source_side(edge.curve, parameters, *original), first, last)
 
 
+def _segment_distance2(a, b, point):
+    """The exact squared distance of ``point`` from the segment ``a .. b``."""
+    along, away = ([y-x for x, y in zip(a, p)] for p in (b, point))
+    length2 = sum(x*x for x in along)
+    t = min(Q(1), max(Q(0), sum(x*y for x, y in zip(along, away))/length2)) if length2 else Q(0)
+    return sum((y-t*x)**2 for x, y in zip(along, away))
+
+
+def _exact(number):
+    """The value of a double, an integer or a fraction, not rounded; any other kind of number is refused."""
+    if isinstance(number, np.longdouble) and float(number) != number:
+        raise GeometryError('a number longer than a double is not an exact geometric quantity here')
+    return own_integers(exact(number))
+
+
 def contains_section_loop(plane, loop, point, tolerance, *, boundary=True):
-    """Certified contact followed by exact branch-root parity for pure loops."""
+    """Certified contact followed by exact branch-root parity, for loops of section edges and straight pieces.
+
+    A straight piece is the segment between its ends' exact projections on the plane, as in ``_line_endpoints``.
+    In such a mixed outline the straight pieces that close it between edge ends that do not meet (``_contains``) are
+    boundary too. An outline of section edges alone uses them for the parity only.
+    A mixed outline is decided for an exact ``point`` only: one that was rounded can lie on the other side of the limit."""
+    from .arrangement_geometry import LinePath
     from .nurbs_domain import ChartContainmentUndecided
     from .plane_section_plate import _contains
     from .entities import OrientedEdge
     frame = ExactPlane.from_plane(plane)
     curves = [p.curve for p in loop]
-    if not all(isinstance(c, PlaneNurbsCurve) for c in curves):
+    if not all(isinstance(c, PlaneNurbsCurve) or type(c) in (LinePath, LineRange) for c in curves):
         raise GeometryError('mixed planar implicit containment is not qualified')
+    mixed = not all(isinstance(c, PlaneNurbsCurve) for c in curves)
+    if mixed and not all(type(x) is Q for x in point):
+        raise GeometryError('mixed planar implicit containment is not qualified for a rounded point')
+    if mixed:
+        point = tuple(_exact(x) for x in point)
     world = frame.world(*point)
-    tol2 = Q(float(tolerance))**2
+    reach = _exact(tolerance) if mixed else Q(float(tolerance))                 # a limit given exactly must not be rounded up
+    if mixed and reach < 0:
+        raise GeometryError('a limit below zero is not qualified for mixed planar implicit containment')
+    tol2 = reach**2
+    places, edges, true_ends = {}, {}, {}
+    contact = False
+    for i, curve in enumerate(curves):
+        edges[i] = SimpleNamespace(id=i, curve=curve, start=(i, 0), end=(i, 1))
+        if not isinstance(curve, PlaneNurbsCurve):
+            charge_box()
+            if type(curve) is LineRange:
+                curve.certify_plane(frame, 1.e-8)
+                ends = curve.exact_point(0), curve.exact_point(1)
+            else:
+                ends = tuple(tuple(_exact(x) for x in p) for p in (curve.start, curve.end))
+            a, b = (tuple(frame.world(*frame.uv(p))) for p in ends)
+            edges[i].curve = Straight()
+            places[i, 0], places[i, 1] = a, b
+            true_ends[i] = (a, a), (b, b)
+            contact = _segment_distance2(a, b, world) <= tol2 or contact
+    if contact:                                                                 # after all straight edges are read
+        return boundary
+    # the ends of the section edges after all straight edges: these cost work, which may run out
+    if mixed:
+        true_ends = {i: true_ends[i] if i in true_ends else tuple(
+            tuple(tuple(Q(float(x)) for x in corner) for corner in curve.end_box(end)) for end in (0, 1))
+            for i, curve in enumerate(curves)}
+    # the straight pieces first: they are decided exactly, a section edge can stay undecided near its own end
+    undecided = False
+    for i, (first, _last) in true_ends.items():
+        last = true_ends[(i-1) % len(curves)][1]
+        if first == last:
+            continue
+        # the closing piece between two ends, each known within a box: the piece between the middles is off by the slack
+        middles = [tuple((a+b)/2 for a, b in zip(*box)) for box in (last, first)]
+        slack = max(sum(b-a for a, b in zip(*box)) for box in (last, first))/2
+        away2 = _segment_distance2(*middles, world)
+        if away2 > (reach+slack)**2:
+            continue
+        if slack <= reach and away2 <= (reach-slack)**2:
+            return boundary
+        undecided = True
     for curve in curves:
+        if not isinstance(curve, PlaneNurbsCurve):
+            continue
         pending = [(Q(0), Q(1), 0)]
         while pending:
             lo, hi, depth = pending.pop()
@@ -389,5 +462,9 @@ def contains_section_loop(plane, loop, point, tolerance, *, boundary=True):
             charge_split()
             mid = (lo+hi)/2
             pending.extend(((lo, mid, depth+1), (mid, hi, depth+1)))
-    proxy = SimpleNamespace(edges={i: SimpleNamespace(curve=c) for i, c in enumerate(curves)})
+    if undecided:
+        raise ChartContainmentUndecided('planar implicit boundary contact is undecided')
+    proxy = SimpleNamespace(edges=edges, vertex_position=places.__getitem__,
+                            oriented_start_vertex=lambda use: (use.edge, 0 if use.forward else 1),
+                            oriented_end_vertex=lambda use: (use.edge, 1 if use.forward else 0))
     return _contains(proxy, tuple(OrientedEdge(i, True) for i in range(len(curves))), tuple(map(Q, point)), frame, lambda: None)
