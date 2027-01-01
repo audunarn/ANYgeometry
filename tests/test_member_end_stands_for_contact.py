@@ -764,3 +764,187 @@ def test_units_changed_by_any_poll_give_a_geometry_error(call, stored):
         else:                                                  # after the last look at the model: the result is stale
             assert result.revision == revision
     assert refused > len(stops) / 2
+
+
+# Candidate review round 2: the end is attached when the plan is applied, and no edit of the model is missed.
+
+def _applied_cases():
+    """``(name, accepted, model, member)`` of the end cases above; ``accepted`` is ``None`` where another test says it."""
+    for name, case in {"arm": {}, "rim at the end": dict(below=0.0), "wide": dict(width=0.1, above=2.0)}.items():
+        yield name, True, *_patched(LinePath(*ARM), _column(*COLUMN), **case)
+    line = LinePath(*reversed(ARM))
+    yield "reversed", True, *_patched(line, _column(*COLUMN), at=line.start)
+    for degrees, shift in ((6, (0.0, 0.0, 0.0)), (6, (100.0, -37.3, 12.1)), (135, (0.0, 0.0, 0.0)),
+                           (90, (100.0, -37.3, 12.1)), (180, (100.0, -37.3, 12.1))):
+        yield f"turned {degrees} {shift}", True, *_case(degrees, shift)[:2]
+    for end in (1e-6, 1e-5, 9e-5):
+        for degrees in (0, 6):
+            yield f"end {end} {degrees}", True, *_case(degrees, end=end)[:2]
+    for degrees in (0, 6):
+        for tolerances in (0.5, 0.99):
+            yield f"fine {degrees} {tolerances}", True, *_fine_case(degrees, end=_past(tolerances))[:2]
+    for units in ("mm", "cm", "in", "ft"):
+        model, member, _, _ = _case(6)
+        model.set_document_settings(units=units)
+        yield units, True, model, member
+    for shift in (0.0, 3e-10):
+        yield f"two columns {shift}", True, *_two_columns(shift)[:2]
+    for short in (None, 1e-3):
+        model, _, members = _beside_a_plate(short)
+        yield f"side of a plate {short}", True, model, members[0]
+    yield "coarse", True, *_coarse(None)
+    # the tolerance of the pair is 0.39 nm, that of the face 0.22 nm and smaller patches less: the end is 0.34 nm off the
+    # surface for 9e-5 m, and in between the two where the last accepted case is
+    for end in (5e-5, 6e-5, 7e-5, 7.3e-5, 8e-5, 9e-5):
+        for relative in (1e-11, 2e-11, 4e-11):
+            model, member, _, _ = _case(6, end=end)
+            model.set_document_settings(tolerance=TolerancePolicy(length=1e-10, relative_length=relative))
+            yield f"fine face {end} {relative}", None, model, member
+
+
+APPLIED = [item[0] for item in _applied_cases()]
+
+
+@pytest.mark.parametrize("name", APPLIED)
+def test_every_accepted_end_is_attached_to_the_face_when_the_plan_is_applied(name):
+    from anygeometry import apply_intersections
+    from anygeometry.entities import EntityRef
+
+    accepted, model, member = next(item[1:] for item in _applied_cases() if item[0] == name)
+    error, found = _plan_and_survey(model, member)
+    if isinstance(error, Exception):
+        assert accepted is None and isinstance(error, R4MemberSupportRefusal)
+        assert not found.contacts and str(error) in [item.reason for item in found.refused]
+        return
+    ends = [contact for contact in error.contacts if contact.stands_for_distance]
+    assert ends and [contact for contact in found.contacts if contact.stands_for_distance] == ends
+    apply_intersections(model, error, policy=error.policy)
+    for contact in ends:
+        ((_, parameter),) = contact.member_parameters
+        uses = [model.member_edge_uses[use] for use in model.members[member].edge_use_ids]
+        edge = model.edges[uses[-1 if parameter else 0].edge_id]
+        tip = edge.end if parameter else edge.start
+        assert math.dist(model.vertex_position(tip), contact.position) <= contact.world_tolerance
+        incident = {face for item in model.edges_using_vertex(tip) for face in model.faces_using_edge(item)}
+        children = {ref.id for ref in model.resolve_ref(EntityRef("face", contact.face_id))}
+        assert incident & children
+        assert any(item.member_id == member and item.target_id in children for item in model.attachments.values())
+    assert model.junctions
+
+
+@pytest.mark.parametrize("stored", [False, True])
+def test_an_end_within_the_tolerance_of_the_pair_but_not_of_the_face_refuses(stored):
+    model, member, _, _ = _case(6, end=9e-5)
+    model.set_document_settings(tolerance=TolerancePolicy(length=1e-10, relative_length=2e-11))
+    with pytest.raises(R4MemberSupportRefusal, match="would not be attached"):
+        _plan(model, member, **({"reuse": IntersectionReuse()} if stored else {}))
+    _, found = _plan_and_survey(model, member)
+    assert not found.contacts and "would not be attached" in found.refused[0].reason
+    assert not found.arrangements                              # no seam is left of the point that was taken out
+
+
+def _request(call, model, members, poll, **options):
+    operands = [*(model.handle("face", face) for face in model.faces), *(model.handle("member", item) for item in members)]
+    policy = IntersectionBatchPolicy(member_face_connections=True, cancellation_check=poll)
+    return call(model, operands, policy=policy, **options)
+
+
+@pytest.mark.parametrize("stored", [False, True])
+@pytest.mark.parametrize("call", [plan_intersections, survey_intersections])
+def test_an_edit_that_is_rolled_back_during_the_request_refuses(call, stored):
+    # A second member goes on from the end, so the end is a node: only while the edit is open it is not one.
+    def attempt(start, stop):
+        model, member, line, _ = _arm()
+        edge, = (model.member_edge_uses[use].edge_id for use in model.members[member].edge_use_ids)
+        x, y, z = line.end
+        chosen = model.add_member([edge, model.add_line(model.edges[edge].end, model.add_point(x + 1, y - 3, z))])
+        polls, opened = [0], []
+
+        def poll():
+            polls[0] += 1
+            if polls[0] == start:
+                opened.append(model.transaction())
+                opened[0].__enter__()
+                model.remove_member(chosen)
+            if polls[0] == stop and opened:
+                try:
+                    raise RuntimeError("rolled back")
+                except RuntimeError as error:
+                    opened[0].__exit__(type(error), error, error.__traceback__)
+            return False
+
+        before = model.revision
+        try:
+            return polls, _request(call, model, (member,), poll, **({"reuse": IntersectionReuse()} if stored else {}))
+        finally:
+            if opened and model._transaction_journal is not None:
+                opened[0].__exit__(RuntimeError, RuntimeError(), None)
+            assert model.revision == before and chosen in model.members
+
+    def outcome(start, stop):
+        try:
+            return attempt(start, stop)[1]
+        except GeometryError as error:
+            return error
+
+    quiet = outcome(0, 0)
+    assert isinstance(quiet, R4MemberSupportRefusal) or quiet.refused and not quiet.contacts
+    for start in (1, 2, *range(5, 440, 29), *range(412, 424)):
+        found = outcome(start, start + 1)
+        assert isinstance(found, GeometryError) or not found.contacts, start
+
+
+@pytest.mark.parametrize("stored", [False, True])
+@pytest.mark.parametrize("call", [plan_intersections, survey_intersections])
+def test_an_edge_removed_during_the_request_gives_a_geometry_error(call, stored):
+    def attempt(stop):
+        model, member, _, _ = _arm()
+        edge, = (model.member_edge_uses[use].edge_id for use in model.members[member].edge_use_ids)
+        polls = [0]
+
+        def poll():
+            polls[0] += 1
+            if polls[0] == stop:
+                model.remove_member(member)
+                model.remove_edge(edge)
+            return False
+
+        return polls, model, lambda: _request(call, model, (member,), poll, **({"reuse": IntersectionReuse()} if stored else {}))
+
+    polls, _, run = attempt(0)
+    run()
+    total = polls[0]
+    refused = 0
+    for stop in sorted({*range(1, 8), total - 1, total, *range(8, total, max(1, total // 12))}):
+        _, model, run = attempt(stop)
+        revision = model.revision
+        try:
+            result = run()
+        except GeometryError:
+            refused += 1
+        else:                                                  # after the last look at the model: the result is stale
+            assert result.revision == revision
+    assert refused > 10
+
+
+@pytest.mark.parametrize("call", [plan_intersections, survey_intersections])
+def test_an_edit_rolled_back_during_a_request_without_such_an_end_changes_nothing(call):
+    from test_member_tangent_beam_end import AT_THE_END
+
+    def run(stop):
+        model, member, _, _ = _case(**AT_THE_END[0])
+        polls = [0]
+
+        def poll():
+            polls[0] += 1
+            if polls[0] == stop:
+                with pytest.raises(RuntimeError), model.transaction():
+                    model.remove_member(member)
+                    raise RuntimeError
+            return False
+
+        result = _request(call, model, (member,), poll)
+        assert polls[0] >= stop and not any(contact.stands_for_distance for contact in result.contacts)
+        return [(contact.face_id, contact.position, contact.member_parameters) for contact in result.contacts]
+
+    assert run(1) == run(3) == run(0)

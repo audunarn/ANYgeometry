@@ -446,13 +446,16 @@ def _crosses_not(chord, edge, cylinder, reach):
     return False
 
 
-def _member_contact(model, face_id, edge_id, hit, parameters, tolerance, units):
+def _member_contact(model, face_id, edge_id, hit, parameters, tolerance, units, unedited=None):
     """The contact of one hit ``(parameter, position)`` or ``(end, position, distances)`` of a member at a face.
 
     An end stands for a contact only at the member's own end, not at a node between two of its edges. ``units`` are those
-    of the model when the request began, as for the hit."""
+    of the model when the request began, as for the hit. ``unedited(True)`` says that the request now has such an end, and
+    raises if the model was edited since it began: the edges of the member are read here."""
     if len(hit) == 2:
         return MemberPointContact(face_id, hit[1], parameters, (edge_id,), tolerance)
+    if unedited is not None:
+        unedited(True)
     from .r4_legacy_member_support import R4MemberSupportRefusal, distance_in_metres
     end, position, distances = hit
     distance = distance_in_metres(distances[0], units)
@@ -532,6 +535,24 @@ def require_clear_end(axis, contact, contacts, paths, length):
             f"member support: the end of member axis edge:{edge_id} stands for its contact with "
             f"face:{contact.face_id} {contact.stands_for_distance:.3g} m before it, but "
             f"{', '.join(sorted(names)) or 'another operand'} meets the member between the two")
+
+
+def require_attached_end(contact, arrangement):
+    """Refuse an end that stands for a contact where the arrangement of the face did not take it up.
+
+    The contact has the tolerance of the pair; that of the face can be less, and the arrangement takes up only a point
+    within its own. The application attaches the member where a side of a cell ends at its end, so that is asked here."""
+    if arrangement is not None:
+        sides = {index for cell in arrangement.cells for loop in (cell.outer, *cell.holes) for index, _ in loop}
+        tolerance = min(arrangement.world_tolerance, contact.world_tolerance)
+        if any(math.dist(arrangement.paths[index].curve.evaluate(t), contact.position) <= tolerance
+               for index in sides for t in (0., 1.)):
+            return
+    from .r4_legacy_member_support import R4MemberSupportRefusal
+    raise R4MemberSupportRefusal(
+        f"member support: the end of member axis edge:{contact.edge_ids[0]} stands for its contact with "
+        f"face:{contact.face_id} {contact.stands_for_distance:.3g} m before it, but it is not on the face within the "
+        "tolerance of the face, so the member would not be attached to it")
 
 
 def _with_touching_ends(curve, domain, hits, tolerance):
@@ -865,10 +886,12 @@ def _selected(rows, keep, start, skipped):
 
 def plan_member_arrangements(model, selected, domains, traces, points, check, *,
                              include_axis_axis=True, include_axis_face=True, check_pair=None,
-                             domain_bounds=None, paired_endpoint_roots=None, skipped=None, reuse=None, units=None):
+                             domain_bounds=None, paired_endpoint_roots=None, skipped=None, reuse=None, units=None,
+                             unedited=None):
     """Collect all original axis/axis and axis/material events before editing.
 
-    ``units`` are those of the model when the request began: a poll of the cancellation may change them.
+    ``units`` are those of the model when the request began: a poll of the cancellation may change them. ``unedited``:
+    see :func:`_member_contact`.
 
     ``skipped(count)`` charges ``count`` box tests at once (``account_skipped`` of the planner, which polls the
     cancellation in bounded chunks). With it the box tests are pre-selected by arrays (:class:`_BoxTable`): the
@@ -944,7 +967,7 @@ def plan_member_arrangements(model, selected, domains, traces, points, check, *,
                 parameters = _member_parameters(model, edge_id, parameter, selected)
                 split[edge_id].add(parameter)
                 if len(hit) < 4:
-                    contacts.append(_member_contact(model,face_id,edge_id,hit,parameters,tolerance,units))
+                    contacts.append(_member_contact(model,face_id,edge_id,hit,parameters,tolerance,units,unedited))
                     points[face_id].append(ArrangementPoint(position,members))
                 else:
                     root, state = hit[2:]
@@ -1003,6 +1026,8 @@ def plan_member_arrangements(model, selected, domains, traces, points, check, *,
                 return curve_junctions(first,second,tolerance=tolerance,
                                        cancellation_check=lambda: (check() or False))
             for a,b in junctions() if reuse is None else reuse.axis_axis(first,second,tolerance,check,junctions):
+                if unedited is not None:
+                    unedited()
                 parameters = (*_member_parameters(model,first_id,a,selected),
                               *_member_parameters(model,second_id,b,selected))
                 first_edge, second_edge = model.edges[first_id], model.edges[second_id]

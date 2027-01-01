@@ -64,7 +64,7 @@ from .material_arrangement import (ArrangementPath, ArrangementPoint, Arrangemen
                                    MaterialArrangement, arrange_material, on_face, plan_trace_seams, segment_on_support,
                                    _beside, _chord_bound, _clear_of, _clip, _clip_intervals, _closest, _foot,
                                    _inside_edges, _nearest_on)
-from .member_arrangements import (MemberAxisArrangement, MemberEndContact, MemberPointContact, require_clear_ends,
+from .member_arrangements import (MemberAxisArrangement, MemberEndContact, MemberPointContact, require_attached_end, require_clear_ends,
                                   plan_member_arrangements)
 from .predicates import IntersectionDimension, IntersectionKind, qualified_plane_plane
 from .serialization import _decision_document as to_dict, _serialized_model_state, _qualified_model_state
@@ -3937,9 +3937,10 @@ def _plan_intersections(model, operands, *, policy, _planning_mode="exact", _cer
         route.started()
     elif _planning_mode != "exact":
         raise GeometryError(f"intersection planning mode {_planning_mode!r} is not supported")
-    return _prepare_intersections(model, operands, policy=policy, route=route,
-                                  _seam_policy=_seam_policy, _stages=_stages, _replay_poll=_replay_poll,
-                                  _reuse=_reuse)
+    with model._noting_edits() as edited:
+        return _prepare_intersections(model, operands, policy=policy, route=route,
+                                      _seam_policy=_seam_policy, _stages=_stages, _replay_poll=_replay_poll,
+                                      _edited=edited, _reuse=_reuse)
 
 
 def _plan_exact_intersections(model, operands, *, policy, _seam_policy, _stages):
@@ -3955,7 +3956,7 @@ def _r4_routes_active():
 
 
 def _prepare_intersections(model, operands, *, policy, route,
-                           _seam_policy, _stages, _replay_poll, _reuse=None):
+                           _seam_policy, _stages, _replay_poll, _edited, _reuse=None):
     from .intersections import _normalize_operand
 
     if route is None and policy.planning_mode is not None:
@@ -4013,7 +4014,18 @@ def _prepare_intersections(model, operands, *, policy, route,
     # Decision 102: with an R4 context on, the planned faces as read here; a poll whose callback edits one of them
     # (committed, or inside an open transaction, where the revision does not move) ends the plan.
     r4_faces = {face_id: model.faces[face_id] for face_id in faces} if _r4_routes_active() else None
+    has_stand_in = False
+    def unedited(stand_in=False):
+        # A member's end that stands for a contact is decided on the model itself, so no edit may begin during the
+        # request, also none that is rolled back. Every other plan keeps the source check at the end.
+        nonlocal has_stand_in
+        has_stand_in = has_stand_in or stand_in
+        if has_stand_in and _edited():
+            raise GeometryError("geometry changed during intersection planning")
     def check_cancellation():
+        poll()
+        unedited()
+    def poll():
         if _stages is not None:
             # Host-only polling wraps caller errors so they cannot become a
             # qualification refusal/serial replay. The policy itself is retained.
@@ -4321,7 +4333,7 @@ def _prepare_intersections(model, operands, *, policy, route,
         check_pair=check_pair, domain_bounds=domain_bounds, paired_endpoint_roots=paired_endpoint_roots,
         # As for the face pairs: explicit ceilings keep the one-by-one traversal and its refusal point.
         skipped=account_skipped if policy.max_predicates is None and policy.max_candidate_pairs is None else None,
-        reuse=_reuse, units=units)
+        reuse=_reuse, units=units, unedited=unedited)
     interior_contacts = cone_interior_contacts = ()
     if cap_events_enabled:
         for face_id in domains:
@@ -4409,6 +4421,10 @@ def _prepare_intersections(model, operands, *, policy, route,
         arrangements=_synchronize_boundary_events(arrangements,check,intact_caps)
     axes=_synchronize_member_events(arrangements,axes,check)
     require_clear_ends(axes,contacts,[(item.face_id,item.paths,item.world_tolerance) for item in arrangements],model.tolerance.length)
+    for contact in contacts:
+        if type(contact) is MemberEndContact:
+            require_attached_end(contact,next((item for item in arrangements if item.face_id == contact.face_id),None))
+    unedited()
     plan_type, options = IntersectionPlan, {}
     if coincident_contacts and any(traces[face] or points[face]
                                    for contact in coincident_contacts for face in contact.face_ids):

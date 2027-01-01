@@ -129,9 +129,10 @@ def _run(model, operands, policy, reuse, work, session_type=None):
     reuse._opened()
     try:
         with root_isolation_memo():
-            return reuse._plan(model, policy, "exact", None, lambda session: work(
-                lambda session: _survey(model, faces, members, policy, seam, session), session),
-                *(() if session_type is None else (session_type,)))
+            with model._noting_edits() as edited:
+                return reuse._plan(model, policy, "exact", None, lambda session: work(
+                    lambda session: _survey(model, faces, members, policy, seam, session, edited), session),
+                    *(() if session_type is None else (session_type,)))
     except _Cancelled:
         raise GeometryError("intersection planning cancelled") from None
     except _Failed as failure:
@@ -168,7 +169,7 @@ def _reach(domain, box):
     return np.minimum(box[0], controls.min(axis=0)), np.maximum(box[1], controls.max(axis=0))
 
 
-def _survey(model, faces, members, policy, seam_policy, session):
+def _survey(model, faces, members, policy, seam_policy, session, edited):
     from .batch_intersections import (
         FacePointContact, _domain_bounds, _normalise_cells, _pair_paths, _synchronize_boundary_events, _synchronize_member_events)
     from .boundary_contacts import bilinear_boundary, plane_boundary_contacts
@@ -202,6 +203,16 @@ def _survey(model, faces, members, policy, seam_policy, session):
                 raise _Failed(error) from None
             if cancelled:
                 raise _Cancelled
+        unedited()
+
+    has_stand_in = False
+
+    def unedited(stand_in=False):
+        """As in the plan: no edit may begin during a request with a member's end that stands for a contact."""
+        nonlocal has_stand_in
+        has_stand_in = has_stand_in or stand_in
+        if has_stand_in and edited():
+            raise _Failed(GeometryError("geometry changed during intersection planning"))
 
     def poll():
         with np.errstate(**settings):            # the caller's code, on the way of a calculation with its own settings
@@ -375,7 +386,7 @@ def _survey(model, faces, members, policy, seam_policy, session):
                     refuse(error, ("face", first), ("face", second))
 
     contacts, near_contacts, stations = _member_contacts(model, axes, domains, corners, outlines, boxes, lengths, beside, elsewhere,
-                                                         traces, points, session, listing, check, refuse, approximated, units)
+                                                         traces, points, session, listing, check, refuse, approximated, units, unedited)
     divided = tuple(MemberAxisArrangement(edge, axes[edge][0], axes[edge][1], tuple(sorted({0., 1., *stations[edge]})),
                                           length(float(np.linalg.norm(axes[edge][2][1] - axes[edge][2][0]))))
                     for edge in sorted({contact.edge_ids[0] for contact in contacts if type(contact) is MemberEndContact}))
@@ -435,7 +446,8 @@ def _survey(model, faces, members, policy, seam_policy, session):
     if divided:                                  # as in the plan: again with the stations that the arrangements give a beam
         contacts, near_contacts, left = _clear_ends(
             _synchronize_member_events(arrangements, divided, check), contacts, near_contacts,
-            [(item.face_id, item.paths, item.world_tolerance) for item in arrangements], points, refuse, model.tolerance.length)
+            [(item.face_id, item.paths, item.world_tolerance) for item in arrangements], points, refuse, model.tolerance.length,
+            arrangements=None if listing else {item.face_id: item for item in arrangements})
         for face in [face for face in made if face in left]:
             del made[face]
             arrange(face)
@@ -444,6 +456,7 @@ def _survey(model, faces, members, policy, seam_policy, session):
         if paths:
             loose.append((face, tuple(paths)))
             near_lines.extend((face, place) for place in range(len(paths)))
+    unedited()
     if model.revision != revision or to_dict(model)["checksum"]["value"] != checksum:
         raise GeometryError("geometry changed during intersection planning")
     return IntersectionSurvey(model.model_id, revision, tuple(arrangements), tuple(loose), tuple(contacts),
@@ -490,7 +503,7 @@ def _axes(model, members, refuse):
 
 
 def _member_contacts(model, axes, domains, corners, outlines, boxes, lengths, beside, elsewhere, traces, points, session,
-                     listing, check, refuse, approximated, units):
+                     listing, check, refuse, approximated, units, unedited):
     """The contacts of the beams at faces: the loop of ``plan_member_arrangements``, with its refusals taken one axis
     and one face at a time. Then the places of those at warped plates, which are approximate."""
     from .arrangement_geometry import LinePath, point_parameters
@@ -543,7 +556,7 @@ def _member_contacts(model, axes, domains, corners, outlines, boxes, lengths, be
             stations.setdefault(edge, []).extend(at for part in parts for end in (0., 1.)
                                                  for at in point_parameters(curve, part.evaluate(end), tolerance=tolerance))
             return
-        found = [_member_contact(model, face, edge, hit, _member_parameters(model, edge, hit[0], owners), tolerance, units)
+        found = [_member_contact(model, face, edge, hit, _member_parameters(model, edge, hit[0], owners), tolerance, units, unedited)
                  for hit in hits]
         stations.setdefault(edge, []).extend(hit[0] for hit in hits)
         contacts.extend(found)
@@ -600,12 +613,14 @@ def _beam_crossings(axes, edge, length, check):
     return found
 
 
-def _clear_ends(divided, contacts, near_contacts, paths, points, refuse, length, crossings=lambda edge: ()):
+def _clear_ends(divided, contacts, near_contacts, paths, points, refuse, length, crossings=lambda edge: (),
+                arrangements=None):
     """``contacts`` without each end that stands for a contact close by where another operand meets the beam between the
     two: refused in the plan, so refused and left out here, also in ``points``. Then the places of ``near_contacts``, and the
-    faces that lost one. ``divided`` are the axes with their stations; ``crossings(edge)`` gives more of them."""
+    faces that lost one. ``divided`` are the axes with their stations; ``crossings(edge)`` gives more of them.
+    With ``arrangements`` of the faces also each end that its face did not take up."""
     from .material_arrangement import ArrangementPoint
-    from .member_arrangements import MemberEndContact, require_clear_end
+    from .member_arrangements import MemberEndContact, require_attached_end, require_clear_end
     dropped, axes = {}, {axis.edge_id: axis for axis in divided}
     for place, contact in enumerate(contacts):
         if type(contact) is MemberEndContact:
@@ -614,6 +629,8 @@ def _clear_ends(divided, contacts, near_contacts, paths, points, refuse, length,
                 more = crossings(axis.edge_id)
                 require_clear_end(replace(axis, split_parameters=(*axis.split_parameters, *(at for at, _ in more))), contact,
                                   (*contacts, *(beam for _, beam in more)), paths, length)
+                if arrangements is not None:
+                    require_attached_end(contact, arrangements.get(contact.face_id))
             except _REFUSALS as error:
                 dropped[place] = contact.face_id
                 points[contact.face_id].remove(ArrangementPoint(contact.position, axis.member_ids))

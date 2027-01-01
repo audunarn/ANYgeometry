@@ -8645,19 +8645,26 @@ class GeometryModel:
         return self._material_domain_cache if type(self) is GeometryModel or self._transaction_journal is None else {}
 
     @contextmanager
-    def _undisturbed(self):
-        """Raise at the end when an edit began meanwhile, also one that was rolled back: what was made may mix two states."""
+    def _noting_edits(self):
+        """Gives a function: whether an edit began since, also one that was rolled back."""
 
         token, journal, revision = ("building", object()), self._transaction_journal, self._revision
         store, entered = self._noted_edits(), None if journal is None else journal.entered
         store[token] = token                            # an edit that begins clears the store
         try:
-            yield
-            if (store.get(token) is not token or self._transaction_journal is not journal or self._revision != revision
-                    or journal is not None and journal.entered != entered):
-                raise GeometryError("the model changed while a question about it was answered")
+            yield lambda: (store.get(token) is not token or self._transaction_journal is not journal
+                           or self._revision != revision or journal is not None and journal.entered != entered)
         finally:
             store.pop(token, None)
+
+    @contextmanager
+    def _undisturbed(self):
+        """Raise at the end when an edit began meanwhile, also one that was rolled back: what was made may mix two states."""
+
+        with self._noting_edits() as edited:
+            yield
+            if edited():
+                raise GeometryError("the model changed while a question about it was answered")
 
     def _asked_outline(self, face_id: int):
         """``(face, chart, asked)``: the face with its chart, and for a wall the immutable records of its outline, of one state."""
