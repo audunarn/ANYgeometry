@@ -388,14 +388,14 @@ def _project_interval(frame, values, *, direction=False):
     return tuple((min(p[i] for p in projected), max(p[i] for p in projected)) for i in (0, 1))
 
 
-def loop_area(model, loop, frame, check):
+def loop_area(model, loop, frame, check, levels=8):
     if all(type(model.edges[e.edge].curve) in (Straight, LineRange) for e in loop):
         return _polygon_area(model, loop, frame)
     if any(type(model.edges[e.edge].curve) is Spline for e in loop):
         return _spline_loop_area(model, loop, frame, check)
     from .regular_source_reference import source_node, source_side
     from .curvilinear_reference_maps import _source_box
-    for level in range(depth_limit(8)+1):
+    for level in range(depth_limit(levels)+1):
         if level:
             for _ in range(len(loop)*2**(level-1)):
                 charge_split()

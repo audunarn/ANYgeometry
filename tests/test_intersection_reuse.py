@@ -1807,7 +1807,7 @@ def test_the_parallel_planner_accepts_the_loaded_module(tmp_path):
     def imported(code):
         names = {str(step.argval) for step in dis.get_instructions(code) if step.opname in ("IMPORT_NAME", "IMPORT_FROM")}
         return names.union(*(imported(part) for part in code.co_consts if hasattr(part, "co_code")))
-    names = imported(batch_intersections.plan_intersections.__code__)
+    names = imported(batch_intersections.plan_intersections.__code__) | imported(batch_intersections._plan_by_route.__code__)
     assert "existing_material_preparation" in names and not [name for name in names if "intersection_reuse" in name]
     probe = ("import json, anygeometry\n"
              "from anygeometry._planning_ledger import loaded_geometry_ledger\n"

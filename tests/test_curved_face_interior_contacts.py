@@ -102,9 +102,13 @@ def test_a_crossing_inside_a_curved_shell_is_refused_by_name(other, turned):
     makes = [lambda model: patch(model, shell()), CROSSING[other]]
     first, second = sorted(make(model) for make in (makes[::-1] if turned else makes))
     far_beam(model)
-    with pytest.raises(GeometryError, match=INTERIOR + " together with other operands") as refused:
-        plan_intersections(model, operands(model), policy=POLICY)
-    assert f"face:{first}" in str(refused.value) and f"face:{second}" in str(refused.value)
+    if other == "deck":
+        # its cut closes in the bulge: it is made since the closed cuts (test_closed_rings_20261231.py); the survey is as before
+        assert [len(item.cells) for item in plan_intersections(model, operands(model), policy=POLICY).arrangements] == [2, 2]
+    else:
+        with pytest.raises(GeometryError, match=INTERIOR + " together with other operands") as refused:
+            plan_intersections(model, operands(model), policy=POLICY)
+        assert f"face:{first}" in str(refused.value) and f"face:{second}" in str(refused.value)
     survey, flat = survey_intersections(model, operands(model), policy=POLICY), other in ("upright plate", "deck")
     # the lines with a flat plate are shown, for display only; the other pairs are refused
     assert [item.operands for item in (survey.approximate if flat else survey.refused)] == [(("face", first), ("face", second))]
@@ -1356,8 +1360,11 @@ def test_domes_through_many_openings_of_one_deck(off, kept):
     if kept:
         assert plan_intersections(model, operands(model), policy=POLICY).arrangements == ()
     else:
-        with pytest.raises(GeometryError, match=INTERIOR):
-            plan_intersections(model, operands(model), policy=POLICY)
+        # the cut closes in the bulge: since the closed cuts it is made, beside the 16 openings and the three other domes
+        plan = plan_intersections(model, operands(model), policy=POLICY)
+        assert {item.face_id: [len(cell.holes) for cell in item.cells] for item in plan.arrangements} == {1: [17, 0], 4: [1, 0]}
+        apply_intersections(model, plan, policy=POLICY)
+        assert len(model.faces) == 7 and model.validate_topology() == ()
 
 
 def lines(points, forward=True):

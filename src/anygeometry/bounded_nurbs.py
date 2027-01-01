@@ -5,6 +5,7 @@ published together. Boundary-crossing and interior-ended trace graphs remain
 typed refusals in this first connected production domain.
 """
 from dataclasses import fields, replace
+from uuid import UUID
 from weakref import ref
 
 from .errors import GeometryError
@@ -18,6 +19,82 @@ from .plane_nurbs import CURRENT_WORK
 
 _PLANS = {}
 ALGORITHM = 'plane_nurbs_bounded_station_graph_v1'
+
+
+class CallNote:
+    """What code of the caller did during one planning call, and what the call has used up; for the closed cuts, which start
+    where the routes of today refuse (``closed_section_cuts``).
+
+    It is handed on as an argument and asks nothing itself. It is closed for good when a question to the caller raises, is
+    answered with *stop*, or leaves another object in a field of the policy."""
+
+    __slots__ = ('policy', 'open', 'revision', 'source', 'counts', 'work', 'stored', 'handles', 'copy', '_fields', '_before')
+
+    def __init__(self, model, policy, handles):
+        self.policy, self.open, self.revision = policy, True, model.revision
+        # The second try reads copies of its own, made before any question to the caller.
+        self.handles, self.copy = tuple(replace(handle) for handle in handles), replace(policy)
+        self.source, self.counts, self.work, self.stored, self._before = None, lambda: (0, 0), None, False, True
+        self._fields = tuple(getattr(policy, f.name) for f in fields(policy))
+
+    def ask(self, question):
+        self._before, self.open = self.open, False
+        return question()
+
+    def truth(self, answer):
+        said = bool(answer)
+        self.open = self._before and not said and self.same_policy()
+        return said
+
+    def same_policy(self):
+        return all(getattr(self.policy, f.name) is value for f, value in zip(fields(self.policy), self._fields))
+
+    def look(self):
+        """After code of the caller that was not asked anything."""
+        self.open = self.open and self.same_policy()
+
+    def spent(self):
+        """Whether a limit of the policy or of the section engine is used up."""
+        examined, pairs = self.counts()
+        return bool(self.policy.max_predicates is not None and examined > self.policy.max_predicates
+                    or self.policy.max_candidate_pairs is not None and pairs > self.policy.max_candidate_pairs
+                    or self.work is not None and self.work.denied)
+
+
+def call_note(model, operands, handles, policy, mode, seam):
+    """The note of a call that closed cuts can be asked for, else ``None``: then the call is as without them."""
+    from .batch_intersections import IntersectionBatchPolicy
+    from .entities import EntityRef
+    from .identity import EntityHandle
+    from .preparation_epochs import _epoch_plan_required
+    # Exact types first: a class of the caller's own can run code of the caller when it is compared.
+    if type(policy) is not IntersectionBatchPolicy or any(type(value) is not str for value in (mode, seam)) or any(
+            type(value) is not str and value is not None for value in (policy.planning_mode, policy.seam_policy)):
+        return None
+    if (policy.intent is not ConnectionIntent.CONNECT or policy.face_connections is not True or mode != 'exact' or seam != 'baseline'
+            or any(type(value) is not bool for value in (policy.member_connections, policy.member_face_connections))
+            or any(value is not None and (type(value) is not int or value < 1)
+                   for value in (policy.max_predicates, policy.max_candidate_pairs))
+            or policy.cancellation_check is not None and not callable(policy.cancellation_check)):
+        return None
+    if not all(type(value) is EntityHandle or type(value) is EntityRef or type(value) is int or (
+            type(value) is tuple and len(value) == 2 and type(value[0]) is str and type(value[1]) is int) for value in operands):
+        return None
+    if any(type(handle.kind) is not str or type(handle.id) is not int or type(handle.model_id) is not UUID
+                                                 or type(handle.model_id.int) is not int for handle in handles) or any(
+            handle.kind not in ('face', 'sheet', 'member') for handle in handles):
+        return None
+    faces = {handle.id for handle in handles if handle.kind == 'face'}
+    for handle in handles:
+        if handle.kind == 'sheet':
+            faces.update(model.face_uses[use].face_id for use in model.sheets[handle.id].face_use_ids)
+    surfaces = [model.faces[face].surface for face in faces if face in model.faces]
+    if not any(type(surface) is Plane for surface in surfaces) or not any(
+            type(surface) is NurbsSurface for surface in surfaces):
+        return None
+    if model._transaction_journal is not None or CURRENT_WORK.get() is not None or _epoch_plan_required(model):
+        return None
+    return CallNote(model, policy, handles)
 
 
 def handles_bounded(model, handles):
@@ -46,7 +123,7 @@ def _signature(plan):
         tuple((h.model_id.hex, h.kind, h.id) for h in plan.operands), policy, _plan_content(plan), plan.content_checksum)
 
 
-def _candidate(model, handles, policy, qualification, *, require_cells):
+def _candidate(model, handles, policy, qualification, *, require_cells, note=None):
     from .nurbs_pair_imprint import handles_pair,candidate_pair
     if handles_pair(model,handles):
         return candidate_pair(model,handles,policy,qualification,require_cells=require_cells)
@@ -78,15 +155,20 @@ def _candidate(model, handles, policy, qualification, *, require_cells):
         raise GeometryError('bounded section currently requires one authored plate and NURBS operands')
     from .face_check_memory import caller_says
     examined = [0]
+    if note is not None:
+        note.source, note.counts = checksum, lambda: (examined[0], len(handles)*(len(handles)-1)//2)
     # Several plates ask for each pair and each half edge. Without a callback no code but this call runs meanwhile, so the
     # source is then compared at the start and at the end only; with one, at every question, as for one plate.
     alone = [False]
     def check(*_phase):
         examined[0] += 1
-        if policy.cancellation_check is not None and caller_says(policy.cancellation_check):
+        if policy.cancellation_check is not None and caller_says(
+                policy.cancellation_check if note is None else lambda: note.truth(note.ask(policy.cancellation_check))):
             raise GeometryError('bounded intersection planning cancelled')
         if not alone[0] and (model.revision != source_revision or _checksum(model) != checksum or capture_native_supports(model) != native
                 or tuple(getattr(policy, f.name) for f in fields(policy)) != original_policy):
+            if note is not None:
+                note.open = False
             raise GeometryError('bounded intersection source or policy changed during callback')
         if policy.max_predicates is not None and examined[0] > policy.max_predicates:
             raise GeometryError('bounded intersection predicate budget exhausted')
@@ -103,6 +185,8 @@ def _candidate(model, handles, policy, qualification, *, require_cells):
     source_edge_draft = _begin_edge_partition(candidate)
     work = CURRENT_WORK.get() or Work(qualification.max_boxes_per_pair, qualification.max_subdivision_depth)
     work.max_newton_iterations = qualification.max_newton_iterations
+    if note is not None:
+        note.work = work
     token = CURRENT_WORK.set(work)
     try:
         if several:
@@ -180,7 +264,7 @@ def _candidate(model, handles, policy, qualification, *, require_cells):
         CURRENT_WORK.reset(token)
 
 
-def plan_bounded(model, handles, policy, qualification=None, *, stored_policy=None, check_faces_once=True):
+def plan_bounded(model, handles, policy, qualification=None, *, stored_policy=None, check_faces_once=True, note=None):
     # ``policy`` is the caller's object (pinned in _candidate); ``stored_policy`` (default the same)
     # is only what the issued plan stores. ``check_faces_once``: a face found valid is not checked again in this call
     # (``face_check_memory``), so a call can pass that would use up its work limit by checking it many times.
@@ -189,7 +273,7 @@ def plan_bounded(model, handles, policy, qualification=None, *, stored_policy=No
         from .face_check_memory import checking_faces_once
         with checking_faces_once(model, handles, policy):
             return plan_bounded(model, handles, policy, qualification, stored_policy=stored_policy,
-                                check_faces_once=False)
+                                check_faces_once=False, note=note)
     from .batch_intersections import IntersectionPlan, _plan_content, _policy
     from .intersections import _require_ordinary_operands
     _require_ordinary_operands(model, handles)
@@ -198,7 +282,7 @@ def plan_bounded(model, handles, policy, qualification=None, *, stored_policy=No
     if policy.intent not in (ConnectionIntent.CONNECT, ConnectionIntent.IMPRINT):
         raise GeometryError('bounded section planning requires explicit CONNECT or IMPRINT')
     candidate, traces, mappings, faces, edges, native, qualification, edge_partition, auxiliary = _candidate(
-        model, handles, policy, qualification, require_cells=True)
+        model, handles, policy, qualification, require_cells=True, note=note)
     plan = IntersectionPlan(model.model_id, model.revision, _checksum(model), tuple(handles), stored_policy, ())
     plan = replace(plan, content_checksum=_plan_content(plan))
     data = (ref(model), _signature(plan), candidate, _checksum(candidate), traces,
