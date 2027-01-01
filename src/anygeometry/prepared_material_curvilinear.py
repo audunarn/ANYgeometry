@@ -23,6 +23,7 @@ from .surfaces import Plane
 from .material_regions import validate_material_surface_regions_binding
 from .definition_binding import definition_checksum
 from .trimmed_charts import _check
+from .line_ranges import own_integers
 
 
 _NATIVE_QUALIFIED = WeakKeyDictionary()      # model -> (complete persisted checksum, actual native snapshot)
@@ -44,14 +45,15 @@ def _native_cache_safe(model, native):
     and any edge curve family outside the vertex-defined and runtime-validated families all fall back
     to the full public ``to_dict`` validation on every call.
 
-    Cacheable edge families: ``Straight`` (no evaluated state), and the NURBS families
+    Cacheable edge families: ``Straight`` (no evaluated state), ``LineRange`` (a frozen record without evaluated
+    state, persisted completely and checked in the native snapshot), and the NURBS families
     ``NurbsCurve``/``CurveOnSurface``/``PlaneNurbsCurve`` whose evaluated kernels, point caches and
     section arcs are validated by ``validate_model_curve_runtimes`` (inside the native snapshot).
     ``Arc`` and legacy ``Spline`` edges depend on evaluated model caches (``_arc_cache``,
     ``_spline_cache``) that no runtime validator covers, so they, and every other family, use the full
     public validation on every call.
     """
-    from .curves import Straight
+    from .curves import LineRange, Straight
     from .nurbs import NurbsCurve
     from .support_curves import PlaneNurbsCurve
     try:
@@ -61,7 +63,7 @@ def _native_cache_safe(model, native):
         return False
     if any(str(row[1]).startswith('unsupported') for row in native):
         return False
-    known = (Straight, NurbsCurve, CurveOnSurface, PlaneNurbsCurve)
+    known = (Straight, LineRange, NurbsCurve, CurveOnSurface, PlaneNurbsCurve)
     return all(type(edge.curve) in known for edge in model.edges.values())
 
 
@@ -925,17 +927,19 @@ def _query_boundary_chords(model, regions, edge_intervals, *, expected_revision=
             raise GeometryError('curvilinear intervals require model-bound edge handles')
         model.handle('edge', handle.id)
         try:
-            a, b = Q(t0), Q(t1)
+            a, b = own_integers(Q(t0)), own_integers(Q(t1))
         except (ValueError, TypeError, OverflowError) as exc:
             raise GeometryError('source boundary parameters must be finite') from exc
         if not (0 <= a <= 1 and 0 <= b <= 1 and a != b) or Q(float(a)) != a or Q(float(b)) != b:
             raise GeometryError('source boundary stations require distinct exactly stored double parameters in [0,1]')
         from .arrangement_geometry import LinePath
+        from .curves import LineRange
         from .nurbs import NurbsCurve
         if handle.id not in frozen_curves:
             frozen_curves[handle.id] = _freeze_world_edge(model, handle.id)
         curve = frozen_curves[handle.id]
-        if not isinstance(curve, (CurveOnSurface, PlaneNurbsCurve, NurbsCurve, LinePath,NurbsSurfaceIntersectionCurve)):
+        if not isinstance(curve, (CurveOnSurface, PlaneNurbsCurve, NurbsCurve, LinePath, LineRange,
+                                  NurbsSurfaceIntersectionCurve)):
             raise GeometryError('curvilinear boundary edge family is not yet qualified')
         edge = model.edges[handle.id]
         if local_approximation is not None:
@@ -1297,7 +1301,7 @@ def _sampling_work_context():
     from .section_audit import Work
     from types import FunctionType
     rows=[]
-    for cls,names in ((Work,('__init__','take')),(_SamplingWork,('__init__','guard','take'))):
+    for cls,names in ((Work,('__init__','take')),(_SamplingWork,('__init__','guard','take','attempt_scope','_charge'))):
         if type(cls) is not type:
             raise GeometryError('boundary sampling work class changed')
         namespace=type.__getattribute__(cls,'__dict__')
@@ -1531,7 +1535,7 @@ def _sampling_arithmetic_producer(builder, *, chart_boxes=False, anchor_choice=F
                 if type(face_id) is not int or type(edge_id) is not int or type(parameter) not in (int,float,Q):
                     raise GeometryError('boundary sampling chart operands are unsupported')
                 try:
-                    t=Q(parameter)
+                    t=own_integers(Q(parameter))
                     if not 0<=t<=1 or Q(float(t))!=t:raise ValueError
                 except (ValueError,OverflowError):
                     raise GeometryError('boundary sampling chart station is not canonical') from None
@@ -1831,6 +1835,68 @@ class _SamplingWork:
         self.guard()  # a later callback cannot undo this parent charge
         return local and parent
 
+    def attempt_scope(self, action, charged):
+        """``branch_predicates._attempt`` under this account and all the accounts it charges.
+
+        The attempt runs on a plain ``Work`` with the least that any of them has left. Success is charged to all of
+        them; the work of failed attempts to none, but each allows only one more budget of it (``extra_boxes``).
+        An attempt that is itself inside a plain attempt gets nothing: its owner could not be made to pay."""
+        from .plane_nurbs import CURRENT_WORK, PlaneNurbsNotCertified
+        from .section_audit import Work
+        self.guard()
+        accounts, account = [], self
+        while type(account) is _SamplingWork:
+            accounts.append(account.local)
+            account = account.parent
+        if account is not None:
+            if type(account) is not Work or getattr(account, 'is_attempt', False):
+                return None, False
+            accounts.append(account)
+        spare = min(min(a.max_boxes-a.boxes, a.max_boxes-getattr(a, 'extra_boxes', 0)) for a in accounts)
+        if spare <= 0:
+            return None, False
+        own = Work(spare, self.max_depth)
+        own.max_newton_iterations, own.is_attempt, own.counts_errors = self.max_newton_iterations, True, True
+        token = CURRENT_WORK.set(own)
+        free = True
+        try:
+            try:
+                result = action() or None
+                free = result is None or own.denied > 0 or not charged(result)          # the question is part of the attempt
+            except PlaneNurbsNotCertified:
+                result = None
+            finally:
+                CURRENT_WORK.reset(token)
+            self.guard()
+        except BaseException:                   # another refusal goes on to the caller, and is a failed attempt too
+            for account in accounts:
+                account.extra_boxes = getattr(account, 'extra_boxes', 0)+spare-own.max_boxes+min(own.boxes, own.max_boxes)
+            raise
+        failed = result is None or own.denied > 0
+        free = free or failed
+        # an attempt pays for the failed ones inside it: they have lowered its own limit
+        extra = spare-own.max_boxes+(min(own.boxes, own.max_boxes) if free else 0)
+        for account in accounts:
+            account.extra_boxes = getattr(account, 'extra_boxes', 0)+extra
+        if failed:
+            return None, False
+        if not free:
+            self._charge(own.boxes, own.subdivisions)
+        return result, not free
+
+    def _charge(self, boxes, subdivisions):
+        """Work already done, charged as that many ``take`` calls and splits."""
+        self.guard()
+        self.local.boxes += boxes
+        self.local.subdivisions += subdivisions
+        self._counts = (self.local.boxes, self.local.subdivisions)
+        if type(self.parent) is _SamplingWork:
+            self.parent._charge(boxes, subdivisions)
+        elif self.parent is not None:
+            self.parent.boxes += boxes
+            self.parent.subdivisions += subdivisions
+        self.guard()
+
 
 def _sampling_worker(policy):
     from .section_audit import Work
@@ -1859,6 +1925,7 @@ def prepared_material_boundary_sampling_operation(*, qualification=None):
     No receipt or proof authority survives this context.
     """
     from .plane_nurbs import CURRENT_WORK
+    from .plate_joint_memory import proving_joints_once
     work = _sampling_worker(_sampling_policy(qualification))
     guard = _sampling_guarded_work(work)
     pin = _chord_function_pin
@@ -1875,7 +1942,8 @@ def prepared_material_boundary_sampling_operation(*, qualification=None):
     token = CURRENT_WORK.set(work)
     failure = None
     try:
-        yield work.max_depth
+        with proving_joints_once(operation=True):
+            yield work.max_depth
         if CURRENT_WORK.get() is not work:
             raise GeometryError('boundary sampling operation work context changed')
         if runtime() != context:
@@ -1933,8 +2001,10 @@ def query_prepared_material_boundary_sampling(model, regions, edge_parameters, *
     work = _sampling_worker(policy)
     token = CURRENT_WORK.set(work)
     try:
-        return _query_boundary_sampling(model, regions, edge_parameters, chord_error, expected_revision,
-            cancellation_check, settings, work, limits['max_trace_segments'],local_approximation, error_measure, proposal_fraction)
+        from .plate_joint_memory import proving_joints_once
+        with proving_joints_once():
+            return _query_boundary_sampling(model, regions, edge_parameters, chord_error, expected_revision,
+                cancellation_check, settings, work, limits['max_trace_segments'],local_approximation, error_measure, proposal_fraction)
     except BaseException:
         # Preserve a caller's original failure while retaining known consumed
         # parent work even if that caller reset counters before raising.
@@ -1953,7 +2023,7 @@ def _query_boundary_sampling(model, regions, edge_parameters, chord_error, expec
     from .plane_nurbs import charge_split
     error = _positive_error(chord_error, 'chord_error')
     try:
-        inputs = tuple((handle, tuple(Q(t) for t in parameters)) for handle, parameters in edge_parameters)
+        inputs = tuple((handle, tuple(own_integers(Q(t)) for t in parameters)) for handle, parameters in edge_parameters)
     except (TypeError, ValueError, OverflowError) as cause:
         raise GeometryError('boundary sampling requires finite source parameter sequences') from cause
     if not inputs:
@@ -2184,9 +2254,11 @@ def validate_prepared_material_curvilinear_cells(model, regions, chords, cells, 
         allocation_records = {}
         station_records = {}
         callback_failures = []
+        from ._canonical_plate_joint import joints_for_cells
         def proof_check():
             try:
-                _check(cancellation_check, 'curvilinear source-cell qualification')
+                with joints_for_cells():
+                    _check(cancellation_check, 'curvilinear source-cell qualification')
             except BaseException as failure:
                 callback_failures.append(failure)
                 raise

@@ -1046,52 +1046,69 @@ def attempt(action, charged=lambda result: True):
     It runs on a Work of its own, with what is left of the budget. Success adds its work to the caller's; after a
     failure the caller's Work (counters and value caches) is as if there had been no attempt. The work not charged to
     the caller, of failed attempts and of results that ``charged`` excepts, is bounded by one more budget
-    (``extra_boxes``). Any other work context gets no attempts and answers as
+    (``extra_boxes``). A nested account (``attempt_scope``: the mesher's station query) does the same, and every
+    account it charges has room for the attempt; an attempt inside its attempt is counted there also when it ends in
+    another error (``counts_errors``). Any other work context gets no attempts and answers as
     without them. ``action`` keeps what it learns to itself: only its result may reach the caller."""
+    from .plate_joint_memory import kept_if_charged
+    return kept_if_charged(lambda: _attempt(action, charged))
+
+
+def _attempt(action, charged):
+    """The result of ``attempt``, and whether its work was charged."""
     from collections import ChainMap
     from copy import copy
     from .section_audit import Work
     work = CURRENT_WORK.get()
     if work is None:
         try:
-            return action() or None
+            return action() or None, True                       # there is no account
         except PlaneNurbsNotCertified:
-            return None
+            return None, False
     if type(work) is not Work:
-        return None
+        scope = getattr(type(work), "attempt_scope", None)
+        return (None, False) if scope is None else scope(work, action, charged)
     limit = work.max_boxes
     inner = getattr(work, "is_attempt", False)                  # an attempt pays for the failed ones inside it
     spare = limit - work.boxes if inner else min(limit - work.boxes, limit - getattr(work, "extra_boxes", 0))
     if spare <= 0:
-        return None
+        return None, False
     own = copy(work)
     own.max_boxes, own.is_attempt = spare, True
     own.boxes = own.subdivisions = own.denied = 0
     caches = "tight_x_cache", "chart_point_cache"
     for name in caches:
         setattr(own, name, ChainMap({}, getattr(work, name)))
+    counted, free = getattr(work, "counts_errors", False), True
     token = CURRENT_WORK.set(own)
     try:
-        result = action() or None
-    except PlaneNurbsNotCertified:
-        result = None
-    finally:
-        CURRENT_WORK.reset(token)
-    failed = result is None or own.denied > 0
-    free = failed or not charged(result)
+        try:
+            result = action() or None
+            if counted:                                         # the question is part of the attempt
+                free = result is None or own.denied > 0 or not charged(result)
+        except PlaneNurbsNotCertified:
+            result = None
+        finally:
+            CURRENT_WORK.reset(token)
+        failed = result is None or own.denied > 0
+        free = failed or (free if counted else not charged(result))
+    except BaseException:
+        if counted:
+            work.max_boxes -= spare - own.max_boxes + min(own.boxes, own.max_boxes)
+        raise
     extra = spare - own.max_boxes + (min(own.boxes, own.max_boxes) if free else 0)
     if inner:
         work.max_boxes -= extra
     else:
         work.extra_boxes = getattr(work, "extra_boxes", 0) + extra
     if failed:
-        return None
+        return None, False
     if not free:
         work.boxes += own.boxes
         work.subdivisions += own.subdivisions
     for name in caches:
         getattr(work, name).update(getattr(own, name).maps[0])
-    return result
+    return result, not free
 
 
 def plain_bounds(curve, lower, upper):

@@ -23,6 +23,44 @@ All notable user-visible changes to ANYgeometry are documented here.
   face parameters for the place (the stored axes do not reach it, as in a tapered plate from `add_plate` or a SAT plate with unit axes; or a triangle
   drawn from its lines), `apply_intersections` gives member and side their common vertex, which joins them in a mesh, but no attachment and no
   junction with the plate. A member at an angle there is refused, as before, and `apply_imprint` still refuses the triangle.
+- **Added:** `plate_fields` has the shape `curved rectangle`: a field on one cylinder with two straight sides along the axis and two arcs
+  across it, also where an arc is divided in pieces or the field goes over several plates. Such a field has `axial_length`, `arc_width` (radius times
+  angle), `angle` and `axis`. `length` and `width` stay empty on curved fields. **Changed result:** these fields had the shape `curved`. A program
+  that compares with that word must accept both, or ask for `field.curved`. Cones, slanted ends, openings, bands round the axis and fields
+  with a doubt stay `curved`. Flat fields are unchanged.
+- **Fixed (wrong coordinates):** the end of an intersection curve on a cylinder or an extruded wall that lies where the curve turns back
+  (a fold) and on the base curve of the first surface: the circle or profile its lengths are measured from. There the point was calculated as
+  the ratio of two rounding errors and could lie anywhere along the first surface; up to 8 km was measured. Met by `charts_support` with the larger
+  cylinder first, and by a turned elliptic or other extruded pipe crossed by a cylinder centred on its profile plane, about one end in thirty of the
+  random pairs tried. **Changed result:** those ends, and the points within 0.001 rad of them, are now on both surfaces to rounding. All other points
+  keep every bit. The exact proofs that repeat this calculation follow it.
+  **Changed result:** `connect` and `imprint` that were refused only because of these points (`computed points of its intersection curve do not lie
+  on both support surfaces`) are now applied: seen for an elliptic wall and a pipe whose axis lies in the plane of the wall's profile. The refusal
+  itself is unchanged.
+  `bounds()` of a curve whose fold lies on or close to that base curve now holds the points of the curve to about 1e-12 of its size; it
+  could miss the end. The same goes for a `QuadricIntersectionCurve` or `BezierQuadricCurve` that `transformed` has carried back from
+  far away: its box missed points by up to 4e-9 at 16,000 km. Boxes of ordinary curves keep every bit.
+  **Not corrected:** a first surface that is a cone, one whose straight lines are nearly parallel to the second surface,
+  and two surfaces that touch, or almost touch (within about 1e-9 of their size), at that point.
+- **Corrected (was a wrong "clean"):** a plate and a NURBS shell that cuts through itself. The strict audit took the section of
+  the shell to be free of crossings in space, so it missed a shell that comes back through its own joint and more than the
+  allowed 8 tolerances into the plate.
+  Such a pair is no longer clean. Other verdicts are unchanged; the audit examines some more boxes (`boxes_examined`).
+- **Contract stated:** where a section leaves a plate at a corner of about 166 degrees or more (a T-joint, a notch), the strict
+  audit guarantees a distance from the shared vertex, not one separating direction. See `section_audit`. No verdict changes.
+- **Decided now (was "not decided"):** the strict audit of faces trimmed by the common curve of two NURBS surfaces, such as half a bow split by half a deck. The
+  audit could not bound the curve, so such a model never audited clean. It now does when the faces share the whole curve as a declared joint, also after save and
+  reload. The meaning of "clean" is unchanged, and pairs that were clean stay clean with the same work counts. **Still refused:** plates beside such faces; a curve that
+  crosses a crease of a surface, as a curved bulkhead at the knuckle of a bow; curves that are stored without boxes (height fields, some flat pairs, closed curves);
+  surfaces that cross at less than about 7 degrees, or up to about 30 where the curve ends slantwise at the side of a surface; a second crossing beside the
+  trims. **Time:** half a bow and half a deck take about 4.5 s on one processor.
+- **Decided now (was "not decided"):** the strict audit of flat plates cut against one NURBS shell. It had no rule for two pieces of one shell, two pieces of one
+  plate, or an edge and a face on one plane or one NURBS surface, so such a model never audited clean. It now does when every joint is declared, also after save and
+  reload. The meaning of "clean" is unchanged: two faces may come within the tolerance only within 8 tolerances of a vertex or edge they share. Pairs that were clean
+  stay clean, with the same work counts. **Still refused:** edges that meet at less than about 15 degrees, such as a deck running out flatly along the shell (the finding
+  now names the vertex and the angle in its `details`); plates that lie diagonally across the shell and meet it at less than about 30 degrees; an edge that ends in the
+  middle of a straight side of a face in its plane; gaps and pieces only 10 to 100 tolerances wide. **Time:** 6 frames take about 10 s on a small shell, 11 s on
+  a ship's side and 28 s on a bow, on one processor.
 - **Fixed (wrong answer, missed joint):** short joints along an arc. A plate that dips a little past the end of a cylinder or cone wall, or whose
   side pokes a little through it, touches it along a short arc, and a member or a seam can end close to another cut. `apply_intersections` could
   leave wall and plate without a common edge there, or the wall loose from its neighbour on the rim, without a message (seen from 0.1 to 142 mm on
@@ -771,8 +809,9 @@ published; the latest release is 0.4.5. The entries below are on main only.
   `GeometryError` and an unchanged model, a `connect` or `imprint` application whose new
   `QuadricIntersectionCurve` edge computes a point off one of its two supports, or not finite (owner
   decision 220). Next to a fold the evaluator can lose precision: such imprints were applied with
-  edge points up to 134 units away from the pipe. In the sample jobs 8 of 523 applied imprints are
-  now refused. The test is a sample of 16 parameters, clustered at the ends, against
+  edge points up to 134 units away from the pipe. In the sample jobs 8 of 523 applied imprints
+  were refused when this was made (such points at a fold on the base curve of the wall are corrected since, see the "wrong
+  coordinates" entry at the top). The test is a sample of 16 parameters, clustered at the ends, against
   `TolerancePolicy.effective_surface_residual`. Known limits: it does not show that an accepted edge
   is right, since a point displaced along the curve next to a fold can lie on both surfaces; other
   curve classes are not checked; `query_intersection` and `evaluate` are unchanged.
@@ -800,7 +839,7 @@ published; the latest release is 0.4.5. The entries below are on main only.
   0.45 ms per point (median, ordinary joints at 1e-10); pass all parameters of an edge in one
   array call. Details: [Checked evaluation](docs/CHECKED_EVALUATION.md).
 
-- Known limit of `evaluate()` (see the checked evaluation entry above): on some fold charts
+- Known limit of `evaluate()` (see the checked evaluation entry above; corrected since, see the "wrong coordinates" entry at the top): on some fold charts
   of the intersection curves it returns points far off the supports (hundreds of units and more
   in the repository samples). `evaluate_checked` is the opt-in check: it returns only points it
   has shown to be within the given tolerance of both (unbounded) supports, and raises otherwise.
