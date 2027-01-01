@@ -616,3 +616,151 @@ def test_a_cancellation_is_never_swallowed(monkeypatch):
 
         with pytest.raises(R4MemberSupportRefusal, match="caller cancelled"):
             original(curve, domain, tolerance, check)
+
+
+# Review of a414568f: the application of the plan never divides the member's edge between the contact and the end.
+
+def _beside_a_plate(short=None):
+    """The beam is also the side of a plate, and a beam on that plate ends on it ``short`` below its end."""
+    model, member, line, _ = _case(end=1e-5)
+    edge, = (model.member_edge_uses[use].edge_id for use in model.members[member].edge_use_ids)
+    (x, y, low), (_, _, high) = line.start, line.end
+    first, second = model.edges[edge].start, model.edges[edge].end
+    above, below = model.add_point(x, y + 2, high), model.add_point(x, y + 2, low)
+    plate = model.add_face([edge, model.add_line(second, above), model.add_line(above, below), model.add_line(below, first)])
+    if short is None:
+        return model, plate, (member,)
+    other = model.add_member([model.add_line(model.add_point(x, y, high - short), model.add_point(x, y + 1, high - short))])
+    return model, plate, (member, other)
+
+
+@pytest.mark.parametrize("short", [5e-6, 2e-7, 1e-5])
+def test_the_side_of_a_plate_divided_between_contact_and_end_refuses(short):
+    model, plate, members = _beside_a_plate(short)
+    error, found = _plan_and_survey(model, *members, member_connections=False)
+    assert isinstance(error, R4MemberSupportRefusal) and f"face:{plate} meets the member between the two" in str(error)
+    assert str(error) in [item.reason for item in found.refused]
+    assert not any(contact.stands_for_distance for contact in found.contacts)
+
+
+@pytest.mark.parametrize("short, pieces", [(None, 1), (1e-3, 2)])
+def test_a_beam_that_is_the_side_of_a_plate_keeps_its_end(short, pieces):
+    # as the arms of the tripod, which are sides of its webs
+    from anygeometry import apply_intersections
+
+    model, _, members = _beside_a_plate(short)
+    plan, found = _plan_and_survey(model, *members, member_connections=False)
+    assert sum(contact.stands_for_distance > 0 for contact in plan.contacts) == 1
+    assert [contact for contact in found.contacts if contact.stands_for_distance] == [
+        contact for contact in plan.contacts if contact.stands_for_distance]
+    apply_intersections(model, plan, policy=plan.policy)
+    assert len(model.members[members[0]].edge_use_ids) == pieces
+
+
+def _coarse(short):
+    """A long column with a tolerance of 1.06 micrometres, the beam with one of 0.195, and a plate across the beam."""
+    _, _, line, support = _case(end=1e-5)
+    support = _column(support.origin, support.axis, support.radial_direction, height=130.0)
+    model, member = _patched(line, support, above=100.0)
+    model.set_document_settings(tolerance=TolerancePolicy(relative_length=1e-8))
+    if short is not None:
+        _plate_across(model, line.end[2] - short, line.end[0], line.end[1])
+    return model, member
+
+
+@pytest.mark.parametrize("short, refused", [(5e-7, True), (2.5e-7, True), (1e-7, False), (0.0, False), (None, False)])
+def test_a_station_is_the_end_only_within_the_tolerance_of_the_beam(short, refused):
+    from anygeometry import apply_intersections
+
+    model, member = _coarse(short)
+    plan, found = _plan_and_survey(model, member)
+    if refused:
+        assert isinstance(plan, R4MemberSupportRefusal) and "meets the member between the two" in str(plan)
+        assert str(plan) in [item.reason for item in found.refused]
+        return
+    contact, = (item for item in plan.contacts if item.stands_for_distance)
+    axis, = plan.axes
+    assert contact.world_tolerance > 5 * axis.world_tolerance and not found.refused
+    if short:                                                  # the plate has to move to the end: refused with any beam
+        return
+    apply_intersections(model, plan, policy=plan.policy)
+    assert len(model.members[member].edge_use_ids) == 1
+
+
+def test_a_path_of_the_edge_counts_without_a_member_or_a_station_of_the_axis():
+    from anygeometry.material_arrangement import ArrangementPath
+    from anygeometry.member_arrangements import require_clear_ends
+
+    model, member, line, _ = _case(end=1e-5)
+    plan = _plan(model, member)
+    edge = plan.axes[0].edge_id
+    x, y, z = line.end
+    fine = TOLERANCE / 2                                       # a face with a tolerance below that of the axis
+    for short, source, tolerance, refused in (
+            (5e-6, edge, TOLERANCE, True), (5e-6, edge + 1000, TOLERANCE, False), (1e-3, edge, TOLERANCE, False),
+            (0.0, edge, TOLERANCE, False), (0.7e-9, edge, TOLERANCE, False), (0.7e-9, edge, fine, True)):
+        paths = [(7, (ArrangementPath(LinePath(line.start, (x, y, z - short)), source),), tolerance)]
+        if refused:
+            with pytest.raises(R4MemberSupportRefusal, match="meets the member between the two"):
+                require_clear_ends(plan.axes, plan.contacts, paths, fine)
+        else:
+            require_clear_ends(plan.axes, plan.contacts, paths, fine)
+
+
+# The units of the model are those at the start of the request, whatever a callback does to them.
+
+def test_a_shared_step_is_calculated_in_the_units_of_its_key():
+    from anygeometry import share_intersection_steps
+
+    _, _, line, support = _case(6, end=1.5e-4)                 # over 0.1 mm in metres, not in millimetres
+    model, member = _patched(line, support, below=-0.05)
+    operands = [*(model.handle("face", face) for face in model.faces), model.handle("member", member)]
+    store = IntersectionReuse()
+
+    def share(keys):
+        model.set_document_settings(units="mm")
+        return list(keys)
+
+    try:
+        share_intersection_steps(model, operands, policy=IntersectionBatchPolicy(member_face_connections=True), reuse=store,
+                                 stage="crossings", share=share)
+    except GeometryError:
+        pass                                                   # the model changed: also an answer
+    model.set_document_settings(units="m")
+    for options in ({}, {"reuse": store}):
+        with pytest.raises(R4MemberSupportRefusal):
+            _plan(model, member, **options)
+
+
+@pytest.mark.parametrize("stored", [False, True])
+@pytest.mark.parametrize("call", [plan_intersections, survey_intersections])
+def test_units_changed_by_any_poll_give_a_geometry_error(call, stored):
+    def attempt(stop):
+        model, member, _, _ = _arm()
+        polls = [0]
+
+        def poll():
+            polls[0] += 1
+            if polls[0] == stop:
+                model.set_document_settings(units="yard")
+            return False
+
+        operands = [*(model.handle("face", face) for face in model.faces), model.handle("member", member)]
+        policy = IntersectionBatchPolicy(member_face_connections=True, cancellation_check=poll)
+        options = {"reuse": IntersectionReuse()} if stored else {}
+        return polls, model.revision, lambda: call(model, operands, policy=policy, **options)
+
+    polls, _, run = attempt(0)
+    run()
+    total, refused = polls[0], 0
+    assert total > 4
+    stops = sorted({1, 2, 4, 5, total, *range(7, total, max(1, total // 7))})
+    for stop in stops:
+        _, revision, run = attempt(stop)
+        try:
+            result = run()
+        except GeometryError:
+            refused += 1
+        else:                                                  # after the last look at the model: the result is stale
+            assert result.revision == revision
+    assert refused > len(stops) / 2

@@ -184,7 +184,7 @@ def _survey(model, faces, members, policy, seam_policy, session):
         pair_margin, plane_offset, shown_within, sides_offset, stated_elsewhere, trim_rounding, warped_offset,
         warped_plate_lines)
 
-    revision, checksum = model.revision, to_dict(model)["checksum"]["value"]
+    revision, checksum, units = model.revision, to_dict(model)["checksum"]["value"], model.units
     refused, approximate, settings = {}, {}, np.geterr()
 
     def refuse(error, *operands):
@@ -375,12 +375,12 @@ def _survey(model, faces, members, policy, seam_policy, session):
                     refuse(error, ("face", first), ("face", second))
 
     contacts, near_contacts, stations = _member_contacts(model, axes, domains, corners, outlines, boxes, lengths, beside, elsewhere,
-                                                         traces, points, session, listing, check, refuse, approximated)
+                                                         traces, points, session, listing, check, refuse, approximated, units)
     divided = tuple(MemberAxisArrangement(edge, axes[edge][0], axes[edge][1], tuple(sorted({0., 1., *stations[edge]})),
                                           length(float(np.linalg.norm(axes[edge][2][1] - axes[edge][2][0]))))
                     for edge in sorted({contact.edge_ids[0] for contact in contacts if type(contact) is MemberEndContact}))
     contacts, near_contacts, _ = _clear_ends(
-        divided, contacts, near_contacts, traces.items(), points, refuse,
+        divided, contacts, near_contacts, [(face, items, np.inf) for face, items in traces.items()], points, refuse, model.tolerance.length,
         lambda edge: _beam_crossings(axes, edge, length, check) if policy.member_connections else ())
 
     if not listing:
@@ -435,7 +435,7 @@ def _survey(model, faces, members, policy, seam_policy, session):
     if divided:                                  # as in the plan: again with the stations that the arrangements give a beam
         contacts, near_contacts, left = _clear_ends(
             _synchronize_member_events(arrangements, divided, check), contacts, near_contacts,
-            [(item.face_id, item.paths) for item in arrangements], points, refuse)
+            [(item.face_id, item.paths, item.world_tolerance) for item in arrangements], points, refuse, model.tolerance.length)
         for face in [face for face in made if face in left]:
             del made[face]
             arrange(face)
@@ -490,7 +490,7 @@ def _axes(model, members, refuse):
 
 
 def _member_contacts(model, axes, domains, corners, outlines, boxes, lengths, beside, elsewhere, traces, points, session,
-                     listing, check, refuse, approximated):
+                     listing, check, refuse, approximated, units):
     """The contacts of the beams at faces: the loop of ``plan_member_arrangements``, with its refusals taken one axis
     and one face at a time. Then the places of those at warped plates, which are approximate."""
     from .arrangement_geometry import LinePath, point_parameters
@@ -536,14 +536,14 @@ def _member_contacts(model, axes, domains, corners, outlines, boxes, lengths, be
             return
 
         def step():
-            return _axis_face_step(curve, domain, tolerance, check, None, model.units)
-        hits, parts = step() if session is None else session.axis_face(curve, domain, tolerance, check, step, units=model.units)
+            return _axis_face_step(curve, domain, tolerance, check, None, units)
+        hits, parts = step() if session is None else session.axis_face(curve, domain, tolerance, check, step, units=units)
         if hits is None:
             traces[face].extend([ArrangementPath(part, edge, (face,), False, owners) for part in parts])
             stations.setdefault(edge, []).extend(at for part in parts for end in (0., 1.)
                                                  for at in point_parameters(curve, part.evaluate(end), tolerance=tolerance))
             return
-        found = [_member_contact(model, face, edge, hit, _member_parameters(model, edge, hit[0], owners), tolerance)
+        found = [_member_contact(model, face, edge, hit, _member_parameters(model, edge, hit[0], owners), tolerance, units)
                  for hit in hits]
         stations.setdefault(edge, []).extend(hit[0] for hit in hits)
         contacts.extend(found)
@@ -600,7 +600,7 @@ def _beam_crossings(axes, edge, length, check):
     return found
 
 
-def _clear_ends(divided, contacts, near_contacts, paths, points, refuse, crossings=lambda edge: ()):
+def _clear_ends(divided, contacts, near_contacts, paths, points, refuse, length, crossings=lambda edge: ()):
     """``contacts`` without each end that stands for a contact close by where another operand meets the beam between the
     two: refused in the plan, so refused and left out here, also in ``points``. Then the places of ``near_contacts``, and the
     faces that lost one. ``divided`` are the axes with their stations; ``crossings(edge)`` gives more of them."""
@@ -613,7 +613,7 @@ def _clear_ends(divided, contacts, near_contacts, paths, points, refuse, crossin
             try:
                 more = crossings(axis.edge_id)
                 require_clear_end(replace(axis, split_parameters=(*axis.split_parameters, *(at for at, _ in more))), contact,
-                                  (*contacts, *(beam for _, beam in more)), paths)
+                                  (*contacts, *(beam for _, beam in more)), paths, length)
             except _REFUSALS as error:
                 dropped[place] = contact.face_id
                 points[contact.face_id].remove(ArrangementPoint(contact.position, axis.member_ids))

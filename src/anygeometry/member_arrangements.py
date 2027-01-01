@@ -446,15 +446,16 @@ def _crosses_not(chord, edge, cylinder, reach):
     return False
 
 
-def _member_contact(model, face_id, edge_id, hit, parameters, tolerance):
+def _member_contact(model, face_id, edge_id, hit, parameters, tolerance, units):
     """The contact of one hit ``(parameter, position)`` or ``(end, position, distances)`` of a member at a face.
 
-    An end stands for a contact only at the member's own end, not at a node between two of its edges."""
+    An end stands for a contact only at the member's own end, not at a node between two of its edges. ``units`` are those
+    of the model when the request began, as for the hit."""
     if len(hit) == 2:
         return MemberPointContact(face_id, hit[1], parameters, (edge_id,), tolerance)
     from .r4_legacy_member_support import R4MemberSupportRefusal, distance_in_metres
     end, position, distances = hit
-    distance = distance_in_metres(distances[0], model.units)
+    distance = distance_in_metres(distances[0], units)
     edge = model.edges[edge_id]
     for use_id in model._edge_member_uses.get(edge_id, ()):
         member_id = model.member_edge_uses[use_id].member_id
@@ -467,33 +468,45 @@ def _member_contact(model, face_id, edge_id, hit, parameters, tolerance):
                             contact_distances=distances)
 
 
-def require_clear_ends(axes, contacts, paths):
+def require_clear_ends(axes, contacts, paths, length):
     """Refuse where another operand meets a member between an end that stands for a contact close by and that contact.
 
-    ``paths`` holds pairs ``(face, paths)``, for the message."""
+    ``paths`` holds ``(face, paths, tolerance of the face)`` and ``length`` is the length tolerance of the model."""
     for contact in contacts:
         if type(contact) is MemberEndContact:
             axis, = (axis for axis in axes if axis.edge_id == contact.edge_ids[0])
-            require_clear_end(axis, contact, contacts, paths)
+            require_clear_end(axis, contact, contacts, paths, length)
 
 
-def require_clear_end(axis, contact, contacts, paths):
+def require_clear_end(axis, contact, contacts, paths, length):
     """As :func:`require_clear_ends`, for the one ``contact`` of ``axis``.
 
-    Two kinds of stations count: those of the axis, and the exact stations of the other contacts that an end stands for,
-    which the axis does not have. All is exact, up to the tolerance of the contact, within which two stations are one:
-    a station that close to the end is the end; one of the axis that close to the exact contact, on either side of it,
-    is at that contact, so the end is not where the two meet and it is refused; and other exact contacts that close to
-    this one are the same contact, as of two patches of one column, and go to the end together."""
+    Two kinds of stations count. The first are those where the application of the plan divides the edge: of the axis, and
+    the ends of the paths that came from the edge, also as the boundary of a face, where no member is named. One of them
+    is the end only where the application takes it for the end: within the least tolerance of the axis and of these
+    faces, which can be less than that of the contact. One within the tolerance of the exact contact, on either side of
+    it, is at that contact, so the end is not where the two meet and it is refused.
+    The others are the exact stations of the other contacts that an end stands for, which the axis does not have. Those
+    within the tolerance of this one are the same contact, as of two patches of one column, and go to the end together."""
     edge_id = axis.edge_id
     end = 1. if contact.position == tuple(axis.curve.evaluate(1.)) else 0.
-    length = sum((b-a)**2 for a, b in zip(exact_vector(axis.curve.start), exact_vector(axis.curve.end), strict=True))
+    square = sum((b-a)**2 for a, b in zip(exact_vector(axis.curve.start), exact_vector(axis.curve.end), strict=True))
     near = Fraction(contact.world_tolerance)
     own = [Fraction(distance) for distance in contact.contact_distances]
     far = max(own) + near
     crowded, names = False, set()
-    for station in axis.split_parameters:
-        if not near**2 < (Fraction(float(station))-Fraction(end))**2*length <= far**2:
+    stations, least = set(axis.split_parameters), axis.world_tolerance
+    for _, items, tolerance in paths:
+        for path in items:
+            if path.source_edge == edge_id:
+                least = min(least, tolerance)
+                for t in (0., 1.):
+                    stations.update(point_parameters(axis.curve, path.curve.evaluate(t), tolerance=length))
+    for station in sorted(stations):
+        away = (Fraction(float(station))-Fraction(end))**2*square
+        # the application's own test for a station that is the end
+        joined = np.linalg.norm(axis.curve.evaluate(station)-axis.curve.evaluate(end)) <= least
+        if away > far**2 or joined and away <= near**2:
             continue
         crowded = True
 
@@ -502,15 +515,15 @@ def require_clear_end(axis, contact, contacts, paths):
         names.update(name for other in contacts if edge_id in other.edge_ids and there(other.position)
                      for name in ((f"face:{other.face_id}",) if other.face_id is not None else
                                   (f"edge:{item}" for item in other.edge_ids if item != edge_id)))
-        names.update(f"face:{face}" for face, items in paths for path in items
-                     if set(path.member_ids) & set(axis.member_ids)
+        names.update(f"face:{face}" for face, items, _ in paths for path in items
+                     if (path.source_edge == edge_id or set(path.member_ids) & set(axis.member_ids))
                      and any(there(path.curve.evaluate(t)) for t in (0., 1.)))
     for other in contacts:
         if other is contact or type(other) is not MemberEndContact or edge_id not in other.edge_ids:
             continue
         for distance in map(Fraction, other.contact_distances):
             if (near < distance <= far and all(abs(distance-item) > near for item in own)
-                    if other.position == contact.position else length <= (far+distance)**2):     # at the other end
+                    if other.position == contact.position else square <= (far+distance)**2):     # at the other end
                 crowded = True
                 names.add(f"face:{other.face_id}")
     if crowded:
@@ -852,8 +865,10 @@ def _selected(rows, keep, start, skipped):
 
 def plan_member_arrangements(model, selected, domains, traces, points, check, *,
                              include_axis_axis=True, include_axis_face=True, check_pair=None,
-                             domain_bounds=None, paired_endpoint_roots=None, skipped=None, reuse=None):
+                             domain_bounds=None, paired_endpoint_roots=None, skipped=None, reuse=None, units=None):
     """Collect all original axis/axis and axis/material events before editing.
+
+    ``units`` are those of the model when the request began: a poll of the cancellation may change them.
 
     ``skipped(count)`` charges ``count`` box tests at once (``account_skipped`` of the planner, which polls the
     cancellation in bounded chunks). With it the box tests are pre-selected by arrays (:class:`_BoxTable`): the
@@ -865,6 +880,7 @@ def plan_member_arrangements(model, selected, domains, traces, points, check, *,
     from .r4_angular_patch import angular_patch_enabled
     from .tolerance import TolerancePolicy
 
+    units = model.units if units is None else units
     if type(model.tolerance) is not TolerancePolicy:
         skipped = None                    # the pre-selection needs a tolerance that does not decrease with the extent
     bind_arcs = include_axis_face and angular_patch_enabled() and trim_membership_enabled()
@@ -913,10 +929,10 @@ def plan_member_arrangements(model, selected, domains, traces, points, check, *,
             if any(path.source_edge == edge_id for loop in domain.boundaries for path in loop):
                 continue
             if reuse is None:
-                hits, parts = _face_hits(curve, domain, tolerance, check, arc_vertices=arc_vertices, units=model.units), None
+                hits, parts = _face_hits(curve, domain, tolerance, check, arc_vertices=arc_vertices, units=units), None
             else:
                 hits, parts = reuse.axis_face(curve, domain, tolerance, check, lambda: _axis_face_step(
-                    curve, domain, tolerance, check, arc_vertices, model.units), units=model.units)
+                    curve, domain, tolerance, check, arc_vertices, units), units=units)
             if hits is None:
                 for part in _clip(domain, curve, tolerance, check) if parts is None else parts:
                     traces[face_id].append(ArrangementPath(part, edge_id, (face_id,), False, members))
@@ -928,7 +944,7 @@ def plan_member_arrangements(model, selected, domains, traces, points, check, *,
                 parameters = _member_parameters(model, edge_id, parameter, selected)
                 split[edge_id].add(parameter)
                 if len(hit) < 4:
-                    contacts.append(_member_contact(model,face_id,edge_id,hit,parameters,tolerance))
+                    contacts.append(_member_contact(model,face_id,edge_id,hit,parameters,tolerance,units))
                     points[face_id].append(ArrangementPoint(position,members))
                 else:
                     root, state = hit[2:]
@@ -1004,7 +1020,7 @@ def plan_member_arrangements(model, selected, domains, traces, points, check, *,
     axes = tuple(MemberAxisArrangement(edge_id,
         tuple(sorted(set(member for member,_value in _member_parameters(model,edge_id,0.,selected)))),
         curves[edge_id],tuple(sorted(split[edge_id])),tolerances[edge_id]) for edge_id in edge_ids)
-    require_clear_ends(axes, contacts, traces.items())
+    require_clear_ends(axes, contacts, [(face, items, math.inf) for face, items in traces.items()], model.tolerance.length)
     if paired_endpoint_index is not None and all(split[edge] == {0.,1.} for edge in edge_ids):
         root = contacts[paired_endpoint_index]
         # The curve-pair pass may also report this exact authored endpoint.

@@ -3963,7 +3963,7 @@ def _prepare_intersections(model, operands, *, policy, route,
         policy = replace(policy, planning_mode=None)
     if policy.intent not in (ConnectionIntent.CONNECT, ConnectionIntent.IMPRINT, ConnectionIntent.REUSE_EXISTING):
         raise GeometryError("intersection preparation requires CONNECT, IMPRINT or REUSE_EXISTING intent")
-    revision, checksum = model.revision, to_dict(model)["checksum"]["value"]
+    revision, checksum, units = model.revision, to_dict(model)["checksum"]["value"], model.units
     handles = tuple(sorted(set(_normalize_operand(model, item) for item in operands)))
     faces, members = set(), set()
     for handle in handles:
@@ -4321,7 +4321,7 @@ def _prepare_intersections(model, operands, *, policy, route,
         check_pair=check_pair, domain_bounds=domain_bounds, paired_endpoint_roots=paired_endpoint_roots,
         # As for the face pairs: explicit ceilings keep the one-by-one traversal and its refusal point.
         skipped=account_skipped if policy.max_predicates is None and policy.max_candidate_pairs is None else None,
-        reuse=_reuse)
+        reuse=_reuse, units=units)
     interior_contacts = cone_interior_contacts = ()
     if cap_events_enabled:
         for face_id in domains:
@@ -4408,7 +4408,7 @@ def _prepare_intersections(model, operands, *, policy, route,
             intact_caps=intact_strip_caps(model,arrangements,check)
         arrangements=_synchronize_boundary_events(arrangements,check,intact_caps)
     axes=_synchronize_member_events(arrangements,axes,check)
-    require_clear_ends(axes,contacts,[(item.face_id,item.paths) for item in arrangements])
+    require_clear_ends(axes,contacts,[(item.face_id,item.paths,item.world_tolerance) for item in arrangements],model.tolerance.length)
     plan_type, options = IntersectionPlan, {}
     if coincident_contacts and any(traces[face] or points[face]
                                    for contact in coincident_contacts for face in contact.face_ids):

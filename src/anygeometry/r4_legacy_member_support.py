@@ -1387,16 +1387,21 @@ def _same_contacts(curve, support, tolerance, published, check):
     return tuple(sorted(stations)), tuple(ends_only)
 
 
-#: The units of the automation protocol, in metres; in a model in any other unit no end stands for a contact.
-METRES = {unit: Fraction(metres) for unit, metres in
-          (("m", "1"), ("mm", "0.001"), ("cm", "0.01"), ("in", "0.0254"), ("ft", "0.3048"))}
-#: The farthest that the end of a member may be from a contact it stands for: 0.1 mm, in the units of the model.
-END_REACH = {unit: Fraction(1, 10**4)/metres for unit, metres in METRES.items()}
+#: The farthest that the end of a member may be from a contact it stands for, in metres: 0.1 mm.
+END_REACH = Fraction(1, 10**4)
+
+
+def metres_per_unit(units):
+    """A unit of the automation protocol in metres, exact; ``None`` for any other, in which no end stands for a contact.
+
+    No table of the module: the planning ledger admits no store there."""
+    return {"m": Fraction(1), "mm": Fraction(1, 1000), "cm": Fraction(1, 100), "in": Fraction(254, 10000),
+            "ft": Fraction(3048, 10000)}.get(units)
 
 
 def distance_in_metres(distance, units):
     """A distance in the units of the model in metres, rounded up."""
-    exact = Fraction(distance)*METRES[units]
+    exact = Fraction(distance)*metres_per_unit(units)
     metres = float(exact)
     return metres if Fraction(metres) >= exact else nextafter(metres, inf)
 
@@ -1424,8 +1429,8 @@ def end_for_contacts(curve, support, tolerance, published, check, *, units="m"):
     """
     from .arrangement_geometry import LinePath
 
-    reach = END_REACH.get(units)
-    if type(curve) is not LinePath or published is None or reach is None or not _r4_contexts_off():
+    metres = metres_per_unit(units)
+    if type(curve) is not LinePath or published is None or metres is None or not _r4_contexts_off():
         return None
     failed = []
 
@@ -1438,7 +1443,7 @@ def end_for_contacts(curve, support, tolerance, published, check, *, units="m"):
 
     try:
         with solve_contexts():
-            return _proved(lambda guarded: _end_for_contacts(curve, support, tolerance, published, reach, guarded),
+            return _proved(lambda guarded: _end_for_contacts(curve, support, tolerance, published, END_REACH/metres, guarded),
                            _contexts_off_check(outside_solve(polled)))
     except R4MemberSupportRefusal:
         if failed:
