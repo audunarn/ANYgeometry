@@ -13,10 +13,12 @@ from .exact_curves import EllipticArc, CylinderIntersectionCurve
 from .branch_curves import BezierQuadricCurve
 from .quadric_curves import QuadricIntersectionCurve
 from .errors import GeometryError
+from .line_ranges import LineRange
 from .exact_predicates import exact_vector
 from .nurbs import NurbsSurface
 from .material_arrangement import (ArrangementPath, ArrangementPoint, _beside, _chord_bound, _clear_of, _clip, _closest,
                                    on_face, segment_on_support)
+from .r3_source_stations import enabled as source_stations_enabled
 from .r4_trim_membership import trim_membership_enabled
 from .structural import Orientation
 from .surfaces import Cone, Cylinder, ExtrudedSurface, Plane
@@ -560,6 +562,162 @@ def _member_parameters(model, edge_id, parameter, selected):
     return tuple(sorted(values))
 
 
+def _straight(curve, tolerance):
+    """Whether an axis is straight, also one that is stored as a spline with its control points on a line."""
+    if type(curve) is BezierPath:
+        start, *others, end = np.asarray(curve.controls, dtype=float)
+        size = np.linalg.norm(end-start)
+        way = (end-start)/size if size else end-start
+        return all(np.linalg.norm(point-start-(point-start) @ way*way) <= tolerance for point in others)
+    return type(curve) is LinePath
+
+
+def touching_ends(curve, domain, parts, tolerance):
+    """The ends (0. or 1.) of a straight axis in the plane of a flat face that lie on its outline, but on none of its
+    ``parts`` on the face: the axis only touches a side or a corner there, and has no crossing and no stretch."""
+    if type(domain.support) is not Plane or not _straight(curve, tolerance):
+        return ()
+    # The few parts first. A parameter past the end of a side counts as its end; the place itself must be so near.
+    return tuple(end for end in (0., 1.)
+                 if not any(point_parameters(part, curve.evaluate(end), tolerance=tolerance) for part in parts)
+                 and any(np.linalg.norm(np.subtract(path.curve.evaluate(value), curve.evaluate(end))) <= tolerance
+                         for loop in domain.boundaries for path in loop
+                         for value in point_parameters(path.curve, curve.evaluate(end), tolerance=tolerance)))
+
+
+def with_an_end_near_a_side(laid):
+    """The pairs ``(edge, curve, face, domain, parts, tolerance)`` of ``laid`` that can have :func:`touching_ends`.
+
+    For most members in the plane of a plate every side is clearly off both ends; one array per face finds that at once."""
+    kept, faces = [], {}
+    for number, item in enumerate(laid):
+        faces.setdefault(item[2], []).append(number)
+    for numbers in faces.values():
+        sides = [path.curve for loop in laid[numbers[0]][3].boundaries for path in loop]
+        # A side that is no line is clear of what is off its box, or off its chords by more than it can be itself. Not a number for a
+        # line without length: that one counts as near.
+        curved = [number for number, side in enumerate(sides) if type(side) is not LinePath]
+        boxes = np.array([sides[number].bounds() for number in curved], dtype=float).reshape(-1, 2, 3)
+        lines = np.array([(*side.start, *side.end) if type(side) is LinePath else (np.nan,)*6 for side in sides], dtype=float).reshape(-1, 2, 3)
+        ways, room = lines[:, 1]-lines[:, 0], max(1, 100_000//max(1, len(sides)))
+        sizes, scales = (ways**2).sum(axis=1), np.abs(lines).sum(axis=(1, 2))
+        for low in range(0, len(numbers), room):
+            some = [number for number in numbers[low:low+room] if type(laid[number][1]) in (LinePath, BezierPath)]
+            if not some:
+                continue
+            curves = [laid[number][1] for number in some]
+            ends = np.array([(curve.start, curve.end) if type(curve) is LinePath else (curve.controls[0], curve.controls[-1])
+                             for curve in curves], dtype=float)[:, :, None]
+            wide = 4.*np.array([laid[number][5] for number in some])[:, None, None]+1e-12*np.abs(ends).sum(axis=3)
+            with np.errstate(all="ignore"):
+                off = ends-lines[:, 0]
+                off -= np.clip((off*ways).sum(axis=3)/sizes, 0., 1.)[..., None]*ways
+                clear = (off**2).sum(axis=3) > (wide+1e-12*scales)**2
+            wide = wide+1e-12*np.abs(boxes).sum(axis=(1, 2))
+            clear[:, :, curved] = ((ends < boxes[:, 0]-wide[..., None]) | (ends > boxes[:, 1]+wide[..., None])).any(axis=3)
+            for place, number in enumerate(curved):
+                near = np.nonzero(~clear[:, :, number])
+                if len(near[0]) and type(sides[number]) in (BezierPath, EllipticArc, LineRange):
+                    clear[(*near, number)] = _off_chords(ends[:, :, 0][near], sides[number]) > wide[(*near, place)]
+            kept += [number for number, all_clear in zip(some, clear.all(axis=(1, 2))) if not all_clear]
+    return [laid[number] for number in sorted(kept)]
+
+
+def _off_chords(places, curve):
+    """How far places are at least from a spline, an elliptic arc or a line range: from its chords, less what it can be off them."""
+    if type(curve) is BezierPath:
+        # A piece of a Bezier curve is in the hull of its controls.
+        pieces = [curve]
+        for _ in range(5):
+            pieces = [half for piece in pieces for half in piece._split(.5)]
+        controls = np.array([piece.controls for piece in pieces], dtype=float)
+        starts, stops = controls[:, 0], controls[:, -1]
+        away = _off_segments(controls, starts[:, None], stops[:, None]).max()
+    else:
+        count = 64 if type(curve) is EllipticArc else 1
+        points = np.asarray(curve.evaluate(np.linspace(0., 1., count+1)), dtype=float)
+        starts, stops = points[:-1], points[1:]
+        away = 0. if count == 1 else (curve.sweep_angle/count)**2/8.*(np.linalg.norm(curve.u_vector)+np.linalg.norm(curve.v_vector))
+    return np.concatenate([_off_segments(places[low:low+1000, None], starts, stops).min(axis=1) for low in range(0, len(places), 1000)])-away
+
+
+def _off_segments(places, starts, stops):
+    ways, off = stops-starts, places-starts
+    sizes = (ways**2).sum(axis=-1)
+    return np.linalg.norm(off-np.clip((off*ways).sum(axis=-1)/np.where(sizes > 0., sizes, 1.), 0., 1.)[..., None]*ways, axis=-1)
+
+
+def member_runs(on_outline, traces):
+    """The (face, curve, its box) of each member's stretches on faces: ``on_outline`` are the (face, curve, member ids) of
+    axes that are an edge of a face; the others are in ``traces``. No box for a curve that is not straight."""
+    runs = {}
+    for face_id, curve, members in (*on_outline, *((face_id, path.curve, path.member_ids)
+                                                   for face_id, paths in traces.items() for path in paths)):
+        box = tuple(zip(*map(sorted, zip(curve.start, curve.end)))) if type(curve) is LinePath else None
+        for member in members:
+            runs.setdefault(member, []).append((face_id, curve, box))
+    return runs
+
+
+def contact_parameters(contacts, done):
+    """Adds the member parameters of contacts to ``done``, by face and member."""
+    for contact in contacts:
+        for member, value in contact.member_parameters:
+            done.setdefault((contact.face_id, member), []).append(value)
+    return done
+
+
+def touching_contacts(model, touching, runs, domains, traces, points, selected, check, done):
+    """A contact for each of ``touching``, the (edge, curve, face, end, tolerance) of :func:`touching_ends`; none for a
+    second edge of a member that meets the first there.
+
+    None for a member that runs up to that place on this face, or on one that is joined to it there: that run connects
+    it. ``runs`` are the :func:`member_runs`, ``done`` the (face, member) and parameters that have their contact. The tolerance is not more than the model's own length: a member end is not moved farther than that.
+    The opt-in source stations have no rule for such a place: none there."""
+    if source_stations_enabled():
+        return
+
+    def outline(face_id, place, tolerance):
+        """The edges of a face at a place, and their vertices there."""
+        edges = {path.source_edge for loop in domains[face_id].boundaries for path in loop
+                 if path.source_edge is not None and point_parameters(path.curve, place, tolerance=tolerance)}
+        return edges, {vertex for edge in edges for vertex in (model.edges[edge].start, model.edges[edge].end)
+                       if np.linalg.norm(model.vertex_position(vertex)-place) <= tolerance}
+
+    def joined(first, second, place, tolerance):
+        return (first == second
+                or any(first in path.owners and point_parameters(path.curve, place, tolerance=tolerance)
+                       for path in traces[second] if not path.member_ids)
+                or all(any(not point.member_ids and np.linalg.norm(np.subtract(point.position, place)) <= tolerance
+                           for point in points[face]) for face in (first, second))
+                or any(not a.isdisjoint(b) for a, b in zip(*(outline(face, place, tolerance) for face in (first, second)))))
+
+    for edge_id, curve, face_id, end, tolerance in touching:
+        check()
+        tolerance, place = min(tolerance, model.tolerance.length), curve.evaluate(end)
+        if not touching_ends(curve, domains[face_id], (), tolerance).count(end):
+            continue
+        parameters = tuple((member, value) for member, value in _member_parameters(model, edge_id, end, selected)
+                           if not any(abs(value-other) <= model.tolerance.parameter for other in done.get((face_id, member), ()))
+                           and not any((box is None or all(lo-tolerance <= x <= hi+tolerance for lo, x, hi in zip(box[0], place, box[1])))
+                                       and point_parameters(run, place, tolerance=tolerance)
+                                       and joined(owner, face_id, place, tolerance)
+                                       for owner, run, box in runs.get(member, ())))
+        if parameters:
+            contact = MemberPointContact(face_id, tuple(place), parameters, (edge_id,), tolerance)
+            contact_parameters((contact,), done)
+            yield contact
+
+
+def only_touches(contact, curves, supports, check):
+    """Whether a planned contact is one of :func:`touching_contacts`: its axis lies in the plane of the flat face."""
+    if contact.face_id is None or len(contact.edge_ids) != 1:
+        return False
+    curve, support = curves[contact.edge_ids[0]], supports[contact.face_id]
+    return (type(support) is Plane and _straight(curve, contact.world_tolerance)
+            and _support_roots(curve, support, contact.world_tolerance, check) is None)
+
+
 #: Rows per array box test of :class:`_BoxTable` (bounds its temporary arrays).
 _BOX_CHUNK = 4096
 
@@ -663,6 +821,7 @@ def plan_member_arrangements(model, selected, domains, traces, points, check, *,
     from .curved_intersections import edge_clear_of_face
 
     contacts = []
+    laid, on_outline = [], []         # see touching_contacts
     shared_endpoint_contacts = {}
     paired_endpoint_index = None
     visit_orders = {}
@@ -697,6 +856,7 @@ def plan_member_arrangements(model, selected, domains, traces, points, check, *,
                 check_pair()
             # Exact shared axis topology is already an explicit connection.
             if any(path.source_edge == edge_id for loop in domain.boundaries for path in loop):
+                on_outline.append((face_id, curve, members))
                 continue
             if reuse is None:
                 hits, parts = _face_hits(curve, domain, tolerance, check, arc_vertices=arc_vertices), None
@@ -704,7 +864,9 @@ def plan_member_arrangements(model, selected, domains, traces, points, check, *,
                 hits, parts = reuse.axis_face(curve, domain, tolerance, check, lambda: _axis_face_step(
                     curve, domain, tolerance, check, arc_vertices))
             if hits is None:
-                for part in _clip(domain, curve, tolerance, check) if parts is None else parts:
+                parts = _clip(domain, curve, tolerance, check) if parts is None else parts
+                laid.append((edge_id, curve, face_id, domain, parts, tolerance))
+                for part in parts:
                     traces[face_id].append(ArrangementPath(part, edge_id, (face_id,), False, members))
                     for t in (0.,1.):
                         split[edge_id].update(point_parameters(curve,part.evaluate(t),tolerance=tolerance))
@@ -750,6 +912,15 @@ def plan_member_arrangements(model, selected, domains, traces, points, check, *,
                         shared_endpoint_contacts[key] = len(contacts),len(points[face_id])
                     contacts.append(contact)
                     points[face_id].append(point)
+    touching = [(edge_id, curve, face_id, end, tolerance) for edge_id, curve, face_id, domain, parts, tolerance in with_an_end_near_a_side(laid)
+                for end in touching_ends(curve, domain, parts, tolerance)]
+    if touching:
+        done = contact_parameters(contacts, {})
+        for contact in touching_contacts(model, touching, member_runs(on_outline, traces), domains, traces, points,
+                                         selected, check, done):
+            contacts.append(contact)
+            points[contact.face_id].append(ArrangementPoint(
+                contact.position, tuple(sorted({member for member, _value in contact.member_parameters}))))
     axis_table = (_BoxTable.of(bounds[edge_id] for edge_id in edge_ids)
                   if skipped is not None and include_axis_axis else None)
     if axis_table is not None:
