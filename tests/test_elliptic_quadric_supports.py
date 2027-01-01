@@ -18,6 +18,7 @@ import pytest
 
 from anygeometry import (ConnectionIntent, GeometryError, GeometryModel, apply_intersections, from_dict,
                          plan_intersections, query_intersection, query_trimmed_surface_charts, to_dict)
+from anygeometry.branch_supports import bezier_quadric_support
 from anygeometry.entities import OrientedEdge
 from anygeometry.exact_curves import EllipticArc
 from anygeometry.extruded_pair_supports import extruded_pair_support
@@ -387,3 +388,375 @@ def test_pipes_in_other_positions_keep_the_topology_valid_and_the_material_conse
     run_plan(model, faces)
     assert model.validate_topology() == () and joint_residual(model) < 1e-12
     assert abs(material_area(model) - before) <= 1e-12 * before
+
+
+# -------------------------------------------------------------------------------- folds on the base curve
+
+
+def _frame(name):
+    if name == "along the axes":
+        return np.eye(3)
+    q, _ = np.linalg.qr(np.random.default_rng(int(name.split()[-1])).normal(size=(3, 3)))
+    return q * np.sign(np.linalg.det(q))
+
+
+def _off(surface, point):
+    """Distance of a point from the pipe (a circular one here), without the engine's own implicit form."""
+    if isinstance(surface, Cylinder):
+        origin, axis, radius = np.asarray(surface.origin), np.asarray(surface.axis), surface.radius
+    else:
+        origin, axis = np.asarray(surface.directrix.center), np.asarray(surface.vector)
+        axis, radius = axis / np.linalg.norm(axis), float(np.linalg.norm(surface.directrix.u_vector))
+    rest = point - origin
+    return abs(float(np.linalg.norm(rest - (rest @ axis) * axis)) - radius)
+
+
+@pytest.mark.parametrize("name", ["along the axes", *(f"turned {seed}" for seed in range(12))])
+@pytest.mark.parametrize("extruded", [False, True])
+def test_a_curve_ends_on_both_pipes_where_its_fold_lies_on_the_base_curve(name, extruded):
+    """A branch pipe centred on the plane the main pipe is drawn in: at the folds B and C of the ruling quadratic both
+    vanish, and the end point was a ratio of two rounding residues, up to 100 m from the pipes."""
+    x, y, z = _frame(name).T
+    start = tuple(math.cos(.3) * x + math.sin(.3) * y)
+    main = (tube((0., 0., 0.), 10., 10., tuple(20. * z), u=x, v=y, v_range=(-1., 1.)) if extruded
+            else Cylinder((0., 0., 0.), tuple(z), start, 10., 20.))
+    branch = Cylinder(tuple(-20. * x), tuple(x), tuple(y), 2.5, 40.)
+    curves = [curve for curve in charts_support(main, branch).curves if curve.parameterization != "linear"]
+    assert curves
+    stations = (0., 1e-17, 1e-12, 1e-9, .5, 1 - 1e-9, 1 - 1e-12, 1 - 2.**-53, 1.)
+    for curve in curves:
+        batch = curve.evaluate(np.asarray(stations))
+        for t, together in zip(stations, batch):
+            for point in (curve.evaluate(t), together):
+                assert max(_off(main, point), _off(branch, point)) < 1e-12
+        lo, hi = curve.bounds()
+        assert np.all(batch >= lo - 1e-9) and np.all(batch <= hi + 1e-9)
+
+
+@pytest.mark.parametrize("height", (.3, 5., 1e-3))
+def test_a_curve_whose_folds_lie_beside_the_base_curve_keeps_its_bits(height, monkeypatch):
+    """The direct form is taken only beside a fold on the base curve; every other curve keeps the quotient."""
+    import anygeometry.quadric_curves as module
+    main, branch = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 10., 20.), Cylinder((-20., 0., height), (1., 0., 0.), (0., 1., 0.), 2.5, 40.)
+    curves, stations = charts_support(main, branch).curves, np.linspace(0., 1., 33)
+    assert any(curve.parameterization != "linear" for curve in curves)
+    points = [(curve.evaluate(stations), [curve.evaluate(float(t)) for t in stations], curve.bounds(0., .25)) for curve in curves]
+    monkeypatch.setattr(module, "base_fold", lambda fs, anchor: False)
+    module._cached_bounds.cache_clear()
+    for curve, (batch, single, box) in zip(curves, points):
+        assert np.array_equal(batch, curve.evaluate(stations)) and np.array_equal(box, curve.bounds(0., .25))
+        assert all(np.array_equal(point, curve.evaluate(float(t))) for point, t in zip(single, stations))
+
+
+@pytest.mark.parametrize("factor", (1e-24, 1e-12, 1., 1e12))
+@pytest.mark.parametrize("large, small", ((10., 2.5), (1000., 300.), (.01, .004)))
+def test_a_fold_on_the_base_curve_does_not_depend_on_the_factor_of_the_equation(large, small, factor):
+    """The second pipe as a general quadric stored times ``factor``: near its folds the curve stays on it."""
+    from anygeometry.quadric_curves import QuadricIntersectionCurve
+    first = Cylinder((0, 0, 0), (0, 0, 1), (math.cos(.3), math.sin(.3), 0.), large, 2*large)
+    second = Cylinder((-2*large, 0, 0), (1., 0, 0), (0, 1, 0), small, 4*large)
+    stored = QuadricSupport("general", matrix=tuple(factor*v for v in (0., 0., 0., 0., 1., 0., 0., 0., 1.)),
+                            linear=(0., 0., 0.), constant=-factor*small*small)
+    curves = [c for c in charts_support(first, second).curves if c.parameterization != "linear"]
+    assert curves
+    near = np.geomspace(1e-10, .3, 40)
+    for c in curves:
+        curve = QuadricIntersectionCurve(first, stored, c.start_angle, c.sweep_angle, c.branch, c.parameterization)
+        for t in (0., *near, *(1-near), 1.):
+            assert abs(math.hypot(*curve.evaluate(float(t))[1:])-small) < 1e-14*large
+
+
+def _general(diagonal, linear, constant):
+    matrix = [0.] * 9
+    matrix[0], matrix[4], matrix[8] = diagonal
+    return QuadricSupport("general", matrix=tuple(matrix), linear=linear, constant=constant)
+
+
+def test_a_small_root_that_is_not_a_residue_keeps_the_quotient():
+    """The rulings are nearly parallel to the second surface (A = 2**-120): the direct form has no digits there."""
+    from anygeometry.quadric_curves import QuadricIntersectionCurve
+    e = 2.**-54
+    curve = QuadricIntersectionCurve(Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 4.),
+                                     _general((e, -e, 2.**-120), (-e/2, -.5, 2.**-60), 1.), 0., math.pi/2, 1, "left_square")
+    assert curve.evaluate(1.)[2] == curve.evaluate(np.array([1.]))[0, 2] == 32.
+    lo, hi = curve.bounds(1-2.**-32, 1.)
+    assert lo[2] <= 32. <= hi[2]
+
+
+@pytest.mark.parametrize("height", (0., 1e-13, -1e-10, 1e-7, 1e-3))
+def test_a_curve_does_not_jump_beside_a_fold_near_the_base_curve(height):
+    """Neighbouring parameters give neighbouring points, one by one and as an array, also where the form changes."""
+    from anygeometry.quadric_curves import QuadricIntersectionCurve
+    curve = QuadricIntersectionCurve(Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 4.),
+                                     Cylinder((-2., 0., height), (1, 0, 0), (0, 1, 0), .6, 4.),
+                                     0., math.asin(.6), 1, "right_square")
+    stations = 1 - np.geomspace(1e-12, .5, 400)
+    beside = np.nextafter(stations, 0.)
+    here, there = (np.array([curve.evaluate(float(t)) for t in tau]) for tau in (stations, beside))
+    assert np.max(np.abs(here - there)) < 2e-12
+    assert np.max(np.abs(here - curve.evaluate(stations))) < 2e-12
+    assert np.max(np.abs(np.hypot(here[:, 1], here[:, 2] - height) - .6)) < 1e-12
+    lo, hi = curve.bounds(.5, 1.)
+    assert np.all(here >= lo) and np.all(here <= hi)
+
+
+def test_bounds_hold_the_points_of_a_fold_beside_the_base_curve():
+    """Q = (z + b)^2 + x with b just below 2**-13, and a small leading coefficient where the quotient has to stay."""
+    from anygeometry.quadric_curves import QuadricIntersectionCurve
+    pipe = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 4.)
+    b = math.nextafter(2.**-13, 0.)
+    curve = QuadricIntersectionCurve(pipe, _general((0., 0., 1.), (.5, 0., b), b*b), math.pi/2 - 2.**-41, .25, 1, "left_square")
+    for t in (2.**-53, 2.**-40, 2.**-20):
+        lo, hi = curve.bounds(0., t)
+        assert np.all(lo <= curve.evaluate(t)) and np.all(curve.evaluate(t) <= hi)
+    a = 2.**-30
+    matrix = (0., 0., 0., 0., 0., -(1 - 2*a)/2, 0., -(1 - 2*a)/2, a)
+    curve = QuadricIntersectionCurve(pipe, QuadricSupport("general", matrix=matrix, linear=(.5, 0., .5), constant=a),
+                                     math.pi/2, .25, 1, "left_square")
+    t = float.fromhex("0x1.0000000000001p-67")
+    assert abs(curve.evaluate(t)[2] - curve.evaluate(math.nextafter(t, 1.))[2]) < 1e-15
+
+
+def test_only_the_points_beside_a_fold_on_the_base_curve_change(monkeypatch):
+    import anygeometry.quadric_curves as module
+    main, branch = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 10., 20.), Cylinder((-20., 0., 0.), (1., 0., 0.), (0., 1., 0.), 2.5, 40.)
+    curves = [curve for curve in charts_support(main, branch).curves if curve.parameterization != "linear"]
+    stations = np.linspace(0., 1., 201)
+    new = [curve.evaluate(stations) for curve in curves]
+    monkeypatch.setattr(module, "base_fold", lambda fs, anchor: False)
+    changed = 0
+    for curve, points in zip(curves, new):
+        same = np.all(points == curve.evaluate(stations), axis=1)
+        far = np.abs(curve._chart(stations)[3]) > module.BASE_SPAN
+        assert np.all(same[far]) and np.any(far)
+        changed += int(np.sum(~same))
+    assert changed
+
+
+def test_the_direct_form_is_not_taken_where_it_is_the_worse_one():
+    """A fold on the base curve, but: overflowing coefficients with a tiny A, a cone, and a curve that ends in c = 0 far
+    from its fold. All three published their exact end point and still do."""
+    from anygeometry.quadric_curves import QuadricIntersectionCurve
+    pipe = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 4.)
+
+    def curve(first, xx, xy, xz, zz, linear, start, sweep):
+        matrix = (xx, xy/2, xz/2, xy/2, 0., 0., xz/2, 0., zz)
+        return QuadricIntersectionCurve(first, QuadricSupport("general", matrix=matrix, linear=linear, constant=0.),
+                                        start, sweep, 1, "left_square")
+    none, start = (0., 0., 0.), -math.pi/2 + 2.**-41
+    assert curve(pipe, 0., 2.**1020, 2.**-10, 2.**-1046, none, start, -start).evaluate(1.)[2] == 0.
+    assert curve(pipe, 0., 1., 2.**-24, 1., none, -math.pi/2, math.pi/2).evaluate(1.)[2] == 0.
+    cone, start = Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 2., 1.), -math.pi - 2.**-42
+    assert np.array_equal(curve(cone, 0., 0., 0., 1., (0., .5, 0.), start, -start).evaluate(1.), (1., 0., 0.))
+
+
+def test_bounds_hold_both_forms_of_a_chart_with_two_different_folds():
+    from anygeometry.quadric_curves import QuadricIntersectionCurve
+    b = 2.**-14
+    support = QuadricSupport("general", matrix=(0., -.5, 0., -.5, b*b/4, b/2, 0., b/2, 1.), linear=(0., 0., 0.), constant=0.)
+    curve = QuadricIntersectionCurve(Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 4.), support, 0., math.pi/2 - 1e-13, 1,
+                                     "both_sine")
+    for low, high in ((math.nextafter(1., 0.), 1.), (0., 1.), (0., 1e-9), (.4, .6)):
+        lo, hi = curve.bounds(low, high)
+        for t in np.linspace(low, high, 50):
+            assert np.all(lo <= curve.evaluate(float(t))) and np.all(curve.evaluate(float(t)) <= hi)
+
+
+def _crossing(centre, start, sweep):
+    """The curves of a unit pipe, ``sweep`` of it from ``start``, with a pipe of radius .6 along x through ``centre``."""
+    first = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 4., start, sweep)
+    second = Cylinder((-2., *centre), (1, 0, 0), (0, 1, 0), .6, 4.)
+    return [curve for curve in charts_support(first, second).curves if curve.parameterization != "linear"]
+
+
+@pytest.mark.parametrize("height", (-2.**-18, -2.**-23, -2.**-25, -2.**-27, -2.**-30))
+def test_a_chart_clipped_just_before_its_fold_ends_at_the_edge_of_the_patch(height):
+    """The patch ends height**2 before the fold, 1.5e-11 rad and less, and its end point is the lower edge, z = 0.
+    From about sqrt(eps) of the size on, the edge and the fold are one point to rounding."""
+    curves = _crossing((0., height), 0., math.asin(math.sqrt(.36 - height**2)))
+    ends = [curve.evaluate(1.)[2] for curve in curves if curve.parameterization == "right_square"]
+    assert ends and min(abs(z) for z in ends) < 2e-8 and min(ends) > -4e-9
+
+
+@pytest.mark.parametrize("height", (-2.**-18, -2.**-29, 0.))
+def test_bounds_hold_the_first_points_past_the_span(height):
+    from anygeometry.quadric_curves import BASE_SPAN, base_fold
+    curves = _crossing((0., height), float.fromhex("0x1.702cb6d2eb6b0p-4"), float.fromhex("0x1.1b7363580c80bp-1"))
+    t = float.fromhex("0x1.ea7f03db22d0ep-1")
+    assert curves
+    for curve in curves:
+        direct = base_fold(curve.plan().floats(), curve.start_angle + curve.sweep_angle)
+        assert direct == (height > -2.**-20)
+        far = [abs(float(curve._chart(np.asarray([t + k * 2.**-53]))[3][0])) > BASE_SPAN for k in (-6, 6)]
+        assert far == [True, False] or not direct
+        for low in (t, *(t + k * 2.**-53 for k in range(-6, 7))):
+            lo, hi = curve.bounds(low, math.nextafter(low, 1.))
+            assert np.all(lo <= curve.evaluate(low)) and np.all(curve.evaluate(low) <= hi)
+
+
+@pytest.mark.parametrize("height", (0., -1e-10))
+def test_nearly_tangent_pipes_and_their_slices_end_at_the_fold(height):
+    """The folds lie 1.4e-4 rad beside the tangent ruling; a slice that keeps the fold keeps its point."""
+    curves = _crossing((.4 - 1e-8, height), -.4, 2.)
+    assert curves
+    for curve in curves:
+        for end in ((1.,) if curve.parameterization == "right_square" else (0., 1.) if curve.parameterization == "both_sine" else (0.,)):
+            point = curve.evaluate(end)
+            assert abs(math.hypot(point[1] - .4 + 1e-8, point[2] - height) - .6) < 1e-14
+            if abs(point[1]) > .5:
+                assert abs(point[2] - height) < 1e-7
+            for cut in (.3, .9, .999):
+                part = curve.subcurve(end, 1 - cut if end == 0. else cut)
+                assert np.max(np.abs(part.evaluate(0.) - point)) < 1e-14
+
+
+@pytest.mark.parametrize("radius,height,tolerance", ((5*2.**-26, -3*2.**-26, 2e-8), (9e-9, -5e-9, 2e-9), (2.**-21, -2.**-27, 1e-9)))
+def test_a_small_pipe_clipped_beside_the_base_curve_ends_on_both_supports(radius, height, tolerance):
+    first = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 4., 0., math.asin(math.sqrt(radius**2 - height**2)))
+    curves = charts_support(first, Cylinder((-2., 0., height), (1, 0, 0), (0, 1, 0), radius, 4.), tolerance=tolerance).curves
+    ends = [curve.evaluate_checked(1., 1e-10) for curve in curves if curve.parameterization == "right_square"]
+    assert ends and all(abs(end[2]) < 1e-15 for end in ends)
+
+
+def test_the_edge_of_a_patch_beside_a_fold_of_a_much_smaller_pipe_ends_on_both_supports():
+    """The edge lies 1.7e-10 rad before the fold; b^2 and 4ac are both rounding there."""
+    first = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 2., math.asin(.75), math.asin(.75 + 1.1e-6 - 1.125e-10) - math.asin(.75))
+    curves = charts_support(first, Cylinder((-1., .75, -5.3e-9), (1, 0, 0), (0, 1, 0), 1.1e-6, 3.), tolerance=2e-9).curves
+    ends = [curve.evaluate_checked(1., 1e-10) for curve in curves if curve.parameterization == "right_square"]
+    assert ends
+
+
+@pytest.mark.parametrize("height", (-2e-8, -1e-7, 1e-7, 1e-6, -2e-6))
+@pytest.mark.parametrize("clipped", (False, True))
+def test_bounds_hold_the_end_of_a_curve_whose_fold_lies_beside_the_base_curve(height, clipped):
+    sweep = math.asin(math.sqrt(.36 - height**2)) if clipped else 1.2
+    curves = _crossing((0., height), -.1, sweep + .1)
+    assert curves
+    for curve in curves:
+        for low, high in ((0., 1.), (0., 2.**-37), (1 - 2.**-37, 1.), (0., 1e-9), (1 - 1e-9, 1.), (0., 1e-3), (.999, 1.)):
+            lo, hi = curve.bounds(low, high)
+            points = curve.evaluate(np.linspace(low, high, 9))
+            assert np.all(lo <= points) and np.all(points <= hi)
+            assert high - low > .5 or np.all(hi - lo < .1)
+
+
+@pytest.mark.parametrize("gap", (1e-15, 1e-13, 1e-12, 1e-11))
+def test_a_patch_that_ends_just_before_a_fold_on_the_base_curve_gives_an_end_on_both_supports(gap):
+    """The builder takes an edge within the tolerance of a fold for the fold; the end is off by no more than that."""
+    curves = _crossing((0., 0.), 0., math.asin(.6) - gap)
+    ends = [curve.evaluate(1.) for curve in curves if curve.parameterization == "right_square"]
+    assert ends and all(abs(math.hypot(end[1], end[2]) - .6) <= gap + 1e-15 for end in ends)
+
+
+def test_bounds_hold_a_coarsely_clipped_curve_and_are_not_needlessly_wide():
+    def curve(radius, height, sweep, **options):
+        first = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 2., 0., sweep)
+        curves = charts_support(first, Cylinder((-1., 0., height), (1, 0, 0), (0, 1, 0), radius, 3.), **options).curves
+        return [curve for curve in curves if curve.parameterization == "right_square"]
+    # (radius, height, sweep, options, span, widest box allowed in z)
+    for radius, height, sweep, options, low, width in (
+            (.6, -.0005, math.asin(math.sqrt(.36 - .0005**2)), dict(tolerance=1e-6), .999, .01),   # tolerance above the gap
+            (.55, -1e-9, 1.4, {}, 0., .8),                                                         # crosses the end of the span
+            (.6, -1e-10, math.asin(.6) - 5e-11, {}, 1 - 2.**-37, 1e-9)):                           # only the direct root
+        curves = curve(radius, height, sweep, **options)
+        assert curves
+        for item in curves:
+            lo, hi = item.bounds(low, 1.)
+            points = item.evaluate(np.linspace(low, 1., 101))
+            assert np.all(lo <= points) and np.all(points <= hi)
+            assert hi[2] - lo[2] < width
+
+
+def test_bounds_hold_the_points_of_an_array_and_of_clipped_patches():
+    def curves(radius, height, start, stop, tolerance):
+        first = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 2., start, stop - start)
+        found = charts_support(first, Cylinder((-1., 0., height), (1, 0, 0), (0, 1, 0), radius, 3.), tolerance=tolerance).curves
+        return [curve for curve in found if curve.parameterization != "linear"]
+    cases = ((curves(.1, -7e-9, 0., math.asin(.1) - 1e-13, 1e-6), 1 - 1e-12),
+             (curves(.6, .00035, math.asin(.6) - .00035**2/2.4, math.asin(.6) - 4e-14, 1e-9), .999999),
+             (curves(.1, -2e-8, 0., math.asin(.1) - 1e-8, 1e-6), 0.))
+    for found, low in cases:
+        assert found
+        for curve in found:
+            lo, hi = curve.bounds(low, 1.)
+            stations = np.linspace(low, 1., 33)
+            for points in (curve.evaluate(stations), np.array([curve.evaluate(float(t)) for t in stations])):
+                assert np.all(lo - 1e-12 <= points) and np.all(points <= hi + 1e-12)
+            assert hi[2] - lo[2] < .15
+
+
+def test_bounds_of_one_point_hold_it_one_by_one_and_as_an_array():
+    first = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 2., 0., math.asin(.1) - 1e-13)
+    curves = charts_support(first, Cylinder((-1., 0., -7e-9), (1, 0, 0), (0, 1, 0), .1, 3.), tolerance=1e-6).curves
+    curves = [curve for curve in curves if curve.parameterization == "right_square"]
+    assert curves
+    for curve in curves:
+        lo, hi = curve.bounds(1., 1.)
+        for point in (curve.evaluate(1.), curve.evaluate(np.array([1.]))[0]):
+            assert np.all(lo <= point) and np.all(point <= hi)
+
+
+def _moved_back(origin, angle=.3):
+    matrix = np.eye(4)
+    matrix[:2, :2] = [[math.cos(angle), -math.sin(angle)], [math.sin(angle), math.cos(angle)]]
+    matrix[:3, 3] = -matrix[:3, :3] @ np.asarray(origin)
+    return matrix
+
+
+def _assert_bounds_hold(curve, parameters, spans):
+    for lower, upper in [(t, t) for t in parameters] + spans:
+        lo, hi = curve.bounds(lower, upper)
+        inside = np.linspace(lower, upper, 9)
+        for points in ([curve.evaluate(float(t)) for t in inside], curve.evaluate(inside),
+                       curve.evaluate(np.concatenate(([0.], inside)))[1:]):
+            assert np.all(lo <= points) and np.all(points <= hi), (lower, upper)
+
+
+def _far_curves(u):
+    second = Cylinder((u - 1, u, u), (1, 0, 0), (0, 1, 0), .6, 3.)
+    wall = ExtrudedSurface(BezierDirectrix(((u + 2, u - 1, u - 1), (u, u, u - 1), (u + 2, u + 1, u - 1))), (0., 0., 4.))
+    return [*charts_support(Cylinder((u, u, u), (0, 0, 1), (1, 0, 0), 1., 2., 0., .7), second, tolerance=1e-6).curves,
+            *bezier_quadric_support(wall, second, tolerance=1e-6).curves]
+
+
+@pytest.mark.parametrize("exponent", (14, 20, 26))
+def test_bounds_of_a_curve_moved_back_from_far_away_hold_its_points(exponent):
+    # The curve keeps its first frame, so the rounding of the large coordinates stays in the small ones.
+    u = 2. ** exponent
+    curves = _far_curves(u)
+    assert {type(curve).__name__ for curve in curves} >= {"QuadricIntersectionCurve", "BezierQuadricCurve"}
+    stations = [0., 1., 1 - 2. ** -16, .37] + [float(t) for t in np.random.default_rng(5).random(60)]
+    for curve in curves:
+        _assert_bounds_hold(curve.transformed(_moved_back((u, u, u))), stations, [(t, min(1., t + 1e-3)) for t in stations[4:]])
+
+
+@pytest.mark.parametrize("scale, shift, shear", ((2. ** 1009, -2. ** 1023, 0.), (1., 1e-300, 0.), (1., 0., 1e-300)))
+def test_the_margin_of_a_carried_curve_neither_overflows_nor_warns(scale, shift, shear):
+    matrix = np.eye(4)
+    matrix[0, 0], matrix[0, 3], matrix[0, 1] = scale, shift, shear
+    for curve in _far_curves(2. ** 14):
+        for span in ((.37, .37), (.37, .371)):
+            with np.errstate(all="raise"):
+                assert np.all(np.isfinite(curve.transformed(matrix).bounds(*span)))
+
+
+def test_the_second_evaluation_of_a_single_point_reports_nothing():
+    matrix = np.eye(4)
+    matrix[1] = 2.9711804337531495e-308, -3.4951697914501357e-308, 0., 1.2874782103050748e-201
+    curve = _far_curves(1.)[0].transformed(matrix)                                   # an array underflows here, the point does not
+    with np.errstate(all="raise"):
+        assert np.all(np.isfinite(curve.bounds(.37, .37)))
+
+
+def test_a_carried_curve_without_a_finite_box_gives_no_further_warning():
+    from anygeometry.quadric_curves import QuadricIntersectionCurve
+    pole = QuadricSupport("general", matrix=(0., 0., .5, 0., 0., 0., .5, 0., 0.), linear=(0., 0., 0.), constant=-1.)    # x z = 1
+    first = ruled_support(Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 1.))
+    curve = QuadricIntersectionCurve(first, pole, 0., math.nextafter(math.pi / 2, 0.))
+    assert np.all(np.isinf(curve.bounds()))
+    matrix = np.eye(4)
+    matrix[2, 3] = 1.
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        curve.transformed(matrix).bounds()
+    assert len(caught) <= 2                                                          # those of carrying the infinite box itself
