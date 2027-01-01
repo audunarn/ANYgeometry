@@ -70,9 +70,19 @@ def _assert_all_accepted(curves, tol=TOL):
 
 # ---------------------------------------------------------------- the 124-off case refuses
 
-def test_point_far_off_the_second_support_is_refused():
+@pytest.fixture
+def ratio_of_residues(monkeypatch):
+    """``evaluate()`` as it was before ``base_fold``: ``c/q`` also where both are only rounding.
+
+    The points it hands out at some folds are far off the second support; the check has to refuse them. The
+    evaluator itself no longer makes such points (``test_the_fold_ends_...`` below), so they are made here.
+    """
+    monkeypatch.setattr('anygeometry.quadric_curves.base_fold', lambda fs, anchor: False)
+
+
+def test_point_far_off_the_second_support_is_refused(ratio_of_residues):
     # two.py of the contract-C probe: rotated reference direction, a pipe through a large pipe.
-    # evaluate() returns fold-end points about 124 units off the second cylinder; they are refused.
+    # evaluate() returned fold-end points about 124 units off the second cylinder; they are refused.
     first = Cylinder((0, 0, 0), (0, 0, 1), (math.cos(.3), math.sin(.3), 0.), 10.0, 20.0)
     second = Cylinder((-20., 0, 0), (1., 0, 0), (0, 1, 0), 2.5, 40.0)
     with warnings.catch_warnings():
@@ -93,11 +103,11 @@ def test_point_far_off_the_second_support_is_refused():
                 refused += 1
             elif far < TOL / 2:
                 assert curve.evaluate_checked(t, TOL).tobytes() == point.tobytes()
-    assert worst > 100           # the fault is present in evaluate() (unchanged)
+    assert worst > 100           # the points of the fault are really off
     assert off == refused and refused >= 2
 
 
-def test_array_call_refuses_when_one_point_is_off():
+def test_array_call_refuses_when_one_point_is_off(ratio_of_residues):
     first = Cylinder((0, 0, 0), (0, 0, 1), (math.cos(.3), math.sin(.3), 0.), 10.0, 20.0)
     second = Cylinder((-20., 0, 0), (1., 0, 0), (0, 1, 0), 2.5, 40.0)
     with warnings.catch_warnings():
@@ -108,6 +118,17 @@ def test_array_call_refuses_when_one_point_is_off():
     for curve in bad:
         with pytest.raises(CheckedEvaluationRefusal):
             curve.evaluate_checked(np.array([.5, 0., 1.]), TOL)
+
+
+def test_the_fold_ends_of_the_same_pair_are_on_both_supports():
+    first = Cylinder((0, 0, 0), (0, 0, 1), (math.cos(.3), math.sin(.3), 0.), 10.0, 20.0)
+    second = Cylinder((-20., 0, 0), (1., 0, 0), (0, 1, 0), 2.5, 40.0)
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        curves = list(charts_support(first, second).curves)
+    _assert_all_accepted(curves)
+    assert max(max(_cylinder_distance(first, p), _cylinder_distance(second, p))
+               for c in curves for p in c.evaluate(np.array(PARAMS))) < 1e-13
 
 
 # ---------------------------------------------------------------- ordinary, placed, wall, cone joints accept
@@ -235,7 +256,7 @@ def test_module_function_matches_the_method():
 
 # ---------------------------------------------------------------- sample sets (contract-c-probe/RESULT.md)
 
-def test_adversarial_sample_counts_match_the_measurement():
+def test_adversarial_sample_counts_match_the_measurement(ratio_of_residues):
     # Refusals as measured (RESULT.md, on ad8583b).  Accepted counts are 768 higher since PR 86 (main
     # b76799c): its certified swapped retry builds 48 cylinder-pair curves (8 joints) that ad8583b refused
     # with NonparallelCylinderCertificateRefusal; all their 768 points are accepted.
@@ -246,9 +267,16 @@ def test_adversarial_sample_counts_match_the_measurement():
     assert not any('DIFFERS' in str(k) for k in counts)
 
 
+def test_every_adversarial_sample_is_accepted():
+    # The 123 points refused above were made by the evaluator; it now makes points on both supports.
+    counts, refused, _times = _samples().run('adversarial')
+    assert counts == {(1e-10, 'accepted'): 1888 + 768, (1e-12, 'accepted'): 1888 + 768}
+    assert refused == {1e-10: 0, 1e-12: 0}
+
+
 # ---------------------------------------------------------------- Codex review round 1 reproducers
 
-def test_tiny_gradient_does_not_fool_the_float_support_filter():
+def test_tiny_gradient_does_not_fool_the_float_support_filter(ratio_of_residues):
     # r1 HIGH 1: |grad Q|^2 is subnormal; the float filter accepted a point proved > tol away.
     from anygeometry.quadric_algebra import QuadricSupport
     from anygeometry.quadric_curves import QuadricIntersectionCurve

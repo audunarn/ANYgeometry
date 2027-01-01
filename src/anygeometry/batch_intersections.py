@@ -3187,6 +3187,122 @@ def _witnessed_pair(first, second, model, tolerance, check, plan, point_contacts
         raise _WitnessRefusal() from error
 
 
+def _is_end_tip(surface):
+    return type(surface) is Cone and surface.radius_end == 0. and surface.radius_start > 0.
+
+
+def _end_tip_section(plane, cone, tolerance):
+    """The :class:`~.quadric_supports.SteepSection` of a plane and a cone stored from its rim to its tip, else None."""
+    if not _is_end_tip(cone):
+        return None
+    from .quadric_supports import steep_section
+    return steep_section(plane, cone, tolerance)
+
+
+def _read_from_tip(plane, cone, tolerance):
+    """A cone stored from its rim to its tip as the same cone from its tip to its rim; any other cone as it is.
+
+    A section close to the tip is lost in the rounding of a radius that is counted down from the rim: 1e-4 m from the tip
+    the two faces no longer share its edges, a few nanometres from it the section ends on no edge. A plane exactly through
+    the tip has its rulings from exact arithmetic on the cone as it is stored (``quadric_supports._plane_through_apex``)."""
+    section = _end_tip_section(plane, cone, tolerance)
+    if section is None or not section.c:
+        return cone
+    full = abs(cone.sweep_angle) == math.tau
+    return Cone(cone.origin + cone.height * cone.axis, -cone.axis, cone.radial_direction, 0., cone.radius_start,
+                cone.height, -cone.start_angle if full else -(cone.start_angle + cone.sweep_angle), cone.sweep_angle)
+
+
+def _beside_end_tip(plane, cone, tolerance):
+    """Whether a plane passes the tip of a cone stored from its rim to its tip within reach, but not exactly through it:
+    None, or whether only :func:`_steep_curves` may answer, which proves its cuts or refuses (decided in exact numbers).
+
+    A steep plane cuts two arms there. The ordinary route can find the tip alone and miss them, or answer with a curve that
+    is off by more than the tolerance. A flatter plane cuts a ring round the tip, which is the business of the ordinary route,
+    unless it lies past the tip or no point of the ring is farther from the tip than the tolerance: then it cuts nothing."""
+    section = _end_tip_section(plane, cone, tolerance)
+    if section is None or not 0 < abs(section.c) <= 4 * tolerance * float(np.linalg.norm(plane.normal)):
+        return None
+    flat = float(section.b0 * section.b0 - section.a2)
+    return flat <= 0 or section.c * section.b0 * cone.height < 0 or bool(
+        section.lean * abs(float(section.c)) * (abs(float(section.b0)) + math.sqrt(float(section.a2))) <= tolerance * flat)
+
+
+def _require_whole_cuts(faces, curves, tolerance):
+    """Refuse a cut of a cone stored from its rim to its tip that is not on both faces from edge to edge.
+
+    A plate parallel to the wall but for its last digits cuts an ellipse without end, which the ordinary route draws up to
+    centimetres off. Such a curve ends on no edge and cuts nothing off: the pieces would stay whole without a message."""
+    from .quadric_supports import NEAR_APEX_REFUSAL
+    edges = [path.curve for face in faces for loop in face.boundaries for path in loop]
+    for index, curve in enumerate(curves):
+        points = [tuple(map(float, curve.evaluate(t / 8))) for t in range(9)]
+        whole = type(curve) is EllipticArc and abs(curve.sweep_angle) >= math.tau
+        others = [*edges, *(other for k, other in enumerate(curves) if k != index)]
+        if not all(on_face(face, point, tolerance) for face in faces for point in points) or not whole and not all(
+                any(point_parameters(other, end, tolerance=tolerance) for other in others) for end in (points[0], points[-1])):
+            raise GeometryError(NEAR_APEX_REFUSAL)
+
+
+def _side_crossings(support, side, tolerance):
+    """Where a straight side passes through a plane, a cylinder or a cone by more than a touch, as points."""
+    from .exact_predicates import exact, exact_dot, exact_vector
+    start, end = (exact_vector(point) for point in (side.start, side.end))
+    along = [b - a for a, b in zip(start, end)]
+    if isinstance(support, Plane):
+        normal = exact_vector(support.normal)
+        first, last = (exact_dot(normal, [x - o for x, o in zip(point, exact_vector(support.origin))]) for point in (start, end))
+        stations = [first / (first - last)] if first * last < 0 else []
+    else:
+        axis, slope = exact_vector(support.axis), 0
+        away, radius = [x - o for x, o in zip(start, exact_vector(support.origin))], exact(
+            support.radius if isinstance(support, Cylinder) else support.radius_start)
+        if isinstance(support, Cone):
+            slope = (exact(support.radius_end) - radius) / exact(support.height)
+        # (length of w)**2 - (w . axis)**2 = (radius + slope * (w . axis))**2 along the side; the axis is one long to a rounding
+        unit = exact_dot(axis, axis)
+        w, d = exact_dot(away, axis), exact_dot(along, axis)
+        square = exact_dot(along, along) - d * d / unit - (slope * d) ** 2
+
+        def section(wide):
+            """linear, rest and root of square*t**2 + 2*linear*t + rest = 0 for the wall that is ``wide`` at the start of the side."""
+            linear = exact_dot(away, along) - w * d / unit - wide * slope * d
+            rest = exact_dot(away, away) - w * w / unit - wide ** 2
+            return linear, rest, linear * linear - square * rest
+
+        wide = radius + slope * w
+        linear, rest, root = section(wide)
+        if root <= 0:
+            return
+        stem = -(float(linear) + math.copysign(math.sqrt(float(root)), float(linear)))
+        stations = [float(rest) / stem if stem else 0., *([stem / float(square)] if square else [])]
+        if square > 0:      # between the crossings the side is behind the wall: a touch unless it also enters the wall moved in by the tolerance
+            turn = 1 if wide - linear / square * slope * d > 0 else -1       # the half of the cone it is in; the radius there is not zero
+            inner = wide - turn * exact(tolerance)
+            linear, _, root = section(inner)
+            if root <= 0 or turn * (inner - linear / square * slope * d) <= 0:
+                return
+    for station in stations:
+        if 0 < station < 1:
+            yield tuple(float(a + exact(station) * d) for a, d in zip(start, along))
+
+
+def _require_cut_at_every_side(other, panel, curves, tolerance):
+    """Refuse when a side of a cone panel passes through another face and no curve goes through that point.
+
+    A straight side is a ruling. Where it passes through a plate, a pipe or a cone, the cut goes on into the panel from there:
+    without a curve it was lost, such as a small ring round the tip that is cut in pieces, each too short to be kept.
+    Within the tolerance of an end of the side or of an edge of the other face, the two may only touch."""
+    from .quadric_supports import NEAR_APEX_REFUSAL
+    for side in (path.curve for loop in panel.boundaries for path in loop):
+        for point in _side_crossings(other.support, side, tolerance) if type(side) is LinePath else ():
+            if min(math.dist(point, side.start), math.dist(point, side.end)) <= tolerance or any(
+                    point_parameters(path.curve, point, tolerance=tolerance) for loop in other.boundaries for path in loop):
+                continue
+            if on_face(other, point, tolerance) and not any(point_parameters(c, point, tolerance=tolerance) for c in curves):
+                raise GeometryError(NEAR_APEX_REFUSAL)
+
+
 def _steep_curves(first, second, clip, candidates, tolerance, check, shared=()):
     """The curves of a plate and a cone patch for which the ordinary route found nothing at all.
 
@@ -3253,7 +3369,7 @@ def _steep_curves(first, second, clip, candidates, tolerance, check, shared=()):
     if not parts:                                            # at most corners of a face that touch the section
         return published((), corners)
     candidates.clear()
-    curves = clipped(charts_support(cone.support, plane.support, tolerance=tolerance,
+    curves = clipped(charts_support(_read_from_tip(plane.support, cone.support, tolerance), plane.support, tolerance=tolerance,
                                     cancellation_check=lambda: (check() or False)).curves)
     if _same_stretches(section, curves, parts, tolerance) and all(
             any(math.dist(corner, point) <= tolerance for point in candidates)
@@ -3630,8 +3746,16 @@ def _pair_paths_exact(first, second, model, tolerance, check, *, point_contacts=
         paths = (*result.curves, *(LinePath(start, end) for start, end in result.segments))
     elif isinstance(a, Cone) or isinstance(b, Cone):
         from .quadric_supports import SupportIntersection, cone_support
+        plane, cone = (a, b) if isinstance(a, Plane) else (b, a)
+        beside_tip = _beside_end_tip(plane, cone, tolerance) if isinstance(plane, Plane) else None
         try:
-            result = cone_support(a, b, tolerance=tolerance, cancellation_check=lambda: (check() or False))
+            if beside_tip and point_contacts is not None:
+                result = SupportIntersection()              # ``_steep_curves`` alone answers
+            elif isinstance(plane, Plane):
+                result = cone_support(plane, _read_from_tip(plane, cone, tolerance), tolerance=tolerance,
+                                      cancellation_check=lambda: (check() or False))
+            else:
+                result = cone_support(a, b, tolerance=tolerance, cancellation_check=lambda: (check() or False))
         except (np.linalg.LinAlgError, ZeroDivisionError):
             if not isinstance(a, Plane) and not isinstance(b, Plane):
                 raise
@@ -3758,8 +3882,13 @@ def _pair_paths_exact(first, second, model, tolerance, check, *, point_contacts=
                         and not any(np.linalg.norm(np.asarray(point)-old)<=tolerance for old in point_contacts)):
                     point_contacts.append(tuple(point))
         return held
+    end_tip = [(other, face) for other, face in ((first, second), (second, first))
+               if _is_end_tip(face.support) and type(other.support) in (Plane, Cylinder, Cone)]
+    if curves and end_tip:
+        _require_whole_cuts((first, second), curves, tolerance)
     # (without a list for contacts the ordinary answer stands: a contact in it could not be told)
-    if not record() and not curves and point_contacts is not None and {type(a), type(b)} == {Plane, Cone}:
+    pointed = not curves and point_contacts is not None and {type(a), type(b)} == {Plane, Cone}
+    if pointed and beside_tip is not None or not record() and pointed:
         candidates.clear()
         with _timed_phase('intersection_clipping'):
             used=[{vertex for loop in face.boundaries for path in loop if path.source_edge is not None
@@ -3770,6 +3899,8 @@ def _pair_paths_exact(first, second, model, tolerance, check, *, point_contacts=
         # a corner that the two faces share is no contact of its own
         candidates[:]=[point for point in candidates if not any(math.dist(point,corner)<=2*tolerance for corner in shared)]
         record(proved=True)
+    for other, panel in end_tip:
+        _require_cut_at_every_side(other, panel, curves, tolerance)
     return curves
 
 

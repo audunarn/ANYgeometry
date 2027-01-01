@@ -21,7 +21,7 @@ from .branch_algebra import BezierRuledSupport, directrix_of, get_poly_plan
 from .errors import GeometryError
 from .plane_ruled import PlaneRuledSupport
 from .quadric_algebra import QuadricSupport, number_bits
-from .quadric_curves import (IDENTITY, MODES, _affine, _iadd, _imul, _iscale, _unit_parameters)
+from .quadric_curves import (IDENTITY, MODES, _affine, _carried_margin, _iadd, _imul, _iscale, _unit_parameters)
 
 _EPS = float(np.finfo(float).eps)
 _INF = float("inf")
@@ -722,6 +722,7 @@ def _cached_bounds(curve, lower, upper):
             lo = [min(a, b) for a, b in zip(lo, p_lo)]
             hi = [max(a, b) for a, b in zip(hi, p_hi)]
         lo_a, hi_a = np.asarray(lo), np.asarray(hi)
+        reference = np.maximum(np.abs(lo_a), np.abs(hi_a))
         if not curve._identity:
             matrix = np.asarray(curve.transform)
             center, half = .5 * (lo_a + hi_a), .5 * (hi_a - lo_a)
@@ -729,6 +730,7 @@ def _cached_bounds(curve, lower, upper):
             half = np.abs(matrix[:3, :3]) @ half
             lo_a, hi_a = center - half, center + half
         margin = 512 * _EPS * np.maximum(1.0, np.maximum(np.abs(lo_a), np.abs(hi_a)))
+        margin = _carried_margin(curve, margin, (lo_a, hi_a), reference)
         lo_a, hi_a = np.nextafter(lo_a - margin, -np.inf), np.nextafter(hi_a + margin, np.inf)
     lo_a.flags.writeable = False
     hi_a.flags.writeable = False

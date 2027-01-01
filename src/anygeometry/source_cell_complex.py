@@ -18,6 +18,7 @@ from .curvilinear_reference_maps import certify_fan_subtriangle, _source_box
 from .nurbs_plane_arrangement import _area
 from .nurbs_metric import sub, mul, add, scale
 from .plane_nurbs import charge_box, charge_split
+from ._canonical_plate_joint import joints_for_cells
 
 
 def _cross(a, b):
@@ -393,7 +394,6 @@ def _manifold(cells, boundary_sides, hole_count):
 from ._quad_bound_reuse import quad_bound_operation
 
 
-@quad_bound_operation()
 def _boundary_failure_kind(cell, cell_index, fans, boundary_sides, error_limit, check, *, cell_error_limit=None):
     """Diagnose only the exact side law; boundary incidence alone proves nothing.
 
@@ -560,6 +560,7 @@ def _quadratic_cell(model, regions, chords, chart, face_id, cell, cell_index, si
     return surface_error, error+transport, tuple(float(x) for x in uv_centroid)
 
 
+@quad_bound_operation()
 def certify_source_cells(model, regions, chords, cells, surface_error, check, *, face_error_limits=(), local_limit_query=None, local_allocation_records=None, station_records=None):
     from .prepared_material_curvilinear import CurvilinearMaterialCell
     sources = {chart.face.id: chart for region in regions.regions for chart in region.sources}
@@ -611,8 +612,9 @@ def certify_source_cells(model, regions, chords, cells, surface_error, check, *,
         directions = _boundary_proof(owner, face, chart.support, check)
         from .plane_source_reference import PlaneReference
         from .regular_source_reference import NurbsReference
-        plane_reference = PlaneReference(owner, face, check) if isinstance(chart.support, Plane) else NurbsReference(owner, face)
         source_edges = set(directions)
+        with joints_for_cells(chart.world_tolerance, source_edges):
+            plane_reference = PlaneReference(owner, face, check) if isinstance(chart.support, Plane) else NurbsReference(owner, face)
         boundary_sides, intervals, nodes, sides, source_station_nodes = {}, defaultdict(list), {}, {}, {}
         half_parameters, true_uv = {}, {}
         quadratic_face = len(face_cells[0].node_ids) > 4
@@ -697,8 +699,9 @@ def certify_source_cells(model, regions, chords, cells, surface_error, check, *,
                         elif not all(lo <= Q(x) <= hi for (lo, hi), x in zip(true.box, literal)):
                             raise GeometryError('quadratic boundary station row is not inside its true source station')
                     endpoint_nodes.append(true)
-                sides[(cell_index, side)] = (plane_reference.side(edge_id, parameters, *endpoint_nodes)
-                    if plane_reference is not None else source_side(curve, parameters, *endpoint_nodes))
+                with joints_for_cells(chart.world_tolerance, source_edges):
+                    sides[(cell_index, side)] = (plane_reference.side(edge_id, parameters, *endpoint_nodes)
+                        if plane_reference is not None else source_side(curve, parameters, *endpoint_nodes))
                 boundary_sides[(cell_index, side)] = index
                 half_parameters[(cell_index, side)] = (edge_id, tuple(parameters))
                 intervals[edge_id].append(tuple(sorted(parameters)))

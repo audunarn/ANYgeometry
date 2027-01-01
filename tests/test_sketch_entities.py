@@ -128,10 +128,13 @@ def test_cut_rejects_touching_and_outside_and_preserves_existing_holes():
     second=replace(first,points={'c':(2,2),'r':(2.5,2)})
     out=materialize_sketch_on_plane(g,PLANE,second)
     apply_sketch_cut(g,f,[[out[k].id for k in sketch_wire_edge_keys(second)[0]]]); assert len(g.faces[f].holes)==2
-    bad=replace(first,points={'c':(.5,5),'r':(1.5,5)})
-    out=materialize_sketch_on_plane(g,PLANE,bad)
-    with pytest.raises(GeometryError): apply_sketch_cut(g,f,[[out[k].id for k in sketch_wire_edge_keys(bad)[0]]])
-    assert len(g.faces[f].holes)==2
+    # Owner decision 2026-12-30: an outline over the edge cuts the part on the plate (test_opening_over_edge.py), so what is
+    # refused here is an outline that touches the edge in a point, and one beside the plate.
+    for centre,rim in (((1.,5),(2.,5)),((-5.,5),(-4.,5))):
+        bad=replace(first,points={'c':centre,'r':rim})
+        out=materialize_sketch_on_plane(g,PLANE,bad)
+        with pytest.raises(GeometryError): apply_sketch_cut(g,f,[[out[k].id for k in sketch_wire_edge_keys(bad)[0]]])
+        assert len(g.faces[f].holes)==2
 
 def test_nurbs_cut_preserves_existing_disjoint_circular_hole():
     g,f=plate(); first=replace(circle(),points={'c':(2,2),'r':(2.5,2)})
