@@ -69,7 +69,8 @@ def _arm():
 
 def _arm_at_the_hub():
     """The top line of one arm of the public tripod example, ending on the top of the next arm's tube: the tube's plate
-    has a corner there, and the exact contact is the end itself. The numbers are as stored."""
+    has a corner there, and the exact contact is some 1.4e-16 m before the end, which rounds to the end. The numbers
+    are as stored."""
     model = GeometryModel()
     hub = model.add_point(0.0, 0.0, 20.0)
     corner = model.add_point(-18.985281374238568, -32.88347193617228, 20.0)
