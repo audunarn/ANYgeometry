@@ -444,6 +444,7 @@ def test_extra_corners_on_straight_sides_change_nothing():
     for more in ([(0.057, 0, 0)], [(0.0501, 0, 0), (0.0649, 0, 0)], [(0.057, 0, 4e-7)], [(0.057, 0, -4e-7)]):
         split = join_plates([flange, web(*more)], box)
         assert sum(split.volume) == pytest.approx(sum(whole.volume), rel=1e-6) and split.receives == whole.receives
+        assert (split.signature == whole.signature) == (more[0][2] == 0)
 
     random = np.random.default_rng(3)
     for _ in range(10):
@@ -465,6 +466,70 @@ def test_extra_corners_on_straight_sides_change_nothing():
             assert sum(body.volume) == pytest.approx(sum(bodies[0].volume), rel=1e-9)
             assert by_name(body) == pytest.approx(by_name(bodies[0]), rel=1e-6, abs=1e-12)
             check_closed(body)
+
+
+def test_extra_corners_do_not_change_a_side_that_leaves_the_box_or_the_other_plate():
+    # Review round 4. A weld across the diagonal of a flange, with a corner where it crosses the box wall.
+    box = JoinBox((0, 0, 0), (0.125, 0.25, 0.25))
+    flange = plate((-0.1875, -0.21875, 0), (0.1875, 0.15625, 0), (0.1875, 0.19140625, 0), (-0.1875, -0.18359375, 0), thickness=0.015625, key="f")
+    def diagonal(*more):
+        return plate((-0.0625, -0.0625, 0), *more, (0.1875, 0.1875, 0), (0.1875, 0.1875, 0.0625), (-0.0625, -0.0625, 0.0625), thickness=0.015625, key="w")
+    whole = join_plates([flange, diagonal()], box)
+    for at in (0.125, 0.1249, 0.1251, 0.17):
+        assert join_plates([flange, diagonal((at, at, 0))], box).signature == whole.signature
+        nearly = join_plates([flange, diagonal((at, at, 3e-7))], box)          # not straight, but on the flange
+        assert nearly.signature != whole.signature and sum(nearly.volume) == pytest.approx(sum(whole.volume), rel=1e-5)
+    # A corner 5 micrometres from the end, and one where the flange ends: as without them.
+    def web(*more):
+        return plate((-0.0625, 0, 0), *more, (0.0625, 0, 0), (0.0625, 0, 0.0625), (-0.0625, 0, 0.0625), thickness=0.008, key="w")
+    for right, at in ((0.09, -0.0625 + 5e-6), (0.0, 2e-6), (0.0, 0.0), (0.0, -0.01)):
+        flange = plate((-0.09, -0.06, 0), (right, -0.06, 0), (right, 0.06, 0), (-0.09, 0.06, 0), thickness=0.016, key="f")
+        if right:
+            assert join_plates([flange, web((at, 0, 0))], CUBE).signature == join_plates([flange, web()], CUBE).signature
+        else:
+            assert refused([flange, web((at, 0, 0))]) == refused([flange, web()]) == "PARTIAL_JUNCTION"
+
+
+def test_nearly_straight_corners_are_real_ones():
+    # 1e-8 m is the limit, and many small turns in a row are not one straight side.
+    arc = [(0.05 * math.cos(a), 0.05 * math.sin(a), 0) for a in np.linspace(0, 2 * math.pi, 4001)[:-1:8]]
+    body = join_plates([plate(*arc)], CUBE)
+    assert len(body.edges) == len(arc)
+    gentle = [(x, -0.05 - 1e-9 * (1 - (20 * x) ** 2) * 1000, 0) for x in np.linspace(-0.05, 0.05, 41)]
+    body = join_plates([plate(*gentle, (0.05, 0.05, 0), (-0.05, 0.05, 0))], CUBE)
+    assert len(body.edges) == 43
+    for off, sides in ((9e-9, 4), (1.1e-8, 5)):
+        body = join_plates([plate((-0.05, -0.05, 0), (0, -0.05 - off, 0), (0.05, -0.05, 0), (0.05, 0.05, 0), (-0.05, 0.05, 0))], CUBE)
+        assert len(body.edges) == sides and body.plates[0].moved == pytest.approx(off if sides == 4 else 0, rel=1e-6, abs=1e-12)
+
+
+@pytest.mark.parametrize("turn", range(6))
+def test_a_web_round_the_inner_corner_of_two_plates(turn):
+    # Two welds meet at an inner corner of the web; the corner belongs to both other plates.
+    flange = plate((0, -0.05, 0), (0.09, -0.05, 0), (0.09, 0.05, 0), (0, 0.05, 0), thickness=0.016, key="f")
+    back = plate((0, -0.06, -0.09), (0, 0.06, -0.09), (0, 0.06, 0.09), (0, -0.06, 0.09), thickness=0.012, key="b")
+    corners = [(-0.06, 0, -0.06), (0, 0, -0.06), (0, 0, 0), (0.06, 0, 0), (0.06, 0, 0.06), (-0.06, 0, 0.06)]
+    web = plate(*corners[turn:], *corners[:turn], thickness=0.008, key="w")
+    body = join_plates([flange, back, web], CUBE)
+    middle = 0.12 * 0.18 * 0.012 + (0.09 - 0.006) * 0.1 * 0.016
+    left, right = 0.054 * 0.12 * 0.008, 0.054 * 0.052 * 0.008                    # the web beside the back plate, and above the flange
+    assert body.parts == 1 and holds(body.volume, middle + left + right, 1e-9)
+    assert body.receives == (("b", "f"), ("b", "w"), ("f", "w"))
+    check_closed(body)
+
+
+def test_a_shallow_notch_in_a_thick_slanted_web():
+    # The web reaches through the flange beside the notch too: it ends on the far side of the flange along its whole length.
+    flange = plate((-0.2, -0.2, 0), (0.2, -0.2, 0), (0.2, 0.2, 0), (-0.2, 0.2, 0), thickness=0.008, key="f")
+    feet = [(-0.0625, 0), (-0.03125, 0), (-0.03125, 0.002), (0.03125, 0.002), (0.03125, 0), (0.0625, 0), (0.0625, 0.0625), (-0.0625, 0.0625)]
+    body = join_plates([flange, plate(*((x, z, z) for x, z in feet), thickness=0.032, key="w")], JoinBox((0, 0, 0), (0.25,) * 3))
+    check_closed(body)
+    assert body.parts == 1 and body.receives == (("f", "w"),)
+    step = 1e-4
+    along, off = np.meshgrid(np.arange(-0.05, 0.0625 * math.sqrt(2), step) + step / 2, np.arange(-0.016, 0.016, step) + step / 2)
+    above = ((along + off) / math.sqrt(2) > 0.004) & (along < 0.0625 * math.sqrt(2))   # up the web, and through its thickness
+    area = above.sum() * step**2, (above & (along > 0.002 * math.sqrt(2))).sum() * step**2
+    assert sum(body.volume) / 2 == pytest.approx(0.4 * 0.4 * 0.008 + 0.0625 * sum(area), rel=2e-4)
 
 
 def test_one_group_has_one_thickness():

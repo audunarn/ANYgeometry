@@ -37,6 +37,7 @@ whose direction has a positive largest component (the first one, if two are equa
   of it), is *attached*: the plate goes on to the far side of the other one, in its own plane and between the lines of its neighbouring sides.
   The other plate keeps the shared material. A side that is level with a plate but beside it is free.
 - One `group` has one thickness.
+- A corner within 1e-8 m of the straight line past it is no corner: it does not matter how a straight side is written. `moved` includes it.
 - Coordinates that differ by 1e-10 m or less are taken as equal, and equal to a box side. Plates that are parallel to a common
   direction (a global axis, or the line in which two of them meet) up to that much are made exactly parallel to it, and ends level
   up to that much exactly level. `moved` says how far that moved a corner. Without this, rounding would leave strips between flush plates.
