@@ -55,7 +55,8 @@ mapping; its work is on local branch `claude/geom-tb-e5` (restored 2026-10-19 at
 
 Known defects and limits: a rebased Cylinder/Cone child with a sub-tolerance angular bound
 offset fails "loop self-intersects" (fail-closed; intersection code); joint stretches near
-a shared plane x NURBS corner reach JOINT_BALL (JOINT_BALL + 1) tolerances; near-tangent
+a shared plane x NURBS corner reach JOINT_BALL (JOINT_BALL + 1) tolerances (stated and proved in
+`section_audit._outside_plane_face`, owner decision 336); near-tangent
 sections and descents leaving the chart refuse; `iso_curve` refuses coordinates below
 2**-500; projection on general pcurve edges is slow; 558 of 966 decision sites are
 unassigned in the R0 audit (471 in `intersections`/`curved_intersections`); 14
