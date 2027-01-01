@@ -5,6 +5,7 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from itertools import product
+import math
 from typing import Iterable, Mapping, Sequence
 
 import numpy as np
@@ -15,6 +16,8 @@ from .exact_curves import EXACT_CURVES
 from .entities import EntityRef, OrientedEdge
 from .errors import GeometryError
 from .face_measures import face_area_centroid
+from .measure_exact import NotExact, exact_distance, exact_normal
+from .measure_sampled import sampled_distance, sampled_normal
 from .identity import EntityHandle, EntityKey, validate_local_id
 from .model import GeometryModel
 from .operations import transform
@@ -80,6 +83,9 @@ class Measurement:
     value: float | tuple[float, ...]
     unit: str
     witnesses: tuple[tuple[float, float, float], ...] = ()
+    # "exact" or "approximate" for a distance and a normal. None means "not stated": never read it as exact.
+    accuracy: str | None = None
+    note: str = ""              # why it is only approximate, and what is known of the number
 
 
 Selection = EntityRef | EntityHandle | EntityKey
@@ -1193,15 +1199,48 @@ def _edge_centroid(geometry: GeometryModel, edge_id: int) -> np.ndarray:
     return np.sum(0.5 * (points[1:] + points[:-1]) * lengths[:, None], axis=0) / total
 
 
-def _samples_for(geometry: GeometryModel, reference: EntityRef) -> np.ndarray:
-    if reference.kind == "vertex":
-        return np.asarray([geometry.vertex_position(reference.id)])
-    if reference.kind == "edge":
-        return _edge_samples(geometry, reference.id)
-    values = np.linspace(0.0, 1.0, 17)
-    return np.asarray(
-        [geometry.face_point(reference.id, float(u), float(v)) for v in values for u in values]
-    )
+def _exact_or_sampled(exact, sampled, names):
+    """``(result, accuracy, note)``; a :class:`GeometryError` where not even a sampled answer can be given."""
+
+    with np.errstate(all="ignore"):         # what is not finite is refused by name
+        try:
+            made, doubt = exact()
+            return made, "approximate" if doubt else "exact", doubt
+        except NotExact as error:
+            reason = str(error)
+        except (GeometryError, ArithmeticError, ValueError) as error:
+            reason = f"it could not be measured exactly ({error})"
+        try:
+            made, known = sampled()
+            return made, "approximate", f"{reason}; {known}"
+        except (GeometryError, ArithmeticError, ValueError) as error:
+            raise GeometryError(f"cannot measure {names}: {error}") from error
+
+
+def _distance(geometry: GeometryModel, first: EntityRef, second: EntityRef) -> Measurement:
+    if (second.kind, second.id) < (first.kind, first.id):       # one answer, whichever way it is asked for
+        made = _distance(geometry, second, first)
+        return replace(made, witnesses=made.witnesses[::-1])
+    (a, b), accuracy, note = _exact_or_sampled(
+        lambda: exact_distance(geometry, first, second), lambda: sampled_distance(geometry, first, second),
+        f"the distance between {first.kind} {first.id} and {second.kind} {second.id}")
+    with np.errstate(all="ignore"):
+        value = float(np.linalg.norm((np.asarray(a) - np.asarray(b))[None, None, :], axis=2)[0, 0])
+    if not 1e-150 < value < np.inf:         # the square of a very large or a very small difference is lost
+        value = math.dist(a, b)
+    if not np.isfinite(value):
+        raise GeometryError(f"cannot measure the distance between {first.kind} {first.id} and "
+                            f"{second.kind} {second.id}: it is not a finite number")
+    witnesses = tuple(tuple(float(item) for item in point) for point in (a, b))
+    return Measurement("distance", value, "m", witnesses, accuracy, note)
+
+
+def _normal(geometry: GeometryModel, face_id: int) -> Measurement:
+    (value, point), accuracy, note = _exact_or_sampled(
+        lambda: exact_normal(geometry, face_id), lambda: sampled_normal(geometry, face_id),
+        f"the normal of face {face_id}")
+    return Measurement("normal", tuple(float(item) for item in value), "1",
+                       (tuple(float(item) for item in point),), accuracy, note)
 
 
 def measure(
@@ -1214,9 +1253,36 @@ def measure(
 
     The area and centroid of a face are those of the face as trimmed, holes
     taken out, and a face that cannot be measured so raises
-    :class:`GeometryError` (:mod:`anygeometry.face_measures`). The distance to
-    a face and its normal read the face's ``(u, v)`` square instead, and so
-    ignore the trim.
+    :class:`GeometryError` (:mod:`anygeometry.face_measures`).
+
+    A distance and a face's normal say how good they are in
+    :attr:`Measurement.accuracy`:
+
+    * ``"exact"``: measured on the entities themselves, faces as trimmed and
+      with their holes. The distance is 0 where they touch or cross, and right
+      to ``max(model length tolerance, 1e-12 * largest |coordinate|)``. This
+      covers vertices, straight and circular edges, and flat faces bounded by
+      those (:mod:`anygeometry.measure_exact`). A normal is exact on such a
+      face without a display map; where the face has no stored surface either,
+      only if each of its four sides is one straight edge.
+    * ``"approximate"``: the distance between the two nearest points sampled on
+      the entities, faces as trimmed as far as the trim is sampled
+      (:mod:`anygeometry.measure_sampled`). The real distance can be smaller
+      and, where a face or an intersection curve takes part, also larger.
+      :attr:`Measurement.note` says why it is approximate and which of the two.
+      From a vertex to a cylinder or cone face bounded by circles about its
+      axis and straight generators, and for the normal of such a face or of a
+      flat one with a display map on its plane or without a stored surface, the
+      number is calculated on the surface instead of sampled, and the note says so.
+
+    The witnesses of a distance are the two nearest points, and the witness of
+    a normal is the point of the face it is taken at. The normal is that
+    of the stored surface, on the side of ``du x dv``, at the ``(u, v)`` middle
+    or, where that is off the face, at another point. Where a display map does
+    not follow the stored surface it is approximate, or refused; where such a
+    map does not tell which side is up, the note says that the side is uncertain.
+    For all other quantities the accuracy is ``None``, which means "not
+    stated". It does not mean exact.
     """
 
     refs = (references,) if isinstance(references, EntityRef) else tuple(references)
@@ -1261,8 +1327,7 @@ def measure(
             point = tuple(float(item) for item in value)
             return Measurement("centroid", point, "m", (point,))
         if quantity == "normal" and reference.kind == "face":
-            value = tuple(float(item) for item in geometry.face_normal(reference.id, 0.5, 0.5))
-            return Measurement("normal", value, "1")
+            return _normal(geometry, reference.id)
         raise GeometryError(f"cannot measure {quantity!r} on a {reference.kind}")
 
     first, second = refs
@@ -1275,12 +1340,4 @@ def measure(
         return Measurement("angle", float(np.arccos(cosine)), "rad")
     if quantity not in ("auto", "distance"):
         raise GeometryError(f"unknown two-entity measurement {quantity!r}")
-    a, b = _samples_for(geometry, first), _samples_for(geometry, second)
-    delta = a[:, None, :] - b[None, :, :]
-    distances = np.linalg.norm(delta, axis=2)
-    row, column = np.unravel_index(int(np.argmin(distances)), distances.shape)
-    witnesses = (
-        tuple(float(item) for item in a[row]),
-        tuple(float(item) for item in b[column]),
-    )
-    return Measurement("distance", float(distances[row, column]), "m", witnesses)
+    return _distance(geometry, first, second)
