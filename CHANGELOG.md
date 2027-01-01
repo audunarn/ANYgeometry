@@ -27,6 +27,29 @@ All notable user-visible changes to ANYgeometry are documented here.
 - **Corrected:** the stations of a straight member that touches a cylinder at its end are now its exact contacts where the calculated ones
   could not be proved. A calculated station farther than the tolerance from every exact contact is not moved there: the member is refused,
   unless its end stands for the contact by the rule above.
+- **Changed result, and marked:** `measure` says how good a distance and a face's normal are, in the new fields `Measurement.accuracy`
+  (`"exact"` or `"approximate"`) and `Measurement.note` (why it is only approximate). For all other quantities `accuracy` is
+  `None`, which means "not stated", not "exact".
+  - *Exact*, to `max(length tolerance, 1e-12 * largest coordinate)`: the distance between vertices, straight and circular edges, and flat
+    faces bounded by those, holes included; and the normal of such a face without a display map: on a stored plane whatever its
+    edges, and without a stored surface only where each of its four sides is one straight edge. The distance was the smallest distance between 65 samples per edge or a 17 x 17 grid of a face's `(u, v)` square, which ignored trims and
+    holes: two crossing lines measured 0.03, a point on a 4 x 3 m plate on a stored `Plane` with unit axes 1.118 instead of 0.
+  - *Approximate*: everything else (splines, NURBS and intersection curves; cylinder, cone, warped, ruled, extruded and NURBS faces; arcs that are nearly equally close along a length). The nearest samples are now refined, and a face is sampled
+    inside its trim as far as the trim is sampled. The real distance can be smaller and, against a face or an intersection curve, also
+    larger; the note says which. From a vertex to a cylinder or cone face bounded by circles about its axis and straight generators the
+    distance is calculated on the surface itself, not from samples, but it is not claimed to be exact; so is the normal of such a face, and
+    that of a flat face with a display map on the same plane, or without a stored surface and with several edges or an arc on a side.
+  - A face without a stored surface is measured where its own edges put it, whatever display map it has: a flat face shown on a map 2e-7 off
+    it measured that map. Where the points on a stored surface were taken from its display map, the note says so.
+  - A normal has the point it is taken at as its witness (none before). It is taken at the `(u, v)` middle as before where that is on the face, and
+    otherwise at another point of the face. On cylinders and cones the calculated normal differs from the old one by up to about 3e-6, the error of the
+    difference it was read by. It is the normal of the stored surface; where a display map differs from that, it is marked approximate or
+    refused. Where such a map does not tell which side of the face is up, the note says that the side is uncertain.
+- **New:** the MCP server answers the distance to a face, with the mark and its reason in words. It refused it while the number ignored the trim.
+- **New refusals:** `measure` raises `GeometryError` for a distance too large for a number, and for the distance to or the normal of a face
+  whose trim cannot be sampled (such as a tube closed by rings without a seam against an edge) or whose display map cannot be shown to
+  follow its stored surface; also for the distance to an intersection curve that evaluates off the two surfaces it is the cut of. Two
+  vertices so far apart that the square of their distance overflows measured `inf` and now measure their distance.
 - **Faster, same results:** the general proof of a mesh cell on a NURBS face with straight sides. Floating-point numbers with a proven error radius
   decide for many boxes at once whether the exact bound is within the permitted error. Boxes too close to tell, the largest accepted bound and the
   bound of a refusal are calculated exactly as before. Same bounds, receipts, refusals, order and charged work.
