@@ -20,10 +20,14 @@ All notable user-visible changes to ANYgeometry are documented here.
   leave the cone uncut without a message. Its two cuts are now looked for, or the plate is refused. For cones stored from the point nothing changes, and there such a cut can still be missed.
 - **Fixed (wrong result):** the area of one face round a whole cone, bounded by its rim alone and stored from its rim to its point, was 0
   (`MaterialDomain.original_world_area`).
+- **Added:** `plate_fields` has the shape `curved strip`: a field on one cylinder with two straight sides along the axis and ends that are cut in
+  any other way, such as a panel at a mitre. It has `arc_width`, `angle` and `axis`, and the new `side_lengths` and `ends`: the least and the greatest
+  position of each end along the axis, which hold the whole end. **Changed result:** these fields had the shape `curved`. A program that compares with that
+  word must accept both new names, or ask for `field.curved`. All other fields are unchanged.
 - **Added:** `plate_fields` has the shape `curved rectangle`: a field on one cylinder with two straight sides along the axis and two arcs
   across it, also where an arc is divided in pieces or the field goes over several plates. Such a field has `axial_length`, `arc_width` (radius times
   angle), `angle` and `axis`. `length` and `width` stay empty on curved fields. **Changed result:** these fields had the shape `curved`. A program
-  that compares with that word must accept both, or ask for `field.curved`. Cones, slanted ends, openings, bands round the axis and fields
+  that compares with that word must accept both, or ask for `field.curved`. Cones, openings, bands round the axis and fields
   with a doubt stay `curved`. Flat fields are unchanged.
 - **Fixed (wrong coordinates):** the end of an intersection curve on a cylinder or an extruded wall that lies where the curve turns back
   (a fold) and on the base curve of the first surface: the circle or profile its lengths are measured from. There the point was calculated as
