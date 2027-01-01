@@ -46,6 +46,8 @@ whose direction has a positive largest component (the first one, if two are equa
   up to that much exactly level. `moved` says how far that moved a corner. Without this, rounding would leave strips between flush plates.
   Nothing drifts along a chain: if values are each within 1e-10 m of the next one but not all of each other, the joint is refused (`UNDECIDED`).
 - Corners of the finished body that are 1e-10 m or less apart become one, by the same rule. The bounds of the volume then hold before and after that.
+- `points` are the exact corners rounded once to floats, and the bounds are for the exact corners. Very far from the origin (a body of 0.1 mm at 262 km)
+  the volume between the rounded corners can lie just outside them.
 - `moved` covers every move of a corner, all steps together. The volume and the areas are bounds for the body **after** these moves, not for the
   outlines as they were written.
 - All tolerances are in `JoinRules` and in the signature. Only `box_clearance` can be chosen, and only larger.
