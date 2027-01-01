@@ -343,3 +343,35 @@ def test_an_answer_of_the_poll_that_raises_is_the_callers_too():
     with pytest.raises(GeometryError, match="no truth"):
         arrange_material(face(), [line((-10, 0), (10, 0))], tolerance=1e-9, trace_vertices=(0,),
                          points=[ArrangementPoint((0., 0., 0.))], cancellation_check=lambda: answers.pop() if answers else False)
+
+
+def two_walls(x):
+    """A plate and two walls on it that meet in a line at ``(x, 0.3)``: the vertex at its foot is where their traces meet."""
+    g = GeometryModel()
+    low = [g.add_point(at, .3, 0.) for at in (-4., x, 4.)]
+    high = [g.add_point(at, .3, 3.) for at in (-4., x, 4.)]
+    posts = [g.add_line(a, b) for a, b in zip(low, high)]
+    walls = [g.add_face([g.add_line(low[k], low[k + 1]), posts[k + 1], g.add_line(high[k + 1], high[k]), posts[k]])
+             for k in (0, 1)]
+    corners = [g.add_point(*place, 0.) for place in ((-4., -4.), (4., -4.), (4., 4.), (-4., 4.))]
+    plate = g.add_face([g.add_line(corners[k], corners[(k + 1) % 4]) for k in range(4)])
+    return g, plate, low[1], [("face", item) for item in (*walls, plate)]
+
+
+@pytest.mark.parametrize("backwards", (False, True))
+def test_the_direction_of_a_beam_does_not_matter(backwards):
+    model, plate, foot, operands = two_walls(.2)
+    ends = (model.add_point(2., 2., 2.), foot)
+    beam = model.add_member([model.add_line(*(ends[::-1] if backwards else ends))])
+    plan = plan_intersections(model, [*operands, ("member", beam)], policy=SHARED)
+    assert len(plan.contacts) >= 1 and seams(on(plan, plate)) == 0
+
+
+def test_a_beam_that_passes_the_vertex_inside_its_length_keeps_its_seams():
+    model, plate, foot, operands = two_walls(.25)
+    arc = EllipticArc((-.75, .3, 0.), (1., 0., 0.), (0., 1., 1.), -2. ** -28, .5)
+    beam = model.add_member([model.add_curve(foot, model.add_point(*arc.evaluate(1.)), arc)])
+    plan = plan_intersections(model, [*operands, ("member", beam)], policy=SHARED)
+    contact = next(contact for contact in plan.contacts if contact.face_id == plate)
+    assert contact.position == tuple(model.vertex_position(foot)) and contact.member_parameters[0][1] > 0.
+    assert seams(on(plan, plate)) > 0

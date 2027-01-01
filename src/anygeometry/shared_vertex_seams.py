@@ -15,7 +15,7 @@ from . import planar_stations as stations
 from .arrangement_geometry import curve_junctions, freeze_edge
 from .errors import GeometryError
 from .exact_predicates import exact_vector
-from .member_arrangements import MemberPointContact
+from .member_arrangements import MemberPointContact, _member_parameters
 from .r4_trim_membership import TrimMembershipRefusal
 from .surfaces import Plane
 
@@ -23,7 +23,7 @@ from .surfaces import Plane
 def trace_vertices(model, domain, traces, points, contacts, tolerance, check):
     """``(name, options)``: the name of this face's seams for a store, and the keywords for ``arrange_material``.
 
-    A contact counts when it is stored at an end vertex of its own member edge and a trace of the face ends in that
+    A contact counts when its station is an end of its own member edge, so that it is that end's vertex, and a trace of the face ends in that
     vertex: the trace has its end station at the end station of an edge of its other face, and that end is the vertex.
     A contact at the same place with a vertex of its own does not count; where both are of the same members, neither does."""
     chosen = ()
@@ -31,10 +31,11 @@ def trace_vertices(model, domain, traces, points, contacts, tolerance, check):
         places = []                                 # of each contact: its point, and the vertices it is stored at
         for contact in contacts:
             if type(contact) is MemberPointContact and contact.face_id == domain.face_id:
-                place = _floats(contact.position)
-                places.append(((place, tuple(sorted({member for member, _ in contact.member_parameters}))), {
-                    vertex for item in contact.edge_ids for vertex in (model.edges[item].start, model.edges[item].end)
-                    if _floats(model.vertex_position(vertex)) == place}))
+                members = tuple(sorted({member for member, _ in contact.member_parameters}))
+                places.append(((_floats(contact.position), members), {
+                    vertex for item in contact.edge_ids
+                    for station, vertex in ((0., model.edges[item].start), (1., model.edges[item].end))
+                    if _member_parameters(model, item, station, members) == contact.member_parameters}))
         found = _ended_at(model, domain.face_id, traces, set().union(*(ends for _, ends in places)), tolerance, check)
         good = {key for key, ends in places if ends & found} - {key for key, ends in places if not ends & found}
         chosen = tuple(index for index, point in enumerate(points)
