@@ -932,7 +932,7 @@ class FloatSystem:
     ``abc[i]`` holds the ``i``-th angular derivative (``0..3``) of ``A``, ``B`` and ``C``;
     ``disc[i]`` those of the discriminant (``0..3``). Rows are relative to the support origin.
     """
-    __slots__ = ("p_rows", "d_rows", "abc", "disc", "linear", "origin", "scale")
+    __slots__ = ("p_rows", "d_rows", "abc", "disc", "linear", "origin", "scale", "size", "base_folds")
 
     def __init__(self, plan):
         first = plan.first
@@ -968,6 +968,13 @@ class FloatSystem:
             rows.append(tp_derivative(rows[-1]))
         self.disc = tuple(padded(row, 9) for row in rows)
         self.scale = max([abs(v) for poly in (A, B, C) for v in poly] + [1e-300])
+        # For ``quadric_curves.base_fold``: the size of B and of sqrt(A C); 0 where the direct root is not taken, on a
+        # cone (A can vanish) and where the rulings are nearly parallel to the second support (A small against B).
+        a, b, c = (max(abs(v) for v in poly) for poly in (A, B, C))
+        size = max(b, math.sqrt(a) * math.sqrt(c))
+        plain = 2.0**-300 < min(a, c) and max(a, b, c) < 2.0**300 and not any(map(any, self.d_rows[1:]))
+        self.size = float(size) if plain and a * c >= 2.0**-6 * size * size else 0.0
+        self.base_folds = {}
 
     def abc_scalar(self, theta, order=0):
         """``(A, B, C)`` (or an angular derivative) at one float angle, without numpy."""
