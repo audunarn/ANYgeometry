@@ -782,3 +782,187 @@ def test_a_plate_corner_at_a_beam_that_only_touches_a_column(at):
     apply_intersections(model, plan, policy=policy)
     assert sum(item.member_id == member for item in model.attachments.values()) == len(expected)
     assert len(model.members[member].edge_use_ids) == 1
+
+
+def beside_a_column(other, *, off, gap, first=True):
+    """A beam square to an upright column of radius 1 m, its end ``off`` metres outside it, and a plate corner or the end
+    of another beam ``gap`` metres farther out. Returns the model, the column, the beam and the other item."""
+    model, reach = GeometryModel(), 0.4
+
+    def extra():
+        y = 1.0 + off + gap
+        points = {"corner": [(0, y, 0), (0, y + 1, 0.5), (0, y + 1, 1), (0, y, 1)], "beam": [(0, y, 0), (0, 3, 3)]}[other]
+        ids = [model.add_point(*map(float, point)) for point in points]
+        return (model.add_member([model.add_line(*ids)]) if other == "beam" else
+                model.add_face([model.add_line(ids[i], ids[(i + 1) % 4]) for i in range(4)], corners=(0, 1, 2, 3)))
+
+    item = extra() if first else None
+    start = math.pi / 2 - reach
+    corners = [model.add_point(math.cos(a), math.sin(a), z) for z in (-2.0, 2.0) for a in (start, start + 2 * reach)]
+    arcs = [model.add_curve(corners[i], corners[i + 1], EllipticArc((0.0, 0.0, z), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), start, 2 * reach))
+            for i, z in ((0, -2.0), (2, 2.0))]
+    column = model.add_face(
+        [arcs[0], model.add_line(corners[1], corners[3]), arcs[1], model.add_line(corners[2], corners[0])], corners=(0, 1, 2, 3),
+        surface=Cylinder(origin=(0.0, 0.0, -2.0), axis=(0.0, 0.0, 1.0), radial_direction=(1.0, 0.0, 0.0), radius=1.0, height=4.0))
+    beam = model.add_member([model.add_line(model.add_point(0.0, 1.0 + off, 0.0), model.add_point(0.0, 5.0, 0.0))])
+    return model, column, beam, extra() if item is None else item
+
+
+def end_off_the_column(model, beam):
+    edge = model.edges[model.member_edge_uses[model.members[beam].edge_use_ids[0]].edge_id]
+    return min(math.hypot(*model.vertex_position(vertex)[:2]) for vertex in (edge.start, edge.end)) - 1.0
+
+
+BOTH = IntersectionBatchPolicy(member_face_connections=True, member_connections=True)
+
+
+@pytest.mark.parametrize("first", [True, False])
+@pytest.mark.parametrize("off, gap, joined", [(0.625e-9, 0.5e-9, False), (0.625e-9, 0.25e-9, True), (0.0, 0.5e-9, True),
+                                              (0.5e-9, -0.9e-9, True), (0.625e-9, 0.0, True)])
+def test_a_corner_does_not_take_a_beam_end_off_its_column(first, off, gap, joined):
+    """Each step is within the tolerance, the sum of the first is not: that beam keeps its column and not the corner."""
+    model, column, beam, plate = beside_a_column("corner", off=off, gap=gap, first=first)
+    operands = [*(model.handle("face", face) for face in model.faces), model.handle("member", beam)]
+    plan, survey = (ask(model, operands, policy=BOTH) for ask in (plan_intersections, survey_intersections))
+    expected = {column, plate} if joined else {column}
+    assert {contact.face_id for contact in plan.contacts} == {contact.face_id for contact in survey.contacts} == expected
+    apply_intersections(model, plan, policy=BOTH)
+    assert sum(item.member_id == beam for item in model.attachments.values()) == len(expected)
+    assert abs(end_off_the_column(model, beam)) <= 1.001e-9
+
+
+def test_a_corner_does_not_take_a_beam_end_off_a_plate_that_it_runs_on():
+    """The beam runs over the floor, 0.7 nm above it, and the corner of a wall in the plane of the beam is 1.2 nm above it."""
+    model = GeometryModel()
+    wall, floor = (model.add_plate([model.add_point(*point) for point in points]) for points in (
+        [(0.0, 0.0, 1.2e-9), (-1.0, 0.0, 0.5), (-1.0, 0.0, 1.0), (0.0, 0.0, 1.0)], [(-2, -2, 0), (2, -2, 0), (2, 2, 0), (-2, 2, 0)]))
+    beam = model.add_member([model.add_line(model.add_point(0.0, 0.0, 0.7e-9), model.add_point(1.0, 0.0, 0.7e-9))])
+    plan = plan_intersections(model, [*(model.handle("face", face) for face in (wall, floor)), model.handle("member", beam)], policy=BOTH)
+    assert not [contact for contact in plan.contacts if contact.face_id == wall]
+    apply_intersections(model, plan, policy=BOTH)
+    floors = {ref.id for ref in model.resolve_ref(EntityRef("face", floor))}
+    assert any(floors & set(model.faces_using_edge(model.member_edge_uses[use].edge_id)) for use in model.members[beam].edge_use_ids)
+    assert all(abs(model.vertex_position(vertex)[2]) <= 1e-9 for use in model.members[beam].edge_use_ids
+               for edge in (model.edges[model.member_edge_uses[use].edge_id],) for vertex in (edge.start, edge.end))
+
+
+def test_a_joined_beam_does_not_take_a_beam_end_off_its_column():
+    """This stopped with ``no vertex N`` before, and is refused by name."""
+    model, column, beam, _other = beside_a_column("beam", off=0.625e-9, gap=0.5e-9)
+    operands = [model.handle("face", column), *(model.handle("member", member) for member in model.members)]
+    plan, before = plan_intersections(model, operands, policy=BOTH), model.revision
+    with pytest.raises(GeometryError, match=f"off face:{column}"):
+        apply_intersections(model, plan, policy=BOTH)
+    assert model.revision == before and abs(end_off_the_column(model, beam) - 0.625e-9) < 1e-15
+    model, _column, beam, _other = beside_a_column("beam", off=0.625e-9, gap=0.25e-9)
+    apply_intersections(model, plan_intersections(model, [*(model.handle("face", face) for face in model.faces), *(
+        model.handle("member", member) for member in model.members)], policy=BOTH), policy=BOTH)
+    assert end_off_the_column(model, beam) <= 1.001e-9
+
+
+def test_a_corner_does_not_take_a_beam_end_off_a_column_of_an_earlier_step():
+    """The column is connected first, and is no operand when the plate is."""
+    model, column, beam, plate = beside_a_column("corner", off=0.625e-9, gap=0.5e-9)
+    apply_intersections(model, plan_intersections(
+        model, [model.handle("face", column), model.handle("member", beam)], policy=BOTH), policy=BOTH)
+    plan = plan_intersections(model, [model.handle("face", plate), model.handle("member", beam)], policy=BOTH)
+    assert not plan.contacts
+    apply_intersections(model, plan, policy=BOTH)
+    assert abs(end_off_the_column(model, beam) - 0.625e-9) < 1e-15
+
+
+def plate_off_its_own_plane():
+    """It, a plate that is not, and a beam from a corner of one to a corner of the other. The model, its operands, and these."""
+    model = GeometryModel()
+    bent, flat = (model.add_face([model.add_line(ids[i], ids[(i + 1) % 4]) for i in range(4)], corners=(0, 1, 2, 3), surface=surface)
+                  for ids, surface in (([model.add_point(*map(float, point)) for point in points], surface) for points, surface in (
+                      ([(0, 0, 0), (1, 0, 0), (1, 1, 8e-9), (0, 1, 0)], Plane((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0))),
+                      ([(3, 0, 0), (4, 0, 0), (4, 1, 0), (3, 1, 0)], Plane((3.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0))))))
+    beam = model.add_member([model.add_line(model.add_point(1.0, 0.0, 0.0), model.add_point(3.0, 0.0, 0.0))])
+    operands = [*(model.handle("face", face) for face in (bent, flat)), model.handle("member", beam)]
+    return model, operands, beam, bent, flat
+
+
+@pytest.mark.parametrize("parallel", [False, True])
+def test_a_plate_off_its_own_plane_keeps_the_answer_without_the_joint(parallel, monkeypatch, tmp_path):
+    """A plate read from a file with nine digits has corners some nanometres off its stored plane. Nothing was asked of it
+    before; a beam that only touches its corner must not refuse the model. The other plate of the model keeps its joint."""
+    if parallel:
+        monkeypatch.setenv("ANYGEOMETRY_PLANNING_SCRATCH_ROOT", str(tmp_path / "planning"))
+        monkeypatch.setenv("ANYGEOMETRY_EXPERIMENTAL_PARALLEL_PLANNING", "1")
+    model, operands, beam, bent, flat = plate_off_its_own_plane()
+    if parallel:
+        from anygeometry.runtime_diagnostics import collect_runtime_records
+
+        with collect_runtime_records() as records:
+            plan_intersections(model, operands, policy=POLICY)
+        record, = records["parallel_planning"]              # a worker had the plate and declined; the host planned it again
+        assert record["disposition"] == "serial" and "off its support" in record["reason"]
+    for reuse in ({}, {"reuse": IntersectionReuse()}) if not parallel else ({},):
+        plan, survey = plan_intersections(model, operands, policy=POLICY, **reuse), survey_intersections(model, operands, policy=POLICY, **reuse)
+        for answer in (plan, survey):
+            assert [(contact.face_id, contact.member_parameters) for contact in answer.contacts] == [(flat, ((beam, 1.0),))]
+        assert not survey.refused
+    apply_intersections(model, plan, policy=POLICY)
+    assert [item.target_id for item in model.attachments.values() if item.member_id == beam] == [flat]
+
+
+def test_a_cancellation_is_not_taken_for_a_plate_that_cannot_be_laid_out(monkeypatch):
+    """Every poll in turn says stop once: before, while and after the first plate is refused and left without the beam."""
+    from anygeometry import batch_intersections, member_arrangements
+
+    def asked(check):
+        model, operands, *_rest = plate_off_its_own_plane()
+        return plan_intersections(model, operands, policy=replace(POLICY, cancellation_check=check))
+
+    polls, again, laid_out, real = [], [], [], member_arrangements.without_touching
+    monkeypatch.setattr(member_arrangements, "without_touching", lambda *args: again.append(len(polls)) or real(*args))
+    arrange = batch_intersections.arrange_material
+
+    def polled(*args, **options):
+        """It can refuse before its first poll, as for this plate, or after it."""
+        laid_out.append(len(polls))
+        options["cancellation_check"]()
+        return arrange(*args, **options)
+
+    monkeypatch.setattr(batch_intersections, "arrange_material", polled)
+    asked(lambda: bool(polls.append(1)))
+    assert len(again) == 1 and laid_out[0] < again[0] < len(polls)      # polled in the refused layout, and later
+    for stop in range(len(polls)):
+        count = iter(range(len(polls) * 2))
+        with pytest.raises(GeometryError, match="cancelled"):
+            asked(lambda: next(count) == stop)
+
+
+def test_beams_joined_to_each_other_and_to_a_corner_near_them():
+    """The ends of two beams and a corner have points of their own, less than a nanometre apart. The corner moves the joint of the
+    beams; their contact is at the joint then, at the very ends of both, and the beams have their record."""
+    model, nano = GeometryModel(), 1e-9
+    plate = model.add_plate([model.add_point(*point) for point in ((0, 0, 0), (1, 0, 0), (1, 2, 0), (0, 2, 0))])
+    beams = [model.add_member([model.add_line(model.add_point(*place), model.add_point(*far))]) for place, far in (
+        ((1 + 0.88 * nano, 2 + 0.77 * nano, -0.26 * nano), (1, 3.3, 0)), ((1 + 0.71 * nano, 2 + 0.16 * nano, 0.08 * nano), (2.3, 2, 0)))]
+    operands = [model.handle("face", plate), *(model.handle("member", beam) for beam in beams)]
+    apply_intersections(model, plan_intersections(model, operands, policy=BOTH), policy=BOTH)
+    ranges = {(item.member_id, item.target_kind.value, item.member_range.start) for item in model.attachments.values() if item.member_id}
+    assert {(beams[1], "face", 0.0)} <= ranges and any(kind == "member" and start == 0.0 for _beam, kind, start in ranges)
+    junction, = model.junctions.values()
+    assert {(use.member_id, use.member_range.start) for use in junction.member_uses} == {(beam, 0.0) for beam in beams}
+
+
+def test_a_corner_near_a_beam_on_an_extruded_wall_is_answered():
+    """Whether the end stays on a wall without a plane, cylinder or cone is not checked; it must not stop the plan."""
+    from anygeometry.extrusions import BezierDirectrix
+    from anygeometry.surfaces import ExtrudedSurface
+
+    model = GeometryModel()
+    plate = model.add_plate([model.add_point(*point) for point in (
+        (1.0, 0.5 + 0.75e-9 + 0.5e-9, 0.7), (1.0, 1.5, 0.2), (1.0, 1.5, 0.4), (1.0, 0.9, 0.6))])
+    controls = ((0.0, 0.0, 0.0), (1.0, 1.0, 0.0), (2.0, 0.0, 0.0))
+    corners = [model.add_point(*point) for point in ((0, 0, 0), (2, 0, 0), (2, 0, 2), (0, 0, 2))]
+    low, high = (model.add_spline(corners[a], [model.add_point(1.0, 1.0, z)], corners[b]) for a, b, z in ((0, 1, 0.0), (3, 2, 2.0)))
+    wall = model.add_face([low, model.add_line(corners[1], corners[2]), high, model.add_line(corners[3], corners[0])],
+                          corners=(0, 1, 2, 3), surface=ExtrudedSurface(BezierDirectrix(controls), (0.0, 0.0, 2.0)))
+    beam = model.add_member([model.add_line(model.add_point(1.0, 0.5 + 0.75e-9, 0.7), model.add_point(1.0, 0.5 + 0.75e-9, 1.3))])
+    operands = [*(model.handle("face", face) for face in (plate, wall)), model.handle("member", beam)]
+    for ask in (plan_intersections, survey_intersections):
+        assert plate in {contact.face_id for contact in ask(model, operands, policy=POLICY).contacts}
