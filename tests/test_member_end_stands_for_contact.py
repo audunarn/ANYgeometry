@@ -1072,3 +1072,23 @@ def test_rounding_of_the_checked_stretch_does_not_hide_a_crossing(far, below):
     error, found = _plan_and_survey(model, member)
     assert isinstance(error, R4MemberSupportRefusal)
     assert not found.contacts
+
+
+def test_sideways_rounding_of_the_checked_stretch_does_not_hide_a_crossing():
+    y = -2.0 ** -62
+    line = LinePath((-420.056, y, 559.9580000000001), (6e-10, y, -8.000000000000001e-10))
+    support = _column((-0.4, -0.25, -0.3), (0.8, 0.0, 0.6), (0.6, 0.0, -0.8), radius=0.25, height=1.0)
+    model, member = _patched(line, support, below=1.24e-13, above=0.2)
+    error, found = _plan_and_survey(model, member)
+    assert isinstance(error, R4MemberSupportRefusal)
+    assert not found.contacts
+
+
+def test_coordinates_too_coarse_for_the_proof_are_refused_by_type():
+    z = 1100000.0
+    line = LinePath((-0.1, 0.0, z), (1e-18, 0.0, z))
+    support = _column((0.0, -0.25, z - 0.5), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0), radius=0.25, height=1.0)
+    model, member = _patched(line, support, below=0.2, above=0.2)
+    error, found = _plan_and_survey(model, member)
+    assert isinstance(error, GeometryError)
+    assert not found.contacts

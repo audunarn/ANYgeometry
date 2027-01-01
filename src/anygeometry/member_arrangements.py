@@ -406,8 +406,10 @@ def _crosses_no_edge(curve, far, end, domain, tolerance):
     long = math.dist(curve.evaluate(far), point)
     # the chords are evaluated at rounded parameters, which can cut them short: they are taken that much beyond both ends
     lost = 8 * math.ulp(max(map(abs, (*curve.start, *curve.end))) + math.dist(curve.start, curve.end))
+    if not long or lost > tolerance / 16:                    # the coordinates are too coarse to prove anything here
+        return False
     todo, last = [], long + lost
-    for stop, reach in ((4 * tolerance, tolerance), (max(tolerance - lost, 0.), 0.)):
+    for stop, reach in ((4 * tolerance, tolerance + lost), (tolerance - lost, lost)):
         if last > stop:
             ends = (tuple(curve.evaluate(end + (far - end) * (length / long))) for length in (last, stop))
             chord, last = LinePath(*ends), stop
