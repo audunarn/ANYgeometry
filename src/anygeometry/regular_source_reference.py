@@ -21,8 +21,8 @@ def _plate_joint(owner, vertex, edge_id):
     """The canonical plate-line joint at a section vertex shared with a straight plate piece, else ``None``."""
     if not hasattr(owner, 'topological_edges_using_vertex'):
         return None
-    from ._canonical_plate_joint import plate_joint
-    return plate_joint(owner, vertex, edge_id)
+    from ._canonical_plate_joint import source_joint
+    return source_joint(owner, vertex, edge_id)
 
 
 def _joint_source_node(curve, joint, path_parameter=None):
@@ -464,11 +464,7 @@ def parameter_transport_bound(side):
         return side.transport_bound()
     if side.curve is None:
         return Q(side.endpoint_transport)
-    import math
-    from .surface_capabilities import capabilities
-    from .exact_predicates import correctly_rounded_sqrt
     curve = side.curve
-    arcs = curve._arcs()
     a, b = map(Q, curve.domain)
     nominal = tuple(a+(b-a)*t for t in side.parameters)
 
@@ -477,7 +473,16 @@ def parameter_transport_bound(side):
         low, high = node.path_interval if node.path_interval is not None else (node.path_parameter,)*2
         return max(abs(node.path_parameter-old), abs(low-old), abs(high-old))
 
-    shift = max(spread(node, old) for node, old in zip((side.start, side.end), nominal))
+    return path_transport(curve, max(spread(node, old) for node, old in zip((side.start, side.end), nominal)))
+
+
+def path_transport(curve, shift):
+    """World bound of the transport along the path of a section edge whose ends are ``shift`` (path parameter) away
+    from their stored stations; ``parameter_transport_bound`` says what else it covers."""
+    import math
+    from .surface_capabilities import capabilities
+    from .exact_predicates import correctly_rounded_sqrt
+    arcs = curve._arcs()
     sigma = Q(float(capabilities(curve.surface).jacobian_bounds(((0., 1.), (0., 1.))).sigma_max))
     maximum, path_lipschitz, joints = Q(0), Q(0), Q(0)
     for arc in arcs:

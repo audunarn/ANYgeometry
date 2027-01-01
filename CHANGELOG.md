@@ -21,6 +21,11 @@ All notable user-visible changes to ANYgeometry are documented here.
 - **Changed result (now refused):** `trim_face` refuses a hole that reaches over the outline of a flat plate by more than the length tolerance (`hole 0 is not
   strictly inside face 1: ...`), for lines and circular arcs. Circles over an edge could be accepted before, when no sampled point of them lay outside the plate.
   `punch_hole` has the same check; it accepted holes up to 10 mm over a slanted edge. Other faces and curves keep the check of sampled points.
+- **Added:** `plate_fields` has the shape `curved rectangle`: a field on one cylinder with two straight sides along the axis and two arcs
+  across it, also where an arc is divided in pieces or the field goes over several plates. Such a field has `axial_length`, `arc_width` (radius times
+  angle), `angle` and `axis`. `length` and `width` stay empty on curved fields. **Changed result:** these fields had the shape `curved`. A program
+  that compares with that word must accept both, or ask for `field.curved`. Cones, slanted ends, openings, bands round the axis and fields
+  with a doubt stay `curved`. Flat fields are unchanged.
 - **Fixed (wrong coordinates):** the end of an intersection curve on a cylinder or an extruded wall that lies where the curve turns back
   (a fold) and on the base curve of the first surface: the circle or profile its lengths are measured from. There the point was calculated as
   the ratio of two rounding errors and could lie anywhere along the first surface; up to 8 km was measured. Met by `charts_support` with the larger
