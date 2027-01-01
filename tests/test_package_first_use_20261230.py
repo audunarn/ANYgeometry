@@ -22,7 +22,7 @@ NAMES = [name for names in TABLE.values() for name in names]
 
 # What ``import anygeometry`` loads. Every module here is counted by the census of every planning process.
 LOADED = set("""
-    _budget_provenance _cert_exact_runtime _class_metadata _cross3 _curve_plane_contacts _curve_quadric_contacts
+    _anchor_watch _budget_provenance _cert_exact_runtime _class_metadata _cross3 _curve_plane_contacts _curve_quadric_contacts
     _fixed_sums _imprint_surface_check _local_curvature _local_curve_geometry _planning_runtime_anchor
     _quadratic_source_cells _quadric_side_margin _r4_curve_face _translational_pairs algebraic_trim_span
     analytic_roots analytic_supports arrangement_geometry attachment_stations audit backend batch_intersections
