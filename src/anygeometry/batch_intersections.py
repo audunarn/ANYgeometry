@@ -3997,14 +3997,18 @@ def plan_intersections(model, operands, *, policy, reuse=None, _parallel_control
     if (_closed_cuts and _parallel_control is None and not _thread_switch_set() and not _r4_routes_active()
             and not r3_source_stations.enabled() and os.environ.get('ANYGEOMETRY_EXPERIMENTAL_PARALLEL_PLANNING') != '1'):
         note = call_note(model, operands, handles, effective, mode, seam)
-    try:
-        return _plan_by_route(model, operands, handles, policy, effective, mode, seam, reuse, _parallel_control, note,
-                              preparation)
-    except GeometryError as refusal:
-        plan = None if note is None or not note.open else _closed_cut_plan(model, note, refusal, reuse)
-        if plan is None:
-            raise
-        return plan
+    # With closed cuts the plan may take a second attempt: no edit may begin from the first one on (see ``unedited``).
+    with nullcontext() if note is None else model._noting_edits() as edited:
+        try:
+            return _plan_by_route(model, operands, handles, policy, effective, mode, seam, reuse, _parallel_control, note,
+                                  preparation)
+        except GeometryError as refusal:
+            plan = None if note is None or not note.open else _closed_cut_plan(model, note, refusal, reuse)
+            if plan is None:
+                raise
+            if any(type(contact) is MemberEndContact for contact in plan.contacts) and edited():
+                raise GeometryError("geometry changed during intersection planning")
+            return plan
 
 
 def _closed_cut_plan(model, note, refusal, reuse):

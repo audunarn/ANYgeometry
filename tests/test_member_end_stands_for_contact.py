@@ -1126,3 +1126,24 @@ def test_coordinates_too_coarse_for_the_proof_are_refused_by_type():
     error, found = _plan_and_survey(model, member)
     assert isinstance(error, GeometryError)
     assert not found.contacts
+
+
+def test_an_edit_rolled_back_before_the_second_attempt_with_closed_cuts_refuses():
+    # A dome under a deck is planned with closed cuts, after a first attempt that refuses.
+    from closed_ring_models import deck, dome
+
+    model, member, _, _ = _case(end=1e-6)
+    dome(model, corner=(20.0, 20.0))
+    deck(model, low=(19.0, 19.0), high=(25.0, 25.0))
+    polls = [0]
+
+    def poll():
+        polls[0] += 1
+        if polls[0] == 1:
+            with pytest.raises(RuntimeError), model.transaction():
+                model.remove_member(member)
+                raise RuntimeError("rolled back")
+        return False
+
+    with pytest.raises(GeometryError, match="geometry changed during intersection planning"):
+        _request(plan_intersections, model, [member], poll)
