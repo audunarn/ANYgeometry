@@ -544,6 +544,46 @@ def test_a_slanted_cut_that_goes_past_the_stored_wall(up, turn):
     assert max(abs(lower[2]), abs(upper[2])) >= 9
 
 
+def test_a_place_just_inside_the_rim_of_a_slanted_wall():
+    """Square to it are only places of the profile between two of those that it is known by."""
+    model, way = GeometryModel(), np.array((0.0, 9.0, 3.0))
+    profile = lambda t: np.array((8 * math.cos(t), 12 * math.sin(t), 0.0))
+    p, q, r, s = model.add_points([tuple(profile(t) + v * way) for t, v in ((0, 0), (5.4, 0), (5.4, 1), (0, 1))])
+    rim = lambda i, j, v: model.add_curve(i, j, EllipticArc(tuple(v * way), (8.0, 0.0, 0.0), (0.0, 12.0, 0.0), 0.0, 5.4))
+    face = model.add_face([rim(p, q, 0.0), model.add_line(q, r), rim(s, r, 1.0), model.add_line(s, p)], surface=ExtrudedSurface(
+        EllipseDirectrix((0, 0, 0), (8, 0, 0), (0, 12, 0), 0.0, 5.4), tuple(way)))
+    plate, size = CurvedPlate(model, face), np.linalg.norm(way)
+    for t in (*np.linspace(.2, 5.2, 40), math.pi / 2, 1.5, 1.6, 3 * math.pi / 2):
+        along = np.array((-8 * math.sin(t), 12 * math.cos(t), 0.0))
+        out = np.cross(along, way) / np.linalg.norm(np.cross(along, way))
+        for share in (4e-4 / size, 1 - 4e-4 / size, 1 - 1e-5, .5):
+            on = profile(t) + share * way
+            for gap in (0.0, 9.5e-4, -9.5e-4):
+                assert plate.nearest(on + gap * out)[1][0] == pytest.approx(abs(gap), abs=1e-8)
+                assert plate.at_least(on + gap * out)[0] <= abs(gap) + 1e-8
+
+
+def test_a_rim_of_a_slanted_wall_can_be_nearer_than_a_foot_on_it():
+    """Square to a point past the rim are only places far off; the rim beside it is nearer."""
+    random, near = np.random.default_rng(21), 0
+    for _ in range(30):
+        a, b, low = random.uniform(2, 9), random.uniform(2, 9), random.uniform(-.6, 1)
+        high, way = low + random.uniform(3, 5.5), random.uniform((-9, -9, 2), (9, 9, 9))
+        profile = lambda t: np.stack([a * np.cos(t), b * np.sin(t), 0 * t], axis=-1)
+        model = GeometryModel()
+        p, q, r, s = model.add_points([tuple(profile(np.float64(t)) + v * way) for t, v in ((low, 0), (high, 0), (high, 1), (low, 1))])
+        rim = lambda i, j, v: model.add_curve(i, j, EllipticArc(tuple(v * way), (a, 0.0, 0.0), (0.0, b, 0.0), low, high - low))
+        plate = CurvedPlate(model, model.add_face([rim(p, q, 0.0), model.add_line(q, r), rim(s, r, 1.0), model.add_line(s, p)], surface=ExtrudedSurface(
+            EllipseDirectrix((0, 0, 0), (a, 0, 0), (0, b, 0), low, high - low), tuple(way))))
+        places = np.concatenate([[low, high], random.uniform(low, high, 10)])
+        for past in (1e-4, 2e-3):
+            points = np.concatenate([profile(places) + (1 + past) * way, profile(places) - past * way])
+            distances = plate.nearest(points)[1]
+            assert (distances <= past * np.linalg.norm(way) + 1e-9).all() and np.allclose(plate.at_least(points), distances, atol=1e-9, rtol=0)
+            near += len(points)
+    assert near == 1440
+
+
 def test_other_openings_are_not_measured(monkeypatch):
     """Of 40 oval openings only the four quarters of the near one are; the answers are the same as with it alone."""
     import anygeometry.flat_plates as module

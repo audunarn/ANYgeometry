@@ -294,7 +294,8 @@ class CurvedPlate:
 
     def _wall_feet(self, points, low, high, number=0):
         """The nearest places of an extruded wall between two shares of its vector: feet, distances, and their shares.
-        With a ``number`` not the nearest of the whole profile but the one at its next nearest dip, and how near its chord is."""
+        With a ``number`` not the nearest of the whole profile but the one at its next nearest dip, and how near its chord is;
+        without, that is endless where every place of the profile was allowed, as on a wall that stands square."""
         wall, (stations, seen, sample) = self._surface, self._profile
         size = np.linalg.norm(self._way)
         along = self._way / size
@@ -303,8 +304,11 @@ class CurvedPlate:
         length = wall.v_range[1] - wall.v_range[0]
         # The share of the vector that is square to a point, at each place of the profile.
         shares = ((points @ along)[:, None] - profile @ along) / size / length
-        fits = (np.minimum(shares[:, :-1], shares[:, 1:]) <= high) & (np.maximum(shares[:, :-1], shares[:, 1:]) >= low)
-        least = np.zeros(len(points))
+        # Between two places it can go farther than at both, by less than their shares bend there.
+        bend = np.abs(np.diff(profile @ along, 2)) / size / length
+        bend = np.maximum(np.append(bend[:1], bend), np.append(bend, bend[-1:])) + 1.0e-12 if len(bend) else 0.0
+        fits = ((np.minimum(shares[:, :-1], shares[:, 1:]) - bend <= high) & (np.maximum(shares[:, :-1], shares[:, 1:]) + bend >= low))
+        least = np.where(fits.all(axis=1), np.inf, 0.0)
         if number:
             apart = np.linalg.norm(_on_chords(across[:, None], seen[None, :-1], np.diff(seen, axis=0)[None]) - across[:, None], axis=2)
             apart[~fits] = np.inf
@@ -324,7 +328,7 @@ class CurvedPlate:
 
     def _take_feet(self, points, best, away, rows, number, on_face):
         """Takes the feet on an extruded wall that are on the face: of ``number`` 0 the nearest ones, else the others that can be nearer
-        than what is known. Gives the rows without."""
+        than what is known. Gives the rows without, and those for which something else can be nearer."""
         while len(rows):
             feet, distance, shares, least = self._wall_feet(points[rows], 0.0, 1.0, number)
             nearer = distance < away[rows]
@@ -332,9 +336,9 @@ class CurvedPlate:
             taken[nearer] = on_face(shares[nearer], feet[nearer])
             _take(best, away, rows[taken], feet[taken], points)
             if not number:
-                return rows[~taken]
-            rows, number = rows[(least < away[rows]) & ~taken], number + 1
-        return rows
+                return rows[~taken], rows[taken & np.isfinite(least)]
+            rows, number = rows[least < away[rows]], number + 1
+        return rows, rows
 
     def _known(self, points, on_face=None):
         """The nearest points and distances, and whether they are decided: if not, those are the nearest on a side."""
@@ -342,9 +346,11 @@ class CurvedPlate:
         if self._outline is not None:
             on_face = lambda shares, _feet: self._on_face((shares * self._sizes)[:, ::-1])
         wall = isinstance(self._surface, ExtrudedSurface) and on_face is not None
-        # A foot that is on the face is the nearest place; only for the other points the sides are measured.
+        # A foot on a cylinder or cone that is on the face is the nearest place; only for the other points the sides are measured.
+        # On a wall that does not stand square, a rim or another part of the profile can be nearer.
         if wall:
-            rows = self._take_feet(points, best, away, rows, 0, on_face)
+            without, other = self._take_feet(points, best, away, rows, 0, on_face)
+            rows = np.concatenate([without, other])
         elif self._outline is not None and len(points):
             heights, angles, feet, _distance, radii = self._chart(points)
             taken = radii > 0
@@ -357,7 +363,8 @@ class CurvedPlate:
                 _take(best, away, rows, _on_side(points[rows], start, end, arc), points)
         self._curves.take(best, away, rows, points)
         if wall:
-            self._take_feet(points, best, away, rows, 1, on_face)
+            self._take_feet(points, best, away, without, 1, on_face)
+            self._take_feet(points, best, away, other, 2, on_face)     # the first is the one they have
         return best, away, wall or self._outline is not None or not len(points)
 
     def at_least(self, points):
