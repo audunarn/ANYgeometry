@@ -175,6 +175,7 @@ def _survey(model, faces, members, policy, seam_policy, session):
     from .intersection_candidates import swept_face_pairs
     from .material_arrangement import (ArrangementPath, ArrangementPoint, MaterialDomain, arrange_material,
                                        plan_trace_seams)
+    from .member_arrangements import without_touching
     from .serialization import _decision_document as to_dict
     from .nurbs import NurbsSurface
     from .surfaces import CoonsSurface, Plane
@@ -405,7 +406,17 @@ def _survey(model, faces, members, policy, seam_policy, session):
             continue
         tolerance, area_tolerance = length(lengths[face]), area(lengths[face])
         try:
-            arrangement = arranged(face, domain, tolerance, area_tolerance)
+            try:
+                arrangement = arranged(face, domain, tolerance, area_tolerance)
+            except _REFUSALS:
+                rest = without_touching(face, contacts, points[face], {edge: curve for edge, (_, curve, _) in axes.items()},
+                                        domain.support, check)
+                if rest is None:
+                    raise
+                contacts, points[face] = rest    # the places of near_contacts are before those that it leaves out
+                if not traces[face] and not points[face]:
+                    continue
+                arrangement = arranged(face, domain, tolerance, area_tolerance)
             if arrangement is not None:          # None: a session that only lists the steps
                 arrangements.append(_normalise_cells(arrangement))
         except _REFUSALS as error:

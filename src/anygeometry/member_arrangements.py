@@ -660,11 +660,11 @@ def member_runs(on_outline, traces):
 
 
 def contact_parameters(contacts, done):
-    """Adds the member parameters of contacts to ``done``, by face and member; by member also with face and tolerance."""
+    """Adds the member parameters of contacts to ``done``, by face and member; by member also with face, place and tolerance."""
     for contact in contacts:
         for member, value in contact.member_parameters:
             done.setdefault((contact.face_id, member), []).append(value)
-            done.setdefault(member, []).append((contact.face_id, value, contact.world_tolerance))
+            done.setdefault(member, []).append((contact.face_id, contact.position, contact.world_tolerance))
     return done
 
 
@@ -674,7 +674,8 @@ def touching_contacts(model, touching, runs, domains, traces, points, selected, 
 
     None for a member that runs up to that place on this face, or on one that is joined to it there: that run connects
     it. ``runs`` are the :func:`member_runs`, ``done`` the :func:`contact_parameters` so far. The tolerance is not more than the model's own length: a member end is not moved farther than that.
-    Member and face can take the point of a corner of the face. None where that corner is off another face that the end is on.
+    Member and face can take the point of a corner of the face. None where that takes the end off a Plane, Cylinder or Cone
+    that it is on: one of ``domains``, or a face that has the vertex of the end already, as from an earlier step.
     The opt-in source stations have no rule for such a place: none there."""
     if source_stations_enabled():
         return
@@ -695,17 +696,26 @@ def touching_contacts(model, touching, runs, domains, traces, points, selected, 
                 or any(not a.isdisjoint(b) for a, b in zip(*(outline(face, place, tolerance) for face in (first, second)))))
 
     def taken_off(parameters, face_id, place, tolerance, wide):
-        """Whether a corner of the face there, the later place of the end, is not proved to be on each other face that it is on."""
+        """Whether a corner of the face there, the later place of the end, is off another face that the end is on."""
         # A corner at the rounding of the end moves nothing: nearly all of them.
         corners = [corner for corner in (model.vertex_position(vertex) for vertex in outline(face_id, place, tolerance)[1])
                    if np.linalg.norm(corner-place) > tolerance*1e-3]
-        others = set() if not corners else {
-            (face, limit) for member, value in parameters for face, other, limit in done.get(member, ())
-            if face not in (None, face_id) and abs(value-other) <= model.tolerance.parameter}
-        if corners:
-            others |= {(owner, wide) for member, _value in parameters for owner, run, _box in runs.get(member, ())
-                       if owner != face_id and point_parameters(run, place, tolerance=tolerance)}
-        return any(face not in domains or not on_face(domains[face], corner, limit) for face, limit in others for corner in corners)
+        if not corners:
+            return False
+        kinds = (Plane, Cylinder, Cone)
+        others = {(face, limit) for member, _value in parameters for face, other, limit in done.get(member, ())
+                  if face not in (None, face_id) and math.dist(other, place) <= limit}
+        # A run is known by the wider tolerance of this pair only; the narrow one is enough where the end is within it.
+        others |= {(owner, limit) for member, _value in parameters for owner, run, _box in runs.get(member, ())
+                   if owner != face_id and point_parameters(run, place, tolerance=tolerance) for limit in (tolerance, wide)}
+        edge = model.edges[edge_id]
+        stored = [model.faces[face].surface for use in model.edges_using_vertex(edge.end if end else edge.start)
+                  for face in model.faces_using_edge(use) if face != face_id and face not in domains]
+        tests = [lambda point, domain=domains[face], limit=limit: on_face(domain, point, limit)
+                 for face, limit in others if face in domains and type(domains[face].support) in kinds]
+        tests += [lambda point, support=support: segment_on_support(support, point, point, tolerance)
+                  for support in stored if type(support) in kinds]
+        return any(test(place) and not test(corner) for test in tests for corner in corners)
 
     for edge_id, curve, face_id, end, wide in touching:
         check()
@@ -722,6 +732,21 @@ def touching_contacts(model, touching, runs, domains, traces, points, selected, 
             contact = MemberPointContact(face_id, tuple(place), parameters, (edge_id,), tolerance)
             contact_parameters((contact,), done)
             yield contact
+
+
+def without_touching(face_id, contacts, points, curves, support, check):
+    """``contacts`` and the ``points`` of a face without those of :func:`touching_contacts` there; None if it has none.
+
+    The sides of a plate get a point where a member touches them, so the plate is laid out. Where that refuses, as for a
+    plate that is off its own stored plane, the member stays as it was before there were such contacts."""
+    touching = [contact for contact in contacts if contact.face_id == face_id
+                and only_touches(contact, curves, {face_id: support}, check)]
+    if not touching:
+        return None
+    points = list(points)
+    for contact in touching:
+        points.remove(ArrangementPoint(contact.position, tuple(sorted({member for member, _value in contact.member_parameters}))))
+    return tuple(contact for contact in contacts if contact not in touching), points
 
 
 def only_touches(contact, curves, supports, check):
