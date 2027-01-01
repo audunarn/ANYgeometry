@@ -835,26 +835,32 @@ def test_a_point_on_a_shallow_cone_is_on_it(height):
         assert made.accuracy == "approximate" and (_calculated(made) or height < 2.**-10)
 
 
-def test_an_intersection_curve_is_not_exact():
+@pytest.mark.parametrize("off", [0., 20., 100.])
+def test_an_intersection_curve_is_not_exact(off, monkeypatch):
     """Finding 2: a raw curve point over 100 m off its own surfaces was taken as proof of a distance of 0.
 
-    Two of the curves evaluate so far off at their end. They are refused; the others give an approximate number.
+    Two of these curves evaluated that far off at their end before the folds on the base curve were corrected. Now each ends on its surfaces
+    and gives an approximate number. A curve that evaluates so far off is made here, and is still refused.
     """
 
     first = Cylinder((0, 0, 0), (0, 0, 1), (math.cos(.3), math.sin(.3), 0), 10, 20)
     second = Cylinder((-20, 0, 0), (1, 0, 0), (0, 1, 0), 2.5, 40)
-    refused = 0
+    curves = charts_support(first, second).curves
+    assert curves
+    if off:
+        right = type(curves[0]).evaluate
+        monkeypatch.setattr(type(curves[0]), "evaluate",
+                            lambda self, t: right(self, t) + off * (np.asarray(t, dtype=float)[..., None] > .999) * np.asarray((0., 0., 1.)))
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        for curve in charts_support(first, second).curves:
+        for curve in curves:
             ends = curve.evaluate(np.array((0., 1.)))
             model = GeometryModel()
             a, b = (EntityRef("vertex", model.add_point(*p)) for p in ends)
             edge = EntityRef("edge", model.add_curve(a.id, b.id, curve))
-            wrong = max(abs(np.hypot(ends[:, 1], ends[:, 2]) - 2.5)) > 1.
-            refused += wrong
+            assert (max(abs(np.hypot(ends[:, 1], ends[:, 2]) - 2.5)) > 1.) == bool(off)
             for vertex in (a, b):
-                if wrong:
+                if off:
                     with pytest.raises(GeometryError, match="leaves the surfaces"):
                         measure(model, (vertex, edge))
                 else:
@@ -863,7 +869,6 @@ def test_an_intersection_curve_is_not_exact():
                     assert "only as well as its curve can be evaluated" in made.note
                     assert made.note.endswith("the real distance can be smaller or larger")
                     assert made.value <= 1e-9
-    assert refused == 2
 
 
 @pytest.mark.parametrize("cone", [True, False])
