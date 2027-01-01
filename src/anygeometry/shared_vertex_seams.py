@@ -102,16 +102,22 @@ def attempt(arrange, domain, points, chosen, corners, tolerance, cancellation_ch
     raised = []
 
     def poll():
+        # The caller's own error or answer always passes, also where a step of the layout takes it for its own refusal.
         try:
-            return bool(cancellation_check())
-        except BaseException:
-            raised.append(True)                     # the caller's own: it always passes
+            answer = bool(cancellation_check())
+        except BaseException as error:
+            raised.append(error)
             raise
+        if answer:
+            raised.append(GeometryError("intersection arrangement cancelled"))
+        return answer
     record = {}
     try:
         arrangement = arrange(record=record, trace_vertices=chosen,
                               cancellation_check=None if cancellation_check is None else poll)
     except GeometryError as error:
+        if raised and error is not raised[0]:
+            raise raised[0] from None
         if raised or isinstance(error, TrimMembershipRefusal) or str(error).endswith("cancelled"):
             raise
         if cancellation_check is not None and cancellation_check():
@@ -138,10 +144,12 @@ def keeps_every_vertex(domain, arrangement, wanted, ends, tolerance, cancellatio
         return False                                # the layout was changed after its vertices were resolved
     places, largest = {}, 0.
     for index in sorted({index for cell in arrangement.cells for loop in (cell.outer, *cell.holes) for index, _ in loop}):
-        curve = arrangement.paths[index].curve
-        largest = max(largest, _largest(curve))
-        for vertex, station in zip(ends[1][index], (0., 1.)):
-            places.setdefault(vertex, {_floats(ends[2][vertex])}).add(_floats(curve.evaluate(station)))
+        path = arrangement.paths[index]
+        largest = max(largest, _largest(path.curve))
+        for vertex, station, (start, end) in zip(ends[1][index], (0., 1.), ((0., .5), (.5, 1.))):
+            group = places.setdefault(vertex, {_floats(ends[2][vertex])})
+            # Also as the end of a half: an edge of a cell of two edges is cut at its middle afterwards.
+            group.update(_floats(curve.evaluate(station)) for curve in (path.curve, path.curve.subcurve(start, end)))
     size, reach = 2 * tolerance, .99 * tolerance - 16 * float(np.spacing(largest))
     if not reach > 0.:
         return False

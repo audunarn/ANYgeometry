@@ -445,3 +445,54 @@ def test_r6_the_room_for_rounding_counts_the_radius_of_an_arc():
             arrange_material(domain, traces, tolerance=1e-12, area_tolerance=1e-12, points=[ArrangementPoint(middle)],
                              trace_vertices=(0,), corners=((b[0] + off, b[1], 0.),))
         assert counters.get(f"shared_vertex_{counter}") == 1
+
+
+def test_r7_1_the_ends_are_checked_as_they_are_after_a_cell_is_split():
+    """A rim that starts at 125668 rad: cut at its middle, as a cell of two edges is, its end moves by 1.5e-9 m."""
+    rim = EllipticArc((14., 99., 0.), (100., 0., 0.), (0., 100., 0.), 125668.27614359173, 0.0272)
+    g = GeometryModel()
+    a, b = (tuple(map(float, rim.evaluate(t))) for t in (0., 1.))
+    low = [g.add_point(*place) for place in (a, b, (b[0], b[1] + 3., 0.), (a[0], a[1] + 3., 0.))]
+    plate = g.add_face([g.add_curve(low[0], low[1], rim), *(g.add_line(low[k], low[(k + 1) % 4]) for k in (1, 2, 3))],
+                       surface=Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.)))
+
+    def wall(*places):
+        feet, tops = ([g.add_point(x, y, z) for x, y, _ in places] for z in (0., 2.))
+        posts = [g.add_line(*ends) for ends in zip(feet, tops)]
+        return feet, [g.add_face([g.add_line(feet[k], feet[k + 1]), posts[k + 1], g.add_line(tops[k + 1], tops[k]), posts[k]])
+                      for k in range(len(places) - 1)]
+    p, q = ((x, y + 1.5, 0.) for x, y, _ in (a, b))
+    split = tuple(s + 5 / 16 * (t - s) for s, t in zip(p, q))
+    chord, (feet, pair) = wall(a, b)[1], wall(p, split, q)
+    beam = g.add_member([g.add_line(feet[1], g.add_point(split[0] + .2, split[1] + .4, 2.))])
+    operands = [*(("face", item) for item in (plate, *chord, *pair)), ("member", beam)]
+    plans = [plan_intersections(g, operands, policy=policy) for policy in (IntersectionBatchPolicy(), SHARED)]
+    # The plate keeps its baseline seams. (With these too, main's own cut of the rim moves that end.)
+    assert pickle.dumps(on(plans[0], plate)) == pickle.dumps(on(plans[1], plate)) and seams(on(plans[1], plate)) > 0
+
+
+@pytest.mark.parametrize("answer", (GeometryError("the caller's own"), True))
+def test_r7_2_what_the_caller_says_during_the_snap_fallback_is_kept(monkeypatch, answer):
+    """The fallback reads an error of the poll as its own refusal."""
+    from test_arrangement_snap_fallback import _fixture
+    monkeypatch.setattr(ma, "_SEAM_RETRY_ENABLED", False)
+    domain, traces, tolerance, area_tolerance = _fixture()
+    said = []
+
+    def check():
+        if not said and counters_now().get("arrangement_snap_fallback_attempts"):
+            said.append(answer)
+            if answer is True:
+                return True
+            raise answer
+        return False
+    with collect_runtime_diagnostics() as counters:
+        def counters_now():
+            return counters
+        with pytest.raises(GeometryError) as caught:
+            arrange_material(domain, traces, tolerance=tolerance, area_tolerance=area_tolerance, trace_vertices=(0,),
+                             points=[ArrangementPoint(tuple(map(float, traces[0].curve.evaluate(1.))))], cancellation_check=check)
+    if said:
+        assert caught.value is answer or answer is True and str(caught.value).endswith("cancelled")
+    else:
+        pytest.fail("the fallback was not reached: " + str(caught.value))
