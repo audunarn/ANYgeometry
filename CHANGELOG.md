@@ -23,6 +23,8 @@ All notable user-visible changes to ANYgeometry are documented here.
   face within the tolerance of the pair, but not within that of the face, which is less for a face smaller than the member is long (applying
   the plan would leave the member loose there); and, with an end that stands for a contact, any edit of the model by a callback while
   the plan or the survey is made, also one that is rolled back (`GeometryError`).
+  **Known limit:** a beam that leaves a corner or an edge of a plate at about 15 or 30 degrees, with its contact only a few nanometres
+  before the end (4.7 and 9.1 nm in the cases found), is refused as before: the allowance for rounding covers the rest of the way.
   **Not saved for reuse:** `encode_intersection_plan` refuses a plan with such a contact, so the plan is made again the next time.
 - **Corrected:** the stations of a straight member that touches a cylinder at its end are now its exact contacts where the calculated ones
   could not be proved. A calculated station farther than the tolerance from every exact contact is not moved there: the member is refused,
