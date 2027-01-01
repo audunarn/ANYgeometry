@@ -30,6 +30,44 @@ _EPS = float(np.finfo(float).eps)
 _INF = float("inf")
 
 
+BASE_SPAN = 2.0**-10
+"""Angle from a fold on the base curve within which the direct root is taken (:func:`base_fold`)."""
+
+
+def base_fold(fs, anchor):
+    """Whether the discriminant has a fold at the angle ``anchor`` that lies on the base curve of the first support.
+
+    ``b = c = 0`` there, so near it ``c / q`` is the ratio of two rounding residues and the point can be anywhere on
+    the ruling. (With ``b`` above the square root of the rounding, 2**-26 of the size, the quotient is on both supports.) Within ``BASE_SPAN`` of such a fold the evaluator takes ``(-b + branch*radical) / (2a)``, whose error is
+    a few ulp of the coefficients; every proof that follows the evaluator asks here too. A double contact (no slope)
+    keeps ``c / q``, and so does a chart that ends at ``c = 0`` on the edge of a patch just before its fold: that fold is
+    ``b^2/slope`` away, and the direct root would be that angle off the second support.
+    """
+    if fs.size == 0.0:
+        return False
+    found = fs.base_folds.get(anchor)
+    if found is None:
+        b, square, slope = abs(fs.abc_scalar(anchor)[1]), fs.size * fs.size, abs(fs.discriminant_scalar(anchor, 1))
+        found = (b <= 2.0**-26 * fs.size and slope >= 2.0**-30 * square
+                 and (b <= 2.0**-32 * fs.size or b * b <= 2.0**-45 * slope))
+        if len(fs.base_folds) >= 64:
+            fs.base_folds.clear()
+        fs.base_folds[anchor] = found
+    return found
+
+
+def _fold_residue(fs, anchor):
+    """``(residue, rounding)`` of ``b^2 - 4ac`` at the stored fold: what the anchored radical leaves out there.
+
+    With ``w = 2|a|(|b| + radical)`` the published ``c / q`` lies up to ``rounding / w`` from its exact value and up to
+    ``(residue + rounding) / w`` from ``(-b + branch*radical)/(2a)``.
+    """
+    if fs.size == 0.0:
+        return 0.0, 0.0
+    a, b, c = fs.abc_scalar(anchor)
+    return abs(b * b - 4 * a * c), 2.0**-49 * (fs.size * fs.size + abs(fs.discriminant_scalar(anchor, 1)))
+
+
 def _unit_parameters(value):
     try:
         result = np.asarray(value, dtype=float)
@@ -49,13 +87,18 @@ def _affine(value):
     return matrix
 
 
-def _quadratic_root(a, b, c, radical, branch):
-    """``(-b + branch*radical)/(2a)`` without cancellation (and finite where ``a`` vanishes)."""
+def _quadratic_root(a, b, c, radical, branch, direct=None):
+    """``(-b + branch*radical)/(2a)`` without cancellation (and finite where ``a`` vanishes).
+
+    ``direct`` (:func:`base_fold`): where the formula is taken as it stands.
+    """
     sign_b = np.where(b >= 0, 1.0, -1.0)
     q = -.5 * (b + sign_b * radical)
     with np.errstate(divide="ignore", invalid="ignore"):
         big = q / a
         small = np.where(q != 0, c / q, 0.0)
+        if direct is not None:
+            small = np.where(direct & (q != 0), -.5 * (b - sign_b * radical) / a, small)
     plus = np.where(sign_b > 0, small, big)
     minus = np.where(sign_b > 0, big, small)
     return plus if branch > 0 else minus
@@ -224,6 +267,16 @@ class QuadricIntersectionCurve:
         return (fs, p0 + c * p1 + s * p2, d0 + c * d1 + s * d2, -s * p1 + c * p2, -s * d1 + c * d2,
                 -c * p1 - s * p2, -c * d1 - s * d2)
 
+    def _direct(self, fs, anchor, delta, side):
+        """Where an array evaluation takes the direct root (:func:`base_fold`), or ``None``."""
+        near = np.abs(delta) <= BASE_SPAN
+        if not np.any(near) or fs.size == 0.0:
+            return None
+        end = self.start_angle + self.sweep_angle
+        found = [near & (np.asarray(side) == way) for way, angle in ((1.0, self.start_angle), (-1.0, end))
+                 if np.any(near & (np.asarray(side) == way)) and base_fold(fs, angle)]
+        return np.logical_or.reduce(found) if found else None
+
     def _radical(self, fs, theta, anchor, delta, f, side):
         if anchor is None:
             return np.sqrt(np.maximum(fs.discriminant(theta), 0.0))
@@ -235,7 +288,8 @@ class QuadricIntersectionCurve:
             with np.errstate(divide="ignore", invalid="ignore"):
                 return -c / b, np.zeros_like(theta)
         radical = self._radical(fs, theta, anchor, delta, f, side)
-        return _quadratic_root(a, b, c, radical, self.branch), radical
+        direct = None if anchor is None else self._direct(fs, anchor, delta, side)
+        return _quadratic_root(a, b, c, radical, self.branch, direct), radical
 
     def _evaluate_scalar(self, tau):
         """One point without numpy: the arrangement calls this tens of thousands of times."""
@@ -269,7 +323,12 @@ class QuadricIntersectionCurve:
             sign_b = 1.0 if b >= 0 else -1.0
             q = -.5 * (b + sign_b * radical)
             big = q / a if a != 0.0 else (_INF if q >= 0 else -_INF)
-            small = c / q if q != 0.0 else 0.0
+            if q == 0.0:
+                small = 0.0
+            elif fold and abs(delta) <= BASE_SPAN and base_fold(fs, anchor):
+                small = -.5 * (b - sign_b * radical) / a
+            else:
+                small = c / q
             plus, minus = (small, big) if sign_b > 0 else (big, small)
             s = plus if self.branch > 0 else minus
         ct, st = math.cos(theta), math.sin(theta)
@@ -618,8 +677,33 @@ def _difference_interval(fs, anchor, d_lo, d_hi):
     return total
 
 
-def _piece_enclosure(curve, tau_lo, tau_hi):
-    """Enclosure of one piece of the curve as ``(lo[3], hi[3])`` in the reference frame (may be infinite)."""
+def _forms_apart(fs, anchor):
+    """Whether the two forms of the root differ at the fold by more than ``_widened_roots`` lets pass."""
+    if fs.size == 0.0:
+        return False
+    a, b, _ = fs.abc_scalar(anchor)
+    return sum(_fold_residue(fs, anchor)) > 2048 * _EPS * max(2 * abs(a), fs.size) * abs(b)
+
+
+def _widened_roots(candidates, denominator, inv_2a, residue, rounding, larger, size):
+    """The direct and the quotient interval of a root, each widened by how far the published root can lie outside it.
+
+    Up to 2048 ulp of the size nothing changes: the bounds of ordinary curves keep every bit.
+    """
+    per_unit = inv_2a / min(map(abs, denominator))
+    if (residue + rounding) * per_unit <= 2048 * _EPS * max(1.0, size * inv_2a):
+        return candidates
+    if larger:                                                      # it is always published by the direct form
+        return candidates[:1]
+    return [(low - by * per_unit, high + by * per_unit)
+            for (low, high), by in zip(candidates, (residue + rounding, rounding))]
+
+
+def _piece_enclosure(curve, tau_lo, tau_hi, direct):
+    """Enclosure of one piece of the curve as ``(lo[3], hi[3])`` in the reference frame (may be infinite).
+
+    ``direct``: every point of it takes the direct root.
+    """
     plan = curve.plan()
     fs = plan.floats()
     start, sweep = curve.start_angle, curve.sweep_angle
@@ -638,7 +722,7 @@ def _piece_enclosure(curve, tau_lo, tau_hi):
             d_iv = _fourier(fs.disc[0], th_lo, th_hi)
             r_iv = (math.sqrt(max(d_iv[0], 0.0)), math.sqrt(max(d_iv[1], 0.0)))
         else:
-            r_iv = None
+            r_iv, residue, rounding = None, 0.0, 0.0
             for lo, hi in ((tau_lo, min(tau_hi, .5)), (max(tau_lo, .5), tau_hi)) if mode == "both_sine" else ((tau_lo, tau_hi),):
                 if lo > hi:
                     continue
@@ -653,6 +737,7 @@ def _piece_enclosure(curve, tau_lo, tau_hi):
                 f2 = (f_iv[0] * f_iv[0], f_iv[1] * f_iv[1])
                 d_vals = sorted((side * sweep * f2[0], side * sweep * f2[1]))
                 d_lo, d_hi = (min(0.0, d_vals[0]), max(0.0, d_vals[1])) if f_iv[0] <= 0 else (d_vals[0], d_vals[1])
+                residue, rounding = map(max, (residue, rounding), _fold_residue(fs, anchor))
                 h_iv = _difference_interval(fs, anchor, d_lo, d_hi)
                 inner = _iscale(h_iv, side * sweep)
                 piece = _imul(f_iv, (math.sqrt(max(inner[0], 0.0)), math.sqrt(max(inner[1], 0.0))))
@@ -668,6 +753,11 @@ def _piece_enclosure(curve, tau_lo, tau_hi):
         if not candidates:
             s_iv = (-_INF, _INF)
         else:
+            if direct:                                               # the quotient says nothing about these points
+                candidates = candidates[:1]
+            elif mode != "linear" and rounding and len(candidates) == 2:
+                candidates = _widened_roots(candidates, denominator, max(map(abs, inv_2a)), residue, rounding,
+                                            branch * b_iv[0] < 0.0 and branch * b_iv[1] < 0.0, fs.size)
             s_iv = (max(c[0] for c in candidates), min(c[1] for c in candidates))
             if s_iv[0] > s_iv[1]:                                  # rounding made the two forms disjoint
                 s_iv = (min(c[0] for c in candidates), max(c[1] for c in candidates))
@@ -684,12 +774,59 @@ def _piece_enclosure(curve, tau_lo, tau_hi):
     return lo_box, hi_box
 
 
+def _single_form_pieces(curve, edges):
+    """``(lower, upper, direct)`` between the edges, cut ``BASE_SPAN`` from a fold where the evaluator goes over to the direct
+    root (:func:`base_fold`), or where the published quotient lies apart from it (:func:`_fold_residue`).
+
+    Two parts overlap by more than the rounding of the angle, so a point at the cut is in a part of its own form.
+    """
+    left, right, forms, slack = -1.0, 2.0, [False, False], 2.0**-40                       # no cut within 0..1
+    if curve.parameterization != "linear":
+        fs, share, both = curve.plan().floats(), BASE_SPAN / abs(curve.sweep_angle), curve.parameterization == "both_sine"
+        if both:
+            cut = math.asin(math.sqrt(min(.5, share))) * 2 / math.pi
+        else:
+            cut = math.sqrt(share) if share < 1.0 else 2.0
+        for end, angle in enumerate((curve.start_angle, curve.start_angle + curve.sweep_angle)):
+            if not both and end == (curve.parameterization == "left_square"):
+                continue
+            forms[end] = base_fold(fs, angle)
+            if forms[end] or _forms_apart(fs, angle):
+                left, right = (left, 1.0 - cut) if end else (cut, right)
+    parts = []
+    for lower, upper in zip(edges, edges[1:]):
+        for low, high, direct in ((lower, min(upper, left + slack), forms[0]),
+                                  (max(lower, left - slack), min(upper, right + slack), False),
+                                  (max(lower, right - slack), upper, forms[1])):
+            if low < high:
+                parts.append((low, high, direct))
+    return parts
+
+
+def _carried_margin(curve, margin, coordinates, reference, spread=0.0):
+    """``margin`` widened by the rounding of :meth:`evaluate` that the coordinates do not show.
+
+    ``reference``: the largest coordinates in the curve's own frame; carried here from far away, their rounding stays.
+    ``spread``: how far an array's point lies from the single one. Up to 4096 ulp of the size nothing changes.
+    """
+    more = np.asarray(spread, dtype=float)
+    if not curve._identity and np.all(np.isfinite(reference)):
+        with np.errstate(under="ignore"):                                               # a margin that small says nothing
+            matrix = 8 * _EPS * np.abs(np.asarray(curve.transform))                     # first the factor: no overflow
+            more = more + matrix[:3, :3] @ reference + matrix[:3, 3]
+    return np.where(more > 4096 * _EPS * max(1.0, float(np.max(np.abs(coordinates)))), margin + more, margin)
+
+
 @lru_cache(maxsize=8192)
 def _cached_bounds(curve, lower, upper):
     """Subdivide until pieces are narrow in angle, enclose each, and take the hull."""
     if lower == upper:
         point = curve.evaluate(lower)
         margin = 512 * _EPS * np.maximum(1.0, np.abs(point))
+        with np.errstate(all="ignore"):                                     # the point itself has reported what there is
+            spread = np.abs(curve.evaluate(np.array([lower]))[0] - point)   # c/q beside a fold: an array rounds otherwise
+            reference = None if curve._identity else np.abs(curve._reference_copy().evaluate(lower))
+        margin = _carried_margin(curve, margin, point, reference, spread)
         lo_a, hi_a = np.nextafter(point - margin, -np.inf), np.nextafter(point + margin, np.inf)
     else:
         theta_a, theta_b = (float(v) for v in curve._chart(np.asarray((lower, upper)))[0])
@@ -697,11 +834,12 @@ def _cached_bounds(curve, lower, upper):
         edges = [lower + (upper - lower) * i / pieces for i in range(pieces + 1)]
         edges[-1] = upper
         lo, hi = [_INF] * 3, [-_INF] * 3
-        for index in range(pieces):
-            p_lo, p_hi = _piece_enclosure(curve, edges[index], edges[index + 1])
+        for piece in _single_form_pieces(curve, edges):
+            p_lo, p_hi = _piece_enclosure(curve, *piece)
             lo = [min(a, b) for a, b in zip(lo, p_lo)]
             hi = [max(a, b) for a, b in zip(hi, p_hi)]
         lo_a, hi_a = np.asarray(lo), np.asarray(hi)
+        reference = np.maximum(np.abs(lo_a), np.abs(hi_a))
         if not curve._identity:
             matrix = np.asarray(curve.transform)
             center, half = .5 * (lo_a + hi_a), .5 * (hi_a - lo_a)
@@ -709,6 +847,7 @@ def _cached_bounds(curve, lower, upper):
             half = np.abs(matrix[:3, :3]) @ half
             lo_a, hi_a = center - half, center + half
         margin = 512 * _EPS * np.maximum(1.0, np.maximum(np.abs(lo_a), np.abs(hi_a)))
+        margin = _carried_margin(curve, margin, (lo_a, hi_a), reference)
         lo_a, hi_a = np.nextafter(lo_a - margin, -np.inf), np.nextafter(hi_a + margin, np.inf)
     lo_a.flags.writeable = False
     hi_a.flags.writeable = False

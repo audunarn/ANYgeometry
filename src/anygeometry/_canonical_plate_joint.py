@@ -7,6 +7,8 @@ complete exact definitions only, the one canonical joint symbol both source prot
 consume. Nothing here is persisted or trusted: a loaded model regenerates the joint from its definitions, and
 metadata, closeness or the same vertex id never grant identity.
 """
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from fractions import Fraction as Q
 import math
@@ -430,6 +432,9 @@ class PlateJoint:
     isolator: tuple
     full_curve: object
     proxies: tuple = ()
+    # the plate line's equation and the isolated root itself, for ``source_joint``
+    line: tuple = None
+    root: object = None
 
 
 def plate_joint(model, vertex, edge_id, check=None):
@@ -574,7 +579,64 @@ def plate_joint(model, vertex, edge_id, check=None):
     _clear_incident_fragments(model,incident,own,blo,bhi,check)
     identity = ('plate_joint', definition_checksum(curve.surface), curve.plane_record, curve.path,
                 next(iter(keys)), order, tuple(sorted(carriers)))
-    return PlateJoint(identity, lower, upper, isolator, full, tuple(proxies))
+    return PlateJoint(identity, lower, upper, isolator, full, tuple(proxies), line, root)
+
+
+_FOR_CELLS = ContextVar('anygeometry_joints_for_cells', default=None)
+
+
+@contextmanager
+def joints_for_cells(*face):
+    """The certification of the mesh cells of one ``face``, given by its length limit and its edges: ``source_joint``
+    isolates the roots as closely as these need. Without a face, as for the caller's own callback, joints are as always."""
+    token = _FOR_CELLS.set((Q(face[0]), tuple(sorted(face[1]))) if face else None)
+    try:
+        yield
+    finally:
+        _FOR_CELLS.reset(token)
+
+
+def source_joint(model, vertex, edge_id, check=None):
+    """``plate_joint`` for the true source maps of chords and mesh cells.
+
+    A cell also needs the distance along the path from the stored station to the whole isolator to be worth no more
+    than its face's length limit (``path_transport``, the very bound that the cell check asks). That bound uses the
+    steepest slope of the whole path, so an isolator that is small enough for the joint can be too wide for the cell.
+    Only then, where the cell would be refused, the same root is isolated more closely; if that does not help, the
+    joint is returned as it is and the cell refuses.
+    Every other question gets the joint as it is (``joints_for_cells``), so that its published stations do not move.
+    Within one station operation it is proven once (``plate_joint_memory``)."""
+    from .plate_joint_memory import proven_joint
+    return proven_joint(model, vertex, edge_id, check)
+
+
+def _source_joint(model, vertex, edge_id, check):
+    """The joint, and whether it is final: not when the closer isolation failed, which can be for lack of budget."""
+    from .branch_predicates import refine_root
+    from .regular_source_reference import path_transport
+    joint = plate_joint(model, vertex, edge_id, check)
+    if joint is None or _FOR_CELLS.get() is None:
+        return joint, True
+    limit, names = _FOR_CELLS.get()
+    bounds = []                                         # for every section edge of the face that ends here
+    for edge in (model.edges[name] for name in names):
+        if isinstance(edge.curve, PlaneNurbsCurve) and vertex in (edge.start, edge.end):
+            fixed = path_transport(edge.curve, Q(0))
+            rate = path_transport(edge.curve, Q(1)) - fixed                     # the bound is affine in the shift
+            bounds.append((fixed, rate, Q(edge.curve.domain[0 if edge.start == vertex else 1])))
+
+    def close(root):
+        return all(fixed + rate*max(abs(x - p) for x in root.exact[0]) <= limit for fixed, rate, p in bounds)
+
+    if any(fixed > limit for fixed, _rate, _p in bounds) or close(joint.root):
+        return joint, True
+    finer = refine_root(joint.full_curve, joint.line[:3], joint.line[3], joint.root, close)
+    if finer is None:
+        return joint, False
+    # both boxes hold the one root, so their common part does
+    lower = tuple(max(a, b) for a, b in zip(joint.lower, exact(finer.lower)))
+    upper = tuple(min(a, b) for a, b in zip(joint.upper, exact(finer.upper)))
+    return replace(joint, lower=lower, upper=upper, isolator=tuple(finer.exact[0]), root=finer), True
 
 
 def _clear_incident_fragments(world, incident, own, lower, upper, check):
