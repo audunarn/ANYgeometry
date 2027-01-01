@@ -878,6 +878,7 @@ MODULE_KNOWN = names("""
     nurbs_pair_imprint.query_pair nurbs_runtime_binding.validate_model_curve_runtimes
     nurbs_section_faces.has_section_edges nurbs_section_faces.validate_nurbs_section_face
     nurbs_sweep_chart.source_sweep_chart_model plane_section_plate.validate_complete_path_face
+    plate_joint_memory.proven_joint
     section_audit.edge_edge section_audit.edge_face section_audit.face_face section_audit.plane_faces
     section_audit.shell_faces section_audit.vertex_face section_faces.has_section_edges section_faces.loop_area
     section_faces.validate_plane_section_face solid_regions.validate_regions
@@ -1050,6 +1051,7 @@ def call_module(name, case):
     model, values = case.arguments()
     values.update(qualification=None, first_id=case.face, second_id=case.plate, vertex_id=1,
                   edge_id=model.faces[case.face].loop[0].edge,
+                  vertex=model.oriented_start_vertex(model.faces[case.face].loop[0]),
                   policy=IntersectionBatchPolicy(), faces=[case.face], handles=values['operands'],
                   volume=1., u=.5, v=.5)
     kinds = {case.face}, {model.faces[case.face]}, {values['handle']}
