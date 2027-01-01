@@ -424,6 +424,34 @@ def _within_patch(surface, uv) -> np.ndarray:
     return (0.0 < v) & (v < 1.0) & ((0.0 < u) & (u < 1.0) | (abs(surface.sweep_angle) >= math.tau) & (0.0 <= u) & (u <= 1.0))
 
 
+class _NotedEdits:
+    """See ``GeometryModel._noting_edits``.
+
+    The function may be asked after the end of the context too: the parallel planner checks its samples when the plan is
+    made. Then it tells an edit that began before the end, and one since that is not rolled back."""
+
+    __slots__ = ("model", "store", "token", "journal", "revision", "entered", "ended")
+
+    def __init__(self, model, store):
+        self.model, self.store, self.token = model, store, ("building", object())
+        self.journal, self.revision = model._transaction_journal, model._revision
+        self.entered = None if self.journal is None else self.journal.entered
+        self.ended = None                               # after the end: whether the store was cleared before it
+
+    def __enter__(self):
+        self.store[self.token] = self.token             # an edit that begins clears the store
+        return self.edited
+
+    def __exit__(self, kind, _error, _trace):
+        self.ended = self.store.pop(self.token, None) is not self.token
+
+    def edited(self):
+        model, journal = self.model, self.journal
+        cleared = self.store.get(self.token) is not self.token if self.ended is None else self.ended
+        return (cleared or model._transaction_journal is not journal
+                or model._revision != self.revision or journal is not None and journal.entered != self.entered)
+
+
 class _OneState:
     """See ``GeometryModel._one_state``."""
 
@@ -8644,20 +8672,21 @@ class GeometryModel:
 
         return self._material_domain_cache if type(self) is GeometryModel or self._transaction_journal is None else {}
 
+    def _noting_edits(self):
+        """A context that gives a function: whether an edit began since, also one that was rolled back.
+
+        A plain method, as ``transaction``: the qualified planner can select and check it."""
+
+        return _NotedEdits(self, self._noted_edits())
+
     @contextmanager
     def _undisturbed(self):
         """Raise at the end when an edit began meanwhile, also one that was rolled back: what was made may mix two states."""
 
-        token, journal, revision = ("building", object()), self._transaction_journal, self._revision
-        store, entered = self._noted_edits(), None if journal is None else journal.entered
-        store[token] = token                            # an edit that begins clears the store
-        try:
+        with self._noting_edits() as edited:
             yield
-            if (store.get(token) is not token or self._transaction_journal is not journal or self._revision != revision
-                    or journal is not None and journal.entered != entered):
+            if edited():
                 raise GeometryError("the model changed while a question about it was answered")
-        finally:
-            store.pop(token, None)
 
     def _asked_outline(self, face_id: int):
         """``(face, chart, asked)``: the face with its chart, and for a wall the immutable records of its outline, of one state."""

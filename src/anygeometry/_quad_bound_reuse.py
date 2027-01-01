@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from contextvars import ContextVar
 from fractions import Fraction
+from threading import Lock
 from types import FunctionType, MethodType
 import math
 
@@ -43,11 +44,13 @@ _KEYWORD_DEFAULTS = tuple(_keyword_defaults(row[2]) for row in _FUNCTIONS)
 def quad_bound_operation():
     # Nested public validations get their own storage and cannot poison an
     # outer operation. At most one complete literal bound is retained.
-    state = {'entry': None, 'hits': 0, 'calculations': 0}
+    state = {'entry': None, 'hits': 0, 'calculations': 0, 'open': True, 'lock': Lock()}
     token = _ACTIVE.set(state)
     try:
         yield state
     finally:
+        with state['lock']:                                 # a copied context may still hold this state
+            state['open'], state['entry'] = False, None
         _ACTIVE.reset(token)
 
 
@@ -78,7 +81,7 @@ def _literal(value):
         return ('int', value)
     if type(value) is float and math.isfinite(value):
         return ('float', value.hex())
-    if type(value) is Fraction:
+    if type(value) is Fraction and type(value.numerator) is int and type(value.denominator) is int:
         return ('fraction', value.numerator, value.denominator)
     if type(value) is tuple:
         return ('tuple', tuple(_literal(item) for item in value))
@@ -94,7 +97,7 @@ def _key(support, uv, xyz, orientation):
 
 def quadratic_quad_bound(support, uv, xyz, orientation):
     state = _ACTIVE.get()
-    if state is None or not _context(support):
+    if state is None or not state['open'] or not _context(support):
         return polynomial.quad_residual_bound(support, uv, xyz, orientation)
     p, q = support.degree_u, support.degree_v
     if (type(p) is not int or type(q) is not int or p not in (1, 2) or q not in (1, 2)
@@ -106,10 +109,14 @@ def quadratic_quad_bound(support, uv, xyz, orientation):
     key = _key(support, uv, xyz, orientation)
     if key is None:
         return polynomial.quad_residual_bound(support, uv, xyz, orientation)
-    entry = state['entry']
-    if entry is not None and entry[0] == key:
-        state['hits'] += 1
-        return entry[1]
+    with state['lock']:
+        entry = state['entry'] if state['open'] else None
+        if entry is not None and entry[0] == key:
+            # Only the whole parts are kept: whoever got the last bound has another object than this one.
+            result = Fraction(*entry[2])
+            state['entry'] = (key, result, entry[2])
+            state['hits'] += 1
+            return result
     # Only the pure quadratic branch is reusable. Cubic/general routes may
     # charge Work internally and must keep their original fresh execution.
     boxes = tuple(polynomial._box(point) for point in uv)
@@ -119,10 +126,15 @@ def quadratic_quad_bound(support, uv, xyz, orientation):
     if table is None:
         return polynomial.quad_residual_bound(support, uv, xyz, orientation)
     state['calculations'] += 1
-    result = polynomial._quad_residual_from_table(table, boxes, xyz, orientation)
+    # ``_context`` has just found the original functions in their places, so whole numbers give their value.
+    result = polynomial._quad_residual_from_table(table, boxes, xyz, orientation, integers=True)
     # No callbacks occur in this pure calculation. Recheck literal/context
     # bindings before storing, so an unsupported implementation never seeds it.
-    if (type(result) is Fraction and result >= 0 and _context(support)
+    # Only a bound in lowest terms is made again from its parts just as it was.
+    if (type(result) is Fraction and result >= 0 and type(result.numerator) is type(result.denominator) is int
+            and math.gcd(result.numerator, result.denominator) == 1 and _context(support)
             and _key(support, uv, xyz, orientation) == key):
-        state['entry'] = (key, result)
+        with state['lock']:
+            if state['open']:                               # not after the owner closed it
+                state['entry'] = (key, result, (result.numerator, result.denominator))
     return result

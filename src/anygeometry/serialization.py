@@ -760,6 +760,49 @@ def _qualified_model_state(geometry, *, expected_checksum=None,
     return document
 
 
+def curve_record(curve: object) -> dict[str, object]:
+    """What the document says of the curve of an edge; the checks of the feature history use it too."""
+    if isinstance(curve, Straight):
+        return {"type": "straight"}
+    elif isinstance(curve, LineRange):
+        return {'type': 'line_range', 'a': list(curve.a), 'b': list(curve.b),
+                'domain': [list(pair) for pair in curve.exact_domain]}
+    elif isinstance(curve, AlgebraicTrimSpan):
+        return span_document(curve)
+    elif isinstance(curve, RetainedCylinderBranch):
+        return branch_document(curve)
+    elif isinstance(curve, RationalConicSpan):
+        return {"type": "rational_conic_span", **{
+            name: [[value.numerator, value.denominator] for value in getattr(curve, name)]
+            for name in ("center", "radial", "tangent", "domain")}}
+    elif isinstance(curve, Arc):
+        return {"type": "arc", "via_vertex": curve.via_vertex}
+    elif isinstance(curve, Spline):
+        return {"type": "spline", "control_vertices": list(curve.control_vertices)}
+    elif isinstance(curve, EllipticArc):
+        return {"type": "elliptic_arc", **{
+            name: getattr(curve, name) for name in
+            ("center", "u_vector", "v_vector", "start_angle", "sweep_angle")}}
+    elif isinstance(curve, CylinderIntersectionCurve):
+        return {"type": "cylinder_intersection",
+                "first": _surface(curve.first.surface()),
+                "second": _surface(curve.second.surface()),
+                **{name: getattr(curve, name) for name in
+                   ("start_angle", "sweep_angle", "branch", "parameterization", "transform")}}
+    elif isinstance(curve, QuadricIntersectionCurve):
+        return _quadric_curve_record(curve)
+    elif isinstance(curve, BezierQuadricCurve):
+        return _bezier_quadric_curve_record(curve)
+    elif isinstance(curve, (NurbsCurve, CurveOnSurface)):
+        return nurbs_record(curve)               # schema 7 (generality slices A2a, A3b)
+    elif isinstance(curve, PlaneNurbsCurve):
+        return plane_nurbs_record(curve)         # schema 7 (generality slice B1-P3)
+    elif isinstance(curve,NurbsSurfaceIntersectionCurve):
+        return intersection_curve_record(curve)
+    else:  # pragma: no cover - closed public union
+        raise GeometryError(f"unsupported curve type {type(curve).__name__}")
+
+
 def _serialized_model_state(
     geometry: GeometryModel, *, include_features: bool = True,
 ) -> dict[str, object]:
@@ -856,46 +899,7 @@ def _serialized_model_state(
 
     curves = []
     for edge in sorted(geometry.edges.values(), key=lambda item: item.id):
-        if isinstance(edge.curve, Straight):
-            curve: dict[str, object] = {"type": "straight"}
-        elif isinstance(edge.curve, LineRange):
-            curve = {'type': 'line_range', 'a': list(edge.curve.a), 'b': list(edge.curve.b),
-                     'domain': [list(pair) for pair in edge.curve.exact_domain]}
-        elif isinstance(edge.curve, AlgebraicTrimSpan):
-            curve = span_document(edge.curve)
-        elif isinstance(edge.curve, RetainedCylinderBranch):
-            curve = branch_document(edge.curve)
-        elif isinstance(edge.curve, RationalConicSpan):
-            curve = {"type": "rational_conic_span", **{
-                name: [[value.numerator, value.denominator] for value in getattr(edge.curve, name)]
-                for name in ("center", "radial", "tangent", "domain")}}
-        elif isinstance(edge.curve, Arc):
-            curve = {"type": "arc", "via_vertex": edge.curve.via_vertex}
-        elif isinstance(edge.curve, Spline):
-            curve = {"type": "spline", "control_vertices": list(edge.curve.control_vertices)}
-        elif isinstance(edge.curve, EllipticArc):
-            curve = {"type": "elliptic_arc", **{
-                name: getattr(edge.curve, name) for name in
-                ("center", "u_vector", "v_vector", "start_angle", "sweep_angle")}}
-        elif isinstance(edge.curve, CylinderIntersectionCurve):
-            curve = {"type": "cylinder_intersection",
-                     "first": _surface(edge.curve.first.surface()),
-                     "second": _surface(edge.curve.second.surface()),
-                     **{name: getattr(edge.curve, name) for name in
-                        ("start_angle", "sweep_angle", "branch", "parameterization", "transform")}}
-        elif isinstance(edge.curve, QuadricIntersectionCurve):
-            curve = _quadric_curve_record(edge.curve)
-        elif isinstance(edge.curve, BezierQuadricCurve):
-            curve = _bezier_quadric_curve_record(edge.curve)
-        elif isinstance(edge.curve, (NurbsCurve, CurveOnSurface)):
-            curve = nurbs_record(edge.curve)               # schema 7 (generality slices A2a, A3b)
-        elif isinstance(edge.curve, PlaneNurbsCurve):
-            curve = plane_nurbs_record(edge.curve)         # schema 7 (generality slice B1-P3)
-        elif isinstance(edge.curve,NurbsSurfaceIntersectionCurve):
-            curve = intersection_curve_record(edge.curve)
-        else:  # pragma: no cover - closed public union
-            raise GeometryError(f"unsupported curve type {type(edge.curve).__name__}")
-        curves.append({"id": edge.id, "start": edge.start, "end": edge.end, "curve": curve})
+        curves.append({"id": edge.id, "start": edge.start, "end": edge.end, "curve": curve_record(edge.curve)})
     id_state = geometry.id_state()
     id_state.update(geometry._next_structural_id)  # noqa: SLF001
     needs_quadric = (
