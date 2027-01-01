@@ -36,6 +36,7 @@ whose direction has a positive largest component (the first one, if two are equa
 - A side of an outline that lies on the middle plane of another plate (within 1 micrometre), and on that plate (all but 4 micrometres
   of it), is *attached*: the plate goes on to the far side of the other one, in its own plane and between the lines of its neighbouring sides.
   The other plate keeps the shared material. A side that is level with a plate but beside it is free.
+  The weld line must be in the box: if the box holds only the thickness beside it, the joint is refused (`AMBIGUOUS_OVERLAP`).
 - One `group` has one thickness.
 - A corner within 1e-8 m of the straight line past it is no corner: it does not matter how a straight side is written. `moved` includes it.
 - Coordinates that differ by 1e-10 m or less are taken as equal, and equal to a box side. Plates that are parallel to a common

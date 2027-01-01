@@ -252,27 +252,35 @@ def _outlines(plates, rules):
 
 def _without_straight_corners(points, near):
     """An outline without the corners in its straight sides, so that it does not matter how a side is written; and how far the
-    farthest of them was from its side."""
+    farthest of them was from its side. The corner nearest to the line past it goes first, as long as all that are gone stay ``near``."""
     count, limit = len(points), near * near
 
-    def beside(a, b, p):
-        """Whether ``p`` lies between ``a`` and ``b``, and its squared distance from the line times that of ``a`` and ``b``."""
-        line, size = cross(_minus(p, a), _minus(b, a)), dot(_minus(b, a), _minus(b, a))
-        return dot(_minus(a, p), _minus(b, p)) < 0 and dot(line, line) <= limit * size, dot(line, line), size
+    def off(a, i, b):
+        """The largest squared distance of the corners from ``a`` to ``b``, past ``i``, from that side; None if one is not near or not between."""
+        start, end, most = points[a], points[b], Fraction(0)
+        line = _minus(end, start)
+        size = dot(line, line)
+        for k in [i, *gone[a], *gone[i]]:
+            turned = cross(_minus(points[k], start), line)
+            if dot(_minus(start, points[k]), _minus(end, points[k])) >= 0 or dot(turned, turned) > limit * size:
+                return None
+            most = max(most, dot(turned, turned) / size)
+        return most
 
-    kept = [i for i in range(count) if not beside(points[i - 1], points[(i + 1) % count], points[i])[0]]
-    if len(kept) < 3 or len(kept) == count:
-        return points, 0.0
-    out, most = [], 0.0
-    for a, b in zip(kept, [*kept[1:], kept[0] + count]):
-        out.append(points[a])
-        between = [points[i % count] for i in range(a + 1, b)]
-        found = [beside(points[a], points[b % count], p) for p in between]
-        if all(straight for straight, _, _ in found):
-            most = max([most, *(math.sqrt(float(line / size)) for _, line, size in found)])
-        else:                                                         # many small turns: a bend, not a side
-            out += between
-    return out, most
+    after, before = [(i + 1) % count for i in range(count)], [(i - 1) % count for i in range(count)]
+    gone = [[] for _ in points]                                       # the corners taken out after each one
+    offs = {i: off(before[i], i, after[i]) for i in range(count)}
+    most, left = Fraction(0), count
+    while left > 3 and any(value is not None for value in offs.values()):
+        i = min((value, points[i], i) for i, value in offs.items() if value is not None)[2]
+        a, b = before[i], after[i]
+        most = max(most, offs.pop(i))
+        gone[a] += [i, *gone[i]]
+        after[a], before[b] = b, a
+        left -= 1
+        for k in (a, b):
+            offs[k] = off(before[k], k, after[k])
+    return [points[i] for i in sorted(offs)], math.sqrt(float(most))
 
 
 def _equal_coordinates(outlines, sides, rules):
@@ -742,10 +750,11 @@ class _Joint:
             for half_space in (*line, *(h for h in far if h is not None)):
                 self._kind(plate, half_space, "edge")
             attached = [i for i in range(count) if far[i] is not None]
-            for part, ends in zip(face.parts, self._ends_of_parts(face, thick, attached, receiver, far, sides)):
-                body = self.space.common(self.block, [*thick, *self._part_sides(face, part), *ends])
+            for part in face.parts:
+                body = self.space.common(self.block, [*thick, *self._part_sides(face, part)])
                 if body is not None:
-                    out.append(body)
+                    ends = {far[i]: receiver[i] for i in attached if self._before(receiver[i], sides[i], face, part)}
+                    out += self._ended(plate, body, ends)
             for i in attached:
                 a, b = sides[i]
                 beyond = (line[i][0], -line[i][1])
@@ -763,36 +772,32 @@ class _Joint:
                             "another plate", key=plate.name)
         return out
 
-    def _ends_of_parts(self, face, thick, attached, receiver, far, sides):
-        """The far sides at which each convex part of a face ends.
+    def _ended(self, plate, body, ends):
+        """A part of a plate, as convex bodies, without what lies under the plates that it ends on.
 
-        A thick slanted plate can reach through the plate that it ends on also before its middle plane does. Such a part ends where
-        the strip beside it ends. So do the parts next to it, if all that they lose lies under that plate."""
-        count = len(sides)
-        ends = [[far[i] for i in attached if (i in part or (i + 1) % count in part) and self._before(receiver[i], sides[i], face, part)]
-                for part in face.parts]
-        for i in attached:
-            todo = [k for k, got in enumerate(ends) if far[i] in got]
-            while todo:
-                one = set(face.parts[todo.pop()])
-                for k, part in enumerate(face.parts):
-                    if (far[i] in ends[k] or len(one.intersection(part)) < 2 or not self._before(receiver[i], sides[i], face, part)
-                            or not self._under(receiver[i], [*thick, *self._part_sides(face, part), (far[i][0], -far[i][1])])):
-                        continue
-                    ends[k].append(far[i])
-                    todo.append(k)
-        return ends
-
-    def _under(self, plate, half_spaces):
-        """Whether what lies in these half spaces is square under or over a plate."""
-        body = self.space.common(self.block, half_spaces)
-        rest = [] if body is None else [body]
-        for face in plate.faces:
-            for part in face.parts:
-                over = self.space.common(self.block, self._part_sides(face, part))
-                if over is not None:
-                    rest = [piece for body in rest for piece in self.space.without(body, over)]
-        return not rest
+        A thick slanted plate can reach through such a plate also before its middle plane does. There it ends on the far side, like
+        the strips. Beside that plate nothing is taken away. ``ends`` gives the plate for each far side."""
+        bodies = [body]
+        for far, receiver in ends.items():
+            beyond, bodies, whole = (far[0], -far[1]), [], bodies
+            for body in whole:
+                under = self.space.cut(body, beyond)
+                if under is None:
+                    bodies.append(body)
+                    continue
+                near, rest = self.space.cut(body, far), [under]
+                for face in receiver.faces:
+                    for part in face.parts:
+                        over = self.space.common(self.block, [*self._part_sides(face, part), beyond])
+                        if over is not None:
+                            rest = [piece for one in rest for piece in self.space.without(one, over)]
+                bodies += [one for one in (near, *rest) if one is not None]
+                if rest:
+                    for face in receiver.faces:
+                        for a, b in zip(face.points, [*face.points[1:], face.points[0]]):
+                            plane, side = self._beside(face.outward(a, b), a)
+                            self._kind(plate, (plane, -side), "edge")
+        return bodies
 
     def _before(self, receiver, side, face, part):
         """Whether a convex part lies on the near side of the middle plane of the plate that one of its corners ends on."""

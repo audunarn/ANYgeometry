@@ -495,9 +495,18 @@ def test_nearly_straight_corners_are_real_ones():
     arc = [(0.05 * math.cos(a), 0.05 * math.sin(a), 0) for a in np.linspace(0, 2 * math.pi, 4001)[:-1:8]]
     body = join_plates([plate(*arc)], CUBE)
     assert len(body.edges) == len(arc)
+    # Each corner of this one is nearly straight, and the whole side is not: no corner may end up more than 1e-8 m off.
     gentle = [(x, -0.05 - 1e-9 * (1 - (20 * x) ** 2) * 1000, 0) for x in np.linspace(-0.05, 0.05, 41)]
     body = join_plates([plate(*gentle, (0.05, 0.05, 0), (-0.05, 0.05, 0))], CUBE)
-    assert len(body.edges) == 43
+    area = sum((a[0] * b[1] - a[1] * b[0]) / 2 for a, b in zip(gentle + [(0.05, 0.05), (-0.05, 0.05)], gentle[1:] + [(0.05, 0.05), (-0.05, 0.05), gentle[0]]))
+    assert 7 < len(body.edges) < 43 and 0 < body.plates[0].moved <= 1.02e-8
+    assert abs(sum(body.volume) / 2 / 0.02 - area) <= 1e-8 * 0.1
+    # A straight corner close beside a real one that is nearly straight (review round 5).
+    flange, bent = plate((-0.09, -0.06, 0), (0.09, -0.06, 0), (0.09, 0.06, 0), (-0.09, 0.06, 0), key="f"), 2.0**-20
+    outlines = [[(-0.0625, 0, 0), *more, (0, 0, bent), (0.0625, 0, 0), (0.0625, 0, 0.0625), (-0.0625, 0, 0.0625)]
+                for more in ([], [(-2.0**-17, 0, bent * (1 - 2.0**-13))])]
+    one, two = (join_plates([flange, plate(*outline, key="w")], CUBE) for outline in outlines)
+    assert one.signature == two.signature and len(one.edges) == 4 + 5
     for off, sides in ((9e-9, 4), (1.1e-8, 5)):
         body = join_plates([plate((-0.05, -0.05, 0), (0, -0.05 - off, 0), (0.05, -0.05, 0), (0.05, 0.05, 0), (-0.05, 0.05, 0))], CUBE)
         assert len(body.edges) == sides and body.plates[0].moved == pytest.approx(off if sides == 4 else 0, rel=1e-6, abs=1e-12)
@@ -530,6 +539,24 @@ def test_a_shallow_notch_in_a_thick_slanted_web():
     above = ((along + off) / math.sqrt(2) > 0.004) & (along < 0.0625 * math.sqrt(2))   # up the web, and through its thickness
     area = above.sum() * step**2, (above & (along > 0.002 * math.sqrt(2))).sum() * step**2
     assert sum(body.volume) / 2 == pytest.approx(0.4 * 0.4 * 0.008 + 0.0625 * sum(area), rel=2e-4)
+
+
+def test_a_slanted_web_with_shoulders_beside_the_flange():
+    # The foot ends on the far side of the flange; the shoulders beside the flange keep their whole thickness (review round 5).
+    flange = plate((-0.03125, -0.125, 0), (0.03125, -0.125, 0), (0.03125, 0.125, 0), (-0.03125, 0.125, 0), thickness=0.008, key="f")
+    outline = [(-0.0625, 0.002), (-0.03125, 0.002), (-0.03125, 0), (0.03125, 0), (0.03125, 0.002), (0.0625, 0.002), (0.0625, 0.0625), (-0.0625, 0.0625)]
+    for turn in range(0, 8, 3):
+        web = plate(*((x, z, z) for x, z in outline[turn:] + outline[:turn]), thickness=0.032, key="w")
+        body = join_plates([flange, web], JoinBox((0, 0, 0), (0.25,) * 3))
+        check_closed(body)
+        under = by_name(body)["f", "bottom", None]
+        step = 1e-4
+        along, off = np.meshgrid(np.arange(-0.05, 0.0625 * math.sqrt(2), step) + step / 2, np.arange(-0.016, 0.016, step) + step / 2)
+        inside = along < 0.0625 * math.sqrt(2)
+        foot = (((along + off) / math.sqrt(2) > 0.004) & inside).sum() * step**2
+        shoulder = 0.0605 * math.sqrt(2) * 0.032
+        assert under == pytest.approx(0.0625 * 0.25, rel=1e-9)
+        assert sum(body.volume) / 2 == pytest.approx(0.0625 * 0.25 * 0.008 + 0.0625 * (foot + shoulder), rel=2e-4)
 
 
 def test_one_group_has_one_thickness():
