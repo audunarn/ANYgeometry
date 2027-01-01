@@ -719,8 +719,8 @@ class _Joint:
             for i in attached:
                 a, b = sides[i]
                 beyond = (line[i][0], -line[i][1])
-                ends = [self._side_of_strip(face, i, a, -1, far, line, sides),
-                        self._side_of_strip(face, i, b, 1, far, line, sides)]
+                ends = [half_space for way in (-1, 1)
+                        for half_space in self._ends_of_strip(face, i, way, receiver, far, line, sides)]
                 for half_space in ends:
                     self._kind(plate, half_space, "edge")
                 body = self.space.common(self.block, [*thick, beyond, far[i], *ends])
@@ -743,8 +743,23 @@ class _Joint:
                 return False
         return True
 
+    def _ends_of_strip(self, face, i, way, receiver, far, line, sides):
+        """What bounds, at one end, the strip that takes side ``i`` on to the far side of its receiving plate.
+
+        Neighbouring sides on one plate are one straight side with corners in it. Their strips part at the corners, across the line in
+        which the plates meet, and each stays between the two ends of the whole side."""
+        ends, last = [], i
+        while receiver[j := (last + way) % len(sides)] is receiver[i] and far[j] == far[i] and j != i:
+            if last == i:
+                along = cross(receiver[i].normal, face.normal)
+                if way * dot(along, _minus(sides[i][1], sides[i][0])) < 0:
+                    along = tuple(-v for v in along)
+                ends.append(self._beside(along, sides[i][0 if way < 0 else 1]))
+            last = j
+        return [*ends, self._side_of_strip(face, last, sides[last][0 if way < 0 else 1], way, far, line, sides)]
+
     def _side_of_strip(self, face, i, corner, way, far, line, sides):
-        """What bounds, at one end, the strip that takes side ``i`` on to the far side of its receiving plate."""
+        """What the next side, or the end of side ``i``, bounds at one end."""
         count = len(sides)
         j = (i + way) % count
         one, two = (sides[j], sides[i]) if way < 0 else (sides[i], sides[j])

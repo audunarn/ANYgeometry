@@ -432,6 +432,41 @@ def test_a_short_piece_of_an_edge_beside_a_plate_is_free():
     assert body.parts == 2 and body.receives == () and holds(body.volume, 0.1 * 0.1 * 0.01 + (0.04 + 5e-6) / 2 * 0.05 * 0.008, 1e-9)
 
 
+def test_extra_corners_on_straight_sides_change_nothing():
+    # A skew web on a flange, its welded side in two or three pieces (review round 3); then any side of any joint.
+    flange = plate((0, -0.06, 0), (0.18, -0.06, 0), (0.18, 0.06, 0), (0, 0.06, 0), thickness=0.016, key="flange")
+    corners = [(0.05, 0, 0), (0.065, 0, 0), (0.17, 0, 0.03), (0.155, 0, 0.03)]
+    def web(*more):
+        return plate(corners[0], *more, *corners[1:], thickness=0.008, key="web")
+    box = JoinBox((0, 0, 0), (0.25,) * 3)
+    whole = join_plates([flange, web()], box)
+    assert holds(whole.volume, 0.18 * 0.12 * 0.016 + 0.015 * 0.022 * 0.008, 1e-9)
+    for more in ([(0.057, 0, 0)], [(0.0501, 0, 0), (0.0649, 0, 0)], [(0.057, 0, 4e-7)], [(0.057, 0, -4e-7)]):
+        split = join_plates([flange, web(*more)], box)
+        assert sum(split.volume) == pytest.approx(sum(whole.volume), rel=1e-6) and split.receives == whole.receives
+
+    random = np.random.default_rng(3)
+    for _ in range(10):
+        turned = np.linalg.qr(random.normal(size=(3, 3)))[0] if random.random() < 0.5 else np.eye(3)
+        slope = math.radians(random.uniform(25, 155))
+        up = np.array([0, math.cos(slope), math.sin(slope)])
+        at = [np.array([x, 0, 0]) + h * up for x, h in ((-0.05, 0), (0.05, 0), (0.05 + random.uniform(-0.04, 0.04), 0.06), (-0.05 + random.uniform(-0.04, 0.04), 0.06))]
+        outlines = [rect((-0.08, -0.07, 0), (0.08, -0.07, 0), (0.08, 0.07, 0), (-0.08, 0.07, 0)), np.array(at)]
+        bodies = []
+        for count in (0, 1, 2):
+            plates = []
+            for key, t, outline in zip("ab", (0.012, 0.008), outlines):
+                new = []
+                for p, q in zip(outline, np.roll(outline, -1, axis=0)):
+                    new += [p, *(p + share * (q - p) for share in sorted(random.uniform(0.1, 0.9, size=count)))]
+                plates.append(ThickPlate(key, key, np.array(new) @ turned.T, t))
+            bodies.append(join_plates(plates, CUBE))
+        for body in bodies[1:]:
+            assert sum(body.volume) == pytest.approx(sum(bodies[0].volume), rel=1e-9)
+            assert by_name(body) == pytest.approx(by_name(bodies[0]), rel=1e-6, abs=1e-12)
+            check_closed(body)
+
+
 def test_one_group_has_one_thickness():
     flange, web = t_joint()
     assert refused([flange, ThickPlate("web", "f", web.outline, web.thickness)]) == "SECTION_INVALID"
