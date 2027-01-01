@@ -32,6 +32,11 @@ edit is rolled back. Nothing is repaired.
 - Pairwise tolerance: the relation's `tolerance_used`, floored at `TolerancePolicy.length`. Batch tolerance:
   the contact's qualified world tolerance.
 
+- A member that lies in the plane of a flat plate and only touches its outline (2026-12-31) is not refused where the
+  plate has no parameters for the place: `outline_station` gives None, the common vertex of member and outline is the
+  joint, and no record is written. Beside a notch of a face without a stored plane, where the iteration of
+  `face_local_uv` can end at another place, it looks for the parameters in the whole chart.
+
 ## Not covered (documented gaps and follow-ups)
 
 - Faces with a separate parameterization are not checked at all, in either route: a clipped station there is

@@ -5278,6 +5278,7 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
         from . import r3_source_stations as r3
         exact_identity=r3.enabled()
         generated_stations={}
+        merged_into={}
         def merge_existing_vertex(duplicate, chosen):
             vertex_sources[chosen].update(vertex_sources.get(duplicate, ()))
             prior_definitions = {}
@@ -5286,6 +5287,7 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
                 prior_definitions = {edge: _edge_ancestry_definition(model, edge)
                     for edge in model.edges_using_vertex(duplicate)}
             _merge_vertex(model, duplicate, chosen)
+            merged_into[duplicate] = chosen
             if _edge_preimage_draft is not None:
                 from .edge_subcurve_preimages import _rebind_edge_subcurve_incidence
                 _rebind_edge_subcurve_incidence(_edge_preimage_draft, prior_definitions, model=model)
@@ -5631,9 +5633,23 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
             raise GeometryError("notched cap section lacks one of its two material owners")
         if interior is not None:
             joint_ids.update(interior.finish(model, check, _edge_preimage_draft))
-        member_contacts=[]
+        from .member_arrangements import only_touches
+        curves={axis.edge_id: axis.curve for axis in plan.axes}
+        supports={item.face_id: item.support for item in plan.arrangements}
+        crossing,touching=[],[]
         for contact in plan.contacts:
+            (touching if only_touches(contact,curves,supports,check) else crossing).append(contact)
+        member_contacts=[]
+        # First the contacts that do not only touch: their stations are those of the joints without the others.
+        def merged(station):
+            while station not in model.vertices and station in merged_into:
+                station = merged_into[station]
+            return station
+        own_stations=()
+        for row, contact in enumerate((*crossing, *touching)):
             check()
+            if row == len(crossing):
+                own_stations=[merged(station) for _contact, station in member_contacts]
             tolerance = contact.world_tolerance
             sources = {("member", member) for member, _parameter in contact.member_parameters}
             if contact.face_id is not None:
@@ -5645,6 +5661,10 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
                 member_contacts.append((contact,exact_vertex))
             else:
                 member_contacts.append((contact,vertex(np.asarray(contact.position), sources)))
+        if not touching:
+            own_stations=[merged(station) for _contact, station in member_contacts]
+        # A later contact at the same place can merge the vertex of an earlier one.
+        member_contacts=[(contact, merged(station)) for contact, station in member_contacts]
         _canonicalize_member_edges(model, edge_curves, plan.axes, joint_ids, check)
         # A later physical trace can coincide with a previously artificial
         # seam. Reconcile after all faces and member edges are canonicalized:
@@ -5771,9 +5791,10 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
                             provenance=provenance)
         if policy.intent in (ConnectionIntent.CONNECT, ConnectionIntent.IMPRINT):
             from .member_joints import declare_member_contacts, declare_member_boundaries
-            declare_member_contacts(model,member_contacts,check,
+            declare_member_contacts(model,[(*item,own) for item,own in zip(member_contacts,own_stations)],check,
                                     sheet_target_ids={operand.id for operand in plan.operands if operand.kind=='sheet'},
-                                    intent=policy.intent)
+                                    intent=policy.intent,
+                                    touching=member_contacts[len(own_stations):])
             declare_member_boundaries(model,(member for axis in plan.axes for member in axis.member_ids),check,
                                       intent=policy.intent)
         if policy.intent is ConnectionIntent.CONNECT:
