@@ -842,13 +842,8 @@ def test_a_corner_does_not_take_a_beam_end_off_a_column_of_an_earlier_step():
     assert abs(end_off_the_column(model, beam) - 0.625e-9) < 1e-15
 
 
-@pytest.mark.parametrize("parallel", [False, True])
-def test_a_plate_off_its_own_plane_keeps_the_answer_without_the_joint(parallel, monkeypatch, tmp_path):
-    """A plate read from a file with nine digits has corners some nanometres off its stored plane. Nothing was asked of it
-    before; a beam that only touches its corner must not refuse the model. The other plate of the model keeps its joint."""
-    if parallel:
-        monkeypatch.setenv("ANYGEOMETRY_PLANNING_SCRATCH_ROOT", str(tmp_path / "planning"))
-        monkeypatch.setenv("ANYGEOMETRY_EXPERIMENTAL_PARALLEL_PLANNING", "1")
+def plate_off_its_own_plane():
+    """It, a plate that is not, and a beam from a corner of one to a corner of the other. The model, its operands, and these."""
     model = GeometryModel()
     bent, flat = (model.add_face([model.add_line(ids[i], ids[(i + 1) % 4]) for i in range(4)], corners=(0, 1, 2, 3), surface=surface)
                   for ids, surface in (([model.add_point(*map(float, point)) for point in points], surface) for points, surface in (
@@ -856,6 +851,24 @@ def test_a_plate_off_its_own_plane_keeps_the_answer_without_the_joint(parallel, 
                       ([(3, 0, 0), (4, 0, 0), (4, 1, 0), (3, 1, 0)], Plane((3.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0))))))
     beam = model.add_member([model.add_line(model.add_point(1.0, 0.0, 0.0), model.add_point(3.0, 0.0, 0.0))])
     operands = [*(model.handle("face", face) for face in (bent, flat)), model.handle("member", beam)]
+    return model, operands, beam, bent, flat
+
+
+@pytest.mark.parametrize("parallel", [False, True])
+def test_a_plate_off_its_own_plane_keeps_the_answer_without_the_joint(parallel, monkeypatch, tmp_path):
+    """A plate read from a file with nine digits has corners some nanometres off its stored plane. Nothing was asked of it
+    before; a beam that only touches its corner must not refuse the model. The other plate of the model keeps its joint."""
+    if parallel:
+        monkeypatch.setenv("ANYGEOMETRY_PLANNING_SCRATCH_ROOT", str(tmp_path / "planning"))
+        monkeypatch.setenv("ANYGEOMETRY_EXPERIMENTAL_PARALLEL_PLANNING", "1")
+    model, operands, beam, bent, flat = plate_off_its_own_plane()
+    if parallel:
+        from anygeometry.runtime_diagnostics import collect_runtime_records
+
+        with collect_runtime_records() as records:
+            plan_intersections(model, operands, policy=POLICY)
+        record, = records["parallel_planning"]              # a worker had the plate and declined; the host planned it again
+        assert record["disposition"] == "serial" and "off its support" in record["reason"]
     for reuse in ({}, {"reuse": IntersectionReuse()}) if not parallel else ({},):
         plan, survey = plan_intersections(model, operands, policy=POLICY, **reuse), survey_intersections(model, operands, policy=POLICY, **reuse)
         for answer in (plan, survey):
@@ -865,18 +878,31 @@ def test_a_plate_off_its_own_plane_keeps_the_answer_without_the_joint(parallel, 
     assert [item.target_id for item in model.attachments.values() if item.member_id == beam] == [flat]
 
 
-def test_a_cancellation_is_not_taken_for_a_plate_that_cannot_be_laid_out():
-    """Every poll in turn says stop once, also those while the plate is laid out again."""
-    def asked(policy):
-        model, *_rest = build([DECK], [[(10, 0, 0), (14, 0, 0)]])
-        return plan_intersections(model, [*(model.handle("face", face) for face in model.faces),
-                                          *(model.handle("member", member) for member in model.members)], policy=policy)
-    polls = []
-    asked(replace(POLICY, cancellation_check=lambda: bool(polls.append(1))))
+def test_a_cancellation_is_not_taken_for_a_plate_that_cannot_be_laid_out(monkeypatch):
+    """Every poll in turn says stop once: before, while and after the first plate is refused and left without the beam."""
+    from anygeometry import batch_intersections, member_arrangements
+
+    def asked(check):
+        model, operands, *_rest = plate_off_its_own_plane()
+        return plan_intersections(model, operands, policy=replace(POLICY, cancellation_check=check))
+
+    polls, again, laid_out, real = [], [], [], member_arrangements.without_touching
+    monkeypatch.setattr(member_arrangements, "without_touching", lambda *args: again.append(len(polls)) or real(*args))
+    arrange = batch_intersections.arrange_material
+
+    def polled(*args, **options):
+        """It can refuse before its first poll, as for this plate, or after it."""
+        laid_out.append(len(polls))
+        options["cancellation_check"]()
+        return arrange(*args, **options)
+
+    monkeypatch.setattr(batch_intersections, "arrange_material", polled)
+    asked(lambda: bool(polls.append(1)))
+    assert len(again) == 1 and laid_out[0] < again[0] < len(polls)      # polled in the refused layout, and later
     for stop in range(len(polls)):
         count = iter(range(len(polls) * 2))
         with pytest.raises(GeometryError, match="cancelled"):
-            asked(replace(POLICY, cancellation_check=lambda: next(count) == stop))
+            asked(lambda: next(count) == stop)
 
 
 def test_beams_joined_to_each_other_and_to_a_corner_near_them():

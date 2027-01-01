@@ -13,7 +13,8 @@ All notable user-visible changes to ANYgeometry are documented here.
   corner is itself off that face by more than the tolerance. The end could take the place of the corner: two steps within 1e-9 m, together for example 1.13e-9 m off the column. It keeps its column
   and is not attached to the plate with the corner, as before. For the same reason two items that join a beam end at one point and so take it
   off such a face are refused by name; for two joined beams that was the error `no vertex N`. **Not changed:** a beam at an angle to the plate with the corner can still end that far off; on other surfaces (extruded
-  walls, NURBS) it is not checked. Only places that differ by more than a thousandth of the tolerance are concerned.
+  walls, NURBS) it is not checked. Nor is it for a plate so large (about 700 m or more) that
+  its own tolerance is wider than 1e-9 m, where the end is farther than that from it. A beam end that is between the corners of two plates more than the tolerance apart gets one of them at most, and none if that plate cannot be laid out. Only places that differ by more than a thousandth of the tolerance are concerned.
 - **New:** `anygeometry.flat_plates.flat_plate(model, face_id)` measures how far points are from a flat plate
   (`nearest`), and where a straight line first comes onto one with straight sides and arcs (`first_contact`; an arc stored as an `EllipticArc` is refused by name). It reads the outline itself: an arc or a spline counts as it is, and the
   plate needs no stored plane and no face parameters. `CurvedPlate(model, face_id)` does the same (`nearest`) for a face on any surface: never more than the distance from its sides, and on
