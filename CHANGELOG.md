@@ -11,6 +11,15 @@ All notable user-visible changes to ANYgeometry are documented here.
   four parts again (since 2026-10-28 it was calculated four times), and in whole numbers. The guard of the boundary sampling's anchor
   looks first whether anything it reads has changed at all, and reads it all only then. The enclosure of a box no longer checks an unchanged control net again.
   Same nodes, elements, receipts, refusals and charged work.
+- **Fixed (wrong result, refusal):** a flat plate through a cone that ends in a point was refused, or could lose cone tips without a message, when the
+  cone is stored from its rim to its point, as `generators.cone(2, 0, 2)` makes it. With four panels and a deck at half height 15.55 of 17.77 m2 were
+  left; with 3, 6, 12 or 16 panels the cut was refused. The angle jumps at the point, and the area of a piece left that jump out. Such cones are now cut like those stored from
+  the point. Cuts less than about 1 cm below the point may be refused. The section with a plate is calculated from the point, which can change the
+  last digits of a cut that was right before.
+- **Fixed (wrong result):** a plate whose plane passes within four tolerances (4e-9 m) of the point of a cone stored from its rim to its point could
+  leave the cone uncut without a message. Its two cuts are now looked for, or the plate is refused. For cones stored from the point nothing changes, and there such a cut can still be missed.
+- **Fixed (wrong result):** the area of one face round a whole cone, bounded by its rim alone and stored from its rim to its point, was 0
+  (`MaterialDomain.original_world_area`).
 - **Added:** `plate_fields` has the shape `curved rectangle`: a field on one cylinder with two straight sides along the axis and two arcs
   across it, also where an arc is divided in pieces or the field goes over several plates. Such a field has `axial_length`, `arc_width` (radius times
   angle), `angle` and `axis`. `length` and `width` stay empty on curved fields. **Changed result:** these fields had the shape `curved`. A program

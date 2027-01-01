@@ -229,7 +229,7 @@ def _compare_apex(first, second):
             difference = order._sub(_apex_coordinate(engine, second), _apex_coordinate(engine, first))
             sign = order._sign(difference)
             if sign:
-                return sign
+                return sign if exact(first.ordering.support.radius_start) == 0 else -sign
         except _BudgetExhausted:
             continue
     first.ordering.refuse("cone_ordering", "outgoing apex azimuths cannot be separated")
