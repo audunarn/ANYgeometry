@@ -25,22 +25,20 @@ def trace_vertices(model, domain, traces, points, contacts, tolerance, check):
 
     A contact counts when it is stored at an end vertex of its own member edge and a trace of the face ends in that
     vertex: the trace has its end station at the end station of an edge of its other face, and that end is the vertex.
-    A contact of other members at the same place, with a vertex of its own, does not count."""
+    A contact at the same place with a vertex of its own does not count; where both are of the same members, neither does."""
     chosen = ()
     if isinstance(domain.support, Plane) and traces:
-        wanted = {}
+        places = []                                 # of each contact: its point, and the vertices it is stored at
         for contact in contacts:
             if type(contact) is MemberPointContact and contact.face_id == domain.face_id:
-                for edge_id in contact.edge_ids:
-                    edge = model.edges[edge_id]
-                    for vertex in (edge.start, edge.end):
-                        if _floats(model.vertex_position(vertex)) == _floats(contact.position):
-                            wanted.setdefault(vertex, set()).add((_floats(contact.position), tuple(sorted(
-                                {member for member, _ in contact.member_parameters}))))
-        found = set().union(*(wanted[vertex] for vertex in _ended_at(
-            model, domain.face_id, traces, wanted, tolerance, check)))
+                place = _floats(contact.position)
+                places.append(((place, tuple(sorted({member for member, _ in contact.member_parameters}))), {
+                    vertex for item in contact.edge_ids for vertex in (model.edges[item].start, model.edges[item].end)
+                    if _floats(model.vertex_position(vertex)) == place}))
+        found = _ended_at(model, domain.face_id, traces, set().union(*(ends for _, ends in places)), tolerance, check)
+        good = {key for key, ends in places if ends & found} - {key for key, ends in places if not ends & found}
         chosen = tuple(index for index, point in enumerate(points)
-                       if (_floats(point.position), tuple(point.member_ids)) in found)
+                       if (_floats(point.position), tuple(point.member_ids)) in good)
     if not chosen:
         return "shared_vertex", {}
     face = model.faces[domain.face_id]
@@ -64,7 +62,7 @@ def _ended_at(model, face_id, traces, wanted, tolerance, check):
                 edges[owner] = [
                     (freeze_edge(model, item), ends) for item in dict.fromkeys(
                         use.edge for loop in (face.loop, *face.holes) for use in loop)
-                    for ends in ((model.edges[item].start, model.edges[item].end),) if not wanted.keys().isdisjoint(ends)]
+                    for ends in ((model.edges[item].start, model.edges[item].end),) if not wanted.isdisjoint(ends)]
             for curve, ends in edges[owner]:
                 check()
                 try:
@@ -85,7 +83,7 @@ def attempt(arrange, domain, points, chosen, corners, tolerance, cancellation_ch
 
     def poll():
         try:
-            return cancellation_check()
+            return bool(cancellation_check())
         except BaseException:
             raised.append(True)                     # the caller's own: it always passes
             raise

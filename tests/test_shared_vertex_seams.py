@@ -319,3 +319,27 @@ def test_a_stored_corner_beside_its_curves_is_checked_where_it_is_stored():
     operands.append(("face", plate))
     plans = [plan_intersections(model, operands, policy=policy) for policy in (IntersectionBatchPolicy(), SHARED)]
     assert pickle.dumps(on(plans[0], plate)) == pickle.dumps(on(plans[1], plate)) and seams(on(plans[1], plate)) > 0
+
+
+def test_a_member_that_comes_back_to_the_place_with_another_vertex_keeps_its_seams():
+    model, plate, operands = column(turn=0.)
+    first = next(member for kind, member in operands if kind == "member" and np.allclose(
+        model.vertex_position(model.edges[model.member_edge_uses[model.members[member].edge_use_ids[0]].edge_id].start), (6., 0., 0.)))
+    line = model.member_edge_uses[model.members[first].edge_use_ids[0]].edge_id
+    a, b, c = (model.add_point(*place) for place in ((8., 1., 11.), (8., -1., 4.), (6., 0., 0.)))
+    whole = model.add_member([line, model.add_line(model.edges[line].end, a), model.add_line(a, b), model.add_line(b, c)])
+    operands = [("member", whole) if item == ("member", first) else item for item in operands]
+    plans = [plan_intersections(model, operands, policy=policy) for policy in (IntersectionBatchPolicy(), SHARED)]
+    places = [contact.position for contact in plans[1].contacts if contact.face_id == plate]
+    assert sum(np.allclose(place, (6., 0., 0.)) for place in places) == 2
+    assert 0 < seams(on(plans[1], plate)) < seams(on(plans[0], plate))
+
+
+def test_an_answer_of_the_poll_that_raises_is_the_callers_too():
+    class Answer:
+        def __bool__(self):
+            raise GeometryError("no truth")
+    answers = [Answer()]
+    with pytest.raises(GeometryError, match="no truth"):
+        arrange_material(face(), [line((-10, 0), (10, 0))], tolerance=1e-9, trace_vertices=(0,),
+                         points=[ArrangementPoint((0., 0., 0.))], cancellation_check=lambda: answers.pop() if answers else False)
