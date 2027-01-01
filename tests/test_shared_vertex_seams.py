@@ -6,6 +6,7 @@ of the public tripod. The cases named R1 to R3 are the counterexamples of three 
 import math
 import os
 import pickle
+from contextlib import suppress
 from fractions import Fraction
 
 import numpy as np
@@ -427,3 +428,20 @@ def test_r5_a_large_face_with_a_tiny_tolerance_keeps_room_for_rounding():
     """100 m from the origin a rounding is 1.4e-14: what is 9.6e-13 off now can be more than 1e-12 off after a cell is split."""
     compare(face(100.), [line((-100, 0), (90, 0)), line((90, 0), (100, 0))], [(90., 9.6e-13)], 1e-12, (0,), "vertex_lost")
     compare(face(100.), [line((-100, 0), (90, 0)), line((90, 0), (100, 0))], [(90., 5e-13)], 1e-12, (0,), "accepted")
+
+
+def test_r6_the_room_for_rounding_counts_the_radius_of_an_arc():
+    """A plate of a few metres with a rim of 100 m radius: the rim's ends are rounded as at 100 m."""
+    rim = EllipticArc((14.19585200095077, 98.98726072564642, 0.), (100., 0., 0.), (0., 100., 0.), 4.569949287369965, 0.028834874949981253)
+    a, b = (tuple(map(float, rim.evaluate(t))) for t in (0., 1.))
+    c, d = ((x, y + 3., 0.) for x, y, _ in (b, a))
+    domain = MaterialDomain(7, Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.)), (tuple(
+        ArrangementPath(curve, source_edge=k + 1) for k, curve in enumerate((rim, LinePath(b, c), LinePath(c, d), LinePath(d, a)))),))
+    middle = tuple((p + q) / 2 + shift for p, q, shift in zip(a, b, (0., 1.5, 0.)))
+    left, right = ((x, y + 1.5) for x, y, _ in (a, b))
+    traces = [line(left, middle[:2]), line(middle[:2], right)]
+    for off, counter in ((9.5e-13, "vertex_lost"), (3e-13, "accepted")):
+        with collect_runtime_diagnostics() as counters, suppress(GeometryError):    # of the baseline, which is not asked here
+            arrange_material(domain, traces, tolerance=1e-12, area_tolerance=1e-12, points=[ArrangementPoint(middle)],
+                             trace_vertices=(0,), corners=((b[0] + off, b[1], 0.),))
+        assert counters.get(f"shared_vertex_{counter}") == 1

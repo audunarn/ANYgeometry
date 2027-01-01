@@ -11,6 +11,8 @@ edge that it shares with a neighbour is divided where either of them needs it, s
 baseline plan, when the neighbour has fewer seams.)
 Opt-in: nothing here is loaded for another policy.
 """
+from dataclasses import fields, is_dataclass
+
 import numpy as np
 
 from . import planar_stations as stations
@@ -129,18 +131,18 @@ def keeps_every_vertex(domain, arrangement, wanted, ends, tolerance, cancellatio
 
     A vertex counts with its resolved position and with the evaluated end of every cell edge that meets there, because
     the application reads the evaluated ends: all of them must be within the tolerance (exact distances). The limit is a
-    hundredth and a few roundings of the largest coordinate below it: an edge shared with another face and a cell of two
+    hundredth and some roundings of the largest number of its curves (a coordinate or a radius) below it: an edge shared with another face and a cell of two
     edges are divided once more afterwards, which moves the evaluated ends by rounding."""
     if ends is None or len(ends[0]) != len(arrangement.paths) or any(
             first is not second for first, second in zip(ends[0], arrangement.paths)):
         return False                                # the layout was changed after its vertices were resolved
-    places = {}
+    places, largest = {}, 0.
     for index in sorted({index for cell in arrangement.cells for loop in (cell.outer, *cell.holes) for index, _ in loop}):
         curve = arrangement.paths[index].curve
+        largest = max(largest, _largest(curve))
         for vertex, station in zip(ends[1][index], (0., 1.)):
             places.setdefault(vertex, {_floats(ends[2][vertex])}).add(_floats(curve.evaluate(station)))
-    largest = max((abs(value) for group in places.values() for place in group for value in place), default=0.)
-    size, reach = 2 * tolerance, .99 * tolerance - 8 * float(np.spacing(largest))
+    size, reach = 2 * tolerance, .99 * tolerance - 16 * float(np.spacing(largest))
     if not reach > 0.:
         return False
     limit = exact_vector((reach,))[0] ** 2
@@ -162,6 +164,17 @@ def keeps_every_vertex(domain, arrangement, wanted, ends, tolerance, cancellatio
                    for group in grid.get(key, ())):
             return False
     return True
+
+
+def _largest(value):
+    """The largest absolute number in a curve: its points, its centre, its axes."""
+    if is_dataclass(value):
+        value = [getattr(value, field.name) for field in fields(value)]
+    if isinstance(value, np.ndarray):
+        return float(np.max(np.abs(value), initial=0.)) if value.dtype.kind in "iuf" else 0.
+    if isinstance(value, (tuple, list)):
+        return max(map(_largest, value), default=0.)
+    return abs(float(value)) if isinstance(value, (int, float)) else 0.
 
 
 def _floats(place):
