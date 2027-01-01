@@ -4,6 +4,17 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Fixed (refusal):** the attachment of a beam end to the corner or side of a plate in the plane of the beam (see the missed joint below) refused a few models that were answered before it. One
+  kind is ordinary: a plate from a file with about nine digits has corners some nanometres off its own stored plane, so it cannot be laid out (`material domain input off its support`), and that was not needed before. Where
+  such a plate cannot be laid out with these ends, it is planned without them: the model is answered, and the beam ends stay without an attachment to that plate and without a message, as before. The other kind: ends of two beams and a corner less
+  than the tolerance apart, where the corner moved the joint of the beams (`attachment union does not cover its participating member range`); the beams now have their record at the joint. **Still refused** and
+  answered before: two beams that meet in several points less than the tolerance apart, near a corner (1 of 400 models with every point moved at random by up to 0.9 nm; none of 4,800 turned models written with 9, 12 or 15 digits).
+- **Fixed (end off its column):** such a beam end that is on a plane, cylinder or cone within the tolerance, but not exactly, is not joined to the corner of a plate in its plane when that
+  corner is itself off that face by more than the tolerance. The end could take the place of the corner: two steps within 1e-9 m, together for example 1.13e-9 m off the column. It keeps its column
+  and is not attached to the plate with the corner, as before. For the same reason two items that join a beam end at one point and so take it
+  off such a face are refused by name; for two joined beams that was the error `no vertex N`. **Not changed:** a beam at an angle to the plate with the corner can still end that far off; on other surfaces (extruded
+  walls, NURBS) it is not checked. Nor is it for a plate so large (about 700 m or more) that
+  its own tolerance is wider than 1e-9 m, where the end is farther than that from it. A beam end that is between the corners of two plates more than the tolerance apart gets one of them at most, and none if that plate cannot be laid out. Only places that differ by more than a thousandth of the tolerance are concerned.
 - **New: a deck that goes through a dome is cut in any call.** `plan_intersections` with the intent `CONNECT` now also cuts a NURBS
   face by flat plates when beams, bulkheads or further decks are in the same call, if every such cut closes inside both faces and
   comes to no edge. The dome keeps its edges undivided and the cut becomes common edges of the pieces. Before, only the two faces
@@ -20,7 +31,7 @@ All notable user-visible changes to ANYgeometry are documented here.
 - **Fixed (missed joint):** a straight member (a line, or a spline with its control points on one) that lies in the plane of a flat plate, and starts or ends exactly on a side or a corner of it without
   running over it, is now attached to the plate (owner decision 339, 2026-12-31). It got no attachment and no message, while a member at an angle to
   the plate at the same place was attached. "Exactly" is the model's own length tolerance (1e-9 m unless the model sets another): an end farther off
-  stays where it is, and no end is moved farther than that. Such an end gets the attachment that a member at an angle gets there, one for a sheet and
+  stays where it is, and no end is moved farther than that (one that is joined there to another beam's end: twice that). Such an end gets the attachment that a member at an angle gets there, one for a sheet and
   one for every plate without a sheet when all is connected in one go, and, in most cases where a sheet or a second member is there as well, a junction; the side gets a vertex there, and an end with a point of its
   own on a corner and the corner become one point. The survey lists the same contacts. The records of the other members there stay as they were; one
   junction has them all. Such members share a point afterwards, so connecting the model again can add a record of their joint; it takes none away. **Changed results** also at such a place: members with end points of their own there get a common point; connecting pair by

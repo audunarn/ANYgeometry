@@ -4538,14 +4538,36 @@ def _prepare_intersections(model, operands, *, policy, route,
             with _timed_phase('intersection_arrangements'):
                 face_tolerance = model.tolerance.effective_length(lengths[face_id])
                 area_tolerance = model.tolerance.effective_area(lengths[face_id])
+                stopped = []
+                def polled():
+                    try:
+                        check()
+                    except BaseException:
+                        stopped.append(True)
+                        raise
                 def face_step():
                     return arrange_material(domain, traces[face_id], tolerance=face_tolerance,
                                             area_tolerance=area_tolerance, points=points[face_id],
-                                            cancellation_check=lambda: (check() or False), **seam_options,
+                                            cancellation_check=lambda: (polled() or False), **seam_options,
                                             **plan_trace_seams(domain))
-                arrangement = face_step() if _reuse is None else _reuse.arrangement(
-                    domain, traces[face_id], points[face_id], face_tolerance, area_tolerance, _seam_policy, check,
-                    face_step)
+                def laid_out():
+                    return face_step() if _reuse is None else _reuse.arrangement(
+                        domain, traces[face_id], points[face_id], face_tolerance, area_tolerance, _seam_policy, polled,
+                        face_step)
+                try:
+                    arrangement = laid_out()
+                except r3_source_stations.StationRefusal:
+                    raise
+                except GeometryError:
+                    from .member_arrangements import without_touching
+                    rest = None if stopped else without_touching(
+                        face_id, contacts, points[face_id], {axis.edge_id: axis.curve for axis in axes}, domain.support, check)
+                    if rest is None:
+                        raise
+                    contacts, points[face_id] = rest
+                    if not traces[face_id] and not points[face_id]:
+                        continue
+                    arrangement = laid_out()
         except r3_source_stations.StationRefusal:
             raise
         except GeometryError as exc:
@@ -5744,8 +5766,24 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
                 member_contacts.append((contact,vertex(np.asarray(contact.position), sources)))
         if not touching:
             own_stations=[merged(station) for _contact, station in member_contacts]
-        # A later contact at the same place can merge the vertex of an earlier one.
+        # A later contact at the same place can merge the vertex of an earlier one. Each step is within the tolerance; together
+        # they can take a member off the face of the earlier contact.
+        for contact, station in member_contacts:
+            if station not in model.vertices and type(supports.get(contact.face_id)) in (Plane, Cylinder, Cone):
+                point = model.vertex_position(merged(station))
+                if not segment_on_support(supports[contact.face_id], point, point,
+                                          contact.world_tolerance*1.001+8*math.ulp(float(np.abs(point).max()))):
+                    raise GeometryError(
+                        f"members {', '.join(str(member) for member, _value in contact.member_parameters)}: the common point with the "
+                        f"other items there is off face:{contact.face_id} by more than the tolerance")
         member_contacts=[(contact, merged(station)) for contact, station in member_contacts]
+        # Where a contact that only touches moved a joint to a corner, its other contacts are there as well, at the ends of the
+        # members. Anywhere else the place of the plan decides as it is; the two are one to the rounding.
+        touched={station for _contact, station in member_contacts[len(crossing):]}
+        def place_of(contact, station):
+            position, vertex_place = np.asarray(contact.position), model.vertex_position(station)
+            moved = station in touched and np.linalg.norm(vertex_place-position) > contact.world_tolerance*1e-3
+            return vertex_place if moved else position
         _canonicalize_member_edges(model, edge_curves, plan.axes, joint_ids, check)
         # A later physical trace can coincide with a previously artificial
         # seam. Reconcile after all faces and member edges are canonicalized:
@@ -5759,7 +5797,7 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
         # Resolve their retained world stations after every split/canonicalization.
         member_contacts = [(contact if (len(contact.edge_ids)==1 and
             (contact.face_id,contact.edge_ids[0]) in exact_contacts) else replace(contact, member_parameters=tuple(
-            (member, _member_parameter(model, member, np.asarray(contact.position),
+            (member, _member_parameter(model, member, place_of(contact, station),
                 contact_ranges[member, parameter], contact.world_tolerance))
             for member, parameter in contact.member_parameters)), station)
             for contact, station in member_contacts]
