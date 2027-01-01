@@ -3857,12 +3857,17 @@ def plan_intersections(model, operands, *, policy, reuse=None, _parallel_control
     effective = _policy(policy)
     mode = resolve_planning_mode(effective)         # once per planning call (ADR-T2 v2 section 1)
     seam = resolve_seam_policy(effective)           # once per planning call (RS-0)
+    # Made here: the parallel planner takes it only from the code of this function (_planning_host._stage_descriptor).
+    preparation = lambda:dict(operands=[list(h.key) for h in handles],seam=seam,
+        policy={name:(effective.intent.value if name=='intent' else getattr(effective,name))
+            for name in ('intent','face_connections','member_connections','member_face_connections','planning_mode','seam_policy')})
     note = None
     if (_closed_cuts and _parallel_control is None and not _thread_switch_set() and not _r4_routes_active()
             and not r3_source_stations.enabled() and os.environ.get('ANYGEOMETRY_EXPERIMENTAL_PARALLEL_PLANNING') != '1'):
         note = call_note(model, operands, handles, effective, mode, seam)
     try:
-        return _plan_by_route(model, operands, handles, policy, effective, mode, seam, reuse, _parallel_control, note)
+        return _plan_by_route(model, operands, handles, policy, effective, mode, seam, reuse, _parallel_control, note,
+                              preparation)
     except GeometryError as refusal:
         plan = None if note is None or not note.open else _closed_cut_plan(model, note, refusal, reuse)
         if plan is None:
@@ -3881,7 +3886,7 @@ def _closed_cut_plan(model, note, refusal, reuse):
     return plan
 
 
-def _plan_by_route(model, operands, handles, policy, effective, mode, seam, reuse, _parallel_control, note):
+def _plan_by_route(model, operands, handles, policy, effective, mode, seam, reuse, _parallel_control, note, preparation):
     """The plan of the first route that takes the call. ``note``: see ``bounded_nurbs.CallNote``."""
     from .preparation_epochs import _epoch_plan_required,_issue_native_plan
     from .native_support_snapshots import capture_native_supports
@@ -3923,9 +3928,7 @@ def _plan_by_route(model, operands, handles, policy, effective, mode, seam, reus
                 lambda stages:scoped_plan(model,operands,policy=policy,_planning_mode=mode,_seam_policy=seam,_stages=stages),
                 policy=effective,mode=mode,eligible=native is None,
                 serial_replay=lambda poll:_plan_intersections(model,operands,policy=policy,_planning_mode=mode,_seam_policy=seam,_replay_poll=poll),
-                preparation=lambda:dict(operands=[list(h.key) for h in handles],seam=seam,
-                    policy={name:(effective.intent.value if name=='intent' else getattr(effective,name))
-                        for name in ('intent','face_connections','member_connections','member_face_connections','planning_mode','seam_policy')}))
+                preparation=preparation)
         elif _thread_switch_set():
             # Opt-in in-process thread dispatch of the pair and face stages (prototype). The route decides
             # everything inside its one boundary: planning stays on the serial call (stages None) whenever
