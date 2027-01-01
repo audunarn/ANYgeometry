@@ -6,7 +6,7 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 - **Fixed (refusal):** an opening over the edge of a plate was refused (`unsupported curve type EllipticArc`) when the model had, anywhere, an edge of one of ten
   types of curves: lines from cuts through cylinders, cones, NURBS and extruded walls, ellipses, and ranges of lines and cylinder curves. For the same reason a feature that copies such an
-  edge stopped with an error. Both now take every type of curve that a file can hold, and a change of such an edge without a feature is found. Stored checksums keep their value.
+  edge stopped with an error. Both now take every type of curve that a file can hold, and a change of such an edge without a feature is found, if the file holds what was changed (to nine decimals). Stored checksums keep their value.
 - **Faster, same results:** the general proof of a mesh cell on a NURBS face with straight sides. Floating-point numbers with a proven error radius
   decide for many boxes at once whether the exact bound is within the permitted error. Boxes too close to tell, the largest accepted bound and the
   bound of a refusal are calculated exactly as before. Same bounds, receipts, refusals, order and charged work.
