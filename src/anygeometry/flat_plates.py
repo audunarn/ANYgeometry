@@ -305,7 +305,7 @@ class CurvedPlate:
         # The share of the vector that is square to a point, at each place of the profile.
         shares = ((points @ along)[:, None] - profile @ along) / size / length
         # Between two places it can go farther than at both, by less than their shares bend there.
-        bend = np.abs(np.diff(profile @ along, 2)) / size / length
+        bend = np.abs(np.diff(profile @ along, 2) / size / length)
         bend = np.maximum(np.append(bend[:1], bend), np.append(bend, bend[-1:])) + 1.0e-12 if len(bend) else 0.0
         fits = ((np.minimum(shares[:, :-1], shares[:, 1:]) - bend <= high) & (np.maximum(shares[:, :-1], shares[:, 1:]) + bend >= low))
         least = np.where(fits.all(axis=1), np.inf, 0.0)

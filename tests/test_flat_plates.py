@@ -544,14 +544,15 @@ def test_a_slanted_cut_that_goes_past_the_stored_wall(up, turn):
     assert max(abs(lower[2]), abs(upper[2])) >= 9
 
 
-def test_a_place_just_inside_the_rim_of_a_slanted_wall():
+@pytest.mark.parametrize("ranges", [{}, {"v_range": (1, 0)}, {"u_range": (1, 0)}, {"u_range": (1, 0), "v_range": (1, 0)}])
+def test_a_place_just_inside_the_rim_of_a_slanted_wall(ranges):
     """Square to it are only places of the profile between two of those that it is known by."""
     model, way = GeometryModel(), np.array((0.0, 9.0, 3.0))
     profile = lambda t: np.array((8 * math.cos(t), 12 * math.sin(t), 0.0))
     p, q, r, s = model.add_points([tuple(profile(t) + v * way) for t, v in ((0, 0), (5.4, 0), (5.4, 1), (0, 1))])
     rim = lambda i, j, v: model.add_curve(i, j, EllipticArc(tuple(v * way), (8.0, 0.0, 0.0), (0.0, 12.0, 0.0), 0.0, 5.4))
     face = model.add_face([rim(p, q, 0.0), model.add_line(q, r), rim(s, r, 1.0), model.add_line(s, p)], surface=ExtrudedSurface(
-        EllipseDirectrix((0, 0, 0), (8, 0, 0), (0, 12, 0), 0.0, 5.4), tuple(way)))
+        EllipseDirectrix((0, 0, 0), (8, 0, 0), (0, 12, 0), 0.0, 5.4), tuple(way), **ranges))
     plate, size = CurvedPlate(model, face), np.linalg.norm(way)
     for t in (*np.linspace(.2, 5.2, 40), math.pi / 2, 1.5, 1.6, 3 * math.pi / 2):
         along = np.array((-8 * math.sin(t), 12 * math.cos(t), 0.0))
@@ -574,7 +575,7 @@ def test_a_rim_of_a_slanted_wall_can_be_nearer_than_a_foot_on_it():
         p, q, r, s = model.add_points([tuple(profile(np.float64(t)) + v * way) for t, v in ((low, 0), (high, 0), (high, 1), (low, 1))])
         rim = lambda i, j, v: model.add_curve(i, j, EllipticArc(tuple(v * way), (a, 0.0, 0.0), (0.0, b, 0.0), low, high - low))
         plate = CurvedPlate(model, model.add_face([rim(p, q, 0.0), model.add_line(q, r), rim(s, r, 1.0), model.add_line(s, p)], surface=ExtrudedSurface(
-            EllipseDirectrix((0, 0, 0), (a, 0, 0), (0, b, 0), low, high - low), tuple(way))))
+            EllipseDirectrix((0, 0, 0), (a, 0, 0), (0, b, 0), low, high - low), tuple(way), v_range=((0, 1), (1, 0))[_ % 2])))
         places = np.concatenate([[low, high], random.uniform(low, high, 10)])
         for past in (1e-4, 2e-3):
             points = np.concatenate([profile(places) + (1 + past) * way, profile(places) - past * way])
