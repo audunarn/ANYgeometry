@@ -22,7 +22,7 @@ from typing import Any, Callable, Dict, Iterable, Mapping, Protocol, Sequence, T
 import numpy as np
 
 from .curves import Arc, Spline, Straight
-from .nurbs import NurbsCurve, NurbsSurface, CurveOnSurface, nurbs_record
+from .nurbs import NurbsSurface, nurbs_record
 from .entities import Edge, EntityKind, EntityRef, Face, Vertex
 from .errors import GeometryError
 from .extrusions import BezierDirectrix
@@ -282,6 +282,12 @@ def _closure_vertex(vertex: Vertex) -> dict[str, object]:
     return {"id": vertex.id, "position": vertex.position.tolist()}
 
 
+def _stored_curve(curve: object) -> dict[str, object]:
+    """The definition of a curve that names no points, of any type that the geometry document can hold, as it is there."""
+    from .serialization import curve_record
+    return curve_record(curve)
+
+
 def _closure_edge(edge: Edge) -> dict[str, object]:
     if isinstance(edge.curve, Straight):
         curve: dict[str, object] = {"type": "straight"}
@@ -292,10 +298,8 @@ def _closure_edge(edge: Edge) -> dict[str, object]:
             "type": "spline",
             "control_vertices": list(edge.curve.control_vertices),
         }
-    elif isinstance(edge.curve, (NurbsCurve, CurveOnSurface)):
-        curve = nurbs_record(edge.curve)
-    else:  # pragma: no cover - closed public union
-        raise GeometryError(f"unsupported curve type {type(edge.curve).__name__}")
+    else:
+        curve = _stored_curve(edge.curve)
     return {
         "id": edge.id,
         "start": edge.start,
@@ -352,10 +356,8 @@ def _exact_entity_payload(
                     for item in edge.curve.control_vertices
                 ],
             }
-        elif isinstance(edge.curve, (NurbsCurve, CurveOnSurface)):
-            curve = nurbs_record(edge.curve)
-        else:  # pragma: no cover - closed public union
-            raise GeometryError(f"unsupported curve type {type(edge.curve).__name__}")
+        else:
+            curve = _stored_curve(edge.curve)
         payload = {
             "kind": "edge",
             "start": _exact_entity_payload(

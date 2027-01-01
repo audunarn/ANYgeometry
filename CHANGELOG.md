@@ -4,6 +4,9 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Fixed (refusal):** an opening over the edge of a plate was refused (`unsupported curve type EllipticArc`) when the model had, anywhere, an edge of one of ten
+  types of curves: lines from cuts through cylinders, cones, NURBS and extruded walls, ellipses, and ranges of lines and cylinder curves. For the same reason a feature that copies such an
+  edge stopped with an error. Both now take every type of curve that a file can hold, and a change of such an edge without a feature is found, if the file holds what was changed (to nine decimals). Stored checksums keep their value.
 - **Changed result, and marked:** `measure` says how good a distance and a face's normal are, in the new fields `Measurement.accuracy`
   (`"exact"` or `"approximate"`) and `Measurement.note` (why it is only approximate). For all other quantities `accuracy` is
   `None`, which means "not stated", not "exact".
