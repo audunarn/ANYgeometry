@@ -35,7 +35,8 @@ whose direction has a positive largest component (the first one, if two are equa
 
 - A side of an outline that lies on the middle plane of another plate (within 1 micrometre), and on that plate (all but 4 micrometres
   of it), is *attached*: the plate goes on to the far side of the other one, in its own plane and between the lines of its neighbouring sides.
-  The other plate keeps the shared material.
+  The other plate keeps the shared material. A side that is level with a plate but beside it is free.
+- One `group` has one thickness.
 - Coordinates that differ by 1e-10 m or less are taken as equal, and equal to a box side. Plates that are parallel to a common
   direction (a global axis, or the line in which two of them meet) up to that much are made exactly parallel to it, and ends level
   up to that much exactly level. `moved` says how far that moved a corner. Without this, rounding would leave strips between flush plates.
@@ -50,7 +51,7 @@ slanted plates (see `anygeometry._exact_bodies`). Areas and volumes are bounds, 
 
 | Code | When |
 |---|---|
-| `INVALID_BOX`, `SECTION_INVALID`, `DUPLICATE_KEY` | bad box or clearance, thickness, or a name used twice |
+| `INVALID_BOX`, `SECTION_INVALID`, `DUPLICATE_KEY` | bad box or clearance; a thickness below 1e-6 m, or two in one group; a name used twice |
 | `DEGENERATE_FACE`, `NONPLANAR_FACE`, `UNSUPPORTED_OUTLINE` | no area, crosses or touches itself, not plain numbers; not flat; a hole or a curved side |
 | `EMPTY_CUBE`, `PLATE_GRAZES_CUBE`, `PLATE_IN_CUBE_WALL`, `SURFACE_ALONG_CUBE_WALL` | no plate in the box; only the thickness of a plate reaches it; a box side along a plate; a surface of the joint along a box side, closer than the clearance |
 | `PARTIAL_JUNCTION`, `SHORT_JUNCTION_EDGE`, `SHALLOW_JUNCTION`, `AMBIGUOUS_JUNCTION` | part of a side is not on the other plate; 10 micrometres of it or less are in the box; an angle below 14.48 degrees; several plates to end on |

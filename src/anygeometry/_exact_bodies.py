@@ -72,11 +72,13 @@ class Numbers:
         if self.width == 1 or not any(number[1:]):
             return (first > 0) - (first < 0)
         try:
-            approximate = [float(c) * float(k) ** 0.5 for c, k in zip(number, self.roots)]
+            plain = [float(c) for c in number]
+            approximate = [c * float(k) ** 0.5 for c, k in zip(plain, self.roots)]
             total, size = sum(approximate), sum(map(abs, approximate))
+            safe = all(abs(p) > 1e-250 for p, c in zip(plain, number) if c)
         except OverflowError:
-            total = size = 0.0
-        if abs(total) > 1e-12 * size and size > 1e-250:
+            safe = False
+        if safe and abs(total) > 1e-12 * size:
             return 1 if total > 0 else -1
         # Not zero, because its places are not all zero: some number of bits shows the sign.
         scale = lcm(*(c.denominator for c in number))
@@ -108,8 +110,17 @@ class Numbers:
         """The float next to the number (the sign of a zero is plus)."""
         if not any(number[1:]):
             return float(number[0]) + 0.0
-        low, high = self.interval(number)
-        return float(Fraction(low + high, 2 * ONE)) + 0.0
+        bits = BITS
+        while True:                                                   # ends: the number is not a fraction, so not halfway
+            low = high = number[0]
+            for c, k in zip(number[1:], self.roots[1:]):
+                if c:
+                    below = isqrt(k << 2 * bits)
+                    low += c * Fraction(below if c > 0 else below + 1, 1 << bits)
+                    high += c * Fraction(below + 1 if c > 0 else below, 1 << bits)
+            if float(low) == float(high):
+                return float(low) + 0.0
+            bits *= 2
 
 
 def times(a, b):

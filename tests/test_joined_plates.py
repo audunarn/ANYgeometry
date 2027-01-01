@@ -106,6 +106,13 @@ def test_one_plate_turned_any_way_has_area_times_thickness(angles):
     assert body.volume[1] - body.volume[0] <= 1e-15 * body.volume[1]
     assert sum(body.volume) / 2 == pytest.approx(area * thickness, rel=1e-13)
     assert sorted(s.kind for s in body.surfaces) == ["bottom", "edge", "edge", "edge", "edge", "top"]
+    top, bottom = ([s for s in body.surfaces if s.kind == kind][0] for kind in ("top", "bottom"))
+    normal = np.array(body.plates[0].normal)
+    assert normal[np.argmax(np.abs(normal) > np.abs(normal).max() - 1e-12)] > 0      # its largest component is positive
+    assert top.normal == body.plates[0].normal and np.allclose(bottom.normal, -normal)
+    for surface, way in ((top, 1), (bottom, -1)):
+        off = (body.points[list(surface.loops[0])] - given.mean(axis=0)) @ normal
+        assert np.allclose(off, way * thickness / 2, rtol=0, atol=1e-15)
     assert body.parts == 1 and len(body.cells) == 1 and body.receives == ()
     assert [e.kind for e in body.edges] == ["free"] * 4
     check_closed(body)
@@ -303,8 +310,8 @@ def test_a_web_on_two_feet_is_taken_on_under_both():
 
 
 # -- refused by name
-def plate(*corners, thickness=0.02, key="a", group="g"):
-    return ThickPlate(key, group, rect(*corners), thickness)
+def plate(*corners, thickness=0.02, key="a", group=None):
+    return ThickPlate(key, group or key, rect(*corners), thickness)
 
 
 def ending(end, thickness=0.02):
@@ -404,6 +411,50 @@ def test_two_plates_that_touch_along_an_edge_only_are_two_bodies():
     assert body.parts == 2 and holds(body.volume, 2 * 0.2 * 0.02 * 0.01)
 
 
+def test_an_edge_level_with_a_plate_beside_it_is_free():
+    # In the plane of the flange, but not on the flange (review round 1). The prototype refused it as PARTIAL_JUNCTION.
+    flange = plate((-0.05, -0.05, 0), (0.05, -0.05, 0), (0.05, 0.05, 0), (-0.05, 0.05, 0), thickness=0.01, key="flange", group="f")
+    beside = plate((0.06, 0, 0), (0.09, 0, 0), (0.09, 0, 0.05), (0.06, 0, 0.05), thickness=0.008, key="beside")
+    body = join_plates([flange, beside], CUBE)
+    assert body.parts == 2 and body.receives == () and holds(body.volume, 0.1 * 0.1 * 0.01 + 0.03 * 0.05 * 0.008)
+    web = plate((-0.05, 0.01, 0), (0.05, 0.01, 0), (0.05, 0.01, 0.05), (-0.05, 0.01, 0.05), thickness=0.008, key="web")
+    assert join_plates([flange, beside, web], CUBE).receives == (("flange", "web"),)
+    # Beside the flange by less than half its own thickness: they share material, and nobody owns it.
+    close = plate((-0.05, 0.052, 0), (0.05, 0.052, 0), (0.05, 0.052, 0.05), (-0.05, 0.052, 0.05), thickness=0.008, key="close")
+    assert refused([flange, close]) == "AMBIGUOUS_OVERLAP"
+
+
+def test_one_group_has_one_thickness():
+    flange, web = t_joint()
+    assert refused([flange, ThickPlate("web", "f", web.outline, web.thickness)]) == "SECTION_INVALID"
+    assert join_plates([flange, ThickPlate("web", "f", web.outline, flange.thickness)], CUBE).parts == 1
+
+
+@pytest.mark.parametrize("axis", range(3))
+@pytest.mark.parametrize("level", [-0.1, 0.1])
+def test_a_plate_in_any_box_side_is_refused_by_the_same_name(axis, level):
+    square = np.roll(rect((-0.05, -0.05, level), (0.05, -0.05, level), (0.05, 0.05, level), (-0.05, 0.05, level)), axis + 1, axis=1)
+    assert refused([ThickPlate("a", "g", square, 0.01)]) == "PLATE_IN_CUBE_WALL"
+
+
+def test_a_plate_thinner_than_the_tolerances_is_refused():
+    assert refused([ending(0.0, thickness=1e-12)]) == "SECTION_INVALID"
+
+
+def test_signs_and_floats_of_numbers_far_from_one():
+    from anygeometry._exact_bodies import Numbers
+    numbers = Numbers([2**999 + 1])
+    assert numbers.sign((Fraction(-1, 2**600), Fraction(1, 2**1075))) == 1
+    assert numbers.sign((Fraction(1), Fraction(0))) == 1 and numbers.sign(numbers.zero) == 0
+    numbers = Numbers([2, 3, 6, 8, 9])
+    assert numbers.roots == [1, 2, 3, 6] and numbers.root(8) == (0, 2, 0, 0) and numbers.root(9) == (3, 0, 0, 0)
+    assert numbers.nearest((Fraction(0), Fraction(1, 2**400), Fraction(0), Fraction(0))) == math.sqrt(2) * 2.0**-400
+    # sqrt(2) + sqrt(3) against 53-bit neighbours of it.
+    near = Fraction(math.sqrt(2)) + Fraction(math.sqrt(3))
+    exact = (math.isqrt(2 << 400) + math.isqrt(3 << 400)) / Fraction(2) ** 200
+    assert numbers.sign((-near, Fraction(1), Fraction(1), Fraction(0))) == (1 if exact > near else -1)
+
+
 def test_plates_in_one_plane_are_refused_until_they_are_supported():
     one, two = ending(0.0), plate((0, -1, 0), (1, -1, 0), (1, 1, 0), (0, 1, 0), key="b")
     assert refused([one, two]) == "UNSUPPORTED_JOINT"
@@ -420,7 +471,7 @@ def test_right_angled_joints_hold_the_volume_in_exact_fractions():
         for i, y in enumerate(places):
             up, t, top = int(random.choice((-1, 1))), int(random.integers(2, 10)) * 2, int(random.integers(30, 90))
             web = np.array([(-1000, y, 0), (1000, y, 0), (1000, y, up * top), (-1000, y, up * top)]) / 1000
-            plates.append(ThickPlate(f"w{i}", "w", web, t / 1000))
+            plates.append(ThickPlate(f"w{i}", f"w{i}", web, t / 1000))
             if abs(y) < half:
                 exact += 200 * t * (top - Fraction(tf, 2))
         body = join_plates(plates, CUBE)

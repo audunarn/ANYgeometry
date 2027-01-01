@@ -215,8 +215,8 @@ class _Outline:
             raise TypeError("a plate needs a name (key) and a group, both text")
         thickness = _numbers(plate.thickness, (), "SECTION_INVALID", f"the thickness of plate {self.key}")
         self.thickness = Fraction(float(thickness))
-        if self.thickness <= 0:
-            _refuse("SECTION_INVALID", f"plate {self.key} has no positive thickness", key=self.key)
+        if self.thickness < Fraction(1, 10**6):
+            _refuse("SECTION_INVALID", f"plate {self.key} is thinner than 1e-6 m", key=self.key)
         try:
             deep = np.ndim(plate.outline) > 2
         except ValueError:                                            # loops of different lengths
@@ -240,6 +240,10 @@ def _outlines(plates, rules):
     for one, two in zip(outlines, outlines[1:]):
         if one.key == two.key:
             _refuse("DUPLICATE_KEY", f"two plates are named {one.key}", key=one.key)
+    thickness = {}
+    for outline in outlines:
+        if thickness.setdefault(outline.group, outline.thickness) != outline.thickness:
+            _refuse("SECTION_INVALID", f"group {outline.group} has plates of different thickness", key=outline.key)
     return outlines
 
 
@@ -553,7 +557,10 @@ class _Joint:
     def _reaching(self, faces):
         reaching = []
         for face in faces:
-            middle = self.space.half_space(face.normal, self.numbers.plain(face.level))
+            plane, side = self.space.half_space(face.normal, self.numbers.plain(face.level))
+            # In a box side only one of the two half spaces of the middle plane has a part of the box.
+            middle = next(((plane, turn) for turn in (side, -side) if self.space.cut(self.block, (plane, turn)) is not None),
+                          (plane, side))
             face.middle, area = [], (0, 0)
             for part in face.parts:
                 body = self.space.common(self.block, [middle, *self._part_sides(face, part)])
@@ -647,6 +654,8 @@ class _Joint:
                 _refuse("SHORT_JUNCTION_EDGE", f"a side of plate {face.key} lies on the middle plane of plate {other.name} "
                         f"but only {_length(step):.3e} m of it is in the box, too short to understand", key=face.key)
             free = self._uncovered(other, start, end, Fraction(self.rules.on_plane))
+            if free == 1:                                             # level with that plate, but beside it
+                continue
             level = dot(other.normal, step)
             length = dot(step, step) - level * level / other.square   # squared, in the middle plane
             if self.look_only:
