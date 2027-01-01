@@ -1,0 +1,428 @@
+"""Thick plates joined into one body (anygeometry.joined_plates), slice 1: one plate and the square T."""
+from collections import Counter, defaultdict
+from fractions import Fraction
+import math
+import pickle
+
+import numpy as np
+import pytest
+
+from anygeometry import joined_plates as jp
+from anygeometry.joined_plates import JoinBox, JoinRefused, JoinRules, ThickPlate, join_plates
+
+H = 0.1
+CUBE = JoinBox((0, 0, 0), (H, H, H))
+
+
+def rect(*corners):
+    return np.array(corners, dtype=float)
+
+
+def t_joint(tf=0.010, tw=0.008, size=1.0):
+    return [ThickPlate("flange", "f", rect((-size, -size, 0), (size, -size, 0), (size, size, 0), (-size, size, 0)), tf),
+            ThickPlate("web", "w", rect((-size, 0, 0), (size, 0, 0), (size, 0, size), (-size, 0, size)), tw)]
+
+
+def holds(bounds, value, width=1e-12):
+    return bounds[0] <= value * (1 + 4e-16) and bounds[1] >= value * (1 - 4e-16) and bounds[1] - bounds[0] <= width * value
+
+
+def by_name(body):
+    out = defaultdict(float)
+    for surface in body.surfaces:
+        out[surface.plate, surface.kind, surface.side] += sum(surface.area) / 2
+    return dict(out)
+
+
+def refused(plates, box=CUBE, **more):
+    with pytest.raises(JoinRefused) as error:
+        join_plates(plates, box, **more)
+    return error.value.code
+
+
+def check_closed(body):
+    """Every step of a loop is taken once each way; the directions add to zero; the volume from surfaces and from cells."""
+    steps = Counter((a, b) for s in body.surfaces for loop in s.loops for a, b in zip(loop, loop[1:] + loop[:1]))
+    assert set(steps.values()) == {1} and all((b, a) in steps for a, b in steps)
+    # No corner lies inside a step: surfaces meet corner to corner.
+    points = body.points
+    used = sorted({v for step in steps for v in step})
+    for a, b in steps:
+        along = points[b] - points[a]
+        t = (points[used] - points[a]) @ along / (along @ along)
+        off = np.linalg.norm(points[used] - points[a] - t[:, None] * along, axis=1)
+        assert not np.any((t > 1e-9) & (t < 1 - 1e-9) & (off < 1e-9))
+    total, around = np.zeros(3), 0.0
+    for s in body.surfaces:
+        turned = sum(np.cross(points[a], points[b]) for loop in s.loops for a, b in zip(loop, loop[1:] + loop[:1])) / 2
+        assert turned @ np.array(s.normal) == pytest.approx(sum(s.area) / 2, rel=1e-9)
+        assert np.linalg.norm(turned) == pytest.approx(sum(s.area) / 2, rel=1e-9)
+        total += turned
+        around += points[s.loops[0][0]] @ turned / 3
+    assert np.abs(total).max() < 1e-12
+    cells = 0.0
+    for cell in body.cells:
+        for loop in cell.faces:
+            a = points[loop[0]]
+            cells += sum(a @ np.cross(points[p], points[q]) for p, q in zip(loop[1:], loop[2:])) / 6
+    middle = sum(body.volume) / 2
+    assert around == pytest.approx(middle, rel=1e-9) and cells == pytest.approx(middle, rel=1e-9)
+    # Around each corner the surfaces form one closed fan for each part of the body there.
+    fans = defaultdict(list)
+    for s in body.surfaces:
+        for loop in s.loops:
+            for before, v, after in zip(loop[-1:] + loop[:-1], loop, loop[1:] + loop[:1]):
+                fans[v].append((after, before))
+    for v, pairs in fans.items():
+        follow = dict(pairs)
+        assert len(follow) == len(pairs) and set(follow) == set(follow.values())
+        start, at, count = pairs[0][0], follow[pairs[0][0]], 1
+        while at != start:
+            at, count = follow[at], count + 1
+        assert count == len(pairs)
+
+
+def turned(angles):
+    a, b, c = angles
+    rx = np.array([[1, 0, 0], [0, math.cos(a), -math.sin(a)], [0, math.sin(a), math.cos(a)]])
+    ry = np.array([[math.cos(b), 0, math.sin(b)], [0, 1, 0], [-math.sin(b), 0, math.cos(b)]])
+    rz = np.array([[math.cos(c), -math.sin(c), 0], [math.sin(c), math.cos(c), 0], [0, 0, 1]])
+    return rz @ ry @ rx
+
+
+def moved(plates, change):
+    return [ThickPlate(p.key, p.group, change(np.asarray(p.outline, dtype=float)), p.thickness) for p in plates]
+
+
+# -- one plate
+@pytest.mark.parametrize("angles", [(0, 0, 0), (0.3, 0, 0), (0.3, 1.1, 2.0), (math.pi / 4, 0, 0), (1.5, -0.7, 0.2), (0, 0, 0.5)])
+def test_one_plate_turned_any_way_has_area_times_thickness(angles):
+    sides, thickness = (0.06, 0.05), 0.012
+    plate = rect((0, 0, 0), (sides[0], 0, 0), (sides[0], sides[1], 0), (0, sides[1], 0)) - [0.03, 0.025, 0]
+    points = plate @ turned(angles).T
+    body = join_plates([ThickPlate("a", "g", points, thickness)], CUBE)
+    given = np.array(points)
+    area = np.linalg.norm(sum(np.cross(a, b) for a, b in zip(given, np.roll(given, -1, axis=0)))) / 2
+    assert body.volume[1] - body.volume[0] <= 1e-15 * body.volume[1]
+    assert sum(body.volume) / 2 == pytest.approx(area * thickness, rel=1e-13)
+    assert sorted(s.kind for s in body.surfaces) == ["bottom", "edge", "edge", "edge", "edge", "top"]
+    assert body.parts == 1 and len(body.cells) == 1 and body.receives == ()
+    assert [e.kind for e in body.edges] == ["free"] * 4
+    check_closed(body)
+
+
+def test_volume_of_a_slanted_plate_holds_an_independent_value_with_fifty_digits():
+    mpmath = pytest.importorskip("mpmath")
+    with mpmath.workdps(50):
+        points = [(0.01, 0.02, 0.0), (0.05, 0.02, 0.0), (0.05, 0.04, 0.03), (0.01, 0.04, 0.03)]
+        u = [mpmath.mpf(q) - mpmath.mpf(p) for p, q in zip(points[0], points[1])]
+        v = [mpmath.mpf(q) - mpmath.mpf(p) for p, q in zip(points[1], points[2])]
+        area = mpmath.sqrt(sum((u[i - 2] * v[i - 1] - u[i - 1] * v[i - 2]) ** 2 for i in range(3)))
+        exact = area * mpmath.mpf(0.007)
+        body = join_plates([ThickPlate("a", "g", points, 0.007)], CUBE)
+        assert body.plates[0].moved == 0.0
+        assert mpmath.mpf(body.volume[0]) <= exact <= mpmath.mpf(body.volume[1])
+
+
+def test_one_plate_with_a_notch_is_one_region_on_each_side():
+    outline = rect((0, 0, 0), (0.06, 0, 0), (0.06, 0.05, 0), (0.04, 0.05, 0), (0.04, 0.02, 0), (0.02, 0.02, 0),
+                   (0.02, 0.05, 0), (0, 0.05, 0))
+    body = join_plates([ThickPlate("a", "g", outline, 0.01)], CUBE)
+    assert holds(body.volume, (0.06 * 0.05 - 0.02 * 0.03) * 0.01)
+    kinds = Counter(s.kind for s in body.surfaces)
+    assert kinds == {"top": 1, "bottom": 1, "edge": 8}
+    top, = [s for s in body.surfaces if s.kind == "top"]
+    assert len(top.loops) == 1 and len(top.loops[0]) == 8 and top.normal == (0.0, 0.0, 1.0)
+    check_closed(body)
+
+
+def test_a_plate_that_a_box_cuts_in_two_is_two_parts():
+    outline = rect((-1, -0.05, 0), (1, -0.05, 0), (1, 0.05, 0), (0.15, 0.05, 0), (0.15, -0.02, 0), (-0.15, -0.02, 0),
+                   (-0.15, 0.05, 0), (-1, 0.05, 0))
+    body = join_plates([ThickPlate("a", "g", outline, 0.01)], JoinBox((0, 0.02, 0), (0.3, 0.02, 0.1)))
+    assert body.parts == 2
+    assert holds(body.volume, 2 * 0.15 * 0.04 * 0.01)
+    check_closed(body)
+
+
+# -- the square T
+def test_square_t_has_the_volume_and_the_surfaces_by_name():
+    body = join_plates(t_joint(), CUBE)
+    assert holds(body.volume, 0.000552)
+    expected = {("flange", "bottom", None): 0.0400, ("flange", "top", None): 0.0384,
+                ("web", "top", None): 0.0190, ("web", "bottom", None): 0.0190,
+                ("flange", "cut", "xm"): 0.00200, ("flange", "cut", "xp"): 0.00200,
+                ("flange", "cut", "ym"): 0.00200, ("flange", "cut", "yp"): 0.00200,
+                ("web", "cut", "xm"): 0.00076, ("web", "cut", "xp"): 0.00076, ("web", "cut", "zp"): 0.00160}
+    got = by_name(body)
+    assert got == pytest.approx(expected, rel=1e-13)
+    assert set(got) == set(expected)
+    assert all(s.area[1] - s.area[0] <= 1e-15 * s.area[1] for s in body.surfaces)
+    assert Counter((s.plate, s.kind) for s in body.surfaces)["flange", "top"] == 2      # left and right of the web
+    assert body.receives == (("flange", "web"),) and body.parts == 1
+    assert [(e.key, e.kind, e.receiver, e.start, e.end) for e in body.edges] == [
+        ("web", "attached", "flange", (-0.1, 0.0, 0.0), (0.1, 0.0, 0.0))]
+    assert [(p.name, p.keys, p.group, p.thickness, p.normal, p.moved) for p in body.plates] == [
+        ("flange", ("flange",), "f", 0.010, (0.0, 0.0, 1.0), 0.0), ("web", ("web",), "w", 0.008, (0.0, 1.0, 0.0), 0.0)]
+    # Nothing but the eight levels of the joint.
+    assert set(body.points[:, 1]) == {-0.1, -0.004, 0.004, 0.1} and set(body.points[:, 2]) == {-0.005, 0.005, 0.1}
+    check_closed(body)
+
+
+def test_the_web_goes_to_the_far_side_of_the_flange_where_the_flange_ends():
+    # The flange ends 20 mm beside the web; the web is not wider than the flange in x and ends in the box.
+    plates = [ThickPlate("flange", "f", rect((-0.05, -1, 0), (0.05, -1, 0), (0.05, 1, 0), (-0.05, 1, 0)), 0.01),
+              ThickPlate("web", "w", rect((-0.05, 0, 0), (0.05, 0, 0), (0.05, 0, 1), (-0.05, 0, 1)), 0.008)]
+    body = join_plates(plates, CUBE)
+    assert holds(body.volume, 0.1 * 0.2 * 0.01 + 0.1 * 0.008 * 0.095)
+    # End to end flush: the end of the web and the end of the flange are two surfaces in one plane.
+    ends = [s for s in body.surfaces if s.kind == "edge" and abs(s.normal[0]) == 1]
+    assert Counter(s.plate for s in ends) == {"flange": 2, "web": 2}
+    check_closed(body)
+
+
+def test_signature_does_not_depend_on_how_the_plates_are_written():
+    first = join_plates(t_joint(), CUBE)
+    assert len(first.signature) == 64
+    for order in (1, -1):
+        for start in range(4):
+            plates = [ThickPlate(p.key, p.group, np.roll(p.outline, start, axis=0)[::order], p.thickness)
+                      for p in t_joint()][::order]
+            again = join_plates(plates, CUBE)
+            assert again.signature == first.signature
+            assert again.points.tobytes() == first.points.tobytes()
+            assert (again.cells, again.surfaces, again.edges, again.volume) == (
+                first.cells, first.surfaces, first.edges, first.volume)
+    other = join_plates(t_joint(tw=math.nextafter(0.008, 1)), CUBE)
+    assert other.signature != first.signature
+
+
+def test_moved_body_has_the_same_surfaces():
+    first = join_plates(t_joint(), CUBE)
+    for shift in ((0.1, 0.2, 0.3), (700.1, -1.0 / 3.0, 12.7)):
+        shift = np.array(shift)
+        body = join_plates(moved(t_joint(), lambda p: p + shift), JoinBox(tuple(shift), (H, H, H)))
+        assert by_name(body) == pytest.approx(by_name(first), rel=1e-9)
+        assert body.cells == first.cells
+        assert [(s.plate, s.kind, s.side, s.loops) for s in body.surfaces] == [
+            (s.plate, s.kind, s.side, s.loops) for s in first.surfaces]
+        assert np.abs(body.points - shift - first.points).max() < 1e-12
+        check_closed(body)
+
+
+QUARTERS = [np.array(m) for m in
+            {tuple(map(tuple, np.round(turned((i * math.pi / 2, j * math.pi / 2, k * math.pi / 2))).astype(int).tolist()))
+             for i in range(4) for j in range(4) for k in range(4)}]
+
+
+def test_quarter_turns_give_the_same_surfaces_when_sides_are_matched():
+    first = by_name(join_plates(t_joint(), CUBE))
+    assert len(QUARTERS) == 24
+    for turn in QUARTERS:
+        body = join_plates(moved(t_joint(), lambda p: p @ turn.T), CUBE)
+        back = {}
+        for (plate, kind, side), area in by_name(body).items():
+            if side is not None:
+                out = np.zeros(3)
+                out["xyz".index(side[0])] = 1 if side[1] == "p" else -1
+                out = turn.T @ out
+                axis = int(np.argmax(np.abs(out)))
+                side = "xyz"[axis] + ("p" if out[axis] > 0 else "m")
+            if kind in ("top", "bottom"):                             # top faces the positive global axis
+                normal = np.array([p.normal for p in body.plates if p.name == plate][0]) * (1 if kind == "top" else -1)
+                kind = "top" if (turn.T @ normal).sum() > 0 else "bottom"
+            back[plate, kind, side] = area
+        assert back == pytest.approx(first, rel=1e-13)
+        check_closed(body)
+
+
+def test_the_box_can_have_three_sizes():
+    body = join_plates(t_joint(), JoinBox((0, 0, 0), (0.03, 0.1, 0.2)))
+    assert holds(body.volume, 0.06 * 0.2 * 0.01 + 0.06 * 0.008 * 0.195)
+
+
+def test_coordinates_that_differ_by_rounding_only_give_the_plain_joint():
+    noise = np.random.default_rng(1)
+    plates = moved(t_joint(size=0.05), lambda p: p + noise.uniform(-2e-17, 2e-17, p.shape) * (p != 0))
+    body, plain = join_plates(plates, CUBE), join_plates(t_joint(size=0.05), CUBE)
+    assert [(s.plate, s.kind, s.side, s.loops) for s in body.surfaces] == [
+        (s.plate, s.kind, s.side, s.loops) for s in plain.surfaces]
+    # Edge against the 1 micrometre rule: the weld line of the web is 0.8 micrometre off the middle of the flange.
+    web = rect((-1, 0, 8e-6), (1, 0, -8e-6), (1, 0, 1), (-1, 0, 1))
+    body = join_plates([t_joint()[0], ThickPlate("web", "w", web, 0.008)], CUBE)
+    assert body.receives == (("flange", "web"),)
+    check_closed(body)
+
+
+def test_a_result_cannot_be_changed_and_survives_a_process():
+    body = join_plates(t_joint(), CUBE)
+    with pytest.raises(AttributeError):
+        body.parts = 2
+    with pytest.raises(ValueError):
+        body.points[0, 0] = 1.0
+    with pytest.raises(ValueError):
+        body.points.flags.writeable = True
+    error = pickle.loads(pickle.dumps(JoinRefused("UNDECIDED", "why", {"key": "a"})))
+    assert (error.code, error.message, error.details) == ("UNDECIDED", "why", {"key": "a"})
+
+
+def test_a_joint_turned_to_no_axis_with_flush_ends_has_no_strips_of_rounding():
+    random, first = np.random.default_rng(3), None
+    for _ in range(8):
+        turn, shift = turned(random.uniform(0, 6, 3)), random.uniform(-3, 3, 3)
+        body = join_plates(moved(t_joint(size=0.05), lambda p: p @ turn.T + shift), JoinBox(tuple(shift), (H, H, H)))
+        assert sum(body.volume) / 2 == pytest.approx(0.1 * 0.1 * 0.01 + 0.1 * 0.008 * 0.045, rel=1e-12)
+        assert len(body.surfaces) == 12 and max(p.moved for p in body.plates) < 1e-14
+        check_closed(body)
+
+
+def slanted_web(degrees, *places):
+    """Corners (along the weld, up the web) of a web on z = 0."""
+    c, s = math.cos(math.radians(degrees)), math.sin(math.radians(degrees))
+    return ThickPlate("web", "w", np.array([(x, u * c, u * s) for x, u in places]), 0.024)
+
+
+def test_a_notch_far_from_the_box_changes_nothing():
+    # The prototype was 4e-4 off here: it took the web on to the far side in triangles, which left wedges between them.
+    flange = ThickPlate("flange", "f", t_joint()[0].outline, 0.007)
+    plain = slanted_web(30, (-0.07, 0), (0.07, 0), (0.07, 1), (-0.07, 1))
+    notched = slanted_web(30, (-0.07, 0), (0.07, 0), (0.07, 1), (0.014, 1), (0.014, 0.4), (-0.014, 0.4), (-0.014, 1), (-0.07, 1))
+    one, two = (join_plates([flange, web], CUBE) for web in (plain, notched))
+    assert sum(two.volume) == pytest.approx(sum(one.volume), rel=1e-13)
+    check_closed(two)
+
+
+def test_a_web_on_two_feet_is_taken_on_under_both():
+    # Square web with an opening at the weld: two attached sides, by hand.
+    web = ThickPlate("web", "w", np.array([(x, 0, z) for x, z in ((-0.06, 0), (-0.02, 0), (-0.02, 0.03), (0.01, 0.03), (0.01, 0),
+                                                                  (0.06, 0), (0.06, 0.06), (-0.06, 0.06))]), 0.008)
+    body = join_plates([t_joint()[0], web], CUBE)
+    assert [e.kind for e in body.edges].count("attached") == 2
+    assert holds(body.volume, 0.04 * 0.01 + 0.008 * (0.12 * 0.03 + 0.09 * 0.025))
+    check_closed(body)
+
+
+# -- refused by name
+def plate(*corners, thickness=0.02, key="a", group="g"):
+    return ThickPlate(key, group, rect(*corners), thickness)
+
+
+def ending(end, thickness=0.02):
+    return plate((-1, -1, 0), (end, -1, 0), (end, 1, 0), (-1, 1, 0), thickness=thickness)
+
+
+@pytest.mark.parametrize("off", [0.0, 5e-7, -5e-7, -1e-5, -4e-4, 1e-5])
+def test_a_plate_that_ends_at_a_box_side_is_refused(off):
+    assert refused([ending(0.1 + off)]) == "SURFACE_ALONG_CUBE_WALL"
+
+
+def test_a_plate_that_ends_clear_of_the_box_side_is_ordinary():
+    sides = [{s.side for s in join_plates([ending(end)], CUBE).surfaces} - {None} for end in (0.095, 0.105)]
+    assert sides == [{"xm", "ym", "yp"}, {"xm", "xp", "ym", "yp"}]
+    assert refused([ending(0.095)], rules=JoinRules(box_clearance=0.06)) == "SURFACE_ALONG_CUBE_WALL"
+
+
+@pytest.mark.parametrize("z, code", [(0.1, "PLATE_IN_CUBE_WALL"), (0.095, "PLATE_IN_CUBE_WALL"), (-0.0901, "PLATE_IN_CUBE_WALL"),
+                                     (0.0899995, "SURFACE_ALONG_CUBE_WALL"), (0.0897, "SURFACE_ALONG_CUBE_WALL"),
+                                     (0.103, "PLATE_GRAZES_CUBE"), (0.1101, "PLATE_GRAZES_CUBE")])
+def test_a_plate_along_a_box_side_is_refused(z, code):
+    web = plate((-1, 0, z), (1, 0, z), (1, 0, z - 1), (-1, 0, z - 1), thickness=0.01, key="web")
+    assert refused([plate((-1, -1, z), (1, -1, z), (1, 1, z), (-1, 1, z)), web]) == code
+
+
+def test_a_plate_well_outside_the_box_is_left_out():
+    far = plate((-1, -1, 0.5), (1, -1, 0.5), (1, 1, 0.5), (-1, 1, 0.5), key="far")
+    assert join_plates([*t_joint(), far], CUBE).signature == join_plates(t_joint(), CUBE).signature
+    assert refused([far]) == "EMPTY_CUBE"
+    assert refused([]) == "EMPTY_CUBE"
+
+
+def test_bad_outlines_are_refused():
+    square = [(0, 0, 0), (0.05, 0, 0), (0.05, 0.05, 0), (0, 0.05, 0)]
+    for outline, code in (
+            (square[:2], "DEGENERATE_FACE"), ([*square, square[0]], "DEGENERATE_FACE"),
+            ([square[0], square[2], square[1], square[3]], "DEGENERATE_FACE"),
+            ([(0, 0, 0), (0.05, 0, 0), (0.02, 0, 0)], "DEGENERATE_FACE"),
+            ([(0, 0, 0), (0.06, 0, 0), (0.06, 0.04, 0), (0.03, 0, 0), (0, 0.04, 0)], "DEGENERATE_FACE"),
+            ([(0, 0), (1, 0), (1, 1)], "DEGENERATE_FACE"), ([*square[:3], (0, math.nan, 0)], "DEGENERATE_FACE"),
+            ([*square[:3], (0, 0.05, 1j)], "DEGENERATE_FACE"),
+            (np.ma.masked_equal(np.array(square), 0.05), "DEGENERATE_FACE"),
+            ([square, [(0.01, 0.01, 0), (0.02, 0.01, 0), (0.02, 0.02, 0)]], "UNSUPPORTED_OUTLINE"),
+            ([square, square], "UNSUPPORTED_OUTLINE"), ([object(), object(), object()], "UNSUPPORTED_OUTLINE"),
+            ([*square[:2], (0.05, 0.05, 0.001), square[3]], "NONPLANAR_FACE")):
+        assert refused([ThickPlate("a", "g", outline, 0.01)]) == code, outline
+    for thickness in (0, -0.01, math.inf, math.nan, True, "1", None):
+        assert refused([ThickPlate("a", "g", square, thickness)]) == "SECTION_INVALID"
+    assert refused([*t_joint(), t_joint()[1]]) == "DUPLICATE_KEY"
+
+
+def test_bad_boxes_are_refused():
+    for box in (JoinBox((0, 0), (1, 1, 1)), JoinBox((0, 0, 0), (1, 0, 1)), JoinBox((0, 0, math.nan), (1, 1, 1)),
+                JoinBox((0, 0, 0), (1, -1, 1)), JoinBox((0, 0, 0), 1.0)):
+        assert refused(t_joint(), box) == "INVALID_BOX"
+    for clearance in (0.004, 1.0, math.nan, True):
+        with pytest.raises(JoinRefused):
+            JoinRules(box_clearance=clearance)
+    with pytest.raises(TypeError):
+        JoinRules(on_plane=1.0)
+
+
+def test_a_notch_in_the_flange_under_the_web_is_refused():
+    flange = rect((-1, -1, 0), (1, -1, 0), (1, 1, 0), (0.04, 1, 0), (0.04, -0.05, 0), (0.02, -0.05, 0), (0.02, 1, 0), (-1, 1, 0))
+    assert refused([ThickPlate("flange", "f", flange, 0.01), t_joint()[1]]) == "PARTIAL_JUNCTION"
+
+
+def test_short_edges_on_another_plate_are_refused():
+    for half, start in ((0.1, 0.1 - 5e-6), (2.0, 2.0 - 1e-9)):
+        plates = [plate((-3, -3, 0), (0, -3, 0), (0, 3, 0), (-3, 3, 0), thickness=0.01, key="flange"),
+                  plate((start, 0, 0), (3, 0, 0), (3, 0, 3), (start, 0, 3), thickness=0.008, key="web")]
+        assert refused(plates, JoinBox((0, 0, 0), (half,) * 3)) == "SHORT_JUNCTION_EDGE"
+
+
+@pytest.mark.parametrize("shift", [0.0, 0.1, 0.3, 1.0 / 3.0, 700.1])
+def test_an_edge_that_meets_the_box_in_one_point_is_free(shift):
+    plates = [plate((2, 0, 0), (3, 0, 0), (3, 0, 1), (1.5, 0, 1), thickness=0.008, key="web"),
+              plate((-3, -3, 0), (0, -3, 0), (0, 3, 0), (-3, 3, 0), thickness=0.01, key="flange")]
+    body = join_plates(moved(plates, lambda p: p + [shift, 0, 0]), JoinBox((shift, 0, 0), (2, 2, 2)))
+    assert {e.kind for e in body.edges} == {"free"} and body.parts == 2
+    assert sum(body.volume) / 2 == pytest.approx(2 * 4 * 0.01 + 0.25 * 0.008, rel=1e-9)
+
+
+def test_plates_that_cross_or_end_on_each_other_without_an_owner_are_refused():
+    crossing = plate((-1, 0, -1), (1, 0, -1), (1, 0, 1), (-1, 0, 1), key="web")
+    assert refused([t_joint()[0], crossing]) == "AMBIGUOUS_OVERLAP"
+    one = plate((-1, 0, 0), (1, 0, 0), (1, 1, 0), (-1, 1, 0), key="one")
+    two = plate((-1, 0, 0), (1, 0, 0), (1, 0, 1), (-1, 0, 1), key="two")
+    assert refused([one, two]) == "JUNCTION_CYCLE"
+
+
+def test_two_plates_that_touch_along_an_edge_only_are_two_bodies():
+    # Two square bars, corner to corner.
+    one = plate((-1, -0.02, -0.005), (1, -0.02, -0.005), (1, 0, -0.005), (-1, 0, -0.005), thickness=0.01, key="one")
+    two = plate((-1, 0, 0.005), (1, 0, 0.005), (1, 0.02, 0.005), (-1, 0.02, 0.005), thickness=0.01, key="two")
+    body = join_plates([one, two], CUBE)
+    assert body.parts == 2 and holds(body.volume, 2 * 0.2 * 0.02 * 0.01)
+
+
+def test_plates_in_one_plane_are_refused_until_they_are_supported():
+    one, two = ending(0.0), plate((0, -1, 0), (1, -1, 0), (1, 1, 0), (0, 1, 0), key="b")
+    assert refused([one, two]) == "UNSUPPORTED_JOINT"
+
+
+def test_right_angled_joints_hold_the_volume_in_exact_fractions():
+    # Webs on a flange at random places with whole millimetres: the volume is a sum by hand.
+    random = np.random.default_rng(20270101)
+    for _ in range(25):
+        tf, half = int(random.integers(3, 12)) * 2, 100
+        places = np.cumsum(random.integers(25, 40, 4)) - 80
+        plates, exact = [ThickPlate("flange", "f", np.array([(-1000, -1000, 0), (1000, -1000, 0), (1000, 1000, 0),
+                                                             (-1000, 1000, 0)]) / 1000, tf / 1000)], Fraction(200 * 200 * tf)
+        for i, y in enumerate(places):
+            up, t, top = int(random.choice((-1, 1))), int(random.integers(2, 10)) * 2, int(random.integers(30, 90))
+            web = np.array([(-1000, y, 0), (1000, y, 0), (1000, y, up * top), (-1000, y, up * top)]) / 1000
+            plates.append(ThickPlate(f"w{i}", "w", web, t / 1000))
+            if abs(y) < half:
+                exact += 200 * t * (top - Fraction(tf, 2))
+        body = join_plates(plates, CUBE)
+        assert holds(body.volume, float(exact) * 1e-9)
+        check_closed(body)

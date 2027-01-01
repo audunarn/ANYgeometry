@@ -4,6 +4,9 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **New:** `anygeometry.joined_plates.join_plates(plates, box)` joins flat plates with thickness into the one body that they form in a box: convex cells,
+  outer surfaces by plate, kind and box side, volume between bounds, and how each plate edge was understood. In this first step one plate and plates that
+  end on another one at 14.5 degrees or more; plates that lie in one plane are refused (`UNSUPPORTED_JOINT`). Read-only, not stored in a model and not in the package root. See `docs/JOINED_PLATES.md`.
 - **Fixed (refusal):** the attachment of a beam end to the corner or side of a plate in the plane of the beam (see the missed joint below) refused a few models that were answered before it. One
   kind is ordinary: a plate from a file with about nine digits has corners some nanometres off its own stored plane, so it cannot be laid out (`material domain input off its support`), and that was not needed before. Where
   such a plate cannot be laid out with these ends, it is planned without them: the model is answered, and the beam ends stay without an attachment to that plate and without a message, as before. The other kind: ends of two beams and a corner less
