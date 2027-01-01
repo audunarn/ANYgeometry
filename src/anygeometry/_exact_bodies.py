@@ -118,8 +118,12 @@ class Numbers:
                     below = isqrt(k << 2 * bits)
                     low += c * Fraction(below if c > 0 else below + 1, 1 << bits)
                     high += c * Fraction(below + 1 if c > 0 else below, 1 << bits)
-            if float(low) == float(high):
-                return float(low) + 0.0
+            try:
+                if float(low) == float(high):
+                    return float(low) + 0.0
+            except OverflowError:                                     # a bound beyond the floats: closer, unless the number is too
+                if bits > 1 << 16:
+                    raise
             bits *= 2
 
 

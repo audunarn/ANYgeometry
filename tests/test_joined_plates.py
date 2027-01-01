@@ -381,7 +381,7 @@ def test_a_notch_in_the_flange_under_the_web_is_refused():
 
 def test_short_edges_on_another_plate_are_refused():
     for half, start in ((0.1, 0.1 - 5e-6), (2.0, 2.0 - 1e-9)):
-        plates = [plate((-3, -3, 0), (0, -3, 0), (0, 3, 0), (-3, 3, 0), thickness=0.01, key="flange"),
+        plates = [plate((-3, -3, 0), (4, -3, 0), (4, 3, 0), (-3, 3, 0), thickness=0.01, key="flange"),
                   plate((start, 0, 0), (3, 0, 0), (3, 0, 3), (start, 0, 3), thickness=0.008, key="web")]
         assert refused(plates, JoinBox((0, 0, 0), (half,) * 3)) == "SHORT_JUNCTION_EDGE"
 
@@ -424,6 +424,14 @@ def test_an_edge_level_with_a_plate_beside_it_is_free():
     assert refused([flange, close]) == "AMBIGUOUS_OVERLAP"
 
 
+def test_a_short_piece_of_an_edge_beside_a_plate_is_free():
+    # Level with the flange and beside it, and the box leaves 5 micrometres of it (review round 2).
+    flange = plate((-0.05, -0.05, 0), (0.05, -0.05, 0), (0.05, 0.05, 0), (-0.05, 0.05, 0), thickness=0.01, key="flange")
+    web = plate((0.099995, 0.065, 0), (0.14, 0.065, 0), (0.14, 0.065, 0.05), (0.06, 0.065, 0.05), thickness=0.008, key="web")
+    body = join_plates([flange, web], CUBE)
+    assert body.parts == 2 and body.receives == () and holds(body.volume, 0.1 * 0.1 * 0.01 + (0.04 + 5e-6) / 2 * 0.05 * 0.008, 1e-9)
+
+
 def test_one_group_has_one_thickness():
     flange, web = t_joint()
     assert refused([flange, ThickPlate("web", "f", web.outline, web.thickness)]) == "SECTION_INVALID"
@@ -439,6 +447,15 @@ def test_a_plate_in_any_box_side_is_refused_by_the_same_name(axis, level):
 
 def test_a_plate_thinner_than_the_tolerances_is_refused():
     assert refused([ending(0.0, thickness=1e-12)]) == "SECTION_INVALID"
+    assert refused([ending(0.0, thickness=math.nextafter(1e-6, 0))]) == "SECTION_INVALID"
+    assert join_plates([ending(0.0, thickness=1e-6)], CUBE).parts == 1
+
+
+def test_coordinates_that_are_zero_but_for_rounding():
+    for tiny in (1e-165, 5e-324, 1e-40):
+        corners = [(-0.05, 0, tiny), (0.05, 0, 0.02), (0.05, 0.04, 0.06), (-0.05, 0.04, 0.04)]
+        zero = [corners[0][:2] + (0.0,), *corners[1:]]
+        assert join_plates([plate(*corners)], CUBE).volume == join_plates([plate(*zero)], CUBE).volume
 
 
 def test_signs_and_floats_of_numbers_far_from_one():
@@ -449,6 +466,8 @@ def test_signs_and_floats_of_numbers_far_from_one():
     numbers = Numbers([2, 3, 6, 8, 9])
     assert numbers.roots == [1, 2, 3, 6] and numbers.root(8) == (0, 2, 0, 0) and numbers.root(9) == (3, 0, 0, 0)
     assert numbers.nearest((Fraction(0), Fraction(1, 2**400), Fraction(0), Fraction(0))) == math.sqrt(2) * 2.0**-400
+    large = Fraction(math.isqrt(2 << 2840), 2**20), Fraction(2**1400)          # two huge numbers that nearly cancel
+    assert 0 < Numbers([2]).nearest((-large[0], large[1])) < 2.0**-20
     # sqrt(2) + sqrt(3) against 53-bit neighbours of it.
     near = Fraction(math.sqrt(2)) + Fraction(math.sqrt(3))
     exact = (math.isqrt(2 << 400) + math.isqrt(3 << 400)) / Fraction(2) ** 200

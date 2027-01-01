@@ -215,7 +215,7 @@ class _Outline:
             raise TypeError("a plate needs a name (key) and a group, both text")
         thickness = _numbers(plate.thickness, (), "SECTION_INVALID", f"the thickness of plate {self.key}")
         self.thickness = Fraction(float(thickness))
-        if self.thickness < Fraction(1, 10**6):
+        if thickness < 1e-6:
             _refuse("SECTION_INVALID", f"plate {self.key} is thinner than 1e-6 m", key=self.key)
         try:
             deep = np.ndim(plate.outline) > 2
@@ -227,7 +227,7 @@ class _Outline:
         array = _numbers(plate.outline, (None, 3), "DEGENERATE_FACE", f"the corners of plate {self.key}")
         if len(array) < 3:
             _refuse("DEGENERATE_FACE", f"plate {self.key} has fewer than three corners", key=self.key)
-        self.points = [tuple(Fraction(float(v)) for v in row) for row in array]
+        self.points = [tuple(Fraction(float(v)) if abs(v) > 1e-30 else Fraction(0) for v in row) for row in array]
 
 
 def _outlines(plates, rules):
@@ -648,14 +648,14 @@ class _Joint:
             limit = Fraction(self.rules.on_plane) ** 2 * other.square
             if any((dot(other.normal, p) - other.level) ** 2 > limit for p in seen):
                 continue
+            free = self._uncovered(other, start, end, Fraction(self.rules.on_plane))
+            if free == 1:                                             # level with that plate, but beside it
+                continue
             if dot(step, step) <= Fraction(self.rules.short_edge) ** 2:
                 if self.look_only:
                     continue
                 _refuse("SHORT_JUNCTION_EDGE", f"a side of plate {face.key} lies on the middle plane of plate {other.name} "
                         f"but only {_length(step):.3e} m of it is in the box, too short to understand", key=face.key)
-            free = self._uncovered(other, start, end, Fraction(self.rules.on_plane))
-            if free == 1:                                             # level with that plate, but beside it
-                continue
             level = dot(other.normal, step)
             length = dot(step, step) - level * level / other.square   # squared, in the middle plane
             if self.look_only:
