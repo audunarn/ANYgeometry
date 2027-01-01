@@ -504,8 +504,9 @@ def test_the_memory_ends_with_a_failed_call(monkeypatch):
         assert FACE_CHECKS.get() is not None
         raise GeometryError('stop')
     monkeypatch.setattr(bounded_nurbs, '_candidate', fail)
+    # Not CONNECT: after a refusal there the route for closed cuts plans this model (tests/test_closed_rings_*.py).
     with pytest.raises(GeometryError, match='stop'):
-        plan_intersections(model, faces(model), policy=POLICY)
+        plan_intersections(model, faces(model), policy=IntersectionBatchPolicy(ConnectionIntent.IMPRINT))
     assert FACE_CHECKS.get() is None
 
 

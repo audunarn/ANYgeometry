@@ -205,6 +205,10 @@ class IntersectionPlan:
     def skew_contacts(self):
         return ()
 
+    @property
+    def closed_cuts(self):
+        return None
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class _InteriorContactPlan(IntersectionPlan):
@@ -3953,13 +3957,12 @@ def _thread_route(name):
                                   "unset the switch to plan on the serial route") from exc
 
 
-def plan_intersections(model, operands, *, policy, reuse=None, _parallel_control=None):
+def plan_intersections(model, operands, *, policy, reuse=None, _parallel_control=None, _closed_cuts=True):
     """Plan intersections between the complete original operand set, read-only.
 
     ``reuse`` (opt-in): an :class:`~anygeometry.intersection_reuse.IntersectionReuse` that remembers finished steps
-    from call to call. The plan, or the refusal, is the one of a call without it."""
-    from .preparation_epochs import _epoch_plan_required,_issue_native_plan
-    from .native_support_snapshots import capture_native_supports
+    from call to call. The plan, or the refusal, is the one of a call without it.
+    ``_closed_cuts=False``: for callers inside the package that cannot use a plan of ``closed_section_cuts``."""
     operands = tuple(operands)
     if reuse is not None:
         import sys
@@ -3973,7 +3976,7 @@ def plan_intersections(model, operands, *, policy, reuse=None, _parallel_control
         # The thread switch is validated here, before any route is chosen, so an unsupported value or both
         # parallel switches refuse identically on the existing-material, bounded and general routes.
         _thread_route('validate_switches')()
-    from .bounded_nurbs import handles_bounded, plan_bounded
+    from .bounded_nurbs import call_note
     from .intersections import _normalize_operand, _require_ordinary_operands
     handles = tuple(sorted(set(_normalize_operand(model, value) for value in operands)))
     _require_ordinary_operands(model, handles)
@@ -3985,6 +3988,40 @@ def plan_intersections(model, operands, *, policy, reuse=None, _parallel_control
     effective = _policy(policy)
     mode = resolve_planning_mode(effective)         # once per planning call (ADR-T2 v2 section 1)
     seam = resolve_seam_policy(effective)           # once per planning call (RS-0)
+    # Made here: the parallel planner takes it only from the code of this function (_planning_host._stage_descriptor).
+    preparation = lambda:dict(operands=[list(h.key) for h in handles],seam=seam,
+        policy={name:(effective.intent.value if name=='intent' else getattr(effective,name))
+            for name in ('intent','face_connections','member_connections','member_face_connections','planning_mode','seam_policy')})
+    note = None
+    if (_closed_cuts and _parallel_control is None and not _thread_switch_set() and not _r4_routes_active()
+            and not r3_source_stations.enabled() and os.environ.get('ANYGEOMETRY_EXPERIMENTAL_PARALLEL_PLANNING') != '1'):
+        note = call_note(model, operands, handles, effective, mode, seam)
+    try:
+        return _plan_by_route(model, operands, handles, policy, effective, mode, seam, reuse, _parallel_control, note,
+                              preparation)
+    except GeometryError as refusal:
+        plan = None if note is None or not note.open else _closed_cut_plan(model, note, refusal, reuse)
+        if plan is None:
+            raise
+        return plan
+
+
+def _closed_cut_plan(model, note, refusal, reuse):
+    """After a refusal: the plan with closed cuts of NURBS faces, or ``None``. The module is loaded here and in apply only."""
+    from importlib import import_module
+    plan = import_module('.closed_section_cuts', __package__).plan_after_refusal(
+        model, note.handles, note.copy, note, refusal, lambda cuts: _plan_intersections(
+            model, note.handles, policy=note.copy, _note=note, _rings=cuts))
+    if plan is not None and reuse is not None and not note.stored:
+        reuse._decline("the route for closed cuts")
+    return plan
+
+
+def _plan_by_route(model, operands, handles, policy, effective, mode, seam, reuse, _parallel_control, note, preparation):
+    """The plan of the first route that takes the call. ``note``: see ``bounded_nurbs.CallNote``."""
+    from .preparation_epochs import _epoch_plan_required,_issue_native_plan
+    from .native_support_snapshots import capture_native_supports
+    from .bounded_nurbs import handles_bounded, plan_bounded
     # The existing-material and bounded routes are mode-agnostic: they plan (and apply) exactly as
     # in exact mode and return state-E plans without any mode in their stored policy.
     # They check and call back through the caller's policy object (identity preserved); only the
@@ -3998,7 +4035,7 @@ def plan_intersections(model, operands, *, policy, reuse=None, _parallel_control
         return existing
     native=capture_native_supports(model) if _epoch_plan_required(model) else None
     if effective.face_connections and handles_bounded(model, handles):
-        plan = plan_bounded(model, handles, effective, stored_policy=stored)
+        plan = plan_bounded(model, handles, effective, stored_policy=stored, **({} if note is None else {'note': note}))
         if native is not None:
             if capture_native_supports(model) != native:
                 raise GeometryError('bounded epoch source native geometry changed during planning')
@@ -4022,9 +4059,7 @@ def plan_intersections(model, operands, *, policy, reuse=None, _parallel_control
                 lambda stages:scoped_plan(model,operands,policy=policy,_planning_mode=mode,_seam_policy=seam,_stages=stages),
                 policy=effective,mode=mode,eligible=native is None,
                 serial_replay=lambda poll:_plan_intersections(model,operands,policy=policy,_planning_mode=mode,_seam_policy=seam,_replay_poll=poll),
-                preparation=lambda:dict(operands=[list(h.key) for h in handles],seam=seam,
-                    policy={name:(effective.intent.value if name=='intent' else getattr(effective,name))
-                        for name in ('intent','face_connections','member_connections','member_face_connections','planning_mode','seam_policy')}))
+                preparation=preparation)
         elif _thread_switch_set():
             # Opt-in in-process thread dispatch of the pair and face stages (prototype). The route decides
             # everything inside its one boundary: planning stays on the serial call (stages None) whenever
@@ -4037,9 +4072,9 @@ def plan_intersections(model, operands, *, policy, reuse=None, _parallel_control
         elif reuse is not None:
             plan=reuse._plan(model,effective,mode,native,
                 lambda session:_plan_intersections(model, operands, policy=policy, _planning_mode=mode,
-                                                   _seam_policy=seam, _reuse=session))
+                                                   _seam_policy=seam, _reuse=session, _note=note), note=note)
         else:
-            plan=_plan_intersections(model, operands, policy=policy, _planning_mode=mode, _seam_policy=seam)
+            plan=_plan_intersections(model, operands, policy=policy, _planning_mode=mode, _seam_policy=seam, _note=note)
     if native is not None:
         if (capture_native_supports(model)!=native or model.model_id!=plan.model_id or
                 model.revision!=plan.revision or to_dict(model)['checksum']['value']!=plan.source_checksum):
@@ -4059,7 +4094,7 @@ def _preparation_policy(policy, seam_policy):
 
 
 def _plan_intersections(model, operands, *, policy, _planning_mode="exact", _certificate_policy=None,
-                        _seam_policy="baseline", _stages=None, _replay_poll=None, _reuse=None):
+                        _seam_policy="baseline", _stages=None, _replay_poll=None, _reuse=None, _note=None, _rings=None):
     policy = _preparation_policy(policy, _seam_policy)
     route = None
     if _planning_mode == "topology_certified":
@@ -4069,7 +4104,7 @@ def _plan_intersections(model, operands, *, policy, _planning_mode="exact", _cer
         raise GeometryError(f"intersection planning mode {_planning_mode!r} is not supported")
     return _prepare_intersections(model, operands, policy=policy, route=route,
                                   _seam_policy=_seam_policy, _stages=_stages, _replay_poll=_replay_poll,
-                                  _reuse=_reuse)
+                                  _reuse=_reuse, _note=_note, _rings=_rings)
 
 
 def _plan_exact_intersections(model, operands, *, policy, _seam_policy, _stages):
@@ -4085,7 +4120,8 @@ def _r4_routes_active():
 
 
 def _prepare_intersections(model, operands, *, policy, route,
-                           _seam_policy, _stages, _replay_poll, _reuse=None):
+                           _seam_policy, _stages, _replay_poll, _reuse=None, _note=None, _rings=None):
+    # ``_rings``: the closed cuts of NURBS faces that ``closed_section_cuts`` has proved; their pairs are passed over here.
     from .intersections import _normalize_operand
 
     if route is None and policy.planning_mode is not None:
@@ -4140,6 +4176,12 @@ def _prepare_intersections(model, operands, *, policy, route,
     face_contacts=[]
     examined = 0
     candidate_pairs = 0
+    if _rings is not None:                  # one account for both tries
+        if checksum != _rings.source:
+            raise GeometryError("geometry changed during intersection planning")
+        examined, candidate_pairs = _note.counts()
+    if _note is not None:
+        _note.source, _note.counts = checksum, lambda: (examined, candidate_pairs)
     # Decision 102: with an R4 context on, the planned faces as read here; a poll whose callback edits one of them
     # (committed, or inside an open transaction, where the revision does not move) ends the plan.
     r4_faces = {face_id: model.faces[face_id] for face_id in faces} if _r4_routes_active() else None
@@ -4153,8 +4195,11 @@ def _prepare_intersections(model, operands, *, policy, route,
             # signal; numerical counters and the caller policy are unchanged.
             _replay_poll()
         elif policy.cancellation_check is not None:
-            if (policy.cancellation_check() if _reuse is None else _reuse.poll(policy.cancellation_check)):
+            question = policy.cancellation_check if _note is None else lambda: _note.truth(_note.ask(policy.cancellation_check))
+            if (question() if _reuse is None else _reuse.poll(question)):
                 raise GeometryError("intersection planning cancelled")
+            if _rings is not None:
+                _rings.asked(model, _note)
             if r4_faces is not None and (model.revision != revision or any(
                     face_id not in model.faces or model.faces[face_id] is not face
                     for face_id, face in r4_faces.items())):
@@ -4332,6 +4377,8 @@ def _prepare_intersections(model, operands, *, policy, route,
 
     for first_id, second_id in candidate_face_pairs():
         check()
+        if _rings is not None and _rings.passes(first_id, second_id):
+            continue
         first, second = domains[first_id], domains[second_id]
         tolerance = model.tolerance.effective_length(max(lengths[first_id], lengths[second_id]))
         lo1, hi1 = domain_bounds[first_id]; lo2, hi2 = domain_bounds[second_id]
@@ -4441,7 +4488,7 @@ def _prepare_intersections(model, operands, *, policy, route,
             lambda: ({use.edge_id: freeze_edge(model, use.edge_id) for use in model.member_edge_uses.values()
                       if use.member_id in members} if policy.member_face_connections else {}),
             model.tolerance, faces=policy.face_connections, near=check_pair,
-            poll=check_cancellation, settled=proved_neighbours,
+            poll=check_cancellation, settled=proved_neighbours if _rings is None else (*proved_neighbours, *_rings.passed),
             stored=lambda edge: (model.edges[edge], freeze_edge(model, edge))):
         raise GeometryError("intersection batch " + "/".join(f"{kind}:{item}" for kind, item in unproved)
                             + ": " + refusal(*unproved, len(faces) + len(members) > 2))
@@ -4451,7 +4498,7 @@ def _prepare_intersections(model, operands, *, policy, route,
         check_pair=check_pair, domain_bounds=domain_bounds, paired_endpoint_roots=paired_endpoint_roots,
         # As for the face pairs: explicit ceilings keep the one-by-one traversal and its refusal point.
         skipped=account_skipped if policy.max_predicates is None and policy.max_candidate_pairs is None else None,
-        reuse=_reuse)
+        reuse=_reuse, clear=None if _rings is None else lambda edge, face: _rings.beam_apart(edge, face, check))
     interior_contacts = cone_interior_contacts = ()
     if cap_events_enabled:
         for face_id in domains:
@@ -4539,7 +4586,13 @@ def _prepare_intersections(model, operands, *, policy, route,
         values=_stages.run('face',stage_faces,serial_face)
         arrangements.extend(values if in_process else (_normalise_cells(value) for value in values))
     if model.revision != revision or _qualified_model_state(model)["checksum"]["value"] != checksum:
+        if _note is not None:
+            _note.open = False
         raise GeometryError("geometry changed during intersection planning")
+    if _rings is not None:
+        def ring_tolerances(face_id):
+            return model.tolerance.effective_length(lengths[face_id]), model.tolerance.effective_area(lengths[face_id])
+        arrangements = list(_rings.start(model, arrangements, domains, ring_tolerances))
     member_junction = False
     if trim_membership_enabled():
         from .r4_member_decomposition import MemberJunctionArrangement
@@ -4560,6 +4613,8 @@ def _prepare_intersections(model, operands, *, policy, route,
             intact_caps=intact_strip_caps(model,arrangements,check)
         arrangements=_synchronize_boundary_events(arrangements,check,intact_caps)
     axes=_synchronize_member_events(arrangements,axes,check)
+    if _rings is not None:
+        arrangements = _rings.insert(model, arrangements, ring_tolerances, check)
     plan_type, options = IntersectionPlan, {}
     if coincident_contacts and any(traces[face] or points[face]
                                    for contact in coincident_contacts for face in contact.face_ids):
@@ -4584,6 +4639,10 @@ def _prepare_intersections(model, operands, *, policy, route,
         options = dict(interior_contacts=interior_contacts,cone_interior_contacts=cone_interior_contacts,
                        existing_cap_edges=tuple(sorted(existing_cap_edges)),
                        coincident_contacts=tuple(coincident_contacts),skew_contacts=tuple(skew_contacts))
+    if _rings is not None:
+        if plan_type is not IntersectionPlan or route is not None or _seam_policy != "baseline":
+            raise GeometryError("closed cuts are planned on the ordinary route only")
+        plan_type, options = _rings.plan_type, dict(closed_cuts=_rings.shown())
     plan = plan_type(model.model_id,revision,checksum,handles,policy,arrangements,axes,contacts,
                      face_contacts=tuple(face_contacts),**options)
     plan=replace(plan,content_checksum=_plan_content(plan))
@@ -4960,8 +5019,8 @@ def _face_contact_residual(model, face, point, uv):
             float(support_uv[0]),float(support_uv[1]))-point)))
 
 
-def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=None, _accept=None):
-    """Atomically apply a model/revision-bound material arrangement."""
+def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=None, _accept=None, _rings=None):
+    """Atomically apply a model/revision-bound material arrangement. ``_rings``: ``closed_section_cuts._Application``."""
     from .intersections import _merge_vertex
     from .attachment_remapping import capture_face_attachments, remap_face_attachments
     from .edge_attachment_remapping import split_edge_attachments, _member_parameter
@@ -4973,6 +5032,8 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
     before_keys=keys() if outer_journal is not None else set()
     if not isinstance(plan, IntersectionPlan):
         raise TypeError("apply_intersections needs an IntersectionPlan")
+    if (plan.closed_cuts is None) != (_rings is None):
+        raise GeometryError("a plan with closed cuts is applied only through apply_intersections")
     policy = _policy(policy)
     _validate_policy(plan,policy,model)
     if model.model_id != plan.model_id:
@@ -5127,6 +5188,8 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
                 if path.source_edge is None:
                     continue
                 edge_id = path.source_edge
+                if _rings is not None and _rings.keeps(edge_id, arrangement.face_id):
+                    continue
                 if edge_id in retained_caps:
                     if edge_id in fractions:
                         raise GeometryError("retained strip cap has a competing split route")
@@ -5385,6 +5448,12 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
 
         def edge(path, face_id, path_index):
             check()
+            if _rings is not None:
+                own = _rings.edge(path, face_id, path_index)
+                if own is not None:
+                    if path.owners:
+                        joint_ids.add(own.edge)
+                    return own
             curve = path.curve
             if path.source_edge in retained_rulings:
                 descendants = section_descendants.get(path.source_edge,(path.source_edge,))
@@ -5528,6 +5597,8 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
             return OrientedEdge(edge_id, model.edges[edge_id].start == start)
 
         from .r4_member_decomposition import MemberJunctionArrangement, prepare_junction, retire_caps
+        if _rings is not None:                  # after the look at the used vertices: those of a ring are never merged
+            _rings.prepare(model)
         exact_contacts = {}
         certified_cells = []
         joint_faces = {}
@@ -5572,13 +5643,15 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
             def loop(values):
                 return tuple(OrientedEdge(mapping[index].edge, mapping[index].forward == forward) for index, forward in values)
             loops = [(loop(cell.outer), tuple(loop(hole) for hole in cell.holes)) for cell in arrangement.cells]
-            if getattr(arrangement, "certified", False):
+            flat = arrangement if _rings is None else _rings.base(arrangement)      # without the closed cuts
+            if getattr(flat, "certified", False):
                 # T-b/D8 E2a (S10): certified after the whole batch's vertex mapping (below).
                 from .material_arrangement import expected_cell_signatures
                 certified_cells.append((arrangement.support,
                     [([(item.edge, item.forward) for item in outer],
-                      [[(item.edge, item.forward) for item in hole] for hole in holes]) for outer, holes in loops],
-                    expected_cell_signatures(arrangement)))
+                      [[(item.edge, item.forward) for item in hole] for hole in holes]) for outer, holes in (loops if flat is arrangement
+                         else [(loop(cell.outer), [loop(hole) for hole in cell.holes]) for cell in flat.cells])],
+                    expected_cell_signatures(flat)))
             if arrangement.orientation < 0:
                 # The arrangement walks counterclockwise in the support chart; a face stored clockwise
                 # (a pointed cone's facets are) keeps its sense so its neighbours still agree with it.
@@ -5613,12 +5686,16 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
                     support,parameterization,corners=face.surface,None,None
                 elif face.id in cone_interiors:
                     support,parameterization,corners=arrangement.support,None,None
+                elif _rings is not None and _rings.is_shell(face.id):
+                    support,parameterization,corners=face.surface,face.parameterization,None
                 elif strip is not None:
                     outer,support,parameterization,corners=rebase_strip(
                         model,child_definition,outer,holes,tolerance,strip,
                         exact_caps=retained_strip_curves.get(face.id,()))
                 else:
                     outer,support,parameterization,corners=_child_support(model,child_definition,outer,holes,tolerance)
+                    if _rings is not None and _rings.has(face.id) and support is face.surface:
+                        parameterization=_rings.coordinates(face.id)
                 if corners is not None and len(corners)!=4:
                     corners=None
                 child = model.add_face_from_loop(outer, corners, surface=support)
@@ -5641,7 +5718,11 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
             planned_as.update(dict.fromkeys(children, face.id))
             if retired_caps:
                 retire_caps(model,retired_caps)
-            remap_face_attachments(model, face, children, snapshots,check)
+            if _rings is not None:
+                _rings.record(model, face.id, loops, children, check)
+            remap_face_attachments(model, face, children, snapshots,check,**({} if _rings is None or not _rings.has(face.id)
+                else dict(locate=lambda *joint: _rings.locate(model, face.id, children, *joint, check), station=_rings.station,
+                          carried=_rings.carried)))
             model.record_replacement(face.ref, tuple(EntityRef("face", child) for child in children))
             cone_contact = cone_interiors.pop(face.id,None)
             if cone_contact is not None:
@@ -5858,6 +5939,8 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
         # cancellation and spends none of the predicate budget.
         if checked_supports:
             require_new_edges_on_supports(model, earlier_quadric_edges, check_cancelled)
+        if _rings is not None:
+            _rings.verify(model, check)
         if _accept is not None:
             _accept(model)
         check()
@@ -5896,9 +5979,14 @@ def apply_intersections(model, plan, *, policy, _accept=None):
     return result
 
 
-def _apply_intersections(model, plan, *, policy, _accept=None):
+def _apply_intersections(model, plan, *, policy, _accept=None, _rings=None):
     if not isinstance(plan, IntersectionPlan):
         raise TypeError("apply_intersections needs an IntersectionPlan")
+    if plan.closed_cuts is not None and _rings is None:
+        from importlib import import_module
+        return import_module('.closed_section_cuts', __package__)._apply_plan(
+            model, plan, _policy(policy), lambda rings: _apply_intersections(
+                model, plan, policy=policy, _accept=_accept, _rings=rings))
     effective = _policy(policy)
     resolve_planning_mode(effective)                # an invalid mode is refused on every route
     resolve_seam_policy(effective)                  # so is an invalid seam policy (RS-0)
@@ -5918,7 +6006,7 @@ def _apply_intersections(model, plan, *, policy, _accept=None):
         raise GeometryError('same-chart material preparation plan is not owner-issued')
     from .bounded_nurbs import is_bounded_plan, handles_bounded, apply_bounded
     active_faces = all(h.kind == 'face' and h.id in model.faces for h in plan.operands)
-    if is_bounded_plan(plan) or (active_faces and handles_bounded(model, plan.operands)):
+    if _rings is None and (is_bounded_plan(plan) or (active_faces and handles_bounded(model, plan.operands))):
         return apply_bounded(model, plan, effective, planning_mode="exact")
     _validate_policy(plan,effective,model)
     if model.model_id != plan.model_id:
@@ -6000,7 +6088,7 @@ def _apply_intersections(model, plan, *, policy, _accept=None):
     _begin_attachment_draft(candidate,authored_preimages)
     try:
         outcome = _apply_intersections_in_place(candidate, plan, policy=policy,
-            _edge_preimage_draft=edge_draft, _accept=_accept)
+            _edge_preimage_draft=edge_draft, _accept=_accept, _rings=_rings)
         recorded = isinstance(plan, TopologyCertifiedPlan) and candidate.revision != plan.revision
         if recorded:
             # Row 3: the route record is part of the sealed candidate document; _publish_topology

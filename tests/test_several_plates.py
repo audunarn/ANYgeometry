@@ -488,12 +488,25 @@ def closed_section(model):
     (past_the_edge, 'reaches past an edge of the NURBS face'),
     (second_shell, 'only against one NURBS face'),
     (meeting_on_the_way, 'cuts of two plates (that meet|are not certified apart) on the NURBS face'),
-    (closed_section, 'closed section inside it'),
 ])
 def test_what_belongs_to_a_later_slice_is_refused_by_name(add, text):
     model, _shell, _plates = frames((1.,), sheets='none')
     add(model)
     refused_unchanged(model, text)
+
+
+def test_a_closed_section_is_left_to_the_closed_cuts():
+    """This route still refuses it by name; since the closed cuts (test_closed_rings_20261231.py) the call then gives a plan."""
+    model, _shell, _plates = frames((1.,), sheets='none')
+    closed_section(model)
+    handles = [model.handle('face', face) for face in model.faces]
+    with pytest.raises(GeometryError, match='closed section inside it'):
+        plan_intersections(model, handles, policy=CONNECT, _closed_cuts=False)
+    cut(model)
+    assert model.validate_topology() == ()
+    # the bowl and the first plate in two pieces each, the second plate whole
+    assert sorted((is_plate(face), len(face.holes)) for face in model.faces.values()) == [
+        (False, 0), (False, 1), (True, 0), (True, 0), (True, 1)]
 
 
 def test_a_shell_cut_before_is_refused_by_name():

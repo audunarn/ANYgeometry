@@ -15,6 +15,14 @@ All notable user-visible changes to ANYgeometry are documented here.
   off such a face are refused by name; for two joined beams that was the error `no vertex N`. **Not changed:** a beam at an angle to the plate with the corner can still end that far off; on other surfaces (extruded
   walls, NURBS) it is not checked. Nor is it for a plate so large (about 700 m or more) that
   its own tolerance is wider than 1e-9 m, where the end is farther than that from it. A beam end that is between the corners of two plates more than the tolerance apart gets one of them at most, and none if that plate cannot be laid out. Only places that differ by more than a thousandth of the tolerance are concerned.
+- **New: a deck that goes through a dome is cut in any call.** `plan_intersections` with the intent `CONNECT` now also cuts a NURBS
+  face by flat plates when beams, bulkheads or further decks are in the same call, if every such cut closes inside both faces and
+  comes to no edge. The dome keeps its edges undivided and the cut becomes common edges of the pieces. Before, only the two faces
+  alone were cut. **Changed result:** such calls give a plan instead of the refusal `a crossing in the interior of a curved face is not
+  supported together with other operands` or `analytic cylinder intersection needs two Cylinders`; the same for a dome and a deck alone
+  that were refused for another reason. A call that was planned before is planned the same. A call that is still refused can have a reason
+  added to its message. Still refused: a dome that shares an edge with another face of the call, a member or face across the cut, a plate with
+  curved edges. See "Closed cuts" in `docs/general_intersections.md`.
 - **New:** `anygeometry.flat_plates.flat_plate(model, face_id)` measures how far points are from a flat plate
   (`nearest`), and where a straight line first comes onto one with straight sides and arcs (`first_contact`; an arc stored as an `EllipticArc` is refused by name). It reads the outline itself: an arc or a spline counts as it is, and the
   plate needs no stored plane and no face parameters. `CurvedPlate(model, face_id)` does the same (`nearest`) for a face on any surface: never more than the distance from its sides, and on

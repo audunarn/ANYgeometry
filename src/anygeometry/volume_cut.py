@@ -817,7 +817,7 @@ def apply_volume_cut(model, plan: VolumeCutPlan) -> VolumeCutResult:
     policy = IntersectionBatchPolicy(intent=ConnectionIntent.IMPRINT, member_connections=False,
                                      member_face_connections=False)
     try:
-        imprint = plan_intersections(work, operands, policy=policy)
+        imprint = plan_intersections(work, operands, policy=policy, _closed_cuts=False)
         apply_intersections(work, imprint, policy=policy)
     except GeometryError as error:
         raise VolumeCutError("VOLUME_IMPRINT_FAILED", f"the box could not be imprinted: {error}") from error

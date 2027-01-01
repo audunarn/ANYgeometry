@@ -5330,7 +5330,7 @@ def plan_imprint(
             and result.dimension in (IntersectionDimension.CURVE,IntersectionDimension.POINT)):
         from .batch_intersections import plan_intersections
         operands = tuple(sorted((first_parent, second_parent)))
-        batch = plan_intersections(geometry,operands,policy=normalized_policy)
+        batch = plan_intersections(geometry,operands,policy=normalized_policy,_closed_cuts=False)
         if not batch.skew_contacts:
             raise GeometryError("nonparallel cylinder imprint lacks a persistent source graph")
         fresh = query_intersection(geometry,first_parent,second_parent,qualification=qualified_policy)
@@ -5439,7 +5439,7 @@ def plan_imprint(
                 from .batch_intersections import plan_intersections
                 from .material_pair import pair_plan_operands
                 batch_plan = plan_intersections(geometry,pair_plan_operands(geometry,first_parent,second_parent),
-                                                 policy=normalized_policy)
+                                                 policy=normalized_policy,_closed_cuts=False)
             limitation = None if batch_plan is not None else _face_imprint_limitation(geometry, result)
             if limitation is not None:
                 result = _unsupported_imprint_result(result, limitation)
@@ -5477,7 +5477,7 @@ def plan_imprint(
                 general_points=False
         if general_points:
             from .batch_intersections import plan_intersections
-            batch_plan=plan_intersections(geometry,(first_parent,second_parent),policy=normalized_policy)
+            batch_plan=plan_intersections(geometry,(first_parent,second_parent),policy=normalized_policy,_closed_cuts=False)
         general_relations = (policy_value in ('contact_only','keep_disconnected','reuse_existing')
                              and result.classified and bool(result.components))
         existing_relation = None
@@ -5553,7 +5553,7 @@ def plan_imprint(
                                    for identifier in material_faces))
         if shared_material:
             from .batch_intersections import plan_intersections
-            batch_plan=plan_intersections(geometry,(first_parent,second_parent),policy=normalized_policy)
+            batch_plan=plan_intersections(geometry,(first_parent,second_parent),policy=normalized_policy,_closed_cuts=False)
         from ._curve_plane_contacts import CURVE_TOUCHES_FLAT_FACE
 
         if (policy_value in ("connect", "imprint") and CURVE_TOUCHES_FLAT_FACE in result.diagnostics
