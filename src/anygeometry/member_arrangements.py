@@ -405,7 +405,9 @@ def _crosses_no_edge(curve, far, end, domain, tolerance):
     edges, point = [path.curve for loop in domain.boundaries for path in loop], np.asarray(curve.evaluate(end))
     long = math.dist(curve.evaluate(far), point)
     todo, last = [], long
-    for stop, reach in ((4 * tolerance, tolerance), (tolerance, 0.)):
+    # the chords are evaluated at rounded parameters: the check is taken that much closer to the end than it must be
+    lost = 8 * math.ulp(max(map(abs, (*curve.start, *curve.end))) + math.dist(curve.start, curve.end))
+    for stop, reach in ((4 * tolerance, tolerance), (max(tolerance - lost, 0.), 0.)):
         if last > stop:
             ends = (tuple(curve.evaluate(end + (far - end) * (length / long))) for length in (last, stop))
             chord, last = LinePath(*ends), stop
