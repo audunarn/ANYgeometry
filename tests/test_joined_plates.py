@@ -94,6 +94,12 @@ def moved(plates, change):
     return [ThickPlate(p.key, p.group, change(np.asarray(p.outline, dtype=float)), p.thickness) for p in plates]
 
 
+def exact_normal(points):
+    """The direction of an outline, exactly for the numbers given."""
+    given = [tuple(map(Fraction, map(float, p))) for p in points]
+    return [sum(p[i] * q[j] - p[j] * q[i] for p, q in zip(given, given[1:] + given[:1])) for i, j in ((1, 2), (2, 0), (0, 1))]
+
+
 # -- one plate
 @pytest.mark.parametrize("angles", [(0, 0, 0), (0.3, 0, 0), (0.3, 1.1, 2.0), (math.pi / 4, 0, 0), (1.5, -0.7, 0.2), (0, 0, 0.5)])
 def test_one_plate_turned_any_way_has_area_times_thickness(angles):
@@ -108,7 +114,14 @@ def test_one_plate_turned_any_way_has_area_times_thickness(angles):
     assert sorted(s.kind for s in body.surfaces) == ["bottom", "edge", "edge", "edge", "edge", "top"]
     top, bottom = ([s for s in body.surfaces if s.kind == kind][0] for kind in ("top", "bottom"))
     normal = np.array(body.plates[0].normal)
-    assert normal[np.argmax(np.abs(normal) > np.abs(normal).max() - 1e-12)] > 0      # its largest component is positive
+    # The largest component is positive. At 45 degrees the last digit of the input, which differs between computers, decides which one that is.
+    exact = exact_normal(points)
+    sizes = sorted(map(abs, exact))
+    near = sizes[1] > 0 and sizes[2] - sizes[1] <= Fraction(1, 10**12) * sizes[2]
+    assert near == (angles == (math.pi / 4, 0, 0))
+    largest = [i for i in range(3) if abs(exact[i]) >= sizes[2 if not near else 1]]
+    assert any(normal[i] > 0 for i in largest) and len(largest) == 1 + near
+    assert np.allclose(np.cross(normal, np.array(exact, dtype=float)), 0, atol=1e-15)
     assert top.normal == body.plates[0].normal and np.allclose(bottom.normal, -normal)
     for surface, way in ((top, 1), (bottom, -1)):
         off = (body.points[list(surface.loops[0])] - given.mean(axis=0)) @ normal
@@ -116,6 +129,19 @@ def test_one_plate_turned_any_way_has_area_times_thickness(angles):
     assert body.parts == 1 and len(body.cells) == 1 and body.receives == ()
     assert [e.kind for e in body.edges] == ["free"] * 4
     check_closed(body)
+
+
+@pytest.mark.parametrize("y, z, positive", [(0.02, 0.02, 1), (0.02, -0.02, 1), (0.02 * (1 + 2.0**-52), 0.02, 2), (0.02, 0.02 * (1 + 2.0**-52), 1)])
+@pytest.mark.parametrize("backwards", [False, True])
+def test_the_last_digit_decides_which_side_is_top_at_45_degrees(y, z, positive, backwards):
+    # The largest component of the direction is positive, and the first one if two are equal. No rounding here: the same input on every computer.
+    outline = rect((-0.03, -y, -z), (0.03, -y, -z), (0.03, y, z), (-0.03, y, z))
+    exact = exact_normal(outline)
+    assert positive == max(range(3), key=lambda i: (abs(exact[i]), -i))
+    body = join_plates([ThickPlate("a", "g", outline[::-1] if backwards else outline, 0.012)], CUBE)
+    top, bottom = ([s for s in body.surfaces if s.kind == kind][0] for kind in ("top", "bottom"))
+    assert body.plates[0].normal[positive] > 0 and top.normal == body.plates[0].normal == tuple(-v if v else 0.0 for v in bottom.normal)
+    assert sum(body.volume) / 2 == pytest.approx(0.06 * 2 * math.hypot(y, z) * 0.012, rel=1e-13)
 
 
 def test_volume_of_a_slanted_plate_holds_an_independent_value_with_fifty_digits():
@@ -645,6 +671,10 @@ def by_columns(outline, flange, tf, tw, angle, columns=1500, across_it=121):
     return total + (flange[1] - flange[0]) * 0.3 * tf
 
 
+# Cosine and sine as fixed numbers: their last digit differs between computers, and some of the webs below are refused (UNDECIDED) when it does.
+SLOPES = {30: (0.8660254037844387, 0.49999999999999994), 60: (0.5000000000000001, 0.8660254037844386), 90: (6.123233995736766e-17, 1.0), 120: (-0.4999999999999998, 0.8660254037844387)}
+
+
 @pytest.mark.parametrize("degrees, outline, flange, tf, tw", [
     (60, [(-0.06, 0), (0, 0), (0, 0.02), (0.05, 0.02), (0.05, 0.1), (-0.06, 0.1)], (-0.06, 0), 0.0082, 0.0344),
     (60, [(-0.06, 0), (0, 0), (0, 0.004), (0.05, 0.004), (0.05, 0.1), (-0.06, 0.1)], (-0.07, 0.06), 0.0082, 0.0344),
@@ -657,7 +687,8 @@ def test_notches_shoulders_and_parts_that_go_through_against_a_separate_calculat
     angle = math.radians(degrees)
     wanted = by_columns(outline, flange, tf, tw, angle)
     base = plate((flange[0], -0.15, 0), (flange[1], -0.15, 0), (flange[1], 0.15, 0), (flange[0], 0.15, 0), thickness=tf, key="f")
-    web = ThickPlate("w", "w", [(x, u * math.cos(angle), u * math.sin(angle)) for x, u in outline], tw)
+    along, up = SLOPES[degrees]
+    web = ThickPlate("w", "w", [(x, u * along, u * up) for x, u in outline], tw)
     for given in ([base, web], half_turned([base, web])):
         body = join_plates(given, JoinBox((0, 0, 0), (0.3,) * 3))
         check_closed(body)
