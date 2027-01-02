@@ -3680,7 +3680,7 @@ def _same_ray(first, second) -> bool:
 
 
 def _add_exact_planar_seams(domain, boundaries, paths, segments, points, tolerance, check, *, deferred=True,
-                            rotation=None, seam_policy=None, record=None, sources=None):
+                            rotation=None, seam_policy=None, record=None, sources=None, trace_vertices=()):
     """Decomposition seams on a Plane support through exact stations (R1b step 2b, D6/D7).
 
     Returns the number of seam ends. ``rotation`` (cosine, sine) turns both seam directions in the
@@ -3695,6 +3695,8 @@ def _add_exact_planar_seams(domain, boundaries, paths, segments, points, toleran
     squares), end dedupe by exact distance; a seam is the exact segment through
     the station with exact rational directions ``u`` and ``(u x v) x u``. Points
     of curved pieces keep main's float rules.
+    A point whose index is in ``trace_vertices`` starts no seam, unless a closed trace starts and ends there
+    (that trace needs the seam's cut to have two vertices).
     """
     tol2 = Fraction(tolerance) ** 2
 
@@ -3714,8 +3716,16 @@ def _add_exact_planar_seams(domain, boundaries, paths, segments, points, toleran
         return bool(np.linalg.norm(first[1] - second[1]) <= tolerance)
 
     endpoints = []                                    # (exact station or None, float position)
-    for point in points:
+    closed = []
+    if trace_vertices:
+        for path in paths[len(boundaries):]:
+            ends = [(None, path.curve.evaluate(t)) for t in (0., 1.)]
+            if near(*ends):
+                closed.extend(ends)
+    for ordinal, point in enumerate(points):
         item = (exact_vector(point.position), np.asarray(point.position))
+        if ordinal in trace_vertices and not any(near(item, end) for end in closed):
+            continue
         if not on_boundary(*item):
             endpoints.append(item)
     point_ends = len(endpoints)                       # ring_split: the first ends are arrangement points
@@ -5164,7 +5174,8 @@ _PREDICATE_LEDGER = ContextVar("arrangement_predicate_ledger", default=None)
 
 
 def arrange_material(domain, traces, *, tolerance, cancellation_check=None,
-                     max_predicates=None, area_tolerance=None, points=(), seam_policy=None, trace_seams=False):
+                     max_predicates=None, area_tolerance=None, points=(), seam_policy=None, trace_seams=False,
+                     trace_vertices=(), corners=()):
     """Return complete cells, preserving explicit predicate-budget semantics.
 
     ``seam_policy`` (RING-SPLIT, opt-in): ``None``/``"baseline"`` keeps main's decomposition seams;
@@ -5172,6 +5183,10 @@ def arrange_material(domain, traces, *, tolerance, cancellation_check=None,
     :func:`_arrange_material`); an explicit ``max_predicates`` budget keeps baseline. No environment
     variable is read here: the planner resolves the policy once per planning call.
     ``trace_seams`` is set by plans only (:func:`plan_trace_seams`, :func:`_steep_trace_seam`).
+    ``trace_vertices`` is set by plans with the seam policy ``"shared_vertex"`` only: the indices of the ``points``
+    that are the end of a trace by their common source vertex (see ``shared_vertex_seams``). On a plane they
+    start no seam where the result keeps every vertex; baseline seams only, and none of it under a budget.
+    ``corners`` are then further places that need a vertex: the stored corners of the face.
     """
     if not any(seam_policy is value or (type(seam_policy) is str and seam_policy == value)
                for value in ARRANGEMENT_SEAM_POLICIES):
@@ -5179,6 +5194,10 @@ def arrange_material(domain, traces, *, tolerance, cancellation_check=None,
     options = {} if seam_policy in (None, "baseline") else {"seam_policy": seam_policy}
     if trace_seams:
         options["trace_seams"] = True
+    if trace_vertices:
+        if "seam_policy" in options:
+            raise GeometryError("arrangement trace_vertices need baseline seams")
+        options.update(trace_vertices=frozenset(trace_vertices), corners=tuple(corners))
     traces = tuple(traces)
 
     def run():
@@ -5630,7 +5649,8 @@ def _steep_trace_seam(cone, seam, point, paths, tolerance):
 
 
 def _arrange_material(domain, traces, *, tolerance, cancellation_check=None,
-                      max_predicates=None, area_tolerance=None, points=(), seam_policy=None, trace_seams=False):
+                      max_predicates=None, area_tolerance=None, points=(), seam_policy=None, trace_seams=False,
+                      trace_vertices=(), corners=()):
     """Return the complete arrangement, or raise without returning partial cells.
 
     ``max_predicates`` is an explicit optional resource budget; default planning
@@ -5653,6 +5673,14 @@ def _arrange_material(domain, traces, *, tolerance, cancellation_check=None,
                    area_tolerance=area_tolerance, points=points, **({"trace_seams": True} if trace_seams else {}))
     if seam_policy == "ring_split" and max_predicates is None:
         arrangement = _ring_split_attempt(domain, traces, options)
+        if arrangement is not None:
+            return arrangement
+    if trace_vertices and max_predicates is None and isinstance(domain.support, Plane):
+        from importlib import import_module         # loaded for this opt-in only
+        options["points"] = points = tuple(points)
+        arrangement = import_module(".shared_vertex_seams", __package__).attempt(
+            lambda **changes: _scoped_arrangement(domain, traces, **{**options, **changes}),
+            domain, points, trace_vertices, corners, tolerance, cancellation_check)
         if arrangement is not None:
             return arrangement
     record = {}
@@ -5744,11 +5772,12 @@ def _scoped_arrangement(domain, traces, **options):
 
 def _arrange_material_once(domain, traces, *, tolerance, cancellation_check=None,
                            max_predicates=None, area_tolerance=None, points=(), seam_rotation=None, record=None,
-                           seam_policy=None, trace_seams=False):
+                           seam_policy=None, trace_seams=False, trace_vertices=()):
     """One arrangement attempt; ``seam_rotation`` and ``record`` (receives ``seams``, the number of
     Plane seam ends) serve the retry of :func:`_arrange_material`. ``seam_policy="ring_split"`` asks
     :func:`_add_exact_planar_seams` for the ring_split seams (``record["ring_split"]`` is then True
-    only when they replaced the baseline seams)."""
+    only when they replaced the baseline seams). With ``trace_vertices`` (see :func:`arrange_material`)
+    ``record["ends"]`` receives the edges with their vertices and the vertex positions."""
     native_area_tolerance = (tolerance if area_tolerance is None else area_tolerance/domain.area_jacobian)
     examined = 0
     ledger = _PREDICATE_LEDGER.get() if max_predicates is not None else None
@@ -5859,6 +5888,8 @@ def _arrange_material_once(domain, traces, *, tolerance, cancellation_check=None
     if exact:
         policy_options = ({} if seam_policy is None else
                           {"seam_policy": seam_policy, "record": record, "sources": sources})
+        if trace_vertices:
+            policy_options["trace_vertices"] = trace_vertices
         seams = _add_exact_planar_seams(domain, boundaries, paths, segments, points, tolerance, check,
                                         deferred=deferred, rotation=seam_rotation, **policy_options)
         if record is not None:
@@ -6152,6 +6183,8 @@ def _arrange_material_once(domain, traces, *, tolerance, cancellation_check=None
 
     if deferred:
         _close_embedding(domain, vertices, lookup, stored_of, edges, edge_segments, endpoints_by_edge, check)
+    if trace_vertices and record is not None:
+        record["ends"] = tuple(edges), tuple(endpoints_by_edge), tuple(vertices)
 
     chart_exact = ExactPlane.from_plane(domain.support) if exact else None
     default_angular_order = ordering is None and type(domain.support) in (Cylinder, Cone) and not _on_main_route(domain)

@@ -896,7 +896,7 @@ MODULE_REFUSES = names("""
 # They need a plan, a domain, a proof or another object that a refused function makes, or refuse the twin with these
 # arguments too. Volume cuts, selections, display and moments are called on their own below.
 MODULE_OTHERS = names("""
-    bounded_cut_graph.stage_bounded bounded_cut_graph.tag_auxiliary several_plates.stage_several
+    bounded_cut_graph.stage_bounded bounded_cut_graph.tag_auxiliary several_plates.stage_several shared_vertex_seams.trace_vertices
     bounded_nurbs.call_note closed_section_cuts.find_rings closed_section_cuts.plan_after_refusal
     attachment_remapping.capture_face_attachments attachment_remapping.remap_face_attachments
     attachment_stations.certified_angular_attachment_station
@@ -1343,7 +1343,7 @@ HARMLESS = names("""
     section_audit._face_chart_box
     r4_periodic_chart.validate_periodic_face r4_rational_child.certificate_if_applicable r4_skew_incidence._boundary_vertices
     r4_trim_membership.certificate_for r4_walk_tree._content section_faces.has_section_edges
-    section_faces.validate_plane_section_face
+    section_faces.validate_plane_section_face shared_vertex_seams._corners
     shell_volume._holes_with_outer shell_detail._boundary_polylines
     source_tensor_chart._require_tensor_runtime source_tensor_chart.source_tensor_chart volume_cut._face_edges
     """)
